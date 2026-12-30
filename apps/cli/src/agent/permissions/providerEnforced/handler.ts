@@ -242,7 +242,10 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     return resolveImmediateToolPermission({
       toolName, toolInput: input, context, facts,
       session: {
-        readCallerSession: () => ({ sessionId: session.sessionId, serverId: session.getServerBinding().serverId }),
+        readCallerSession: () => {
+          const binding = session.getServerBinding?.();
+          return binding ? { sessionId: session.sessionId, serverId: binding.serverId } : undefined;
+        },
         readConfinement: () => this.readSessionToolConfinement(toolName, input),
         acceptsListedToolApproval,
         isAlwaysAutoApproved: () => this.isAlwaysAutoApprove(toolName),

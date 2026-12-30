@@ -260,6 +260,9 @@ export function resolveImmediateToolPermission(input: Readonly<{
     && !(facts.effective.authority === 'admittedSessionInputV1' && action.decision === 'denied')) {
     return native({ decision: isSharedPermissionSafeToolName(toolName) ? 'approved' : 'denied' });
   }
+  if ('forwardToBridge' in action && !mcpTool && !selectedTool && context?.requireExplicitApproval !== true) {
+    return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'managed_mcp_transport');
+  }
   if (action.decision) {
     if (action.decision === 'denied' && facts.effective.authority === 'admittedSessionInputV1' && canForwardHappierTool()) {
       return forwardHappierTool();

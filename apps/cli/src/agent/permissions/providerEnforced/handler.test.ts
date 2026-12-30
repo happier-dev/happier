@@ -30,6 +30,7 @@ import { buildCodexPermissionChoices } from '../../../../../../packages/plugins/
 import { buildClaudePermissionChoices } from '../../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
 import { createClaudeNativePermissionEngine } from '../../../../../../packages/plugins/claude/src/agent/permissions/nativePermissionEngine';
 import { createSdkExecFixture, createEventsFixture, createPluginContextFixture, createSessionHooksFixture, createTerminalHostFixture } from '../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { buildHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
 
 beforeEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
@@ -1255,9 +1256,9 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
   });
 
   it.each([
-    { actionId: 'session.list', description: 'known Action with Ask' },
-    { actionId: 'example.plugin/actions/loading', description: 'qualified Action before registry loading completes' },
-  ])('keeps the offered approval for $description', async ({ actionId }) => {
+    { toolName: 'mcp__happier__action_execute', actionId: 'session.list', description: 'a known core Action with Ask' },
+    { toolName: 'mcp__foreign__action_execute', actionId: 'acme.demo/actions/edit', description: 'a foreign MCP tool' },
+  ])('keeps the offered approval for $description', async ({ toolName, actionId }) => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(
       session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
@@ -1268,7 +1269,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       }) },
     );
     const requestId = 'ask-action';
-    const result = handler.handleToolCall(requestId, 'mcp__happier__action_execute', { actionId }, {
+    const result = handler.handleToolCall(requestId, toolName, { actionId }, {
       requireExplicitApproval: 'provider',
       nativeChoices: { requirementId: requestId, source: 'native_mcp', choices: [
         { id: 'allow', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
@@ -1282,6 +1283,105 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     } finally {
       await handler.reset();
       await outcome;
+    }
+  });
+
+  it.each(['default', 'plan', 'read-only'] as const)(
+    'lets the Happier bridge answer qualified Action calls in %s without publishing the Agent offer',
+    async permissionMode => {
+      const session = new FakeSession();
+      const handler = new ProviderEnforcedPermissionHandler(
+        session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+        { logPrefix: '[Test]' },
+      );
+      handler.setPermissionMode(permissionMode);
+      try {
+        for (const [action, input] of [
+          ['inspect', { changeId: 'fixture-change' }],
+          ['edit', { changeId: 'fixture-change', operation: { kind: 'keep' } }],
+          ['removed', {}],
+        ] as const) {
+          const result = handler.handleToolCall(action, 'mcp__happier__action_execute', {
+            actionId: `happier.document-previews/actions/office/${action}`, input,
+          }, {
+            requireExplicitApproval: 'provider',
+            source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+            nativeChoices: { requirementId: action, source: 'muse', choices: [
+              { id: 'allow_once', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+              { id: 'reject', label: 'Reject', scope: 'once', decision: 'abort', response: { approved: false } },
+            ] },
+          });
+          const settled = Promise.allSettled([result]);
+          try {
+            expect(session.agentState.requests).toEqual({});
+            await expect(result).resolves.toMatchObject({
+              decision: 'approved', nativeChoice: { requirementId: action, choiceId: 'allow_once' },
+            });
+          } finally {
+            await handler.reset();
+            await settled;
+          }
+        }
+      } finally {
+        await handler.reset();
+      }
+    },
+  );
+
+  it.each([
+    { permissionMode: 'plan', target: 'another-session', outcome: 'refused' },
+    { permissionMode: 'read-only', target: 'another-session', outcome: 'refused' },
+    { permissionMode: 'default', target: 'another-session', outcome: 'asked' },
+    { permissionMode: 'plan', target: 'test-session-id', outcome: 'forwarded' },
+    { permissionMode: 'plan', target: undefined, outcome: 'forwarded' },
+  ] as const)('handles a qualified shell bridge call in $permissionMode to $target as $outcome', async ({ permissionMode, target, outcome }) => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+      { logPrefix: '[Test]' },
+    );
+    handler.setPermissionMode(permissionMode);
+    const command = buildHappierToolsShellBridgeCommand([
+      'call', ...(target === undefined ? [] : ['--session-id', target]),
+      '--source', 'happier', '--tool', 'action_execute', '--args-json',
+      JSON.stringify({ actionId: 'happier.document-previews/actions/office/edit' }), '--json',
+    ]);
+    const id = 'shell-action';
+    const result = handler.handleToolCall(id, 'Bash', { command }, {
+      requireExplicitApproval: 'provider', source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+      nativeChoices: { requirementId: id, source: 'native-agent', choices: [
+        { id: 'allow_once', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+        { id: 'reject', label: 'Reject', scope: 'once', decision: 'abort', response: { approved: false } },
+      ] },
+    });
+    const settled = Promise.allSettled([result]);
+    try {
+      if (outcome === 'asked') {
+        expect(session.agentState.requests[id]).toBeDefined();
+      } else {
+        await expect(result).resolves.toMatchObject({
+          decision: outcome === 'refused' ? 'abort' : 'approved',
+          nativeChoice: { requirementId: id, choiceId: outcome === 'refused' ? 'reject' : 'allow_once' },
+        });
+        expect(session.agentState.requests).toEqual({});
+      }
+    } finally {
+      await handler.reset();
+      await settled;
+    }
+  });
+
+  it('keeps the normal decision for a qualified shell bridge call before the caller Session binds', () => {
+    const session = new DeferredApiSessionClient({ placeholderSessionId: 'deferred', limits: { maxEntries: 10, maxBytes: 10_000 } });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Test]' });
+    const command = buildHappierToolsShellBridgeCommand([
+      'call', '--session-id', session.sessionId, '--source', 'happier', '--tool', 'action_execute',
+      '--args-json', JSON.stringify({ actionId: 'happier.document-previews/actions/office/edit' }), '--json',
+    ]);
+    try {
+      expect(handler.getImmediateDecision('shell-unbound', 'Bash', { command })).toBeNull();
+    } finally {
+      session.cancel();
     }
   });
 
