@@ -38,6 +38,7 @@ const boundary = vi.hoisted(() => ({ rpc: vi.fn(), openStatusSocket: vi.fn(() =>
 vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc: boundary.rpc }));
 vi.mock('socket.io-client', () => ({ io: boundary.openStatusSocket }));
 
+const homeId = 'home';
 const sessionId = 'c123456789012345678901234';
 const turnId = 'native-turn';
 const questionId = 'native-question';
@@ -152,7 +153,7 @@ async function createPendingNativeRequest(
     });
   });
   const cli = createCliActionDeps({ credentials: selectedCredentials, token: selectedCredentials.token, sessionId, mode,
-    ctx: mode === 'plain' ? null : { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } });
+    serverIdentityId: homeId, ctx: mode === 'plain' ? null : { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } });
   return { session, handler, nativeResult, cause, cli, manager,
     askAgain: async (requestId: string) => {
       const result = handler.handleToolCall(requestId, 'AskUserQuestion', toolInput, { turnId, requireExplicitApproval: true });
@@ -199,7 +200,7 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
       buildContext: async execution => {
         const built = buildWorkflowActionContext({ ...execution, automationId: 'native-automation' });
         const context = { ...built, runtimeAccountId: 'native-owner', expectedAccountId: 'native-owner', defaultSessionId: sessionId,
-          ...(ask ? { serverId: 'home', serverIdentityId: 'home', defaultSessionMachineId: 'machine-1' } : {}) };
+          ...(ask ? { serverId: homeId, serverIdentityId: homeId, defaultSessionMachineId: 'machine-1' } : {}) };
         return ownStepWithoutProfile
           ? { ...context, actionCaller: { ...built.actionCaller!, stepSavedByOwner: true } as typeof built.actionCaller }
           : { ...context, approvalProfileId: profile.id,
@@ -209,13 +210,13 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
   });
   return { store, readApproval: () => approval, approve: () => executor.execute('approval.request.decide',
     { artifactId, decision: 'approve' },
-    { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'native-owner' }),
+    { surface: 'ui', authority: 'present_user', serverId: homeId, serverIdentityId: homeId, runtimeAccountId: 'native-owner' }),
     run: (definition: WorkflowDefinitionV1 = questionDefinition) => coordinator.run({ runId: 'native-attention-run',
     definition, inputs: definition.inputs?.some(input => input.name === 'sourceSessionId') ? { sourceSessionId: sessionId } : {},
     automationCause: native.cause, executionTarget: { kind: 'detached_run' },
     ...(ask ? { origin: { kind: 'direct', originSessionId: sessionId, actionRequestAttributionV1: {
-      requestRef: 'native-attention', requester: { serverId: 'home', accountId: 'native-owner' },
-      persona: { serverId: 'home', sessionId }, origin: null,
+      requestRef: 'native-attention', requester: { serverId: homeId, accountId: 'native-owner' },
+      persona: { serverId: homeId, sessionId }, origin: null,
     } } } : {}),
     triggerEventValues: sealWorkflowTriggerEventValuesV1([definition], projectWorkflowSessionAttentionEventOccurrenceV1(native.cause)),
     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }) };
@@ -571,8 +572,8 @@ describe('D3 native request producer → Workflow → registered permission owne
     { ask: false, namedTurn: undefined, late: 'interrupted', outcome: { state: 'skipped', reason: 'stale' } },
     { ask: true, namedTurn: undefined, late: 'replaced', outcome: { state: 'skipped', reason: 'stale' } },
     { ask: true, namedTurn: undefined, late: false, outcome: { state: 'succeeded' } },
-    { ask: true, namedTurn: 'earlier-turn', late: 'replaced', outcome: { state: 'interrupted', reason: 'permission_request_not_found' } },
-  ] as const)('settles a late answer after approval: $ask, named turn: $namedTurn, replacement: $late', async ({ ask, namedTurn, late, outcome }) => {
+    { ask: true, namedTurn: 'earlier-turn', late: false, outcome: { state: 'failed', reason: 'approval_context_unavailable' } },
+  ] as const)('handles a Session answer with approval: $ask, named turn: $namedTurn, replacement: $late', async ({ ask, namedTurn, late, outcome }) => {
     const native = await createPendingNativeRequest('user_action');
     try {
       const requestId = 'native-request';
@@ -586,6 +587,12 @@ describe('D3 native request producer → Workflow → registered permission owne
         } }] };
       if (ask) {
         const waiting = await workflow.run(definition);
+        if (namedTurn !== undefined) {
+          expect(waiting).toMatchObject(outcome);
+          expect(workflow.readApproval()).toBeNull();
+          expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(first);
+          return;
+        }
         expect(waiting).toMatchObject({ state: 'paused', reason: 'approval_required' });
         expect(workflow.readApproval()).toMatchObject({ status: 'open', actionArgs: { requestId, sessionId } });
       }
