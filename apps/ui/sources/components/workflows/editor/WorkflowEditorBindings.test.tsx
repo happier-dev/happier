@@ -1759,7 +1759,7 @@ describe('workflow and step settings (round 1116b)', () => {
             const step = draft.blocks.find((block) => block.kind === 'step');
             if (step?.kind !== 'step') throw new Error('fixture has no step');
             return renderScreen(<WorkflowStepOptionChips editable step={step} effective={resolveEffectiveWorkflowStepExecution(draft, step)}
-                changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
+                workflowSettings={draft.defaults.settings} changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
                 blockLabel="Analyze" testIDPrefix="foot" />);
         };
         // A step that changes nothing still shows who runs it and where it works.

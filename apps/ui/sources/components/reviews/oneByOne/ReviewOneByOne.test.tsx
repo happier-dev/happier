@@ -76,7 +76,7 @@ async function openReview(reviewId: string, withSecondRound = false,
   let answers = true;
   let losesReply = false;
   let refuses = false;
-  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async (url, init) => {
+  const open = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async (url, init) => {
     if (!answers) throw new TypeError('Failed to fetch');
     const requestUrl = new URL(String(url));
     const path = requestUrl.pathname;
@@ -118,16 +118,16 @@ async function openReview(reviewId: string, withSecondRound = false,
     }
     return Response.json({}, { status: 404 });
   } });
-  const artifactOf = (reviewId: string): DecryptedArtifact => ({ id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Checkout for Norway', isDecrypted: true,
+  fixture = open;
+  const artifactOf = (reviewId: string) => ({ id: reviewId, sourceServerId: open.scope.serverId, title: 'Checkout for Norway', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Checkout for Norway' },
     body: JSON.stringify({ v: 1, rounds: [
       { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] },
       ...(withSecondRound ? [{ ordinal: 2, state: 'completed', startedAt: 3, finishedAt: 4, reviewerIds: [], runs: [] }] : []),
     ] }),
-    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact);
   const artifact = artifactOf(reviewId);
-  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const open = fixture;
+  open.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const decision = (id: string) => stored.get(id)!.structural.reviewTriageStatus;
   const pushChangesFromAnotherPerson = async () => {
     const [fixed, rejected] = findings;

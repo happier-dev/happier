@@ -5,6 +5,8 @@ import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflow
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveActionRequestPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
@@ -210,8 +212,8 @@ describe('the open saved Goal standing', () => {
         // The Home never attaches a refused Run to the Session, so only its trigger leads to it.
         const refused = createWorkflowRunSummaryFixture({ id: 'refused-check', ownerAccountId: scope.accountId, state: 'failed',
             errorCode: 'role_policy_unenforceable', automationScopeSessionId: sessionId,
-            origin: { kind: 'automation', automationId, cause: { kind: 'trigger', triggerId: 'trigger-1', triggerRevision: 0,
-                triggerKind: 'sessionLifecycle', occurrenceKey: 'dWfJSk3BkxqFyxK1a3UzySsmnmAHS58Rcvz60Bsgtl0', occurredAt: 60,
+            origin: { kind: 'automation', automationId, cause: { kind: 'trigger', triggerId: AutomationTriggerIdSchema.parse('trigger-1'), triggerRevision: 0,
+                triggerKind: 'sessionLifecycle', occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('dWfJSk3BkxqFyxK1a3UzySsmnmAHS58Rcvz60Bsgtl0'), occurredAt: 60,
                 evidence: { event: 'parentTurnCompleted', sourceSessionId: sessionId, sourceTurnId: 'goal-turn', policy: { kind: 'everyMatch' } } } },
             availability: { pause: false, cancel: false, inspectExecution: false,
                 disabledReasons: [{ operation: 'inspect_execution', code: 'execution_not_admitted' }] },
