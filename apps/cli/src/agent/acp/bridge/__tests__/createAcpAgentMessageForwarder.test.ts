@@ -3,6 +3,25 @@ import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import { createAcpAgentMessageForwarder } from '../createAcpAgentMessageForwarder';
 
 describe('createAcpAgentMessageForwarder', () => {
+  it.each(['stopped', 'error'] as const)('settles a turn-scoped helper with only a launch acknowledgement on %s', status => {
+    const sent: ACPMessageData[] = [];
+    const forwarder = createAcpAgentMessageForwarder({
+      sendAcp: (_provider, body) => { sent.push(body); },
+      provider: 'qwen',
+      sidechainId: 'run',
+      makeId: () => 'row',
+    });
+    const callId = 'helper';
+    forwarder.forward({ type: 'tool-call', callId, toolName: 'SubAgent', args: {} });
+    forwarder.forward({ type: 'tool-result', callId, result: { status: 'async_launched' } });
+    forwarder.forward({ type: 'status', status });
+
+    expect(sent[2]).toMatchObject({
+      type: 'tool-result', callId: 'sc:run:helper', sidechainId: 'run', isError: true,
+      output: { status: status === 'error' ? 'failed' : 'cancelled' },
+    });
+  });
+
   it('settles an acknowledged helper when a kept Run retires, and accepts a later result', () => {
     const sent: ACPMessageData[] = [];
     let id = 0;

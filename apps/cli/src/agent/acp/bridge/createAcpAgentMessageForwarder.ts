@@ -1,4 +1,4 @@
-import { isAsyncSubAgentLaunchToolResult, namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { ACPMessageData, ACPProvider } from '../../../api/session/sessionMessageTypes';
 import {
   carriesLiveToolOutput,
@@ -52,8 +52,8 @@ export function createAcpAgentMessageForwarder(params: {
   const terminalToolCallId = ns('happier:terminal-output');
   let terminalToolCallSent = false;
   const suppressedThinkToolCallIds = new Set<string>();
-  const runningCalls = new Map<string, { rowId: string; sidechainId: string | undefined; sessionScoped?: true }>();
-  const unansweredCallIds = new Set<string>();
+  const runningCalls = new Map<string, { rowId: string; sidechainId: string | undefined; toolName: string; sessionScoped?: true }>();
+  const unansweredCalls = new Map<string, string>();
   const liveToolOutput = createLiveToolOutputJoiner();
   let pendingThinkingDelta = '';
   let lastThinkingDeltaEmittedAtMs = -Infinity;
@@ -120,7 +120,7 @@ export function createAcpAgentMessageForwarder(params: {
       if (keepSessionScoped && row.sessionScoped) continue;
       runningCalls.delete(callId);
       liveToolOutput.settle(callId);
-      unansweredCallIds.add(callId);
+      unansweredCalls.set(callId, row.toolName);
       forwardAcpToolResult({
         sendAcp: params.sendAcp,
         provider: params.provider,
@@ -187,7 +187,7 @@ export function createAcpAgentMessageForwarder(params: {
         }
         const rowId = msg.localId ?? params.makeId();
         const isSnapshot = scope !== undefined && (msg.sessionScoped || runningCalls.has(callId));
-        runningCalls.set(callId, { rowId, sidechainId: scope, sessionScoped: msg.sessionScoped });
+        runningCalls.set(callId, { rowId, sidechainId: scope, toolName: msg.toolName, sessionScoped: msg.sessionScoped });
         forwardAcpToolCall({
           sendAcp: params.sendAcp,
           provider: params.provider,
@@ -226,15 +226,19 @@ export function createAcpAgentMessageForwarder(params: {
         const scope = msg.sidechainId ?? sidechainId;
         const callId = ns(msg.callId, scope);
         if (suppressedThinkToolCallIds.delete(callId)) return;
-        const sessionScoped = msg.sessionScoped || runningCalls.get(callId)?.sessionScoped;
-        const launchAcknowledged = sessionScoped && !msg.isError && isAsyncSubAgentLaunchToolResult(msg.result);
+        const runningCall = runningCalls.get(callId);
+        const unansweredToolName = unansweredCalls.get(callId);
+        const toolName = runningCall?.toolName ?? unansweredToolName ?? msg.toolName;
+        const sessionScoped = msg.sessionScoped || runningCall?.sessionScoped;
+        const launchAcknowledged = !msg.isError && isAsyncSubAgentLaunchToolResult(msg.result)
+          && (sessionScoped || (toolName !== undefined && isGenericSubAgentToolName(toolName)));
         if (!launchAcknowledged) {
           liveToolOutput.settle(callId);
           runningCalls.delete(callId);
         }
-        const wasUnanswered = unansweredCallIds.has(callId);
+        const wasUnanswered = unansweredToolName !== undefined;
         if (wasUnanswered && launchAcknowledged) return;
-        unansweredCallIds.delete(callId);
+        unansweredCalls.delete(callId);
         forwardAcpToolResult({
           sendAcp: params.sendAcp,
           provider: params.provider,
