@@ -11,6 +11,7 @@ import type { MachineRegistration } from '@/daemon/machineIdentity/machineRegist
 import { createDeferred } from '@/testkit/async/deferred';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { logger } from '@/ui/logger';
+import { ConfiguredHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
 
 import {
   startMachineRegistrationRetryLoop,
@@ -209,6 +210,24 @@ describe('startMachineRegistrationRetryLoop', () => {
       await flushTimers();
       await retryWakeSource.stop();
     }
+  });
+
+  it.each([400, 401, 403] as const)('registers after a configured gateway recovers from HTTP %s', async status => {
+    vi.useFakeTimers();
+    const params = createLoopParams();
+    const machine = createMachine('machine-1');
+    const registration = vi.mocked(params.api.getOrCreateMachine)
+      .mockRejectedValueOnce(new ConfiguredHomeGatewayRefusal(status))
+      .mockResolvedValueOnce(machine);
+
+    startMachineRegistrationRetryLoop(params);
+    await flushTimers();
+    expect(registration).toHaveBeenCalledTimes(1);
+    expect(params.onMachineRegistered).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(params.machineRegistrationRetryBaseDelayMs);
+    expect(registration).toHaveBeenCalledTimes(2);
+    expect(params.onMachineRegistered).toHaveBeenCalledExactlyOnceWith({ machineId: machine.id, machine });
   });
 
   it('settles a terminal content-key mismatch without arming a readiness wake', async () => {

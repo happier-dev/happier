@@ -1,6 +1,6 @@
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 
-import { isAuthenticationError } from '@/api/client/httpStatusError';
+import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { isMachineContentPublicKeyMismatchError, isMachineLimitReachedError, isMachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
 
 export const machineRegistrationRejected = 'Machine registration rejected (non-retryable); giving up';
@@ -11,6 +11,6 @@ export function readMachineRegistrationTerminalFailure(error: unknown): Readonly
   }
   const message = machineRegistrationRejected;
   if (isMachineContentPublicKeyMismatchError(error)) return { message, reason: error.reason };
-  if (isAuthenticationError(error)) return { message };
+  if (classifyTransportErrorToProbeResult(error)?.status === 'auth_failed') return { message };
   return null;
 }
