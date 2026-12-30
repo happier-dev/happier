@@ -3924,6 +3924,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.drawing": "Рисование…",
   "plugins.design.ui.drawing2": "Рисунок",
   "plugins.design.ui.drawingDesignVariants": "Рисуются варианты дизайна…",
+  "plugins.design.ui.drawingNotLoaded": "Не удалось загрузить ваш рисунок.",
   "plugins.design.ui.drawingStopped": "Рисование остановлено.",
   "plugins.design.ui.drawn": "Нарисовано",
   "plugins.design.ui.drewThisDesign": "Автор этого дизайна",

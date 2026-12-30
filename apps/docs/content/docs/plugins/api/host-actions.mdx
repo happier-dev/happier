@@ -2660,17 +2660,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.cancelActive`
 
@@ -2699,17 +2699,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json, required): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json, required): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.click`
 
@@ -2723,17 +2723,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.clipboardRead`
 
@@ -2747,17 +2747,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.clipboardWrite`
 
@@ -2771,17 +2771,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.download`
 
@@ -2795,17 +2795,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.drag`
 
@@ -2819,17 +2819,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.focus`
 
@@ -2843,17 +2843,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.getInteractionState`
 
@@ -2867,17 +2867,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.goBack`
 
@@ -2891,17 +2891,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.goForward`
 
@@ -2915,17 +2915,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.hover`
 
@@ -2939,17 +2939,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.navigate`
 
@@ -2963,17 +2963,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.press`
 
@@ -2987,17 +2987,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.queryElements`
 
@@ -3011,17 +3011,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.reload`
 
@@ -3035,17 +3035,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.scroll`
 
@@ -3059,17 +3059,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.secret.fill`
 
@@ -3109,17 +3109,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.semanticSnapshot`
 
@@ -3133,17 +3133,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.setValue`
 
@@ -3157,17 +3157,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.snapshot`
 
@@ -3181,17 +3181,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.status`
 
@@ -3205,17 +3205,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.tap`
 
@@ -3229,17 +3229,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.timeline.get`
 
@@ -3253,17 +3253,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.type`
 
@@ -3277,17 +3277,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.upload`
 
@@ -3301,17 +3301,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.automation.waitFor`
 
@@ -3325,17 +3325,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `v` (number): V
-- `automationRequestId` (text, required): Automation request id — Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.
-- `browserSessionId` (text, required): Browser session id
-- `viewId` (text, required): View id
-- `navigationGeneration` (integer, required): Navigation generation
+- `automationRequestId` (text, required): Request
+- `browserSessionId` (text, required): Browser session
+- `viewId` (text, required): Browser page
+- `navigationGeneration` (integer, required): Observed navigation
 - `requestedBy` (select, required): Requested by
-- `requesterRef` (json, required): Requester ref
-- `actionKind` (json, required): Action kind
-- `payload` (json): Payload
+- `requesterRef` (json, required): Requester
+- `payload` (json): Action details
+- `timeoutMs` (integer): Time limit (milliseconds)
+- `v` (number): V
+- `actionKind` (text): Action kind
 - `dialogResponse` (json): Dialog response
-- `timeoutMs` (integer): Timeout ms
 
 ## `browser.bridge.attachTab`
 
@@ -24018,6 +24018,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (select, required): Session id
 - `view` (select): View — Activity summary, operational awareness, or the existing memory/delivered-update Recap.
 - `windowSeconds` (text): Window seconds
+- `peerWakeVersion` (number): Peer wake version
 
 ## `session.agent.transition`
 

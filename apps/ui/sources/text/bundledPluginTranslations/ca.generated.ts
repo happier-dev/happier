@@ -3924,6 +3924,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.drawing": "Dibuixant…",
   "plugins.design.ui.drawing2": "Dibuix",
   "plugins.design.ui.drawingDesignVariants": "Dibuixant variants de disseny…",
+  "plugins.design.ui.drawingNotLoaded": "No s’ha pogut carregar el teu dibuix.",
   "plugins.design.ui.drawingStopped": "S’ha aturat el dibuix.",
   "plugins.design.ui.drawn": "Dibuixat",
   "plugins.design.ui.drewThisDesign": "Ha dibuixat aquest disseny",
