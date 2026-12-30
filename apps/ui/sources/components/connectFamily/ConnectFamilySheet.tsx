@@ -48,6 +48,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignItems: 'center',
     paddingTop: theme.space.s20,
   },
+  // With no words under it, the picture keeps the lab's gap to the question (final-1212: 32 below its line).
+  headWordless: {
+    paddingBottom: theme.space.s20,
+  },
   scrim: {
     position: 'absolute',
     top: 0,
@@ -173,7 +177,7 @@ export function ConnectFamilySheet(
         testID={props.testID}
         header="question"
         headerTop={props.step ? undefined : (
-          <View style={phone || compact ? stylesheet.head : stylesheet.headWide}>
+          <View style={phone || compact ? stylesheet.head : [stylesheet.headWide, props.captions ? null : stylesheet.headWordless]}>
             <ConnectFamilyHead end={props.end} phase={props.phase} captions={props.captions} compact={compact} />
           </View>
         )}

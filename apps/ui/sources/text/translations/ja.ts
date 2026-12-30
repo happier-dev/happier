@@ -11778,8 +11778,11 @@ localTailscale: {
 
       requireConsent: "同意を要求",
       requireConsentDescription: "アクセスを記録する前に同意を求めます。",
-      consentDescription:
-        "このリンクでは、IP アドレスとユーザーエージェントを記録するために同意が必要です。",
+      openNamedSession: ({ name }: { name: string }) => `${name}さんのセッションを開きますか？`,
+      openSharedSession: "この共有セッションを開きますか？",
+      consentNotice: ({ name }: { name: string }) => `${name}さんが共有しました。このリンクは、表示する前に IP アドレスとブラウザーを記録します。`,
+      dontOpen: "開かない",
+      openingSession: "開いています…",
       acceptAndView: "同意して表示",
       sharedBy: ({ name }: { name: string }) => `${name}さんが共有`,
 

@@ -8529,6 +8529,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
       session: {
         sharing: {
+            openNamedSession: ({ name }: { name: string }) => `要開啟 ${name} 的工作階段嗎？`,
+            openSharedSession: "要開啟這個分享的工作階段嗎？",
+            consentNotice: ({ name }: { name: string }) => `由 ${name} 分享。在你檢視之前，此連結會記錄你的 IP 位址和瀏覽器。`,
+            dontOpen: "不開啟",
+            openingSession: "正在開啟…",
             shareNotFound: "此連結已失效",
             publicLinkDescription: "任何持有連結的人都可以檢視此工作階段，無需帳戶。",
             shareNotFoundBody: "它已過期，或擁有者已停止分享。請擁有者重新分享。",

@@ -27,7 +27,7 @@ export type FlowSurfaceActionsProps = Readonly<{
     placement?: 'card' | 'column' | 'sheet';
 }>;
 
-const stylesheet = StyleSheet.create({
+const stylesheet = StyleSheet.create((theme) => ({
     container: {
         // The actions belong to the card's content column, not to its edges.
         paddingHorizontal: FLOW_SURFACE_CONTENT_INSET,
@@ -46,7 +46,11 @@ const stylesheet = StyleSheet.create({
     sheetWide: {
         maxWidth: 320,
     },
-});
+    // The quiet second answer under the question's one (labs first-open connect, mcp-connect `.sub`).
+    sheetSecondaryText: {
+        color: theme.colors.text.secondary,
+    },
+}));
 
 export function FlowSurfaceActions(props: FlowSurfaceActionsProps) {
     const styles = stylesheet;
@@ -83,6 +87,7 @@ export function FlowSurfaceActions(props: FlowSurfaceActionsProps) {
                         action={() => Promise.resolve(props.secondary!.onPress())}
                         size={size}
                         display={props.secondary.display ?? 'inverted'}
+                        textStyle={props.placement === 'sheet' && !props.secondary.display ? styles.sheetSecondaryText : undefined}
                         disabled={props.secondary.disabled}
                         loading={props.secondary.loading}
                         busyKeepsTitle

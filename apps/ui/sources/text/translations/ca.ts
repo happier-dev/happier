@@ -10844,7 +10844,11 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 
             requireConsent: 'Requereix consentiment',
             requireConsentDescription: "Demana consentiment abans de registrar l'accés.",
-            consentDescription: "Aquest enllaç requereix el teu consentiment per registrar la teva IP i agent d'usuari.",
+            openNamedSession: ({ name }: { name: string }) => `Vols obrir la sessió de ${name}?`,
+            openSharedSession: "Vols obrir aquesta sessió compartida?",
+            consentNotice: ({ name }: { name: string }) => `Compartida per ${name}. Aquest enllaç registra la teva adreça IP i el teu navegador abans que la vegis.`,
+            dontOpen: "No l’obris",
+            openingSession: "S’està obrint…",
             acceptAndView: 'Accepta i visualitza',
             sharedBy: ({ name }: { name: string }) => `Compartit per ${name}`,
 

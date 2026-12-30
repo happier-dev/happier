@@ -441,7 +441,8 @@ export default memo(function PublicShareViewerScreen() {
 
         consentedRef.current = withConsent;
         setIsLoading(true);
-        setConsentInfo(null);
+        // The answered question stays while the Session opens behind it.
+        if (!withConsent) setConsentInfo(null);
         setDataset(null);
 
         const visitToken = await signIn;
@@ -767,7 +768,8 @@ export default memo(function PublicShareViewerScreen() {
         ? `public-share:${dataset.share.session.id}:${dataset.loadGeneration}`
         : null;
 
-    if (isLoading || (dataset !== null && !hasCurrentPublishedDataset)) {
+    const question = dataset === null && consentInfo?.requiresConsent ? consentInfo : null;
+    if ((isLoading && !question) || (dataset !== null && !hasCurrentPublishedDataset)) {
         return (
             <View style={styles.center}>
                 <ActivitySpinner size="large" color={theme.colors.text.link} />
@@ -820,17 +822,23 @@ export default memo(function PublicShareViewerScreen() {
         );
     }
 
-    if (consentInfo?.requiresConsent) {
-        const ownerName = (consentInfo.owner ? formatAccountDisplayName(consentInfo.owner) : null) ?? t('accountDisplay.unnamed');
+    if (question) {
+        const name = question.owner ? formatAccountDisplayName(question.owner) : null;
         return (
             <ConnectFamilyFrame
                 testID="public-share-consent"
                 end="link"
-                phase="ready"
-                title={t('session.sharing.sharedBy', { name: ownerName })}
-                subtitle={t('session.sharing.consentDescription')}
-                primary={{ testID: 'public-share-accept', label: t('session.sharing.acceptAndView'), onPress: () => { void load(true); } }}
-                secondary={{ testID: 'public-share-cancel', label: t('common.cancel'), onPress: leaveLink }}
+                phase={isLoading ? 'running' : 'ready'}
+                title={name ? t('session.sharing.openNamedSession', { name }) : t('session.sharing.openSharedSession')}
+                subtitle={t('session.sharing.consentNotice', { name: name ?? t('accountDisplay.unnamed') })}
+                primary={{
+                    testID: 'public-share-accept',
+                    label: isLoading ? t('session.sharing.openingSession') : t('session.sharing.acceptAndView'),
+                    onPress: () => { void load(true); },
+                    loading: isLoading,
+                    disabled: isLoading,
+                }}
+                secondary={isLoading ? undefined : { testID: 'public-share-cancel', label: t('session.sharing.dontOpen'), onPress: leaveLink }}
                 onBack={leaveLink}
             />
         );

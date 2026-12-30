@@ -11311,8 +11311,11 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
 
       requireConsent: "Wymagaj zgody",
       requireConsentDescription: "Poproś o zgodę przed rejestrowaniem dostępu.",
-      consentDescription:
-        "Ten link wymaga Twojej zgody na zapisanie adresu IP i user agenta.",
+      openNamedSession: ({ name }: { name: string }) => `Otworzyć sesję użytkownika ${name}?`,
+      openSharedSession: "Otworzyć tę udostępnioną sesję?",
+      consentNotice: ({ name }: { name: string }) => `Udostępnia: ${name}. Ten link zapisuje Twój adres IP i przeglądarkę, zanim ją zobaczysz.`,
+      dontOpen: "Nie otwieraj",
+      openingSession: "Otwieranie…",
       acceptAndView: "Akceptuj i wyświetl",
       sharedBy: ({ name }: { name: string }) => `Udostępnione przez ${name}`,
 

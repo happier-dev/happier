@@ -11526,7 +11526,11 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
             requireConsent: 'Einwilligung verlangen',
             requireConsentDescription: 'Mitlesende um Einwilligung bitten, bevor ihr Zugriff protokolliert wird.',
-            consentDescription: 'Für diesen Link ist deine Einwilligung nötig, deine IP-Adresse und deinen User-Agent zu protokollieren.',
+            openNamedSession: ({ name }: { name: string }) => `Session von ${name} öffnen?`,
+            openSharedSession: "Diese geteilte Session öffnen?",
+            consentNotice: ({ name }: { name: string }) => `Geteilt von ${name}. Dieser Link protokolliert deine IP-Adresse und deinen Browser, bevor du sie ansiehst.`,
+            dontOpen: "Nicht öffnen",
+            openingSession: "Wird geöffnet…",
             acceptAndView: 'Annehmen und ansehen',
             sharedBy: ({ name }: { name: string }) => `Geteilt von ${name}`,
 

@@ -12244,8 +12244,11 @@ const enSession = {
     requireConsent: 'Require consent',
     requireConsentDescription:
       'Ask viewers to consent before their access is logged.',
-    consentDescription:
-      'This link requires your consent to log your IP address and user agent.',
+    openNamedSession: ({ name }: { name: string }) => `Open ${name}’s Session?`,
+    openSharedSession: "Open this shared Session?",
+    consentNotice: ({ name }: { name: string }) => `Shared by ${name}. This link logs your IP address and browser before you view it.`,
+    dontOpen: "Don’t open",
+    openingSession: "Opening…",
     acceptAndView: 'Accept and view',
     sharedBy: ({ name }: { name: string }) => `Shared by ${name}`,
 

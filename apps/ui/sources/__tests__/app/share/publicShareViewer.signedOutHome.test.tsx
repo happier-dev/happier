@@ -1,5 +1,6 @@
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installPublicShareViewerCommonModuleMocks } from './publicShareViewerTestHelpers';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -7,6 +8,7 @@ import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHel
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { adoptHomeProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import PublicShareViewerScreen from '@/app/(app)/share/[token]';
@@ -248,12 +250,39 @@ it('says the Home did not answer, and opens the link on Try again', async () => 
     } finally { await screen.unmount(); }
 });
 
-it('calls an owner without a name an unnamed account', async () => {
+it.each([false, true])('names the owner in the question and stays on it while the Session opens (signed in: %s)', async (signedIn) => {
+    installConsentAndMessages();
+    const answer = share.getMockImplementation()!;
+    const opening = createDeferred<void>();
+    share.mockImplementation(async path => {
+        if (new URL(path, homeAddress).searchParams.get('consent') === 'true') await opening.promise;
+        return await answer(path);
+    });
+    const screen = await renderScreen(<InjectedAuthProvider credentials={signedIn ? { token: createAccountTokenForTests('visitor') } : null}><PublicShareViewerScreen /></InjectedAuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('public-share-accept'), screen.getTextContent()).not.toBeNull());
+        const question = screen.getTextContent();
+        for (const words of ['openNamedSession(Ada)', 'consentNotice(Ada)', 'acceptAndView', 'dontOpen']) expect(question).toContain(`session.sharing.${words}`);
+        // Nothing is logged before the answer.
+        expect(share).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('public-share-accept');
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(2));
+        expect(screen.getTextContent()).toContain('session.sharing.openNamedSession(Ada)');
+        expect(screen.getTextContent()).toContain('session.sharing.openingSession');
+        expect(screen.findByTestId('public-share-cancel')).toBeNull();
+        await act(async () => { opening.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('transcript'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findByTestId('public-share-consent')).toBeNull();
+    } finally { opening.resolve(); await screen.unmount(); }
+});
+
+it('asks about an owner without a name in plain words', async () => {
     share.mockImplementation(() => Response.json({ error: 'Consent required', requiresConsent: true, sessionId: 's1',
         owner: { username: null, firstName: null, lastName: null, avatar: null } }, { status: 403 }));
     const screen = await open();
     try {
         await vi.waitFor(() => expect(screen.findByTestId('public-share-accept'), screen.getTextContent()).not.toBeNull());
-        expect(screen.getTextContent()).toContain('session.sharing.sharedBy(accountDisplay.unnamed)');
+        expect(screen.getTextContent()).toContain('session.sharing.openSharedSession');
+        expect(screen.getTextContent()).toContain('session.sharing.consentNotice(accountDisplay.unnamed)');
     } finally { await screen.unmount(); }
 });

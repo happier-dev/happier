@@ -12018,8 +12018,11 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       requireConsent: "Требовать согласие",
       requireConsentDescription:
         "Запрашивать согласие перед тем, как логировать доступ.",
-      consentDescription:
-        "Эта ссылка требует вашего согласия на запись IP-адреса и строки User-Agent.",
+      openNamedSession: ({ name }: { name: string }) => `Открыть сессию пользователя ${name}?`,
+      openSharedSession: "Открыть эту общую сессию?",
+      consentNotice: ({ name }: { name: string }) => `Поделился: ${name}. Эта ссылка записывает ваш IP-адрес и браузер до просмотра.`,
+      dontOpen: "Не открывать",
+      openingSession: "Открываем…",
       acceptAndView: "Принять и просмотреть",
       sharedBy: ({ name }: { name: string }) => `Поделился ${name}`,
 

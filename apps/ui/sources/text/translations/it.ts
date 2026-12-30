@@ -11706,8 +11706,11 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       requireConsent: "Richiedi consenso",
       requireConsentDescription:
         "Chiedi il consenso prima di registrare l'accesso.",
-      consentDescription:
-        "Questo link richiede il tuo consenso per registrare IP e user agent.",
+      openNamedSession: ({ name }: { name: string }) => `Aprire la sessione di ${name}?`,
+      openSharedSession: "Aprire questa sessione condivisa?",
+      consentNotice: ({ name }: { name: string }) => `Condivisa da ${name}. Questo link registra il tuo indirizzo IP e il tuo browser prima che tu la veda.`,
+      dontOpen: "Non aprire",
+      openingSession: "Apertura…",
       acceptAndView: "Accetta e visualizza",
       sharedBy: ({ name }: { name: string }) => `Condiviso da ${name}`,
 

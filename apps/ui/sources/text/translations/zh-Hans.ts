@@ -11150,7 +11150,11 @@ export const zhHans: TranslationStructure = {
 
       requireConsent: "需要同意",
       requireConsentDescription: "在记录访问前请求同意。",
-      consentDescription: "此链接需要您同意记录您的 IP 地址和用户代理。",
+      openNamedSession: ({ name }: { name: string }) => `打开 ${name} 的会话？`,
+      openSharedSession: "打开这个分享的会话？",
+      consentNotice: ({ name }: { name: string }) => `由 ${name} 分享。在您查看之前，此链接会记录您的 IP 地址和浏览器。`,
+      dontOpen: "不打开",
+      openingSession: "正在打开…",
       acceptAndView: "同意并查看",
       sharedBy: ({ name }: { name: string }) => `由 ${name} 分享`,
 
