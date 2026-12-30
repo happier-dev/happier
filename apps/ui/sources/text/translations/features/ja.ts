@@ -5339,6 +5339,8 @@ const browserPresenceTranslations = { ja: {
         takeControl: '操作を代わる',
         stopping: ({ agent }) => `${agent} を停止しています…`,
         stoppingDetail: '最後の操作を終えています',
+        finishingClick: ({ target }) => `「${target}をクリック」を終えています`,
+        finishingAction: ({ action }) => `「${action}」を終えています`,
         lastActionMayHaveLanded: '最後の操作は実行された可能性があります',
         youHaveControl: 'あなたが操作中',
         stopUnconfirmed: '停止を確認できませんでした',

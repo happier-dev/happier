@@ -5392,6 +5392,8 @@ const browserPresenceTranslations = { de: {
         takeControl: 'Steuerung übernehmen',
         stopping: ({ agent }) => `${agent} wird angehalten…`,
         stoppingDetail: 'Beendet die letzte Aktion',
+        finishingClick: ({ target }) => `Beendet „Klickt auf ${target}“`,
+        finishingAction: ({ action }) => `Beendet „${action}“`,
         lastActionMayHaveLanded: 'Die letzte Aktion wurde vielleicht ausgeführt',
         youHaveControl: 'Du hast die Steuerung',
         stopUnconfirmed: 'Stopp nicht bestätigt',

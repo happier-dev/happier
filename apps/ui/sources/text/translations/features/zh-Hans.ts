@@ -5279,6 +5279,8 @@ const browserPresenceTranslations = { 'zh-Hans': {
         takeControl: '接管控制',
         stopping: ({ agent }) => `正在停止 ${agent}…`,
         stoppingDetail: '正在完成最后一个操作',
+        finishingClick: ({ target }) => `正在完成“点击${target}”`,
+        finishingAction: ({ action }) => `正在完成“${action}”`,
         lastActionMayHaveLanded: '最后一个操作可能已生效',
         youHaveControl: '你正在控制',
         stopUnconfirmed: '无法确认已停止',

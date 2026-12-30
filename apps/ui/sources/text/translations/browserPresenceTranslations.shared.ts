@@ -36,6 +36,10 @@ export type BrowserPresenceTranslations = Readonly<{
     takeControl: string;
     stopping: (params: AgentParams) => string;
     stoppingDetail: string;
+    /** The interrupted click that is still settling, with what it clicks. */
+    finishingClick: (params: Readonly<{ target: string }>) => string;
+    /** Any other interrupted action, in its own words (“Typing”). */
+    finishingAction: (params: Readonly<{ action: string }>) => string;
     youHaveControl: string;
     /** The person stopped the agent but the release of its input is not confirmed (never “You have control”). */
     stopUnconfirmed: string;
@@ -202,6 +206,8 @@ export const browserPresenceTranslationsEnglish = { en: {
         takeControl: 'Take control',
         stopping: ({ agent }) => `Stopping ${agent}…`,
         stoppingDetail: 'Finishing its last action',
+        finishingClick: ({ target }) => `Finishing “Clicking ${target}”`,
+        finishingAction: ({ action }) => `Finishing “${action}”`,
         lastActionMayHaveLanded: 'The last action may have landed',
         youHaveControl: 'You have control',
         stopUnconfirmed: 'Couldn’t confirm the stop',

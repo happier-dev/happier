@@ -102,6 +102,16 @@ function resolveAgentDetail(presence: BrowserCopresence, fallback: string | unde
     return label ? `${t(ACTIVITY_KEY[presence.activity])} · ${label}` : t(ACTIVITY_KEY[presence.activity]);
 }
 
+/** What the interrupted action was, while it settles ("Finishing “Clicking Sign in”"), or the surface's own line. */
+function resolveStoppingDetail(presence: BrowserCopresence, fallback: string | undefined): string {
+    if (fallback) return fallback;
+    if (presence.kind !== 'stopping' || !presence.activity) return t('browserPresence.stoppingDetail');
+    const label = presence.target?.label;
+    if (presence.activity === 'click' && label) return t('browserPresence.finishingClick', { target: label });
+    const doing = t(ACTIVITY_KEY[presence.activity]);
+    return t('browserPresence.finishingAction', { action: label ? `${doing} · ${label}` : doing });
+}
+
 /**
  * Happier core's binding of the one presence capsule (`HappierPresenceCapsule` in
  * `@happier-dev/plugin-ui/presentation`, the same owner plugins draw): who is driving the page or the
@@ -120,7 +130,7 @@ export function BrowserPresenceCapsule(props: BrowserPresenceCapsuleProps): Reac
             ? props.agentNote
             : resolveAgentDetail(props.presence, props.agentDetail),
         stopping: t('browserPresence.stopping', { agent: agentName }),
-        stoppingDetail: props.stoppingDetail ?? t('browserPresence.stoppingDetail'),
+        stoppingDetail: resolveStoppingDetail(props.presence, props.stoppingDetail),
         humanTitle: props.humanTitle ?? t('browserPresence.youHaveControl'),
         humanDetail: props.humanDetail ?? null,
         pausedUntilHandBack: t('browserPresence.pausedUntilHandBack', { agent: agentName }),

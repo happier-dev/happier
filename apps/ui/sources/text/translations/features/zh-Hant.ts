@@ -5300,6 +5300,8 @@ const browserPresenceTranslations = { 'zh-Hant': {
         takeControl: '接手控制',
         stopping: ({ agent }) => `正在停止 ${agent}…`,
         stoppingDetail: '正在完成最後一個動作',
+        finishingClick: ({ target }) => `正在完成「點擊${target}」`,
+        finishingAction: ({ action }) => `正在完成「${action}」`,
         lastActionMayHaveLanded: '最後一個動作可能已生效',
         youHaveControl: '由你控制',
         stopUnconfirmed: '無法確認已停止',

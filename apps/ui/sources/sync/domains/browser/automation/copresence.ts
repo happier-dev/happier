@@ -48,7 +48,13 @@ export type BrowserCopresence =
         target: BrowserAgentTargetPoint | null;
         controlEpoch: number;
     }>
-    | Readonly<{ kind: 'stopping'; controlEpoch: number }>
+    | Readonly<{
+        kind: 'stopping';
+        controlEpoch: number;
+        /** The interrupted action that is still settling, when its owner reports it. */
+        activity?: BrowserAgentActivity;
+        target?: BrowserAgentTargetPoint | null;
+    }>
     /**
      * The person stopped the agent but its owner could not confirm the agent's input was released (an
      * interrupted action whose completion is unknown). Not human control: nothing may claim the person
@@ -150,6 +156,10 @@ function readControllerRecord(snapshot: unknown, key: string): ControllerRecord 
     return record && typeof record === 'object' && !Array.isArray(record) ? record as ControllerRecord : null;
 }
 
+function readActivity(record: ControllerRecord | null): BrowserAgentActivity | null {
+    return classifyBrowserAgentActivity(typeof record?.activeActionKind === 'string' ? record.activeActionKind : null);
+}
+
 export function selectBrowserCopresence(input: Readonly<{
     /** The automation owner's controller snapshot (`BrowserAutomationControlService.getSnapshot()`). */
     snapshot: unknown;
@@ -174,7 +184,10 @@ export function selectBrowserCopresence(input: Readonly<{
     const controlEpoch = typeof record?.controlEpoch === 'number' ? record.controlEpoch : 0;
     const controller = record?.controller;
     if (controller === 'human') {
-        if (record?.interruptionSettling === true) return { kind: 'stopping', controlEpoch };
+        if (record?.interruptionSettling === true) {
+            const activity = readActivity(record);
+            return { kind: 'stopping', controlEpoch, ...(activity ? { activity, target: readTarget(record.activeTarget) } : {}) };
+        }
         return {
             kind: 'human',
             controlEpoch,
@@ -182,10 +195,9 @@ export function selectBrowserCopresence(input: Readonly<{
         };
     }
     if (controller === 'agent') {
-        const actionKind = typeof record?.activeActionKind === 'string' ? record.activeActionKind : null;
         return {
             kind: 'agent',
-            activity: classifyBrowserAgentActivity(actionKind),
+            activity: readActivity(record),
             target: readTarget(record?.activeTarget),
             controlEpoch,
         };
