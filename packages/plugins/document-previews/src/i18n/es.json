@@ -145,5 +145,14 @@
   "plugins.documentPreviews.word.keepReturns": "Conservar lo pone en tu carta.",
   "plugins.documentPreviews.word.keepReturnsAll": "Conservar lo pone en tu carta, con los cambios anteriores de esta copia.",
   "plugins.documentPreviews.word.letterChanged": "Tu carta ha cambiado desde que se hizo esta copia, así que no se ha guardado nada. La copia sigue aquí.",
+  "plugins.documentPreviews.word.copy": "Copia con cambios marcados",
+  "plugins.documentPreviews.word.noUndo": "Sin Deshacer: la versión anterior ya no se conserva.",
+  "plugins.documentPreviews.word.copyNotLoaded": "No se pudo cargar lo necesario para la copia. Vuelve a intentarlo desde el menú.",
+  "plugins.documentPreviews.word.copyFor": "Para alguien que trabaja en Word",
+  "plugins.documentPreviews.word.copying": "Creando la copia…",
+  "plugins.documentPreviews.word.copySaved": "La copia está guardada.",
+  "plugins.documentPreviews.word.copyFailed": "No se pudo crear la copia. Este archivo está como antes.",
+  "plugins.documentPreviews.word.olderMarks": "En Word, «Aceptar todos» acepta también los cambios anteriores. «Rechazar todos» quita también lo que se insertó antes.",
+  "plugins.documentPreviews.word.copyNamed": "Guardado como {name}",
   "plugins.documentPreviews.word.gone": "La versión anterior ya no se conserva, así que no hay Deshacer ni copia con cambios marcados."
 }

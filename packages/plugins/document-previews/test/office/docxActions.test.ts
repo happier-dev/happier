@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,6 +12,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate, manifest } from '../../src/manifest.js';
+import type { OfficeChange } from '../../src/office/contracts.js';
 import { OFFICE_ACTION_IDS } from '../../src/office/officeActionIds.js';
 
 const execute = promisify(execFile);
@@ -159,8 +160,12 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     }, { requesterAccount, agentCaller: forAgent, surface: forAgent ? 'agent' : 'ui', sessionId: 'word-agent' });
     const review = (changeId: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId }, { requesterAccount, surface: 'ui' });
     const follow = (changeId: string, operation: object) => kit.invokeAction(OFFICE_ACTION_IDS.edit, { changeId, operation }, { requesterAccount, surface: 'ui' });
-    const reopenReview = (afterSha256: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256: afterSha256 },
+    const reopenReview = (afterSha256: string, changeId?: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect,
+        { source, observedSha256: afterSha256, ...(changeId ? { changeId } : {}) },
         { requesterAccount, surface: 'ui' });
+    const copyPair = (changeId: string, afterSha256: string, caller = requesterAccount, agentCaller = false) =>
+        kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId, copyPair: { afterSha256 } },
+            { requesterAccount: caller, surface: agentCaller ? 'agent' : 'ui', agentCaller, sessionId: 'word-agent' });
     function addEdition(bytes: Uint8Array) {
         const header = headers.get(head);
         editions.set(++head, bytes);
@@ -171,7 +176,8 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
         artifactSource, editions, headers, loseNextUpdateReply() { loseUpdateReply = true; },
         reopen: (source: NonNullable<Parameters<typeof inspect>[0]>['source'], observedSha256: string) =>
             kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256 }, { requesterAccount, surface: 'ui' }),
-        opened: () => opened, reopenReview };
+        opened: () => opened, reopenReview, copyPair,
+        keptDirectory: join(root, 'office', digest(Buffer.from(requesterAccount.accountId))) };
 }
 
 test('inspects neighboring root paragraphs and edits the selected duplicate through the native engine', async ({ onTestFinished }) => {
@@ -205,8 +211,73 @@ test('inspects neighboring root paragraphs and edits the selected duplicate thro
     await expect(file.inspect()).rejects.toMatchObject({ code: 'STALE_TARGET' });
     expect(await file.inspect({ ...file.address, sha256: digest(kept), place: { ...file.address.place, text: replacement } }))
         .toMatchObject({ paragraphs: [{ paragraph: 0, text: originalText }, { paragraph: 1, text: replacement }, { paragraph: 2, text: '' }] });
-    expect(await file.reopenReview(digest(kept))).toEqual({ kind: 'no_review' });
+    const id = reapplied.change.changeId;
+    expect(await file.reopenReview(digest(kept), id)).toEqual({ kind: 'no_review',
+        trackedCopy: { changeId: id, afterSha256: digest(kept), hadPriorRevisions: true },
+    });
+    const pair = await file.copyPair(id, digest(kept));
+    if (pair.kind !== 'docx_copy_pair') throw new Error('Expected the retained exact Word pair');
+    expect(digest(Buffer.from(pair.beforeBase64, 'base64'))).toBe(digest(file.original));
+    expect(digest(Buffer.from(pair.afterBase64, 'base64'))).toBe(digest(kept));
+    await expect(file.copyPair(id, digest(kept), { accountId: 'other-account' })).rejects.toMatchObject({ code: 'office_change_not_found' });
+    await expect(file.copyPair(id, digest(kept), requesterAccount, true)).rejects.toMatchObject({ code: 'access_denied' });
+    await expect(file.copyPair(id, digest(file.original))).rejects.toMatchObject({ code: 'STALE_TARGET' });
 }, 30_000);
+
+test('requires a selected Workspace Word review when two unresolved changes saved identical bytes', async ({ onTestFinished }) => {
+    const file = await fixture(onTestFinished, false);
+    const final = file.original;
+    const finalSha256 = digest(final);
+    const first = '00000000-0000-0000-0000-000000000001';
+    const second = '00000000-0000-0000-0000-000000000002';
+    // Both unresolved reviews describe the current DOCX but point to distinct Before documents.
+    const prepareReview = async (changeId: string, previous: string) => {
+        const documentPart = 'word/document.xml';
+        const parts = unzipSync(final);
+        parts[documentPart] = strToU8(strFromU8(parts[documentPart]!).replace('before', previous));
+        const before = zipSync(parts);
+        const change: OfficeChange = {
+            changeId,
+            source: file.address.source,
+            before: { sha256: digest(before) },
+            after: { sha256: finalSha256 },
+            changes: [{ place: file.address.place, label: file.address.label, before: previous, after: 'before' }],
+            consequences: [],
+            notices: [],
+        };
+        const directory = join(file.keptDirectory, changeId);
+        await mkdir(directory, { recursive: true });
+        await writeFile(join(directory, 'change.json'), JSON.stringify(change));
+        await writeFile(join(directory, 'before.docx'), before);
+        return before;
+    };
+    const firstBefore = await prepareReview(first, 'first');
+    expect(await file.reopenReview(finalSha256)).toMatchObject({
+        kind: 'review', trackedCopy: { changeId: first, afterSha256: finalSha256 },
+    });
+    const secondBefore = await prepareReview(second, 'second');
+    expect(digest(firstBefore)).not.toBe(digest(secondBefore));
+
+    expect(await file.reopenReview(finalSha256)).toEqual({ kind: 'no_review' });
+    for (const id of [second, first]) {
+        expect(await file.reopenReview(finalSha256, id)).toMatchObject({
+            kind: 'review', trackedCopy: { changeId: id, afterSha256: finalSha256 },
+        });
+        expect(await file.follow(id, { kind: 'keep' })).toEqual({ kind: 'kept' });
+    }
+
+    for (const [id, before] of [[second, secondBefore], [first, firstBefore]] as const) {
+        expect(await file.reopenReview(finalSha256, id)).toEqual({
+            kind: 'no_review', trackedCopy: { changeId: id, afterSha256: finalSha256, hadPriorRevisions: false },
+        });
+        expect(await file.copyPair(id, finalSha256)).toEqual({
+            kind: 'docx_copy_pair',
+            beforeBase64: Buffer.from(before).toString('base64'),
+            afterBase64: Buffer.from(final).toString('base64'),
+        });
+    }
+    expect(await file.reopenReview(finalSha256)).toEqual({ kind: 'no_review' });
+});
 
 test('reports TOC and prior revisions without a section-change notice', async ({ onTestFinished }) => {
     const file = await fixture(onTestFinished, true);

@@ -6,6 +6,7 @@ import { defineUiSurface, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import english from '../../i18n/en.json' with { type: 'json' };
 import { readOfficeFile, watchOfficeFile, type HostedOfficeFormat } from '../../office/page/readOfficeFile.js';
+import type { TrackedCopy } from '../../office/trackedCopy.js';
 import type { CreateOfficeAdapter } from '../../office/viewer/adapter.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficePage } from './OfficePage.js';
@@ -26,7 +27,7 @@ function applyPageTheme(surface: SurfaceContext) {
     element.dir = surface.direction;
 }
 
-export function createOfficePageEntry(format: HostedOfficeFormat, loadAdapter: () => Promise<CreateOfficeAdapter>) {
+export function createOfficePageEntry(format: HostedOfficeFormat, loadAdapter: () => Promise<CreateOfficeAdapter>, makeTrackedCopy?: TrackedCopy) {
     const renderOffice = defineUiSurface(function OfficeMount(context: RenderContext) {
         const surface = useSurfaceContext();
         const [bound] = useState(() => {
@@ -40,6 +41,7 @@ export function createOfficePageEntry(format: HostedOfficeFormat, loadAdapter: (
                 context: { ...context, surface },
                 file,
                 loadAdapter,
+                makeTrackedCopy,
                 watchFile,
             })
             : createElement(OfficeUnavailable, { message: file ? 'unavailable' : 'chooseFile' });

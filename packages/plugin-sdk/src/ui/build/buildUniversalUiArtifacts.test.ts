@@ -38,6 +38,40 @@ async function hostedFixture(): Promise<string> {
 }
 
 describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
+    it('stages an imported package asset closure with runtime-relative paths', async () => {
+        const root = await hostedFixture();
+        const source = join(root, '.happier-plugin/ui/hosted-web/panel');
+        const dependency = join(root, 'node_modules', 'fixture-wasm');
+        await mkdir(join(dependency, 'dist', 'runtime'), { recursive: true });
+        await writeFile(join(dependency, 'package.json'), JSON.stringify({
+            name: 'fixture-wasm',
+            exports: { './core': { import: './dist/core.js' } },
+        }));
+        await writeFile(join(dependency, 'dist', 'core.js'), 'export const core = true;');
+        await writeFile(join(dependency, 'dist', 'runtime', 'module.wasm'), Uint8Array.of(0, 97, 115, 109));
+        await writeFile(join(dependency, 'dist', 'runtime', 'excluded.wasm'), 'excluded');
+        await writeFile(join(root, 'fixture.assets.json'), JSON.stringify({
+            entry: 'fixture-wasm/core', target: 'fixture-wasm',
+            files: ['core.js', 'runtime/module.wasm'],
+        }));
+        await writeFile(join(source, 'entry.ts'), `
+            import directory, { importModule } from '../../../../fixture.assets.json?hosted-package';
+            globalThis.packageRoot = new URL(directory, import.meta.url).href;
+            globalThis.core = importModule('core.js');
+        `);
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const artifact = result.manifest.entries.find(entry => entry.artifactId === 'panel');
+        const target = 'hosted-web/panel/assets/';
+        expect(artifact?.files.map(file => file.relativePath).sort()).toEqual([
+            target + 'app.js', target + 'fixture-wasm/core.js', target + 'fixture-wasm/runtime/module.wasm',
+            'hosted-web/panel/index.html',
+        ]);
+        expect(await readFile(join(result.artifactsRoot, target, 'fixture-wasm/runtime/module.wasm')))
+            .toEqual(Buffer.from([0, 97, 115, 109]));
+        expect(await readFile(join(result.artifactsRoot, target, 'app.js'), 'utf8')).toContain('./fixture-wasm/');
+    });
+
     it('validates the renderer export through a relative star re-export', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-ui-renderer-barrel-'));
         roots.push(root);

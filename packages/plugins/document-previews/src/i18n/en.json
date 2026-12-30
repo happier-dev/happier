@@ -157,5 +157,14 @@
   "plugins.documentPreviews.word.keepReturns": "Keep puts this into your letter.",
   "plugins.documentPreviews.word.keepReturnsAll": "Keep puts this into your letter, with the earlier changes in this copy.",
   "plugins.documentPreviews.word.letterChanged": "Your letter has changed since this copy was made, so nothing was saved. The copy is still here.",
+  "plugins.documentPreviews.word.copy": "Copy with tracked changes",
+  "plugins.documentPreviews.word.noUndo": "No Undo: the version before is no longer kept.",
+  "plugins.documentPreviews.word.copyNotLoaded": "Couldn’t load what the copy needs. Try again from the menu.",
+  "plugins.documentPreviews.word.copyFor": "For somebody who works in Word",
+  "plugins.documentPreviews.word.copying": "Making the copy…",
+  "plugins.documentPreviews.word.copySaved": "The copy is saved.",
+  "plugins.documentPreviews.word.copyFailed": "Couldn’t make the copy. This file is as it was.",
+  "plugins.documentPreviews.word.olderMarks": "In Word, “Accept All” also accepts the older changes. “Reject All” also takes back what was inserted before.",
+  "plugins.documentPreviews.word.copyNamed": "Saved as {name}",
   "plugins.documentPreviews.word.gone": "The earlier version is no longer kept, so there is no Undo and no copy with tracked changes."
 }

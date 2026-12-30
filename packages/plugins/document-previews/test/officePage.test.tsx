@@ -1,5 +1,6 @@
 import { act, createElement } from 'react';
 import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { createRoot } from 'react-dom/client';
 import { zipSync, strToU8, strFromU8, unzipSync } from 'fflate';
@@ -10,6 +11,7 @@ import { PLUGIN_MANIFEST } from '../src/manifest.js';
 import { readOfficeFile } from '../src/office/page/readOfficeFile.js';
 import type { OfficeSelection } from '../src/office/viewer/adapter.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
+import { createTrackedCopy, type RuntimeLoader } from '../src/office/createTrackedCopy.js';
 import { createSurfaceContextFixture } from '../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import type { PluginUiHostApi, RenderContext, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
@@ -465,6 +467,128 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
     const later = await openCopy();
     expect(later.textContent).not.toContain('Everything else is as it was.');
     expect(later.textContent).toContain('Keep puts this into your letter, with the earlier changes in this copy.');
+});
+
+const docxodusAssets = process.env.HAPPIER_TEST_DOCXODUS_ASSET_DIRECTORY;
+it.skipIf(!docxodusAssets)('opens a kept Workspace Word change and reads its pair only to produce a separate tracked copy', async () => {
+    const page = await setup();
+    const before = await readFile(new URL('./office/fixtures/word-section-marks.docx', import.meta.url));
+    const parts = unzipSync(before);
+    const documentPart = 'word/document.xml';
+    parts[documentPart] = strToU8(strFromU8(parts[documentPart]!).replace('>before<', '>after<'));
+    const saved = zipSync(parts);
+    const afterSha256 = computeSha256HexDigest(saved);
+    const trackedCopy = { changeId, afterSha256, hadPriorRevisions: true };
+    page.options.file = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx', authorName: 'Change author' };
+    // The page's requests for the runtime, answered from the installed package.
+    vi.stubGlobal('fetch', async (url: URL) => new Response(await readFile(url)));
+    const runtime = pathToFileURL(`${docxodusAssets}/wasm/`);
+    const make = vi.fn(createTrackedCopy(runtime, () => import(/* @vite-ignore */ new URL('_framework/dotnet.js', runtime).href) as Promise<RuntimeLoader>));
+    page.options.makeTrackedCopy = make;
+    page.setBytes(saved);
+    let kept = false;
+    const workspaceChange = { ...change, source: page.options.file.source, after: { sha256: afterSha256 } };
+    const readPair = vi.fn(() => ({
+        kind: 'docx_copy_pair', beforeBase64: before.toString('base64'), afterBase64: Buffer.from(saved).toString('base64'),
+    }));
+    page.action.mockImplementation(async (_ref, request) => {
+        if (request && typeof request === 'object' && 'copyPair' in request) {
+            expect(request).toEqual({ changeId, copyPair: { afterSha256 } });
+            return readPair();
+        }
+        if (request && typeof request === 'object' && 'operation' in request) return { kind: 'kept' };
+        if (!kept) return { kind: 'review', state: 'prepared', change: workspaceChange, trackedCopy };
+        if (request && typeof request === 'object' && 'changeId' in request && request.changeId === changeId) {
+            return { kind: 'no_review', trackedCopy };
+        }
+        return { kind: 'no_review' };
+    });
+
+    await page.mount();
+    await settle(() => expect(page.view().trackedCopy).toEqual(trackedCopy));
+    expect(page.view().review?.change?.changeId).toBe(changeId);
+    kept = true;
+    await act(async () => page.view().keep());
+    await act(async () => page.view().checkReview());
+    await act(async () => page.view().checkReview());
+    expect(page.view().review).toBeNull();
+    expect(page.view().trackedCopy).toEqual(trackedCopy);
+    expect(page.action).toHaveBeenLastCalledWith(expect.anything(), {
+        source: page.options.file.source, observedSha256: afterSha256, changeId,
+    }, expect.anything());
+    expect(readPair).not.toHaveBeenCalled();
+    expect(make).not.toHaveBeenCalled();
+    page.save.mockResolvedValueOnce({ status: 'saved', revision: 'copy-edition', name: 'Report, with changes.docx' });
+    await expect(page.view().copyTrackedChanges()).resolves.toEqual({ status: 'saved', name: 'Report, with changes.docx' });
+    const [request] = page.save.mock.calls[0]!;
+    expect(request).toMatchObject({ ref: file.ref, expectedRevision: 'rev1', as: 'copy', copyNameSuffix: ', with changes' });
+    const xml = strFromU8(unzipSync(Buffer.from(request.base64, 'base64'))[documentPart]!);
+    expect(xml).toContain('<w:del ');
+    expect(xml).toContain('<w:ins ');
+    expect(xml).toContain('Change author');
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1', sha256: afterSha256 });
+});
+
+it.each([false, true])('uses only mounted Artifact History refs for tracked copy with the computer off (wrong before edition %s)', async wrongBefore => {
+    const page = await setup();
+    const before = await readFile(new URL('./office/fixtures/word-section-marks.docx', import.meta.url));
+    const parts = unzipSync(before);
+    const documentPart = 'word/document.xml';
+    parts[documentPart] = strToU8(strFromU8(parts[documentPart]!).replace('>before<', '>after<'));
+    const after = zipSync(parts);
+    const artifact = { kind: 'artifact', artifactId: 'letter', revision: 'edition-after' } as const;
+    const afterRef = { kind: 'artifact', handle: 'opaque-after' } as const;
+    const beforeRef = { kind: 'artifact', handle: 'opaque-before' } as const;
+    page.options.file = { source: artifact, ref: afterRef, beforeRef, authorName: 'Shown name', format: 'docx',
+        change: { changeId, source: artifact, before: { sha256: computeSha256HexDigest(before), revision: 'edition-before' },
+            after: { sha256: computeSha256HexDigest(after), revision: 'edition-after' },
+            changes: [], consequences: [], notices: ['tracked_marks_present'] } };
+    page.setBytes(after);
+    page.action.mockRejectedValue(new Error('The computer is off'));
+    page.options.watchFile = undefined;
+    const make = vi.fn<NonNullable<typeof page.options.makeTrackedCopy>>()
+        .mockResolvedValueOnce({ code: 'could_not_load' })
+        .mockResolvedValueOnce({ code: 'could_not_compare' })
+        .mockResolvedValue({ bytes: Uint8Array.of(0x50, 0x4b).buffer });
+    page.options.makeTrackedCopy = make;
+    const priorBytes = wrongBefore ? Buffer.from(after) : before;
+    page.stat.mockImplementation(async ref => ({
+        status: 'ready', sizeBytes: ref.handle === beforeRef.handle ? priorBytes.length : after.length,
+        contentClass: 'binary', mimeType: 'application/octet-stream',
+        revision: ref.handle === beforeRef.handle ? 'edition-before' : 'edition-after',
+    }));
+    page.read.mockImplementation(async ({ ref, expectedRevision }) => ({
+        status: 'ready', revision: expectedRevision,
+        content: { kind: 'base64', base64: Buffer.from(ref.handle === beforeRef.handle ? priorBytes : after).toString('base64') },
+    }));
+    page.save.mockResolvedValue({ status: 'saved', revision: 'copy-edition', name: 'Letter, with changes.docx' });
+
+    await page.mount();
+    expect(page.view().trackedCopy).toMatchObject({ hadPriorRevisions: true });
+    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef]);
+    expect(make).not.toHaveBeenCalled();
+    const copied = await page.view().copyTrackedChanges();
+    expect(page.action).not.toHaveBeenCalled();
+    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef, beforeRef, afterRef]);
+    if (wrongBefore) {
+        expect(copied).toEqual({ status: 'failed' });
+        expect(make).not.toHaveBeenCalled();
+        expect(page.save).not.toHaveBeenCalled();
+    } else {
+        expect(copied).toEqual({ status: 'failed', code: 'could_not_load' });
+        expect(page.save).not.toHaveBeenCalled();
+        await expect(page.view().copyTrackedChanges()).resolves.toEqual({ status: 'failed', code: 'could_not_compare' });
+        expect(page.save).not.toHaveBeenCalled();
+        await expect(page.view().copyTrackedChanges()).resolves.toEqual({ status: 'saved', name: 'Letter, with changes.docx' });
+        expect(make).toHaveBeenLastCalledWith({
+            before: Uint8Array.from(before).buffer,
+            after: Uint8Array.from(after).buffer,
+            author: 'Shown name',
+        }, { signal: expect.any(AbortSignal) });
+        expect(page.save).toHaveBeenCalledWith(expect.objectContaining({
+            ref: afterRef, expectedRevision: 'edition-after', as: 'copy', copyNameSuffix: ', with changes',
+        }), expect.anything());
+    }
 });
 
 it('opens the preview and viewer from one returned body and follows a new edition only while open', async () => {

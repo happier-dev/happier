@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from '
 import { join } from 'node:path';
 import type { PluginInvocationContext, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { OfficeAddress, OfficePlace, OfficeSource } from './address.js';
 import { hasWordArtifactRevision, readOfficeArtifactRevision, readWordArtifact, restoreWordArtifact, updateWordArtifact } from './artifactWord.js';
 import { acquireBetterOffice } from './betterOffice.js';
@@ -11,7 +12,7 @@ import {
     type OfficeChange, type OfficeEditInput, type OfficeEditOperation, type OfficeEditResult, type OfficeInspectInput, type OfficeInspectResult,
 } from './contracts.js';
 import { editDocx, inspectDocx } from './docx.js';
-import { inspectDocxNotices } from './docxNotices.js';
+import { DOCX_TRACKED_MARKS_PRESENT, inspectDocxNotices } from './docxNotices.js';
 import { compareXlsx, editXlsx, inspectXlsx, rejectMacros, rejectPassword } from './xlsx.js';
 
 type WorkspaceSource = Extract<OfficeSource, { kind: 'workspaceFile' }>;
@@ -111,6 +112,38 @@ async function readKeptChange(path: string): Promise<OfficeChange | undefined> {
         if (missingChange(error)) return undefined;
         throw error;
     }
+}
+
+function workspaceWord(change: OfficeChange): change is OfficeChange & { source: WorkspaceSource } {
+    return change.source.kind === 'workspaceFile' && change.changes[0]?.place.format === 'docx';
+}
+
+function copyPointer(change: OfficeChange, observedSha256: string | undefined) {
+    if (!workspaceWord(change) || change.after.sha256 !== observedSha256) return undefined;
+    return {
+        changeId: change.changeId,
+        afterSha256: change.after.sha256,
+        hadPriorRevisions: change.notices.includes(DOCX_TRACKED_MARKS_PRESENT),
+    };
+}
+
+async function readWordCopyPair(
+    input: Extract<OfficeInspectInput, { copyPair: object }>, context: PluginInvocationContext,
+): Promise<OfficeInspectResult> {
+    if (context.surface !== 'ui' || context.agentCaller) throw new PluginError({ code: 'access_denied' });
+    const path = join(await requesterDirectory(context), input.changeId);
+    const change = await readChange(path).catch((error: unknown) => {
+        if (missingChange(error)) return readChange(path, 'kept.json');
+        throw error;
+    });
+    if (!workspaceWord(change)) throw new PluginError({ code: 'office_change_not_found' });
+    if (change.after.sha256 !== input.copyPair.afterSha256) throw new PluginError({ code: 'STALE_TARGET' });
+    const checkout = await admit(context, change.source, 'read');
+    const current = await readFileVersion(checkout, change.source.path);
+    if (current.sha256 !== change.after.sha256) throw new PluginError({ code: 'STALE_TARGET' });
+    const before = await readFile(join(path, 'before.docx'));
+    if (sha256(before) !== change.before.sha256) throw new PluginError({ code: 'office_change_not_found' });
+    return { kind: 'docx_copy_pair', beforeBase64: encodeBase64(before, 'base64'), afterBase64: encodeBase64(current.bytes, 'base64') };
 }
 
 async function prepareWord(
@@ -292,14 +325,20 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
             // use the most recently prepared review for this file, including a lost reply.
             if (newest?.prepared && !prepared) continue;
             const time = (await stat(join(path, 'change.json'))).mtimeMs;
+            // Identical After bytes do not identify which Word review owns Before.
+            if (prepared && newest?.prepared && workspaceWord(change) && workspaceWord(newest.change)) {
+                return { change: undefined, kept: undefined };
+            }
             if (!newest || (prepared && !newest.prepared) || time > newest.time) {
                 newest = { change, time, prepared };
             }
         } catch (error) {
             if (!missingChange(error) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-            if (!kept && source.kind === 'artifact') {
+            if (source.kind === 'artifact' && !kept) {
                 const settled = await readKeptChange(path);
-                if (settled && sameOfficeFile(settled.source, source) && settled.after.revision === source.revision) kept = settled;
+                if (settled && sameOfficeFile(settled.source, source) && settled.after.revision === source.revision) {
+                    kept = settled;
+                }
             }
         }
     }
@@ -308,6 +347,7 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
 
 export async function inspectOffice(input: OfficeInspectInput, context: PluginInvocationContext): Promise<OfficeInspectResult> {
     if (!('address' in input)) {
+        if ('copyPair' in input) return readWordCopyPair(input, context);
         let change: OfficeChange | undefined;
         try {
             const base = await requesterDirectory(context);
@@ -328,22 +368,25 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
                         return { change: await readChange(directory), kept: undefined };
                     } catch (error) {
                         if (!missingChange(error)) throw error;
-                        return { change: undefined, kept: source.kind === 'artifact' ? await readKeptChange(directory) : undefined };
+                        return { change: undefined, kept: await readKeptChange(directory) };
                     }
                 })() : await findReview(base, source, observed, context.signal, marker);
                 const saved = result.change;
                 if (saved && !sameOfficeFile(saved.source, source)) return { kind: 'no_review' };
                 if (!saved) {
                     const kept = result.kept;
-                    return source.kind === 'artifact' && kept && sameOfficeFile(kept.source, source)
-                        ? await keptArtifactReview(context, kept, source) : { kind: 'no_review' };
+                    if (!kept || !sameOfficeFile(kept.source, source)) return { kind: 'no_review' };
+                    if (source.kind === 'artifact') return keptArtifactReview(context, kept, source);
+                    const trackedCopy = copyPointer(kept, observed);
+                    return trackedCopy ? { kind: 'no_review', trackedCopy } : { kind: 'no_review' };
                 }
                 change = saved;
                 // The page supplies the digest of the bytes it is showing. Every write
                 // still checks its expected revision or hash at the owner.
                 if (!observed) return { kind: 'review', state: 'could_not_check', code: 'office_content_unavailable', change };
-                return source.kind === 'artifact' ? await artifactReview(context, saved, source, observed, marker)
-                    : { kind: 'review', state: reviewState(change, observed), change };
+                if (source.kind === 'artifact') return artifactReview(context, saved, source, observed, marker);
+                const trackedCopy = copyPointer(saved, observed);
+                return { kind: 'review', state: reviewState(change, observed), change, ...(trackedCopy ? { trackedCopy } : {}) };
             }
             const saved = await readChange(join(base, input.changeId));
             if (saved.source.kind === 'artifact') {
@@ -356,7 +399,8 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
             const checkout = await admit(context, source, 'read');
             change = saved;
             const current = await readFileVersion(checkout, source.path);
-            return { kind: 'review', state: reviewState(change, current.sha256), change };
+            const trackedCopy = copyPointer(change, current.sha256);
+            return { kind: 'review', state: reviewState(change, current.sha256), change, ...(trackedCopy ? { trackedCopy } : {}) };
         } catch (error) {
             context.signal.throwIfAborted();
             if (error instanceof PluginError && error.code === 'office_change_not_found') {
@@ -402,7 +446,11 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
         if (change.source.kind === 'artifact') return settleKeptWord(input, context, directory, change, change.source);
         const kind = input.operation.kind;
         if (kind === 'keep') {
-            await rm(directory, { recursive: true });
+            if (workspaceWord(change)) {
+                await rename(join(directory, 'change.json'), join(directory, 'kept.json'));
+            } else {
+                await rm(directory, { recursive: true });
+            }
             return { kind: 'kept' };
         }
         const source = workspace(change.source);

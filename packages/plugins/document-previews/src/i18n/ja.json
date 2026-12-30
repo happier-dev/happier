@@ -145,5 +145,14 @@
   "plugins.documentPreviews.word.keepReturns": "「残す」を押すと、あなたの手紙に反映されます。",
   "plugins.documentPreviews.word.keepReturnsAll": "「残す」を押すと、このコピーのこれまでの変更も含めて、あなたの手紙に反映されます。",
   "plugins.documentPreviews.word.letterChanged": "このコピーを作った後に手紙が変更されたため、何も保存されていません。コピーはここに残っています。",
+  "plugins.documentPreviews.word.copy": "変更履歴付きのコピー",
+  "plugins.documentPreviews.word.noUndo": "元に戻せません：前のバージョンはもう保存されていません。",
+  "plugins.documentPreviews.word.copyNotLoaded": "コピーに必要なものを読み込めませんでした。メニューからもう一度お試しください。",
+  "plugins.documentPreviews.word.copyFor": "Word で作業する人のために",
+  "plugins.documentPreviews.word.copying": "コピーを作成中…",
+  "plugins.documentPreviews.word.copySaved": "コピーを保存しました。",
+  "plugins.documentPreviews.word.copyFailed": "コピーを作成できませんでした。このファイルは元のままです。",
+  "plugins.documentPreviews.word.olderMarks": "Word の「すべて承諾」では以前の変更も承諾されます。「すべて元に戻す」では以前に挿入された内容も取り消されます。",
+  "plugins.documentPreviews.word.copyNamed": "{name} として保存しました",
   "plugins.documentPreviews.word.gone": "以前のバージョンは保存されていないため、元に戻すことも変更履歴付きのコピーもできません。"
 }

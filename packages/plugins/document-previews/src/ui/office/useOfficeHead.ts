@@ -11,22 +11,28 @@ export function useOfficeHead(
     review: boolean,
     computerAway: boolean,
     openFind?: () => void,
+    menu?: Readonly<{ rows: NonNullable<HostedFileHead['menu']>; press(id: string): void }>,
 ): boolean {
+    const rows = menu?.rows.length ? menu.rows : undefined;
     const mode: HostedFileHead['mode'] | null = computerAway ? 'view' : review ? 'asks'
-        : !state ? openFind ? 'view' : null
+        : !state ? openFind || rows ? 'view' : null
         : state.phase.kind === 'saving' ? 'saving'
         : state.phase.kind !== 'ready' && hasTypingSeat(state) ? 'asks'
         : state.editing ? 'editing' : 'view';
     const unsaved = (mode === 'editing' || mode === 'saving') && !!state?.drafts.length;
     const canFind = mode === 'view' && openFind !== undefined;
     const canEdit = mode === 'view' && state !== null && !computerAway;
+    const offered = mode === 'view' || mode === 'asks' ? rows : undefined;
     const head = useMemo<HostedFileHead | null>(() => mode && {
         mode,
         ...(canEdit ? { edit: true } : {}),
         ...(canFind ? { find: true } : {}),
         ...(unsaved ? { unsaved: true } : {}),
-    }, [canEdit, canFind, mode, unsaved]);
-    const onPress = useEffectEvent(({ press }: HostedFileHeadPress) => {
+        ...(offered ? { menu: offered } : {}),
+    }, [canEdit, canFind, mode, offered, unsaved]);
+    const onPress = useEffectEvent((pressed: HostedFileHeadPress) => {
+        const { press } = pressed;
+        if (pressed.press === 'menu') menu?.press(pressed.id);
         if (press === 'find' && head?.find) openFind?.();
         if (press === 'edit' && head?.edit) void typing?.begin();
         if (head?.mode !== 'editing') return;

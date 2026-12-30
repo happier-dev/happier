@@ -17,6 +17,7 @@ import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingSeat } from './Of
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 import { officePlaceWords, paragraphWords } from './placeWords.js';
 import { useOfficeHead } from './useOfficeHead.js';
+import { useWordMenu } from './useWordMenu.js';
 import { OfficeWorkbookFindBar } from './OfficeWorkbookFindBar.js';
 
 export type OfficePageProps = Readonly<{
@@ -24,6 +25,7 @@ export type OfficePageProps = Readonly<{
     file: OfficeDocumentOptions['file'];
     loadAdapter: OfficeDocumentOptions['loadAdapter'];
     watchFile?: OfficeDocumentOptions['watchFile'];
+    makeTrackedCopy?: OfficeDocumentOptions['makeTrackedCopy'];
 }>;
 
 /** On a wide page the bar stands at the selection; on a narrow one it keeps the bottom, under the thumb. */
@@ -62,12 +64,12 @@ function HostedOfficeQuickDocument({ bundle, title, testID }: PassiveDocumentPro
     return <iframe title={title} data-testid={testID} srcDoc={document} sandbox="" />;
 }
 
-export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePageProps) {
+export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedCopy }: OfficePageProps) {
     const copy = useDocumentPreviewCopy();
     const { locale, colorScheme } = useSurfaceContext();
     const narrow = useNarrowOfficePage();
     const [container, setContainer] = useState<HTMLElement | null>(null);
-    const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), loadAdapter, watchFile, locale });
+    const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), loadAdapter, makeTrackedCopy, watchFile, locale });
     const { content, viewer, selection, parts, missingFonts, fontSubstitutions, review } = office;
     const [message, setMessage] = useState<{ of: OfficeSelection; adding: boolean; status: string | null } | null>(null);
     const [dismissed, setDismissed] = useState<OfficeSelection | null>(null);
@@ -113,7 +115,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     const hostedHead = useOfficeHead(context.hostApi, typing, typed, review !== null, computerAway, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
-    } : undefined);
+    } : undefined, useWordMenu(office, context.hostApi));
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
@@ -221,14 +223,13 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
             : missingFonts.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{missingFonts.length === 1
                 ? copy('officePage.font', { font: missingFonts[0]! })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</span></p> : null}
-        {file.format === 'docx' && !paragraph && office.earlierVersionGone ? <p className="office-note">{copy('word.gone')}</p> : null}
         {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={!hostedHead} /> : null}
         {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={review}
             head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : undefined}
             notes={paragraph ? [
                 ...review.change?.notices.includes('table_of_contents_present') ? [copy('word.contents')]
                     : review.change?.changes.length === 1 && !earlierInCopy ? [copy('officePage.restAsWas')] : [],
-                ...office.earlierVersionGone ? [copy('word.gone')] : [],
+                ...office.earlierVersionGone ? [copy('word.noUndo')] : [],
                 ...keptFrom ? [copy(earlierInCopy ? 'word.keepReturnsAll' : 'word.keepReturns')] : [],
             ] : []}
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}

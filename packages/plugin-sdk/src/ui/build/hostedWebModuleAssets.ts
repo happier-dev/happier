@@ -1,18 +1,31 @@
 import { readFile } from 'node:fs/promises';
-import { dirname, extname, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 
 import type { BuildOptions, Loader, OutputFile, Plugin } from 'esbuild';
+import { z } from 'zod';
+
+import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
+import { resolveHostedWebAssetContentTypeV1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetMime';
 
 const loaders: Readonly<Record<string, Loader>> = {
     '.js': 'js', '.mjs': 'js', '.cjs': 'js',
     '.jsx': 'jsx', '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx',
 };
 
-/** Bundle module workers independently because browsers do not give them the page's import map. */
+export type HostedWebOutputAsset = Pick<OutputFile, 'path' | 'contents'>;
+
+const packageAssetManifest = z.strictObject({
+    entry: z.string().regex(/^(?:@[a-z\d_.-]+\/)?[a-z\d][a-z\d_.-]*(?:\/[a-z\d][a-z\d_.-]*)*$/u),
+    target: z.string().refine(isPortableRelativePath),
+    files: z.array(z.string().refine(path =>
+        isPortableRelativePath(path) && resolveHostedWebAssetContentTypeV1(path) !== null)).nonempty(),
+});
+
+/** Stage URL-loaded assets and bundle module workers independently of the page's import map. */
 export function hostedWebModuleAssets(
     compileWorker: (entry: string) => Promise<readonly OutputFile[]>,
     outputDirectory: string,
-    workerAssets: Map<string, OutputFile>,
+    stagedAssets: Map<string, HostedWebOutputAsset>,
 ): Plugin {
     return {
         name: 'hosted-web-module-assets',
@@ -41,9 +54,36 @@ export function hostedWebModuleAssets(
                     throw new Error(`Hosted module worker must emit a standalone script: ${source}`);
                 }
                 for (const file of worker) {
-                    if (file !== script) workerAssets.set(file.path, file);
+                    if (file !== script) stagedAssets.set(file.path, file);
                 }
                 return { contents: script.contents, loader: 'file', watchFiles: [source] };
+            });
+            builder.onResolve({ filter: /^\.\.?\/.*\?hosted-package$/ }, ({ path, resolveDir }) => ({
+                path: resolve(resolveDir, path.slice(0, -'?hosted-package'.length)),
+                namespace: 'hosted-package',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'hosted-package' }, async ({ path }) => {
+                const { entry, target, files } = packageAssetManifest.parse(JSON.parse(await readFile(path, 'utf8')));
+                const result = await builder.resolve(entry, { resolveDir: dirname(path), kind: 'import-statement' });
+                if (result.errors.length || !result.path || result.external) {
+                    throw new Error(`Cannot resolve hosted package asset entry "${entry}" in "${path}"`);
+                }
+                const sourceRoot = dirname(result.path);
+                const sources = files.map(file => join(sourceRoot, file));
+                const contents = await Promise.all(sources.map(source => readFile(source)));
+                for (const [index, file] of files.entries()) {
+                    const outputPath = join(outputDirectory, target, file);
+                    if (stagedAssets.has(outputPath)) {
+                        throw new Error(`Hosted package asset output is already claimed: "${target}/${file}"`);
+                    }
+                    stagedAssets.set(outputPath, { path: outputPath, contents: contents[index]! });
+                }
+                return {
+                    contents: `export default ${JSON.stringify(`./${target}/`)};
+export const importModule = file => import(new URL(${JSON.stringify(`./${target}/`)} + file, import.meta.url).href);`,
+                    loader: 'js',
+                    watchFiles: [path, ...sources],
+                };
             });
             builder.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async ({ path }) => {
                 const loader = loaders[extname(path)];

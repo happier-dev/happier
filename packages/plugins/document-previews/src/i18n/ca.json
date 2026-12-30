@@ -145,5 +145,14 @@
   "plugins.documentPreviews.word.keepReturns": "Conserva ho posa a la teva carta.",
   "plugins.documentPreviews.word.keepReturnsAll": "Conserva ho posa a la teva carta, amb els canvis anteriors d’aquesta còpia.",
   "plugins.documentPreviews.word.letterChanged": "La teva carta ha canviat des que es va fer aquesta còpia, així que no s’ha desat res. La còpia continua aquí.",
+  "plugins.documentPreviews.word.copy": "Còpia amb canvis marcats",
+  "plugins.documentPreviews.word.noUndo": "Sense Desfés: la versió anterior ja no es conserva.",
+  "plugins.documentPreviews.word.copyNotLoaded": "No s’ha pogut carregar el que cal per a la còpia. Torna-ho a provar al menú.",
+  "plugins.documentPreviews.word.copyFor": "Per a algú que treballa amb el Word",
+  "plugins.documentPreviews.word.copying": "S’està fent la còpia…",
+  "plugins.documentPreviews.word.copySaved": "La còpia s’ha desat.",
+  "plugins.documentPreviews.word.copyFailed": "No s’ha pogut fer la còpia. Aquest fitxer és com abans.",
+  "plugins.documentPreviews.word.olderMarks": "Al Word, «Accepta-ho tot» també accepta els canvis anteriors. «Rebutja-ho tot» també treu el que s’havia inserit abans.",
+  "plugins.documentPreviews.word.copyNamed": "S’ha desat com a {name}",
   "plugins.documentPreviews.word.gone": "La versió anterior ja no es conserva, així que no hi ha Desfés ni còpia amb canvis marcats."
 }

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -7,6 +9,7 @@ import type { HostedFileHead, HostedFileHeadPress, RenderContext } from '@happie
 import type { OfficeSelection, OfficeWorkbookFind } from '../src/office/viewer/adapter.js';
 import type { OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
 import { createSurfaceContextFixture } from '../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 
 const source = { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'prices.xlsx' } as const;
@@ -28,9 +31,11 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-function fileFixture(find?: OfficeWorkbookFind) {
+type Letter = Readonly<{ bytes: Uint8Array; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
+
+function fileFixture(find?: OfficeWorkbookFind, letter?: Letter) {
     let revision = 'rev1';
-    let bytes = workbook('12');
+    let bytes = letter?.bytes ?? workbook('12');
     let value = '12';
     let select: ((selection: OfficeSelection) => void) | undefined;
     const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
@@ -63,7 +68,7 @@ function fileFixture(find?: OfficeWorkbookFind) {
             const root = createRoot(container);
             roots.set(root, container);
             const element = <T extends HTMLElement = HTMLElement>(id: string) => container.querySelector<T>('[data-testid="' + id + '"]');
-            await act(async () => root.render(officeSurface({ file, loadAdapter })({
+            await act(async () => root.render(officeSurface({ file, loadAdapter, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
                 surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
                 plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
                 hostApi: { ...host, ...head, async readResource() { throw new Error('Unexpected Resource read'); } } as RenderContext['hostApi'],
@@ -187,4 +192,39 @@ it('finds and steps through workbook matches from the file head', async () => {
     await page.press('office-workbook-find.close');
     expect(page.element('office-workbook-find.input')).toBeNull();
     expect(clear).toHaveBeenCalled();
+});
+
+it("puts a letter's copy with tracked changes into the file's menu and says how each try went", async () => {
+    const bytes = new Uint8Array(await readFile(join(import.meta.dirname, 'office/fixtures/word-section-marks.docx')));
+    const sha256 = computeSha256HexDigest(bytes);
+    const source = { kind: 'artifact', artifactId: 'letter', revision: 'rev1' } as const;
+    const make = vi.fn<NonNullable<OfficeDocumentOptions['makeTrackedCopy']>>()
+        .mockResolvedValueOnce({ code: 'could_not_load' }).mockResolvedValue({ bytes: Uint8Array.of(0x50, 0x4b).buffer });
+    const file = fileFixture(undefined, { bytes, makeTrackedCopy: make, file: {
+        source, ref: { kind: 'artifact', handle: 'now' }, beforeRef: { kind: 'artifact', handle: 'before' }, format: 'docx',
+        change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256, revision: 'rev0' },
+            after: { sha256, revision: 'rev1' }, changes: [], consequences: [], notices: [] },
+    } });
+    file.saveOpenableContent.mockResolvedValue({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' });
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    const notify = vi.fn(async () => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    await file.open({ setHead, notify, async onHeadPress(listener) {
+        receive = listener;
+        return { dispose() {} };
+    } });
+    const row = { id: 'word-copy', label: 'Copy with tracked changes', detail: 'For somebody who works in Word', busy: false };
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', menu: [row] })));
+    expect(make).not.toHaveBeenCalled();
+
+    await act(async () => { receive!({ press: 'menu', id: row.id }); });
+    await vi.waitFor(() => expect(notify).toHaveBeenLastCalledWith(
+        'Couldn’t load what the copy needs. Try again from the menu.', { severity: 'error' }));
+    expect(setHead).toHaveBeenCalledWith(expect.objectContaining({ menu: [{ ...row, busy: true }] }));
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ menu: [row] }));
+    expect(file.saveOpenableContent).not.toHaveBeenCalled();
+
+    await act(async () => { receive!({ press: 'menu', id: row.id }); });
+    await vi.waitFor(() => expect(notify).toHaveBeenLastCalledWith('Saved as Letter, with changes.docx', { severity: 'info' }));
+    expect(file.saveOpenableContent).toHaveBeenCalledWith(expect.objectContaining({ as: 'copy' }), expect.anything());
 });

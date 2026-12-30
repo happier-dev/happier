@@ -145,5 +145,14 @@
   "plugins.documentPreviews.word.keepReturns": "„Zachowaj” wprowadzi to do Twojego listu.",
   "plugins.documentPreviews.word.keepReturnsAll": "„Zachowaj” wprowadzi to do Twojego listu razem z wcześniejszymi zmianami w tej kopii.",
   "plugins.documentPreviews.word.letterChanged": "Twój list zmienił się od utworzenia tej kopii, więc nic nie zapisano. Kopia nadal tu jest.",
+  "plugins.documentPreviews.word.copy": "Kopia ze śledzonymi zmianami",
+  "plugins.documentPreviews.word.noUndo": "Bez cofania: poprzednia wersja nie jest już przechowywana.",
+  "plugins.documentPreviews.word.copyNotLoaded": "Nie udało się wczytać tego, co jest potrzebne do kopii. Spróbuj ponownie z menu.",
+  "plugins.documentPreviews.word.copyFor": "Dla kogoś, kto pracuje w Wordzie",
+  "plugins.documentPreviews.word.copying": "Tworzenie kopii…",
+  "plugins.documentPreviews.word.copySaved": "Kopia jest zapisana.",
+  "plugins.documentPreviews.word.copyFailed": "Nie udało się utworzyć kopii. Ten plik jest jak wcześniej.",
+  "plugins.documentPreviews.word.olderMarks": "W Wordzie „Zaakceptuj wszystkie” przyjmuje też starsze zmiany. „Odrzuć wszystkie” cofa też to, co wstawiono wcześniej.",
+  "plugins.documentPreviews.word.copyNamed": "Zapisano jako {name}",
   "plugins.documentPreviews.word.gone": "Wcześniejsza wersja nie jest już przechowywana, więc nie ma Cofnij ani kopii ze śledzonymi zmianami."
 }

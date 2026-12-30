@@ -30,13 +30,17 @@ export const OfficeChangeSchema = object({
     changes: array(delta), consequences: array(delta), notices: array(nonempty),
 }, closed);
 
+const trackedCopy = object({ changeId, afterSha256: OfficeHashSchema, hadPriorRevisions: union([literal(true), literal(false)]) }, closed);
+
 export const OfficeInspectInputSchema = union([
     object({ address: OfficeAddressSchema }, closed),
     object({ changeId }, closed),
+    object({ changeId, copyPair: object({ afterSha256: OfficeHashSchema }, closed) }, closed),
     object({ source: OfficeSourceSchema, changeId: changeId.optional(), observedSha256: OfficeHashSchema.optional() }, closed),
 ]);
 export const OfficeInspectResultSchema = union([
-    object({ kind: literal('no_review'), notices: array(nonempty).optional() }, closed),
+    object({ kind: literal('no_review'), notices: array(nonempty).optional(), trackedCopy: trackedCopy.optional() }, closed),
+    object({ kind: literal('docx_copy_pair'), beforeBase64: nonempty, afterBase64: nonempty }, closed),
     object({
         kind: literal('inspected'), address: OfficeAddressSchema, sheets: array(nonempty),
         cells: array(object({ ref: cellRef, value, formula: string().optional(), name: nonempty.optional(), text: string().optional() }, closed)),
@@ -48,7 +52,7 @@ export const OfficeInspectResultSchema = union([
     }, closed),
     object({
         kind: literal('review'), state: union([literal('prepared'), literal('original'), literal('changed')]),
-        change: OfficeChangeSchema,
+        change: OfficeChangeSchema, trackedCopy: trackedCopy.optional(),
     }, closed),
     object({ kind: literal('review'), state: literal('could_not_check'), code: nonempty, change: OfficeChangeSchema.optional() }, closed),
 ]);

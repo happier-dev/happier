@@ -1,6 +1,6 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import type { BuildOptions, BuildResult, OutputFile } from 'esbuild';
+import type { BuildOptions, BuildResult } from 'esbuild';
 
 import { ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1, ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlWorkerScriptV1';
 import { PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2, PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
@@ -11,7 +11,7 @@ import type { PluginUiArtifactsManifestV2 } from '../hostedWebRuntime.js';
 
 import { PluginUiBuildError } from './errors.js';
 import { isSvgAndroidTouchSoundImport } from './isSvgAndroidTouchSoundImport.js';
-import { hostedWebModuleAssets, hostedWebModuleOutputNames } from './hostedWebModuleAssets.js';
+import { hostedWebModuleAssets, hostedWebModuleOutputNames, type HostedWebOutputAsset } from './hostedWebModuleAssets.js';
 import {
     discoverAllPluginUiArtifacts,
     type DiscoveredHostedStaticPluginUiArtifact,
@@ -156,8 +156,8 @@ async function collectHostedStaticFiles(
     if (hasConventionalSourceEntry) {
         const { build } = await import('esbuild');
         const outputDirectory = join(declaration.sourceRoot, 'assets');
-        const workerAssets = new Map<string, OutputFile>();
-        let compiledFiles: readonly OutputFile[];
+        const workerAssets = new Map<string, HostedWebOutputAsset>();
+        let compiledFiles: readonly HostedWebOutputAsset[];
         try {
             const options: BuildOptions = {
                 absWorkingDir: declaration.sourceRoot,

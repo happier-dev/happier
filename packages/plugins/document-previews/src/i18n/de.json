@@ -145,5 +145,14 @@
   "plugins.documentPreviews.word.keepReturns": "„Behalten“ übernimmt das in deinen Brief.",
   "plugins.documentPreviews.word.keepReturnsAll": "„Behalten“ übernimmt das in deinen Brief, mit den früheren Änderungen in dieser Kopie.",
   "plugins.documentPreviews.word.letterChanged": "Dein Brief hat sich geändert, seit diese Kopie entstand. Darum wurde nichts gespeichert. Die Kopie ist noch da.",
+  "plugins.documentPreviews.word.copy": "Kopie mit markierten Änderungen",
+  "plugins.documentPreviews.word.noUndo": "Kein Rückgängig: Die Fassung davor ist nicht mehr aufbewahrt.",
+  "plugins.documentPreviews.word.copyNotLoaded": "Was für die Kopie nötig ist, konnte nicht geladen werden. Versuch es im Menü noch einmal.",
+  "plugins.documentPreviews.word.copyFor": "Für jemanden, der mit Word arbeitet",
+  "plugins.documentPreviews.word.copying": "Kopie wird erstellt …",
+  "plugins.documentPreviews.word.copySaved": "Die Kopie ist gespeichert.",
+  "plugins.documentPreviews.word.copyFailed": "Die Kopie konnte nicht erstellt werden. Diese Datei ist wie vorher.",
+  "plugins.documentPreviews.word.olderMarks": "In Word nimmt „Alle annehmen“ auch die älteren Änderungen an. „Alle ablehnen“ nimmt auch zurück, was früher eingefügt wurde.",
+  "plugins.documentPreviews.word.copyNamed": "Als {name} gespeichert",
   "plugins.documentPreviews.word.gone": "Die frühere Version ist nicht mehr da. Darum gibt es kein Rückgängig und keine Kopie mit markierten Änderungen."
 }
