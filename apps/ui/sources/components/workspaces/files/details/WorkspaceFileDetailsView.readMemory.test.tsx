@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -113,6 +114,8 @@ beforeEach(async () => {
                             }] }] : [] } });
                 return { success: true, comparison, metadata: { sourceKey: comparison.id, source: comparison.source } };
             }
+            readStarted = true;
+            if (readFails) return { success: false, error: 'Live file unavailable' };
             return { success: true, exists: true, kind: 'file', sizeBytes: Buffer.byteLength(text) };
         } });
     fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot());
@@ -436,5 +439,28 @@ it('captures the real read owners into tab state and restores both after a pane 
         await vi.waitFor(() => expect(screen.findByTestId('file-viewer-find.input')?.props.value).toBe('line 12'));
         await vi.waitFor(() => expect(scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 11 })));
         expect(scrollToIndex.mock.calls.some(([target]) => target.index === 7)).toBe(false);
+    } finally { await screen.unmount(); }
+});
+
+it.each([['source.txt', 'file-details-unreachable'], ['Spring prices.xlsx', 'office-computer-off-waits']])('waits for the computer of %s that failed to open and reads it when the computer is back', async (name, waits) => {
+    const presence = (online: boolean) => {
+        const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        return publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: fixture.storage.getState().profileScope!.accountId },
+            [{ ...machine, presenceProtocolVersion: 1, active: online, activeAt: Date.now() }]);
+    };
+    readFails = true;
+    const screen = await fixture.render(<PluginSurfaceFocusEligibilityProvider active><KeyboardShortcutProvider handlers={{}}>
+        <WorkspaceFileDetailsView scopeId={scopeId} scope={fixture.scope} filePath={name} sessionIdForAugmentation={null} />
+    </KeyboardShortcutProvider></PluginSurfaceFocusEligibilityProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('file-details-error')).toBeTruthy());
+        await act(async () => { await presence(false); });
+        await vi.waitFor(() => expect(screen.findByTestId(waits)).toBeTruthy());
+        expect(screen.findByTestId('file-details-error')).toBeNull();
+        readFails = false; readStarted = false;
+        await act(async () => { await presence(true); });
+        await vi.waitFor(() => expect(readStarted).toBe(true));
+        await vi.waitFor(() => expect(screen.findByTestId(waits)).toBeNull());
+        expect(screen.findByTestId('file-details-error')).toBeNull();
     } finally { await screen.unmount(); }
 });

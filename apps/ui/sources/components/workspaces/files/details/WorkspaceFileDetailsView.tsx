@@ -11,6 +11,7 @@ import { Platform, ScrollView, View } from 'react-native';
 
 import { buildFilePageMenuActions, FilePageHeader, FilePageToolbar, useRetainedMenuActions } from '@/components/workspaces/files/file/FilePageHeader';
 import { FilePagePluginViewerHeader } from '@/components/workspaces/files/file/FilePagePluginViewerHeader';
+import { OfficeComputerAwayState } from '@/components/workspaces/files/file/OfficeComputerAway';
 import { WorkspaceConnectedEditor } from '@/components/workspaces/files/file/connectedEditor/WorkspaceConnectedEditor';
 import { OfficeFileActivity } from '@/components/workspaces/files/file/OfficeFileActivity';
 import { resolveFilePageEditControl } from '@/components/workspaces/files/file/filePageModel';
@@ -1728,6 +1729,19 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     // Captured Changes owns its loading/error states; current working-tree reads serve other views.
     const showingCapturedChanges = displayMode === 'diff' && !changesReview.live;
     const fatalError = !showingCapturedChanges && Boolean(error) && !previewTooLarge && !diffContent && !fileContent && !tooLarge;
+    // A file its computer couldn't give opens by itself once that computer answers again.
+    const waitsForMachine = React.useRef(false);
+    React.useEffect(() => {
+        if (checkoutReachability.unreachable) {
+            waitsForMachine.current = fatalError;
+        } else if (waitsForMachine.current) {
+            waitsForMachine.current = false;
+            onRefresh();
+        }
+    }, [checkoutReachability.unreachable, fatalError, onRefresh]);
+    const machineAwayState = fileViewer.labelKey === 'files.kind.office'
+        ? <OfficeComputerAwayState reachability={checkoutReachability} />
+        : <CheckoutUnreachableState reachability={checkoutReachability} testID="file-details-unreachable" />;
 
     // One preview identity for the body and the Media stage it opens (P2 §3.3): the stage reuses these bytes.
     // SVG is held text on this page. Its stage consumes those same bytes through the preview owner,
@@ -2075,7 +2089,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                 }}
             >
                 {fatalError && !isEditingFile ? (
-                    <FileErrorState filePath={filePath} error={error} onRetry={onRefresh} />
+                    checkoutReachability.unreachable ? machineAwayState
+                        : <FileErrorState filePath={filePath} error={error} onRetry={onRefresh} />
                 ) : tooLarge && !fileContent && !isEditingFile && !bodyLoading && displayMode !== 'diff' ? (
                     <FileTooLargeState
                         sizeBytes={tooLarge.sizeBytes}
@@ -2089,7 +2104,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     <FileTooLargeState sizeBytes={null} onDownload={share.download} />
                 ) : bodyLoading ? (
                     // Nothing of this file is held yet and its machine isn't answering: say what it waits for.
-                    checkoutReachability.unreachable ? <CheckoutUnreachableState reachability={checkoutReachability} testID="file-details-unreachable" />
+                    checkoutReachability.unreachable ? machineAwayState
                         : textKind && displayMode !== 'markdown' ? (
                             <View style={{ flex: 1 }}>
                                 <FileReadingLine machineName={checkoutReachability.machineName} />
