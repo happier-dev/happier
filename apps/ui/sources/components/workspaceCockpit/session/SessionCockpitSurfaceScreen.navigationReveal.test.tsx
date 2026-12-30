@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installNavigationCommonModuleMocks } from '@/components/ui/navigation/navigationTestHelpers';
-import type { Message } from '@/sync/domains/messages/messageTypes';
 import type { SessionMobileSurface } from './sessionCockpitState';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -37,11 +36,6 @@ vi.mock('react-native-mmkv', () => {
     return { MMKV };
 });
 
-const transcriptState = vi.hoisted(() => ({
-    ids: [] as string[],
-    messagesById: {} as Record<string, unknown>,
-}));
-
 installNavigationCommonModuleMocks({
     // The cockpit tree reaches far more typography styles than the navigation panel alone,
     // so keep the real constants rather than a narrow stub.
@@ -61,16 +55,7 @@ installNavigationCommonModuleMocks({
             ),
         });
     },
-    storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            useLocalSetting: () => null,
-            useForkedTranscriptSnapshot: () => null,
-            useSessionTranscriptIds: () => ({ ids: transcriptState.ids, isLoaded: true }),
-            useSessionMessagesById: () => transcriptState.messagesById,
-            useSessionMessages: () => ({ messages: [], isLoaded: true }),
-        });
-    },
+    storage: (importOriginal) => importOriginal(),
 });
 
 vi.mock('expo-router', async () => {
@@ -107,37 +92,24 @@ vi.mock('@/components/sessions/panes/surfaces/SessionTerminalSurface', () => ({
 }));
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('@/sync/store/hooks', () => ({ useActiveServerAccountScope: () => null }));
-vi.mock('@/sync/sync', () => ({ sync: { prefetchForkedTranscriptContext: async () => undefined } }));
-vi.mock('@/hooks/session/useUserMessageHistory', () => ({
-    useUserMessageHistoryRemoteEntries: () => ({
-        rows: [],
-        hasMore: false,
-        nextBeforeSeq: null,
-        pagesLoaded: 0,
-        pendingEncryption: false,
-        requestNextPage: () => {},
-    }),
-}));
 
-const ENTRY_TEST_ID = 'session-transcript-navigation-entry:session-1:user-turn:3';
+const SESSION_ID = 'session-1';
+const ENTRY_TEST_ID = `session-transcript-navigation-entry:${SESSION_ID}:user-turn:3`;
 
-function userMessage(id: string, seq: number, text: string): Message {
-    return {
-        id,
+async function seedTranscript(): Promise<void> {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const state = storage.getState();
+    state.resetSessionMessages(SESSION_ID);
+    state.applyMessages(SESSION_ID, [{
+        id: 'm3',
         localId: null,
-        seq,
-        createdAt: seq * 1000,
-        kind: 'user-text',
-        text,
-        displayText: text,
-    } as unknown as Message;
-}
-
-function seedTranscript() {
-    const messages = [userMessage('m3', 3, 'Run the tests')];
-    transcriptState.ids = messages.map((message) => message.id);
-    transcriptState.messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        seq: 3,
+        createdAt: 3000,
+        isSidechain: false,
+        role: 'user',
+        content: { type: 'text', text: 'Run the tests' },
+    }]);
+    state.applyMessagesLoaded(SESSION_ID);
 }
 
 /**
@@ -165,8 +137,8 @@ async function loadCockpitHarness(): Promise<React.ComponentType<Readonly<{ even
                 <SessionCockpitChromeRegistryProvider>
                     <SessionCockpitSurfaceNavigationProvider value={{ switchSurface, returnToPreviousSurface: () => switchSurface('chat') }}>
                         <SessionCockpitSurfaceScreen
-                            sessionId="session-1"
-                            scopeId="session:session-1"
+                            sessionId={SESSION_ID}
+                            scopeId={`session:${SESSION_ID}`}
                             surface={surface}
                             terminalTabAvailable={false}
                         />
@@ -181,9 +153,9 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
     beforeEach(async () => {
         standardCleanup();
         persistedStorage.clear();
-        seedTranscript();
+        await seedTranscript();
         const { transcriptNavigationPaneStore } = await import('@/components/sessions/transcript/navigation/transcriptNavigationPaneStore');
-        transcriptNavigationPaneStore.set('session-1', null);
+        transcriptNavigationPaneStore.set(SESSION_ID, null);
     });
 
     it('reveals the chat surface before the transcript jump runs', async () => {
@@ -210,7 +182,7 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
 
         // The revealed (un-frozen) transcript host republishes its jump handler.
         await act(async () => {
-            transcriptNavigationPaneStore.set('session-1', {
+            transcriptNavigationPaneStore.set(SESSION_ID, {
                 onEntryPress,
             });
         });
@@ -219,7 +191,7 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         });
 
         expect(onEntryPress).toHaveBeenCalledTimes(1);
-        expect(jumped[0]).toMatchObject({ id: 'session-1:user-turn:3', seq: 3 });
+        expect(jumped[0]).toMatchObject({ id: `${SESSION_ID}:user-turn:3`, seq: 3 });
         expect(events).toEqual(['surface:chat', 'jump']);
     });
 
