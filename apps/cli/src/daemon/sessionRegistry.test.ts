@@ -209,6 +209,76 @@ describe('sessionRegistry', () => {
     expect((await listSessionMarkers())[0]).not.toHaveProperty('scopedSessionRequester');
   });
 
+  it('keeps an encrypted guest Session held when a different Session of the guest stops it', async () => {
+    const { default: axios } = await import('axios');
+    const { createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+    const { requestSessionStop } = await import('@/session/services/requestSessionStop');
+    const { readKeptScopedSession, writeSessionMarker, removeSessionMarker } = await import('./sessionRegistry');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+    const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol');
+    const target = { kind: 'session' as const, sessionId: 'cmwlgfetg00vo5jmcd04fj6zb' };
+    const placement = { accountId: 'guest', machineId: 'host-machine', installationId: 'host-installation' };
+    const home = 'home-server';
+    const ownerCredentials = { token: 'guest-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      credentials: ownerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      encryptionKey: new Uint8Array(32).fill(8), encryptionVariant: 'dataKey',
+      metadata: { path: '/repo', machineId: placement.machineId }, agentState: null,
+    });
+    let rawSession = createSessionRecordFixture({ id: target.sessionId, active: true,
+      encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, share: null,
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+    const authorization = { v: 1 as const, token: 'admitted-stop', binding: {
+      ...placement, serverIdentityId: home, custodianAccountId: 'host-owner', actionId: 'session.stop' as const,
+      requestId: 'stop-request', accountEncryptionMode: 'e2ee' as const, target, requestEnvelopeDigest: 'a'.repeat(43),
+      authentication: { kind: 'account' as const, tokenEpoch: 1 },
+      sessionStopAdmission: { ...placement, homeId: home, sessionId: target.sessionId },
+    } };
+    const trackingKey = legacyPidSessionTrackingKey(12351);
+    await writeSessionMarker({ trackingKey, pid: 12351, happySessionId: target.sessionId,
+      processStartTimeMs: 1234, respawn: { version: 1, directory: '/repo', vendorResumeId: 'target-conversation' },
+      scopedSessionRequester: { homeServerIdentityId: home, attribution: { ...placement, serverId: 'profile' },
+        start: { ...authorization, binding: { ...authorization.binding, actionId: 'session.spawn_new',
+          restrictedTarget: true, target: { kind: 'machine', machineId: placement.machineId } } } } });
+    const read = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${target.sessionId}`) return { status: 200, data: { session: rawSession } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 1, contentKeyFingerprint: null, signingKeyFingerprint: null } };
+      }
+      throw new Error(`Unexpected Home read: ${path}`);
+    });
+    const caller = { kind: 'session' as const, sessionId: 'manager-session', starterDepth: 0, turnDepth: 0 };
+    try {
+      const result = await runWithServerHttpBaseUrl('https://home.test', () => requestSessionStop({
+        credentials: { token: ownerCredentials.token, encryption: null },
+        idOrPrefix: target.sessionId, stopIntent: 'explicit_stop',
+        externalAction: { effectActionId: 'session.stop', installationId: placement.installationId, privateKey: 'fixture-key',
+          context: { surface: 'agent', authority: 'account_automation', actionCaller: caller, actionRequestId: authorization.binding.requestId,
+            externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+            agentStartContext: { caller, baseline: { machineId: placement.machineId, directory: '/repo' },
+              ledSubtreeSessionIds: [target.sessionId], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default' } } },
+        // Home RPC is the boundary. Publish the exact target's process exit.
+        invokeMachineRpc: async ({ request }) => {
+          expect(request).toEqual({ sessionId: target.sessionId });
+          rawSession = { ...rawSession, active: false };
+          await removeSessionMarker(trackingKey);
+          return { status: 'stopped' };
+        },
+      }));
+      expect(result).toMatchObject({ stopped: true });
+      expect(result.holdFailure).toBeUndefined();
+      expect(result.ok).toBe(true);
+      expect(await readKeptScopedSession(target.sessionId)).toMatchObject({ personStoppedAt: expect.any(Number) });
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it.each(['plain', 'e2ee'] as const)('in %s mode keeps what a stopped scoped Session needs to run again until it runs again, and nothing for other Sessions', async accountEncryptionMode => {
     vi.doMock('node:fs', async () => {
       const actual = await vi.importActual<typeof import('node:fs')>('node:fs');

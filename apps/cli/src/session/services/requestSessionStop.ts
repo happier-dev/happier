@@ -6,7 +6,7 @@ import { stopDaemonSession } from '@/daemon/controlClient';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { listSessionMarkers, removeSessionMarkerIfOwned } from '@/daemon/sessionRegistry';
+import { keepScopedSessionStoppedByPerson, listSessionMarkers, removeSessionMarkerIfOwned } from '@/daemon/sessionRegistry';
 import { createStopSession } from '@/daemon/sessions/stopSession';
 import { projectSessionStopOutcomeV1, SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
@@ -507,23 +507,36 @@ export async function requestSessionStop(params: Readonly<{
       return { ...owningMachine.stopRefusal, code: owningMachine.stopRefusal.errorCode };
     }
     phase = 'write_stop_intent';
-    await recordSessionStopIntent({
-      credentials: params.credentials,
-      sessionId: resolved.sessionId,
-      rawSession,
-      requestId: stopRequestId,
-      actionContext: params.actionContext ?? params.externalAction?.context,
-      stopIntent: params.stopIntent,
-      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-      ...(accountCurrentness ? { accountEncryptionCurrentness: accountCurrentness } : {}),
-      ...(signal ? { signal } : {}),
-    }).catch(error => {
+    try {
+      // The admitted guest's host can keep the wake hold without opening Account-private metadata.
+      const stopBinding = params.externalAction?.context.externalActionExecutionAuthorization?.binding;
+      const scopedHold = params.stopIntent === 'explicit_stop' && controlIntent === 'manager'
+        && stopBinding?.accountEncryptionMode === 'e2ee' && stopBinding.accountId !== stopBinding.custodianAccountId
+        && admittedMachineId && stopAdmission && stopAdmission.installationId === params.externalAction?.installationId;
+      if (scopedHold) signal?.throwIfAborted();
+      if (!scopedHold || !await keepScopedSessionStoppedByPerson(resolved.sessionId, {
+        serverId: stopAdmission.homeId, accountId: stopAdmission.accountId,
+        machineId: stopAdmission.machineId, installationId: stopAdmission.installationId,
+      })) {
+        await recordSessionStopIntent({
+          credentials: params.credentials,
+          sessionId: resolved.sessionId,
+          rawSession,
+          requestId: stopRequestId,
+          actionContext: params.actionContext ?? params.externalAction?.context,
+          stopIntent: params.stopIntent,
+          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+          ...(accountCurrentness ? { accountEncryptionCurrentness: accountCurrentness } : {}),
+          ...(signal ? { signal } : {}),
+        });
+      }
+    } catch (error) {
       holdFailure = readSessionMetadataMutationFailureCodeV1(error);
       logger.infoFile('[SESSION STOP] Stop hold not recorded', {
         sessionId: resolved.sessionId, phase, code: holdFailure,
         classification: classifyServerEndpointError(error),
       });
-    });
+    }
     if (!rawSession.active && rawSession.lifecycleStateReason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
       return { ok: true, sessionId: resolved.sessionId, stopped: false,
         stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };

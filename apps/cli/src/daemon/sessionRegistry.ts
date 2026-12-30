@@ -403,22 +403,28 @@ export async function keepsNoScopedSession(sessionId: string): Promise<boolean> 
     && !await isRecorded();
 }
 
-/** The person of this scoped Session pressed Stop. The mark goes when the Session runs again: that runner has a marker of its own. */
-export async function keepScopedSessionStoppedByPerson(sessionId: string): Promise<void> {
+/** Records the scoped Session's wake hold until its next runner takes over. */
+export async function keepScopedSessionStoppedByPerson(sessionId: string, target?: RequesterWorkAttributionV1): Promise<boolean> {
   const personStoppedAt = Date.now();
+  const matches = (requester: StoppedScopedSession['scopedSessionRequester']) => !target
+    || matchesSessionMemberPlacement({ ...requester.attribution, serverId: requester.homeServerIdentityId }, target);
+  let marked = false;
   for (const { trackingKey, happySessionId } of await listSessionMarkers()) {
     if (happySessionId !== sessionId) continue;
     await runWithSessionMarkerMutationLock(trackingKey, async () => {
       const existing = await readSessionMarker(trackingKey);
-      if (!existing?.scopedSessionRequester || existing.happySessionId !== sessionId) return;
+      if (!existing?.scopedSessionRequester || existing.happySessionId !== sessionId || !matches(existing.scopedSessionRequester)) return;
       const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
       await writeSessionMarkerUnlocked({ ...rest, personStoppedAt });
+      marked = true;
     });
   }
   const path = stoppedSessionRecordPath(sessionId);
-  await runWithStoppedSessionMutationLock(path, async () => {
+  return runWithStoppedSessionMutationLock(path, async () => {
     const stopped = await readStoppedScopedSessionFile(path);
-    if (stopped) await writeJsonAtomic(path, { ...stopped, personStoppedAt });
+    if (!stopped || !matches(stopped.scopedSessionRequester)) return marked;
+    await writeJsonAtomic(path, { ...stopped, personStoppedAt });
+    return true;
   });
 }
 
