@@ -36,8 +36,8 @@ export function createHomeIrohRealIntegrationPlan({
       // through the package's production loader, not the relay-fixture addon.
       { args: ['-s', 'build:native'], cwd: selectedPackageDir },
     ],
-    // The spawned Personal Home starts before the daemon, so prepare the
-    // server's current workspace-package outputs here. In particular this
+    // Every build and journey below reads workspace packages, so prepare the
+    // server's current workspace-package outputs first. In particular this
     // rebuilds the protocol exports from current source instead of consuming
     // a stale dist tree or a frozen/archive representation.
     workspacePreparation: {
@@ -147,6 +147,12 @@ export function runHomeIrohRealIntegration({
   const stableDir = makeTempDirImpl(join(tmpdir(), 'happier-iroh-home-test-'));
   try {
     const stableRelayFixtureAddonPath = join(stableDir, 'relay-fixture.node');
+    // A clean checkout has no Protocol output yet, and the package build below reads it.
+    execPnpmImpl(plan.workspacePreparation.args, {
+      cwd: plan.workspacePreparation.cwd,
+      env,
+      stdio: 'inherit',
+    });
     for (const build of plan.builds.slice(0, 2)) {
       execPnpmImpl(build.args, {
         cwd: build.cwd,
@@ -179,11 +185,6 @@ export function runHomeIrohRealIntegration({
         stdio: 'inherit',
       });
     }
-    execPnpmImpl(plan.workspacePreparation.args, {
-      cwd: plan.workspacePreparation.cwd,
-      env,
-      stdio: 'inherit',
-    });
     execPnpmImpl(plan.cliWorkspacePreparation.args, {
       cwd: plan.cliWorkspacePreparation.cwd,
       env,
