@@ -5246,7 +5246,7 @@ definition:
     expect(await owner.execute({ actionId: 'workflow.run.list', input: { runIds: [runId] }, context: {} }))
       .toMatchObject({ runs: [{ heldCount, heldStep: expectedHeldStep }] });
     const get = () => owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context: {} });
-    if (carrier === 'snapshot') expect(WorkflowRunGetResultV1Schema.parse(await get()).run.heldStep).toEqual(expectedHeldStep);
+    if (carrier === 'snapshot') expect(WorkflowRunGetResultV1Schema.parse(await get()).run.heldStep).toEqual({ ...expectedHeldStep, attempt: index.attempt });
     for (const unavailable of [null, { index: { ...index, lifecycle: 'completed' }, contentEnvelope },
       { index: { ...index, runId: 'other-run' }, contentEnvelope }, { index: { ...index, id: 'other-record' }, contentEnvelope }]) {
       heldFact = unavailable;
