@@ -201,6 +201,8 @@ function mergePendingRequestMetadata(
             : secondary.source
                 ? { source: secondary.source }
                 : {}),
+        // A question is answered as AgentState publishes it (its own-words field, for one); the row keeps what the Agent sent.
+        arguments: (secondary.kind === 'user_action' ? secondary.arguments ?? preferred.arguments : preferred.arguments ?? secondary.arguments),
         // An answer names the question by the time AgentState holds; a transcript row is written later.
         createdAt: secondary.kind === 'user_action' ? secondary.createdAt : secondary.createdAt ?? preferred.createdAt,
         ...(preferred.permissionSuggestions

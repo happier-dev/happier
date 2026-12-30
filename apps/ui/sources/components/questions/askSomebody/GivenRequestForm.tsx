@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 
@@ -104,13 +106,14 @@ export function GivenRequestForm(props: React.PropsWithChildren<Readonly<{
                                 : waiting.unavailable ? t('askSomebody.you.openToAnswer') : null}
                         sendTitle={t('askSomebody.you.sendAnswer')} canSend={ready && repository !== null} canSay={!gone && repository !== null}
                         onCannotSay={cannotSay} onSend={send} />
-                    {gone ? <RoundButton testID={`${testID}.put-away`} size="normal" display="secondary" title={t('common.ok')} onPress={putAway} /> : null}
+                    {gone ? <View style={styles.putAway}><RoundButton testID={`${testID}.put-away`} size="normal" display="secondary" title={t('common.ok')} onPress={putAway} /></View> : null}
                 </> : null}
             </AskedQuestionCard>;
         })}
     </>;
 }
 
+const styles = StyleSheet.create(() => ({ putAway: { alignSelf: 'flex-end' } }));
 const NOTHING: ReadonlySet<number> = new Set();
 
 type Given = Readonly<{ question: SessionPendingRequest | null; /** This device can read what waits in that Session. */ known: boolean }>;

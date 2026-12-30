@@ -42,9 +42,12 @@ export function ownsAskingSession(state: Parameters<typeof selectHomeQualifiedSe
 }
 
 /** Why this question stays with the person whoever is asked, in their words; null where the other one may answer it. */
-export function readWhyItStays(request: HeldQuestion, person: boolean, name: string): string | null {
+export function readWhyItStays(request: HeldQuestion, { person, borrowed, asksItself, name }: Readonly<{ person: boolean; borrowed: boolean; asksItself: boolean; name: string }>): string | null {
     if (request.questionKind === 'money') return t(person ? 'askSomebody.stays.moneyPerson' : 'askSomebody.stays.money', { name });
     if (request.questionKind === 'customer_message') return t('askSomebody.stays.customers');
+    if (asksItself) return t('askSomebody.stays.asksItself', { name });
+    // A Session answers for its own person only.
+    if (borrowed) return t('askSomebody.stays.borrowed', { name });
     return !person && readAgentQuestionAnswerRefusalV1({ kind: 'user_action', questionKind: request.questionKind, questionV1: request.questionV1 })
         ? t('askSomebody.stays.people') : null;
 }
@@ -147,7 +150,7 @@ export async function tellAgain(asking: AskingQuestion, handler: SessionQuestion
 
 export function giveFailureLabel(failure: QuestionHandoverFailure, name: string): string {
     switch (failure.errorCode) {
-        case 'handover_recipient_ineligible': return t('askSomebody.shareEditLine', { name });
+        case 'handover_recipient_ineligible': return t('askSomebody.shareEditLine', { name, level: t('session.access.edit') });
         case 'question_handover_taken_back': return t('askSomebody.changed');
         case 'permission_request_not_found': return t('tools.askUserQuestion.withdrawn');
         default: return consultationFailureLabel({ kind: 'failed', errorCode: failure.errorCode, signInTeamId: failure.signInTeamId });

@@ -21,6 +21,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import { readAskedRequest } from './askedRequest';
+import { readWhyItStays } from './giveQuestions';
 import { openAskSomebody } from './openAskSomebody';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
@@ -167,7 +168,17 @@ it("says before asking that the owner of a borrowed session reads it too", async
     const { screen } = await openWindow({ advisers: ['sams-session'], borrowed: ['sams-session'] });
     await vi.waitFor(() => expect(radio(screen, 'session:sams-session')?.props.accessibilityState?.checked).toBe(true));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('askSomebody.otherAccount')));
+    // Its computer refuses an answer from somebody else's session, so the choice is closed before asking.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('askSomebody.stays.borrowed', { name: t('session.untitled') })));
+    expect(askButton(screen)?.props.disabled).toBe(false);
     await act(async () => Modal.hideAll());
+});
+
+it('keeps a question from the session that asks it, also where the others can go there', () => {
+    const wording = { questionKind: 'wording' as const, questionV1: { lasting: false, mode: 'wait' as const } };
+    const to = { person: false, borrowed: false, name: 'Sign painter' };
+    expect(readWhyItStays(wording, { ...to, asksItself: true })).toBe(t('askSomebody.stays.asksItself', { name: 'Sign painter' }));
+    expect(readWhyItStays(wording, { ...to, asksItself: false })).toBeNull();
 });
 
 it('leaves a person unchosen and says when there is nobody to choose', async () => {
@@ -553,7 +564,7 @@ it('gives a question away only to a person who may answer in its chat, and raise
     await chooseVisibleAda(screen);
     await vi.waitFor(() => expect(screen.findByTestId('ask-somebody.mode:theirs')).not.toBeNull());
     await screen.pressByTestIdAsync('ask-somebody.mode:theirs');
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('askSomebody.shareEditLine', { name: 'Ada' })));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('askSomebody.shareEditLine', { name: 'Ada', level: t('session.access.edit') })));
     expect(screen.findByTestId('ask-somebody.can-open')).toBeNull();
     expect(askButton(screen)?.props.disabled).toBe(true);
     // Asked for advice, nothing has to be opened to her.

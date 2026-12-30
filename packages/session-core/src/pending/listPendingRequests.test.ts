@@ -208,6 +208,19 @@ describe('public status pending request projection', () => {
         ]);
     });
 
+    it('asks a waiting question as Agent State holds it when the transcript row still has the input the Agent sent', () => {
+        const sent = { questions: [{ question: 'Which day?', options: [{ label: 'Monday' }] }] };
+        const published = { questions: [{ ...sent.questions[0], freeform: {} }] };
+        const facts = createPendingFacts({ active: true, agentState: { requests: {
+            question: { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'turn', createdAt: 100, arguments: published },
+        } } });
+        const transcript: Message = { id: 'question-message', kind: 'tool-call', localId: null, createdAt: 100,
+            tool: { id: 'question', name: 'AskUserQuestion', input: sent, state: 'running', createdAt: 100,
+                startedAt: null, completedAt: null, description: null,
+                permission: { id: 'question', turnId: 'turn', status: 'pending', kind: 'user_action' } }, children: [] };
+        expect(listPendingRequests(facts, [transcript]).map(request => request.arguments)).toEqual([published]);
+    });
+
     it('keeps the choices of two waiting questions apart when tool, input and time are the same', () => {
         const ask = (requirementId: string) => ({ tool: 'mcp__files__read', kind: 'permission' as const, arguments: {}, createdAt: 100,
             nativeChoices: { requirementId, source: 'native', choices: [

@@ -137,6 +137,9 @@ function BoundWindow(props: WindowProps & Readonly<{
     const chosenId = chosen === null ? null : chosen.kind === 'asker' ? ASKER : chosen.kind === 'person' ? chosen.principal.key
         : executableParticipantOptionId(chosen.selection) ?? 'added';
 
+    /** The chosen Session or Bot belongs to somebody else. */
+    const borrowed = React.useMemo(() => chosenId !== null && source.sections.some(({ section }) => section.kind === 'static'
+        && section.options.some((option: SelectionListOption & WhoChoiceFacts) => option.id === chosenId && option.borrowed === true)), [chosenId, source.sections]);
     const offered = React.useMemo(() => {
         const ready = (kinds: readonly string[]) => source.sections.filter(entry => kinds.includes(entry.category))
             .flatMap(({ section }) => section.kind === 'static' ? section.options : [])
@@ -172,16 +175,14 @@ function BoundWindow(props: WindowProps & Readonly<{
         // Somebody chosen in the whole list joins the few that stand here.
         const all = offered.map(entry => entry.pick);
         if (!chosen || !adviser || !chosenId || all.some(pick => pick.id === chosenId)) return all;
-        const listed = source.sections.flatMap(({ section }) => section.kind === 'static' ? section.options : [])
-            .find((option: SelectionListOption & WhoChoiceFacts) => option.id === chosenId) as WhoChoiceFacts | undefined;
         return [...all, {
             id: chosenId, name: adviser.name, kind: adviser.kind,
-            line: joinHappierFacts(t(`askSomebody.reads.${adviser.kind}`, { count, folder: null }), listed?.borrowed ? t('askSomebody.otherAccount') : null),
+            line: joinHappierFacts(t(`askSomebody.reads.${adviser.kind}`, { count, folder: null }), borrowed ? t('askSomebody.otherAccount') : null),
             mark: chosen.kind === 'person' ? <SharePrincipalVisual host={SHARE_SHEET_HOST} principal={chosen.principal} testID="ask-somebody.person" />
                 : <Icon name="sparkle" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
-            tag: tagOf(adviser.kind, listed?.borrowed === true),
+            tag: tagOf(adviser.kind, borrowed),
         }];
-    }, [adviser, chosen, chosenId, count, offered, source.sections, theme.colors.text.secondary]);
+    }, [adviser, borrowed, chosen, chosenId, count, offered, theme.colors.text.secondary]);
 
     const pressPick = React.useCallback((id: string) => {
         if (id === ASKER) choose({ kind: 'asker' });
@@ -194,16 +195,17 @@ function BoundWindow(props: WindowProps & Readonly<{
         pressPick(first.pick.id);
     }, [offered, pressPick]);
 
-    const recipient = readGiveRecipient(scope, adviser);
+    const recipient = React.useMemo(() => readGiveRecipient(scope, adviser), [adviser, scope]);
     const availability = useGiveAvailability(scope, items, again === undefined);
     const stays = React.useMemo<ReadonlyMap<string, string | null>>(() => {
         const person = adviser?.kind === 'person';
         return new Map(items.map(item => {
             const known = availability.get(item);
             return [consultationOccurrenceKey(scope, item.occurrence), known === 'no' || !readGivable(scope, item) ? t('askSomebody.stays.notYours')
-                : known === 'notKnown' ? t('askSomebody.stays.notKnown') : readWhyItStays(item.request!, person, adviser?.name ?? '')];
+                : known === 'notKnown' ? t('askSomebody.stays.notKnown') : readWhyItStays(item.request!, { person, borrowed, name: adviser?.name ?? '',
+                    asksItself: recipient?.kind === 'session' && 'sessionId' in item.occurrence && item.occurrence.sessionId === recipient.sessionId })];
         }));
-    }, [adviser, availability, items, scope]);
+    }, [adviser, availability, borrowed, items, recipient, scope]);
     const cards = React.useMemo<AskCard[]>(() => {
         // A kept question carries its choices below its first line.
         const entries = repeat ? repeat.questions.map(({ key, lines }) => ({ key, lines: lines.map(line => line.split('\n', 1)[0]!) })) : items.map(item => ({
@@ -233,7 +235,7 @@ function BoundWindow(props: WindowProps & Readonly<{
         && items.some(({ occurrence }) => 'sessionId' in occurrence && occurrence.sessionId === sessionId
             && !stays.get(consultationOccurrenceKey(scope, occurrence)) && !gone.has(consultationOccurrenceKey(scope, occurrence)))) : [];
     const shareFirst = missing[0] && adviser ? { count: missing.length,
-        line: t(missing.some(sessionId => rights?.get(sessionId)?.read === false) ? 'askSomebody.shareFirstLine' : 'askSomebody.shareEditLine', { name: adviser.name }),
+        line: t(missing.some(sessionId => rights?.get(sessionId)?.read === false) ? 'askSomebody.shareFirstLine' : 'askSomebody.shareEditLine', { name: adviser.name, level: t('session.access.edit') }),
         onShare: () => { showSessionShareSheet({ target: { sessionId: missing[0]!, serverId }, focusTarget: 'access', onDismiss: recheck }); } } : null;
     const ask = React.useCallback(async () => {
         if (!adviser) return;
