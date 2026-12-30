@@ -90,7 +90,14 @@ export function selectHomeCertificateEntries(settings: Pick<HomeSettingsProjecti
  * when this changes (a save, a restart applying, another person's change).
  */
 export function homeCertificateSetupKey(entries: HomeCertificateEntries): string {
-  return JSON.stringify(Object.values(entries).flat().map((entry) => entry ? [entry.key, entry.value, entry.applied?.pending ?? false] : null));
+  return JSON.stringify(Object.values(entries).flat().map((entry) => entry ? [
+    entry.key,
+    entry.value,
+    entry.applied?.pending ?? false,
+    entry === entries.identitySource || entry === entries.forwardedFormat
+      ? isHomeCertificateChoiceUnrecorded(entry) : null,
+    entry.recordedMappingValue,
+  ] : null));
 }
 
 /** A key's value as the draft has it, else as saved. */

@@ -237,9 +237,10 @@ function GatewayTrustPart(props: SectionProps) {
                         entry={proxiesEntry}
                         stageValues={stageTrustedProxies}
                         onEdit={(next) => {
-                            // Supply the initial choice only when the owner has neither saved nor drafted one.
+                            // An emptied draft of a saved peer list is still an edit of that list.
                             if (trust?.source === 'default' && canWrite(editor, trust) && values[trust.key] === undefined
-                                && !proxyList.some((address) => address.trim()) && next.some((address) => address.trim())) {
+                                && proxies.kind !== 'list' && draftedTrustedProxies(entries, {}).kind !== 'list'
+                                && next.some((address) => address.trim())) {
                                 editor.stage(trust.key, stagedBoolean(trust, true));
                             }
                         }}

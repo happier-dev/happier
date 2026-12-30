@@ -56,8 +56,8 @@ export function dropChoicesRecordedMeanwhile(
  * field clears it too; an unchanged, fixed or read-only key is never sent. Field text is parsed by
  * the registry codec, and any text it refuses blocks the whole write.
  *
- * Trust in forwarded certificates keeps a saved Off: without an answer of the owner's, naming the first gateway
- * turns it on (`HomeCertificateSections.tsx`), so a cleared Off would come back as On. The certificate choices keep
+ * Trust in forwarded certificates records an explicit Off even when it matches the default: without an answer of
+ * the owner's, naming the first gateway turns it on (`HomeCertificateSections.tsx`). The certificate choices keep
  * their record too, and one staged as it already is gets recorded, also under a deployment lock. An identity field is
  * never recorded alone: the Home admits nobody new while a locked format beside it stays unrecorded.
  */
@@ -90,7 +90,9 @@ export function buildHomeSettingWrite(
         } else {
             next = staged.value;
         }
-        if (sameValue(next, entry.value)) continue;
+        const recordsTrustOff = key === HOME_CERTIFICATE_SETTING_KEYS.trustForwardedHeaders
+            && entry.source === 'default' && next === false;
+        if (sameValue(next, entry.value) && !recordsTrustOff) continue;
         const clearsAtDefault = entry.source === 'home' && !KEPT_AT_DEFAULT.has(key);
         values[key] = clearsAtDefault && sameValue(entry.declaration?.default, next) ? null : next;
     }

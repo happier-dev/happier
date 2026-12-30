@@ -36,7 +36,6 @@ type TestState =
 export function HomeCertificateTest(props: Readonly<{
     context: HomeAdministrationContext;
     entries: HomeCertificateEntries;
-    restartPending: boolean;
     onOpenSection: (section: HomeCertificateSectionId) => void;
     /** The last certificate answer and the saved setup it checked. */
     onLastFailure?: (title: string | null, setup: string) => void;
@@ -60,27 +59,33 @@ export function HomeCertificateTest(props: Readonly<{
         } as const));
         if (controller.signal.aborted) return;
         if (outcome.kind === 'succeeded') {
-            setState({ kind: 'answered', setup, result: outcome.value });
+            const result = outcome.value;
+            // Both the local stop and the Home's gateway refusal use this result. Neither examined a certificate.
+            if (result.status === 'unavailable' && result.reason === 'connection_required') {
+                const notice = homeCertificateTestAnswer(result, context.homeName, context.scope.serverId);
+                setState({ kind: 'failed', setup, title: notice.title, body: notice.body, section: notice.section ?? undefined });
+            } else {
+                setState({ kind: 'answered', setup, result });
+            }
             return;
         }
         const details = 'details' in outcome.failure ? outcome.failure.details : null;
         const gatewayUrl = details && typeof details === 'object' && 'gatewayUrl' in details
             && typeof details.gatewayUrl === 'string' ? details.gatewayUrl : null;
-        if (gatewayUrl) {
-            const answer = homeCertificateTestAnswer(
-                { status: 'unavailable', reason: 'connection_required' }, context.homeName, context.scope.serverId,
-            );
-            setState({ kind: 'failed', setup, title: answer.title, section: answer.section ?? undefined,
-                body: `${answer.body}\n\n${t('homesJourneys.certificate.forAddress', { address: gatewayUrl })}` });
-        } else {
-            setState({ kind: 'failed', setup, ...homeGovernanceFailureNotice(outcome.failure, { effect: 'read' }) });
-        }
+        const notice = homeGovernanceFailureNotice(outcome.failure, { effect: 'read' });
+        setState({
+            kind: 'failed',
+            setup,
+            title: notice.title,
+            body: gatewayUrl ? t('homesJourneys.certificate.gatewayElsewhere', { address: gatewayUrl }) : notice.body,
+        });
     }, [context.homeName, context.scope, setup]);
 
     // An answer about another setup says nothing about this one.
-    const current = (state.kind === 'answered' || state.kind === 'failed') && state.setup === setup ? state : null;
-    const answer = current?.kind === 'answered' ? homeCertificateTestAnswer(current.result, context.homeName, context.scope.serverId) : null;
-    const answerSection = answer?.section ?? (current?.kind === 'failed' ? current.section : undefined);
+    const current = state.kind === 'answered' && state.setup === setup ? state : null;
+    const failure = state.kind === 'failed' && state.setup === setup ? state : null;
+    const answer = current ? homeCertificateTestAnswer(current.result, context.homeName, context.scope.serverId) : null;
+    const answerSection = answer?.section ?? failure?.section;
     const testing = state.kind === 'testing';
     // Only an answer about the certificate counts; a read that never reached the Home says nothing about it, and a
     // Test not yet run this time (the row was closed and opened again) keeps what the row already says.
@@ -89,14 +94,13 @@ export function HomeCertificateTest(props: Readonly<{
     React.useEffect(() => {
         if (lastFailure !== undefined) onLastFailure?.(lastFailure, setup);
     }, [lastFailure, onLastFailure, setup]);
-    const footnote = props.restartPending
-        ? t('homeGovernance.certificate.testRestartFirst')
-        : testing ? t('homeGovernance.certificate.testing')
-            : current ? t('homeGovernance.certificate.testScope') : t('homeGovernance.certificate.testOptional');
+    const footnote = testing
+        ? t('homeGovernance.certificate.testing')
+        : current ? t('homeGovernance.certificate.testScope') : t('homeGovernance.certificate.testOptional');
 
     return (
         <>
-            {answer || current?.kind === 'failed' ? (
+            {answer || failure ? (
                 <View style={styles.inner}>
                     <ItemGroup header="none" accessibilityLabel={t('homeGovernance.certificate.testAction')}>
                         <Item
@@ -105,8 +109,8 @@ export function HomeCertificateTest(props: Readonly<{
                                 name={answer?.tone === 'success' ? 'check-circle' : 'warning-circle'}
                                 color={answer?.tone === 'success' ? theme.colors.state.success.foreground : theme.colors.state.warning.foreground}
                             />}
-                            title={answer?.title ?? (current?.kind === 'failed' ? current.title : '')}
-                            subtitle={answer?.body ?? (current?.kind === 'failed' ? current.body : undefined)}
+                            title={answer?.title ?? failure?.title ?? ''}
+                            subtitle={answer?.body ?? failure?.body}
                             subtitleLines={0}
                             showChevron={false}
                             accessibilityLiveRegion="polite"
@@ -130,9 +134,9 @@ export function HomeCertificateTest(props: Readonly<{
                             testID={`${testID}.test`}
                             size="small"
                             display="secondary"
-                            title={t(current ? 'homeGovernance.certificate.testAgain' : 'homeGovernance.certificate.testAction')}
+                            title={t(current || failure ? 'homeGovernance.certificate.testAgain' : 'homeGovernance.certificate.testAction')}
                             loading={testing}
-                            disabled={props.restartPending || testing}
+                            disabled={testing}
                             onPress={() => { void run(); }}
                         />
                     )}

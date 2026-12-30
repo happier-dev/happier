@@ -200,14 +200,14 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
             {step === 'saved' ? (
                 <>
                     <SavedSummary editor={editor} entries={entries} context={context} />
-                    {restart ? <SignInProvidersRestartBanner context={context} home={home} /> : null}
-                    <HomeCertificateTest
-                        context={context}
-                        entries={entries}
-                        restartPending={restart}
-                        onOpenSection={openSection}
-                        testID={`${TESTID}.test`}
-                    />
+                    {restart ? <SignInProvidersRestartBanner context={context} home={home} /> : (
+                        <HomeCertificateTest
+                            context={context}
+                            entries={entries}
+                            onOpenSection={openSection}
+                            testID={`${TESTID}.test`}
+                        />
+                    )}
                 </>
             ) : (
                 <>

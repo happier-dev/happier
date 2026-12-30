@@ -186,9 +186,9 @@ describe('Certificate first setup', () => {
         });
         expect(screen.findByTestId(`${SHEET}.save`)).toBeNull();
         expect(screen.findByTestId(`${SHEET}.finish`)).not.toBeNull();
-        // Step 5 carries the saved Test, which waits for the restart the saved proxy list needs.
-        expect(screen.findByTestId(`${SHEET}.test.test`)?.props.disabled).toBe(true);
-        expect(screen.getTextContent()).toContain('homeGovernance.certificate.testRestartFirst');
+        expect(screen.findByTestId('home-runtime-pending-restart')).not.toBeNull();
+        expect(screen.findByTestId(`${SHEET}.test.test`)).toBeNull();
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(0);
     });
 
     it('records the way it recognises people even when nobody changed it', async () => {
@@ -212,8 +212,10 @@ describe('Certificate first setup', () => {
         }]));
     });
 
-    it('explains why a fixed certificate method cannot be tested until its saved proxy change applies', async () => {
-        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-fixed-certificate.example', accountId: 'owner-1' });
+    it('offers the restart remedy until the fixed certificate method can be tested against applied proxies', async () => {
+        const serverId = await harness.addHome({
+            name: 'Harbor', serverUrl: 'https://harbor-fixed-certificate.example', accountId: 'owner-1', serverIdentityId: 'srv_harbor-fixed-certificate',
+        });
         const projection = governanceWithCertificate();
         projection.authenticationOptions = {
             ...projection.authenticationOptions,
@@ -238,21 +240,25 @@ describe('Certificate first setup', () => {
             const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
             await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
             await screen.pressByTestIdAsync(`${ROW}.header`);
-            await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.test`)).not.toBeNull());
             return screen;
         }
         answerSettings(true);
         const pending = await reopen();
-        expect(pending.findByTestId(`${ROW}.test`)?.props.disabled).toBe(true);
-        expect(pending.getTextContent()).toContain('homeGovernance.certificate.testRestartFirst');
+        await waitForHomeGovernance(() => expect(pending.findByTestId('home-runtime-pending-restart')).not.toBeNull());
+        expect(pending.findByTestId(`${ROW}.test`)).toBeNull();
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(0);
 
         await pending.unmount();
         resetHomeSettingsEngineForTests();
         resetHomeSettingsSnapshotsForTests();
         answerSettings(false);
         const running = await reopen();
-        expect(running.findByTestId(`${ROW}.test`)?.props.disabled).not.toBe(true);
-        expect(running.getTextContent()).not.toContain('homeGovernance.certificate.testRestartFirst');
+        await waitForHomeGovernance(() => expect(running.findByTestId(`${ROW}.test`)).not.toBeNull());
+        expect(running.findByTestId('home-runtime-pending-restart')).toBeNull();
+        harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'recognized', identity: { displayName: 'Ana' }, eligibility: 'existing' } });
+        await running.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(running.getTextContent()).toContain('homeGovernance.certificate.testRecognisedTitle'));
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(1);
     });
 
     it('reopens the gateway settings after forwarded certificate trust is saved off', async () => {
