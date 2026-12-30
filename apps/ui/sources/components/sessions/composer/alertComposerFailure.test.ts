@@ -255,6 +255,20 @@ describe('the composer failure presenter', () => {
         }
     });
 
+    it('explains withdrawal for a typed Machine refusal only when the computer is missing', () => {
+        const refused = { type: 'send_failed', errorCode: 'access_denied',
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'access_denied', httpStatus: 403 } };
+        alertComposerActionResultFailure(refused, { sessionMachineMissing: true });
+        expect(openedAlert()).toMatchObject({
+            message: expect.stringContaining(t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') })),
+            disclosed: { code: 'access_denied', causeCode: 'access_denied', causePhase: 'rpc.admission.machine' },
+        });
+
+        vi.mocked(Modal.alert).mockClear();
+        alertComposerActionResultFailure(refused, { sessionMachineMissing: false });
+        expect(openedAlert().message).toBe(t('errors.permissionDenied'));
+    });
+
     it('keeps the generic message for an unrecognized Send refusal', () => {
         alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'unrecognized_send_failure' });
         expect(openedAlert()).toMatchObject({ message: t('common.requestFailed'),

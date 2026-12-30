@@ -67,10 +67,12 @@ function showComposerSendFailure(error: Readonly<{
     // The person declined their own confirmation: the Send did not run and nothing failed.
     if (isActionApprovalDeclinedErrorCode(code)) return;
     const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
-    // The Home answers for a computer it no longer shows this person without saying why. That computer ran their
-    // Session and has left their list, so its access was withdrawn.
-    const withdrawal = resolveMachineAccessWithdrawalCopy(cause.success ? cause.data.errorCode
-        : session?.sessionMachineMissing && MACHINE_REFUSAL_CODES.has(code) ? 'access_removed' : null);
+    // A refusal from a computer that ran this Session and has since left the person's list means access was withdrawn.
+    const machineRefused = MACHINE_REFUSAL_CODES.has(code)
+        && (!cause.success || (cause.data.phase === 'rpc.admission.machine' && cause.data.errorCode === 'access_denied'));
+    const withdrawal = resolveMachineAccessWithdrawalCopy(
+        session?.sessionMachineMissing && machineRefused ? 'access_removed' : cause.data?.errorCode,
+    );
     const asleep = cause.success && isMachineStartRequiredFailureCause(cause.data);
     const details = readSafeFailureDetails(error.details);
     const retry = code === 'session_input_target_unavailable' && details.retryable === true ? session?.retrySend : undefined;
