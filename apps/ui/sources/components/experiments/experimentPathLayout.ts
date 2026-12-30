@@ -32,6 +32,8 @@ export type ExperimentPathLayout = Readonly<{
     targetY: number | null;
     /** Where the line is drawn: a step that rises above it carries words there. */
     targetLines: readonly (readonly [number, number])[];
+    /** Where its words can stand over that line: beside a step, a mark and its number. */
+    targetWords: readonly (readonly [number, number])[];
     targetReached: boolean;
     /** Too many tries for words below the ground: they stay in the list and in the open try. */
     dense: boolean;
@@ -74,6 +76,8 @@ const VALUE_LINE_PX = 16;
 /** A target further away than this many times what was gained would flatten the picture. */
 const FAR_TARGET_RATIO = 2.4;
 const BELOW_TARGET_PX = 5;
+/** The words of the target stand in this line right over it. */
+export const TARGET_WORDS_PX = 26;
 
 const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text.length;
 const valueReach = (text: string) => EXPERIMENT_PATH_METRICS.markRadius + VALUE_GAP_PX + valueWidth(text);
@@ -135,7 +139,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     };
 
     /** What hangs below its step or stands above it says its number where neither the step's words nor a neighbour's mark or number stand. */
-    const placePosts = (items: readonly ExperimentTry[], startX: number, fromY: number) => {
+    const placePosts = (items: readonly ExperimentTry[], startX: number, fromY: number, last: boolean) => {
         const drawn = items.flatMap((item, index) => item.value === null ? [] : [{ index, center: startX + (index + 0.5) * unit, y: placeOf(item.value) }]);
         const own: ExperimentPathPost[] = [];
         items.forEach((item, index) => {
@@ -148,8 +152,10 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
                 const next = near.find((other) => other.index > index);
                 const before = near.filter((other) => other.index < index).at(-1);
                 const beforeValue = before && own[before.index]!.value;
-                const free = next ? next.center - EXPERIMENT_PATH_METRICS.markRadius : startX + items.length * unit;
-                const taken = before ? before.center + (beforeValue?.side === 'right' ? valueReach(beforeValue.text) : EXPERIMENT_PATH_METRICS.markRadius) : startX;
+                // Above the step there is air on both sides: over its own words, and after the last one to the edge.
+                const above = mark.y < fromY;
+                const free = next ? next.center - EXPERIMENT_PATH_METRICS.markRadius : above && last ? size.width : startX + items.length * unit;
+                const taken = before ? before.center + (beforeValue?.side === 'right' ? valueReach(beforeValue.text) : EXPERIMENT_PATH_METRICS.markRadius) : above ? startX - stepWidth : startX;
                 const reach = valueReach(text);
                 if (mark.center + reach <= free) value = { text, width: valueWidth(text), side: 'right' };
                 else if (mark.center - reach >= taken) value = { text, width: valueWidth(text), side: 'left' };
@@ -165,7 +171,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     for (const group of groups) {
         const width = stepWidth + group.posts.length * unit;
         const y = placeOf(group.value);
-        const own = placePosts(group.posts, x + stepWidth, y);
+        const own = placePosts(group.posts, x + stepWidth, y, group === groups.at(-1) && !view.current);
         const hanging = own.find((post) => post.y !== null && post.y > y + 1);
         const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
         steps.push({ id: group.id, x, width, ownWidth: hanging ? Math.max(stepWidth, wordsEnd) : width, y, item: group.item,
@@ -180,6 +186,18 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         from = step.x + step.width + depthX;
     }
     if (targetY !== null && from < size.width - depthX) targetLines.push([from, size.width - depthX]);
+    const targetWords: [number, number][] = [];
+    for (const [start, end] of targetLines) {
+        let free = start;
+        for (const { x: left, width, y, fromY, value } of posts) {
+            const center = left + width / 2;
+            if (y === null || center < start || center > end || Math.min(y, fromY) > targetY! || Math.max(y, fromY) < targetY! - TARGET_WORDS_PX) continue;
+            const beside = (side: 'left' | 'right') => value?.side === side ? valueReach(value.text) : EXPERIMENT_PATH_METRICS.markRadius;
+            targetWords.push([free, center - beside('left')]);
+            free = center + beside('right');
+        }
+        targetWords.push([free, end]);
+    }
     return {
         groundY,
         steps,
@@ -187,6 +205,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         current: view.current ? { x, width: stepWidth, y: placeOf(best) } : null,
         targetY,
         targetLines,
+        targetWords,
         targetReached: target !== null && view.reached,
         dense,
     };

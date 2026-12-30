@@ -9,7 +9,7 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
 import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimentReason, describeExperimentStage } from './experimentCopy';
-import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath } from './experimentPathLayout';
+import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = M.markRadius;
@@ -41,7 +41,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     const layout = React.useMemo(() => layoutExperimentPath(view, { ...size, topRoom: M.minimumTopRoom, small }), [size, small, view]);
     // The words stand where the line is free of steps; beside a step they would run into it.
     const [targetWidth, setTargetWidth] = React.useState(0);
-    const targetLeft = layout?.targetLines.find(([from, to]) => to - from >= targetWidth)?.[0] ?? 0;
+    const targetLeft = layout?.targetWords.find(([from, to]) => to - from >= targetWidth)?.[0] ?? 0;
     const patternId = React.useId().replace(/[^a-zA-Z0-9]/g, '');
     const { measure } = view;
     const ink = theme.colors.text.primary;
@@ -130,7 +130,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                         <Line x1={0} x2={size.width} y1={layout.groundY} y2={layout.groundY} stroke={ink} strokeOpacity={0.16} />
                     </Svg>
                     {layout.targetY === null || measure.target === null ? null : (
-                        <View style={[styles.target, { top: layout.targetY - 26, left: targetLeft === 0 ? 0 : targetLeft + theme.space.s8 }]} pointerEvents="none"
+                        <View style={[styles.target, { top: layout.targetY - TARGET_WORDS_PX, left: targetLeft === 0 ? 0 : targetLeft + theme.space.s8 }]} pointerEvents="none"
                             onLayout={(event) => setTargetWidth(Math.ceil(event.nativeEvent.layout.width) + theme.space.s8)}>
                             {layout.targetReached ? <Icon name="check" size={ICON_SIZE.xs} color={reached} /> : null}
                             <Text variant="body" emphasis="medium" numberOfLines={1} style={layout.targetReached ? { color: reached } : undefined}>

@@ -78,6 +78,17 @@ describe('layoutExperimentPath', () => {
         expect(crowded.posts.slice(0, -1).map(({ value }) => value)).toEqual(crowded.posts.slice(0, -1).map(() => null));
     });
 
+    it('says the number of a try above its step in the open air, and keeps the words of the target clear of its mark', () => {
+        const words = measure({ format: (value) => `${value} ms`, target: 50 });
+        const drawn = layoutExperimentPath(view([attempt('quick', 42, 'unresolved')], null, { measure: words, before: { value: 400, readings: [] } }), { ...size, width: 648 })!;
+        const [mark] = drawn.posts;
+        const at = mark!.x + mark!.width / 2;
+        expect(mark!.value).toMatchObject({ text: '42 ms', side: 'right' });
+        expect(drawn.targetWords.every(([from, to]) => to < at || from > at + mark!.value!.width)).toBe(true);
+        expect(drawn.targetWords.map(([from, to]) => to - from > 170)).toEqual([false, true]);
+        expect(drawn.targetLines).toEqual([[0, expect.any(Number)]]);
+    });
+
     it('keeps room below the ground only for words that are drawn there', () => {
         const some = layoutExperimentPath(view([attempt('worse', 11, 'worse')], null), size)!;
         const none = layoutExperimentPath(view([attempt('one', 9, 'kept')], 'one'), size)!;
