@@ -37,7 +37,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { t } from '@/text';
@@ -968,10 +968,10 @@ const LIMIT = { kind: 'exhausted', rounds: 4 };
 /** A Review that fixes and reviews again, opened after its round settled; `runs` answers each exact Run as the Home does. */
 async function openImproveReview(id: string, runs: Readonly<Record<string, ImproveRun | 'unreachable'>>, viewer: 'starter' | 'colleague' = 'starter',
     reviewerOutcomes: ReviewArtifactBodyV1['rounds'][number]['reviewerOutcomes'] = [],
-    computerOnline = true, roundCount = 1) {
+    computerOnline = true, roundCount = 1, activeHome?: { serverId: string; accountId: string }) {
     const machineId = 'improve-machine';
     const accountId = `${id}-home`;
-    const home = await addReviewHome(id, accountId, 'Review the totals', true, Promise.resolve(), undefined, undefined, {
+    const home = await addReviewHome(id, accountId, 'Review the totals', activeHome === undefined, Promise.resolve(), undefined, undefined, {
         reviewerIds: ['step-1-reviewer-1'], reviewerOutcomes, runs: [{ kind: 'workflow', runId: IMPROVE_RUN }],
     }, true, { roundCount, findings: roundCount > 1 ? 2 : 1, requestedBy: { actorKind: 'person', accountId: viewer === 'starter' ? accountId : 'starter-account' } });
     homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
@@ -1041,11 +1041,11 @@ async function openImproveReview(id: string, runs: Readonly<Record<string, Impro
         } };
     } });
     const previous = storage.getState();
-    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId } });
+    storage.setState({ profileScope: activeHome ?? { serverId: home.serverId, accountId: home.accountId } });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    navigator.params = { id, serverId: home.serverId };
+    navigateToReview(id, home.serverId);
     const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
-    return { screen, served, summaryOf, dismissFindingFromAnotherDevice, scope: { serverId: home.serverId, accountId: home.accountId },
+    return { screen, served, summaryOf, dismissFindingFromAnotherDevice, token: home.token, scope: { serverId: home.serverId, accountId: home.accountId },
         says: (text: string) => waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(text)),
         handOverDisabled: () => {
             const link = screen.findHostByTestId('review-detail:improve-hand-over');
@@ -1110,6 +1110,47 @@ it('finds the fix that goes on from the limit after reopening and offers nothing
         await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(page.summaryOf(IMPROVE_CONTINUATION, 'succeeded', 2))]));
         await page.says(t('reviewImprove.changedNothing'));
         await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
+    } finally { await page.close(); }
+});
+
+it('shows the limit and follows continuation pushes on the addressed Review Home', async () => {
+    const id = 'addressed-improve';
+    const active = await addReviewHome(id, 'active-improve-home', 'Other Review', true);
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'running' } }, 'starter', [], true, 1, active);
+    const storagePath = '/v3/automations/runs/workflow-storage';
+    const pushRunChange = (serverId: string, runId: string) => act(async () => {
+        publishHomeAccountChangeWake(serverId, { t: 'account-change', entityIds: [`workflow-run:${runId}`], changeKinds: ['account'] }, 'socket');
+    });
+    const anotherRound = () => page.screen.findHostByTestId('review-detail:another-round');
+    try {
+        await page.says(t('reviewImprove.nextRound', { round: 2 }));
+        page.served[IMPROVE_RUN] = { state: 'succeeded', outcome: LIMIT };
+        await pushRunChange(page.scope.serverId, IMPROVE_RUN);
+        await page.says(t('reviewImprove.openAfterRounds', { count: 1, rounds: 1 }));
+        await waitForHomeGovernance(() => expect(anotherRound()).not.toBeNull());
+
+        page.served[IMPROVE_CONTINUATION] = { state: 'running' };
+        const before = homes.requestsFor(storagePath).length;
+        await pushRunChange(active.serverId, IMPROVE_CONTINUATION);
+        expect(homes.requestsFor(storagePath)).toHaveLength(before);
+        expect(anotherRound()).not.toBeNull();
+
+        await pushRunChange(page.scope.serverId, IMPROVE_CONTINUATION);
+        await page.says(t('reviewImprove.nextRound', { round: 2 }));
+        expect(anotherRound()).toBeNull();
+
+        page.served[IMPROVE_CONTINUATION] = { state: 'succeeded', outcome: { kind: 'decision', value: 'unchanged_work' } };
+        await pushRunChange(page.scope.serverId, IMPROVE_CONTINUATION);
+        await page.says(t('reviewImprove.changedNothing'));
+
+        const reads = homes.requestsFor(storagePath);
+        expect(reads.map(request => [request.serverId, request.token])).toEqual(
+            reads.map(() => [page.scope.serverId, page.token]),
+        );
+        expect(reads.map(request => request.input)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ operation: 'get', runId: IMPROVE_RUN }),
+            expect.objectContaining({ operation: 'get', runId: IMPROVE_CONTINUATION }),
+        ]));
     } finally { await page.close(); }
 });
 

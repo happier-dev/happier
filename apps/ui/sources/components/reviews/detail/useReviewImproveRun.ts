@@ -20,13 +20,12 @@ export function useReviewImproveRun(input: Readonly<{
 }>) {
   const { roundRunId, lifetime, startedByViewer } = input;
   const serverId = lifetime?.scope.serverId;
-  const roundRun = useOpenedWorkflowRunRow(roundRunId, serverId, { includeUsage: false });
+  const roundRun = useOpenedWorkflowRunRow(roundRunId, serverId, { includeUsage: false, accountLifetime: lifetime });
   const { detail, summary } = roundRun.row ?? {};
   const state = detail && isReviewImproveRun(detail) ? summary?.state ?? detail.run.state : null;
   const ended = state !== null && hasReviewRunEnded(state);
   const continuation = useReviewContinuation(ended ? roundRunId : null, lifetime);
   const runId = continuation.runningRunId ?? continuation.sourceRunId ?? roundRunId;
-  const continued = useOpenedWorkflowRunRow(runId === roundRunId ? null : runId, serverId, { includeUsage: false });
   // The Home's own answer about this Run settles it; every other failure leaves open whether it still works.
   const roundRunRefused = roundRun.failure instanceof WorkflowActionError
     && (roundRun.failure.code === 'run_not_found' || roundRun.failure.code === 'run_access_denied');
@@ -37,7 +36,8 @@ export function useReviewImproveRun(input: Readonly<{
   return {
     runId,
     continuationSourceRunId: continuation.runningRunId === null ? continuation.sourceRunId : null,
-    row: runId === roundRunId ? roundRun.row : continued.row,
+    row: runId === roundRunId ? roundRun.row : continuation.detail
+      ? { detail: continuation.detail, summary: continuation.detail.run } : null,
     running: continuation.runningRunId !== null || (state !== null && !ended),
     /** Not read yet, or not readable: nothing may be said or offered that needs a standing change. */
     unknown: startedByViewer && (unreadable !== null || roundRun.loading || (ended && continuation.sourceRunId === null)),

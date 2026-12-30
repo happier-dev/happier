@@ -27,7 +27,7 @@ import { scmNetworkSnapshot } from '@/hooks/session/sourceControl/scmNetworkTest
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
 import { t } from '@/text';
 import type { ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
@@ -543,6 +543,36 @@ it('goes on from the correction limit once even before a double press can rerend
   // One whose fix changes nothing ends without a round, so nothing waits for one.
   expect(hook.getCurrent().starting).toBe(false);
   await hook.unmount();
+});
+
+it('tells the second person their continuation was not applied when the winning Run is private', async () => {
+  const scope = await restoreRoundAccount();
+  const accepted = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' }]);
+  const record: ReviewArtifactV1 = { ...accepted, requestedBy: { actorKind: 'person', accountId: 'other-account' } };
+  const { runId } = record.rounds[0]!.runs[0]!;
+  // The receiving Account collides at admission, while its Get cannot read the winner.
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'workflow.run.start', tokenEpoch: 0,
+    execute: () => null,
+    failure: () => ({ errorCode: 'currentness_conflict', error: 'currentness_conflict', effectAttempted: false }),
+  });
+  const alert = vi.spyOn(Modal, 'alert');
+  function Offer() {
+    const round = useReviewNewRound({ scope, record, canEdit: true, people: [] });
+    return <Pressable testID="continue-shared-review" disabled={!round.available}
+      onPress={() => round.continueOnce(runId, 'selected-machine')}><Text>One more round</Text></Pressable>;
+  }
+  const screen = await renderScreen(<Offer />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('continue-shared-review')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('continue-shared-review');
+    await vi.waitFor(() => expect(alert).toHaveBeenLastCalledWith(
+      t('common.error'), t('approvals.conflictFailure'), expect.any(Array),
+    ));
+  } finally {
+    await screen.unmount();
+    alert.mockClear();
+  }
 });
 
 const NATIVE_MODEL = { modelId: 'nemotron-3.5-lightning-free' };

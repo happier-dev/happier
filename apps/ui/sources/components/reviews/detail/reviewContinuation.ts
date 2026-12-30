@@ -8,6 +8,7 @@ import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowRun } from '@/sync/store/hooks';
 
@@ -55,6 +56,7 @@ export function useReviewContinuation(runId: string | null, lifetime: ServerAcco
   /** Null until the way is read to its end. */
   sourceRunId: string | null;
   runningRunId: string | null;
+  detail: WorkflowRunGetResultV1 | null;
   failure: unknown;
   refresh: () => void;
 }> {
@@ -63,7 +65,17 @@ export function useReviewContinuation(runId: string | null, lifetime: ServerAcco
     & ({ found: ReviewContinuation } | { error: unknown })> | null>(null);
   const current = read && read.runId === runId && read.lifetime === lifetime ? read : null;
   const found = current && 'found' in current ? current.found : null;
-  const watched = useWorkflowRun(found ? found.runningRunId ?? deriveReviewContinuationRunIdV1(found.sourceRunId) : null)?.summary;
+  const sourceRunId = found?.sourceRunId ?? runId;
+  const watchedId = found?.runningRunId ?? (sourceRunId === null ? null : deriveReviewContinuationRunIdV1(sourceRunId));
+  const watched = useWorkflowRun(watchedId, { scope: lifetime?.scope ?? null })?.summary;
+  React.useEffect(() => {
+    if (!lifetime || watchedId === null) return;
+    return subscribeVisibleWorkflowRunListInvalidation({
+      lifetime, runId: watchedId,
+      isVisibleWindowLoaded: () => true,
+      invalidate: ({ summaryCurrent }) => { if (!summaryCurrent) refresh(); },
+    });
+  }, [lifetime, watchedId]);
   const moved = found !== null && watched != null && (found.runningRunId === null || hasReviewRunEnded(watched.state));
   const due = current === null || current.attempt !== attempt || moved;
   React.useEffect(() => {
@@ -81,6 +93,6 @@ export function useReviewContinuation(runId: string | null, lifetime: ServerAcco
     }).then(result => settle({ found: result }), (error: unknown) => settle({ error }));
     return () => { retirement.dispose(); controller.abort(); };
   }, [attempt, due, lifetime, runId]);
-  return { sourceRunId: due ? null : found?.sourceRunId ?? null, runningRunId: found?.runningRunId ?? null,
+  return { sourceRunId: due ? null : found?.sourceRunId ?? null, runningRunId: found?.runningRunId ?? null, detail: found?.detail ?? null,
     failure: current && 'error' in current && !due ? current.error : null, refresh };
 }

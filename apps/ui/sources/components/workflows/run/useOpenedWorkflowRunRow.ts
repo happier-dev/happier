@@ -2,65 +2,74 @@ import * as React from 'react';
 
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
-import { useActiveServerAccountScope, useWorkflowRun } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useWorkflowRun } from '@/sync/store/hooks';
 
 /**
  * One exact Run with its accepted inputs and recorded result, read through the Account-scoped Run row owner.
  *
- * Those are frozen once the Run settles, so a mounted reader opens the Run once and once more when its change-stream
- * summary turns terminal; the store keeps the body for every other surface. Another Home's Run is not read.
- * A read that failed keeps its cause until `retry`.
+ * A mounted reader follows the Run until it settles. The store keeps the settled body for other surfaces.
+ * Addressed readers bring the credential binding from their parent. Without one, only the matching active Home is read.
  */
 export function useOpenedWorkflowRunRow(
   runId: string | null,
   serverId: string | null | undefined,
-  options: Readonly<{ includeUsage?: boolean }> = {},
+  options: Readonly<{ includeUsage?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }> = {},
 ): Readonly<{ row: ReturnType<typeof useWorkflowRun>; scope: ServerAccountScope | null; loading: boolean; failure: unknown; retry: () => void }> {
-  const { includeUsage = true } = options;
-  const activeScope = useActiveServerAccountScope();
-  const workflowsAvailable = useWorkflowsAvailability().available;
+  const { includeUsage = true, accountLifetime } = options;
+  const addressed = accountLifetime !== undefined;
+  const activeLifetime = useActiveServerAccountScopeLifetime(!addressed && runId !== null);
+  const lifetime = addressed ? accountLifetime : activeLifetime;
+  const scope = lifetime?.scope ?? null;
+  const workflowsAvailable = useWorkflowsAvailability(addressed ? { scopeKind: 'spawn', serverId } : undefined).available;
   const readable =
     runId !== null &&
     workflowsAvailable &&
-    activeScope !== null &&
+    scope !== null &&
     typeof serverId === 'string' &&
-    areServerProfileIdentifiersEquivalent(activeScope.serverId, serverId);
-  const row = useWorkflowRun(readable ? runId : null);
-  const [unreadable, setUnreadable] = React.useState<Readonly<{ runId: string; scope: ServerAccountScope; attempt: number; error: unknown }> | null>(null);
+    areServerProfileIdentifiersEquivalent(scope.serverId, serverId);
+  const row = useWorkflowRun(readable ? runId : null, { scope });
+  const [unreadable, setUnreadable] = React.useState<Readonly<{ runId: string; lifetime: ServerAccountScopeLifetime; attempt: number; error: unknown }> | null>(null);
   const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
-  const summaryTerminal = row?.summary
-    ? isTerminalWorkflowRunState(row.summary.state)
-    : false;
-  const detailCurrent =
-    row?.detail !== undefined &&
-    (!summaryTerminal || isTerminalWorkflowRunState(row.detail.run.state));
+  const summaryTerminal = row?.summary ? isTerminalWorkflowRunState(row.summary.state) : false;
+  const detailTerminal = row?.detail ? isTerminalWorkflowRunState(row.detail.run.state) : false;
+  const detailCurrent = row?.detail !== undefined && (!summaryTerminal || detailTerminal);
   React.useEffect(() => {
-    if (!readable || detailCurrent) return;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (lifetime === null) return;
-    const controller = new AbortController();
-    const retirement = lifetime.onRetire(() => controller.abort());
-    void workflowRunDetailActions.getRun(runId, controller.signal, { includeUsage }).then(
-      (detail) => {
-        if (controller.signal.aborted || !lifetime.isCurrent()) return;
-        publishOpenedWorkflowRunDetail(detail, lifetime.scope);
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted && lifetime.isCurrent()) setUnreadable({ runId, scope: activeScope, attempt, error });
-      },
-    );
-    return () => {
-      retirement.dispose();
-      controller.abort();
+    if (!readable || runId === null || !lifetime || (detailCurrent && (!addressed || detailTerminal))) return;
+    let pending: AbortController | undefined;
+    const retirement = lifetime.onRetire(() => pending?.abort());
+    const actions = createWorkflowRunDetailActions({ accountLifetime: lifetime });
+    const read = () => {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      void actions.getRun(runId, controller.signal, { includeUsage }).then(
+        detail => {
+          if (!controller.signal.aborted && lifetime.isCurrent()) publishOpenedWorkflowRunDetail(detail, lifetime.scope);
+        },
+        (error: unknown) => {
+          if (!controller.signal.aborted && lifetime.isCurrent()) setUnreadable({ runId, lifetime, attempt, error });
+        },
+      );
     };
-  }, [activeScope, attempt, detailCurrent, includeUsage, readable, runId, summaryTerminal]);
+    if (!detailCurrent) read();
+    // A secondary Home's wake can arrive before any Run summary has been materialized locally.
+    const unsubscribe = addressed ? subscribeVisibleWorkflowRunListInvalidation({
+      lifetime, runId,
+      isVisibleWindowLoaded: () => true,
+      invalidate: ({ summaryCurrent }) => { if (!summaryCurrent) read(); },
+    }) : undefined;
+    return () => {
+      unsubscribe?.();
+      retirement.dispose();
+      pending?.abort();
+    };
+  }, [addressed, attempt, detailCurrent, detailTerminal, includeUsage, lifetime, readable, runId, summaryTerminal]);
   const missing = readable && row?.detail === undefined;
-  const failed = missing && unreadable?.runId === runId && unreadable.scope === activeScope && unreadable.attempt === attempt;
-  return { row: readable ? row : null, scope: readable ? activeScope : null, loading: missing && !failed,
-    failure: failed ? unreadable.error : null, retry };
+  const failed = missing && unreadable?.runId === runId && unreadable.lifetime === lifetime && unreadable.attempt === attempt;
+  return { row, scope: readable ? scope : null, loading: missing && !failed, failure: failed ? unreadable.error : null, retry };
 }
