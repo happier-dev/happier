@@ -2686,6 +2686,23 @@ function runsAfterWorkflowFailure(block: WorkflowBlock | undefined): boolean {
   return block?.runWhen === 'failure' || block?.runWhen === 'always';
 }
 
+function isWorkflowTestExcluded(blockId: string, scope: WorkflowInvocationPath['scope'], context: ExecutionContext): boolean {
+  const selectedScopes = context.sourceKey === '$root' ? context.selectedTestScopes?.get(blockId) : undefined;
+  return selectedScopes ? !selectedScopes.some(selected => sameStrictJsonValue(selected, scope)) : false;
+}
+
+/** The suite editor puts one test and its per-test hooks in their own Group. */
+function readWrappedSuiteTest(block: Extract<WorkflowBlock, { kind: 'group' }>, context: ExecutionContext) {
+  if (context.definition.purpose !== 'suite' || block.purpose === 'setup') return;
+  const [first, second] = block.body;
+  if (block.body.length === 2 && first?.kind === 'group' && first.purpose === 'setup' && second?.kind === 'workflow') {
+    return { test: second, index: 1 };
+  }
+  if (block.body.length === 1 && first?.kind === 'workflow' && block.always?.length) {
+    return { test: first, index: 0 };
+  }
+}
+
 /** One status predicate and failure progression for every ordered Workflow list. */
 async function executeSequenceBlock(
   blocks: readonly WorkflowBlock[],
@@ -2695,6 +2712,7 @@ async function executeSequenceBlock(
   context: ExecutionContext,
   parentKey?: string,
   supplementalInputValues?: readonly WorkflowJsonValue[],
+  excludedTest?: boolean,
 ): Promise<void> {
   const block = readWorkflowSequenceMemberV1(blocks, index)!;
   const path = { blockId: block.id, scope };
@@ -2719,8 +2737,7 @@ async function executeSequenceBlock(
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify(path) === 'selected';
   const coordinate = { runId: context.runId, scope, ...(parentKey ? { parentKey } : {}) };
   const current = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
-  const selectedScopes = context.sourceKey === '$root' ? context.selectedTestScopes?.get(block.id) : undefined;
-  if (selectedScopes && !selectedScopes.some(selected => sameStrictJsonValue(selected, scope))) {
+  if (excludedTest ?? isWorkflowTestExcluded(block.id, scope, context)) {
     if (isWorkflowBlockUnstarted(current)) await skipWorkflowBlock(block, scope, context, parentKey, String(index), 'not_selected');
     return;
   }
@@ -2991,16 +3008,34 @@ async function executeBlockBody(
   if (block.kind === 'group') {
     await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key) => {
       const groupFrame: Frame = { ...childFrame(frame, Number(memberOrdinal)), structuralKey: key, scope, blocks: workflowGroupInvocationBlocksV1(block) };
+      const wrapped = readWrappedSuiteTest(block, context);
+      const excludedTest = wrapped && isWorkflowTestExcluded(wrapped.test.id, scope, context);
+      if (wrapped && excludedTest) {
+        await executeSequenceBlock(block.body, wrapped.index, scope, groupFrame, context, key, undefined, excludedTest);
+        return;
+      }
       const isSetup = context.definition.purpose !== undefined && block.purpose === 'setup';
       await executeWorkflowHandlers({ context, body: async () => {
+        let index = 0;
         try {
-          for (let index = 0; index < block.body.length; index++) {
-            await executeSequenceBlock(block.body, index, scope, groupFrame, context, key);
+          for (; index < block.body.length; index++) {
+            await executeSequenceBlock(block.body, index, scope, groupFrame, context, key,
+              undefined, index === wrapped?.index ? excludedTest : undefined);
           }
           if (isSetup && groupFrame.collectedFailures && await readWorkflowPurposeFailure(context, groupFrame, { ownerKey: key })) {
             throw new WorkflowLeafFailure('failed', WORKFLOW_NOT_SET_UP, true);
           }
         } catch (error) {
+          if (wrapped && index < wrapped.index && error instanceof WorkflowLeafFailure
+            && error.state === 'failed' && error.code === WORKFLOW_NOT_SET_UP) {
+            // Reclaim sees the setup's terminal row and follows the same handoff.
+            assertWorkflowAbortSignal(context);
+            const ordinal = String(wrapped.index);
+            await executeBlockWithFailureHandler(wrapped.test, scope, groupFrame, context, key, ordinal, async (bodyContext) => {
+              throw await recordFailedLeaf(wrapped.test, scope, bodyContext, key, ordinal, { reason: WORKFLOW_NOT_SET_UP });
+            });
+            return;
+          }
           if (isSetup && !context.signal?.aborted && workflowHandlerFailure(error)) {
             throw new WorkflowLeafFailure('failed', WORKFLOW_NOT_SET_UP, true);
           }

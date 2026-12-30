@@ -34,7 +34,8 @@ import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
-import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -95,8 +96,12 @@ import { bindProcessLogger, Logger } from '@/ui/logger';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import {
-  WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema,
+  WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema,
 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
+import { readWorkflowTestOutcomeV1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { collectWorkflowPullRequestTests } from './workflowPullRequestReport';
 import { createWorkflowPullRequestPublisher, workflowRunFollowUpActionExecution } from './workflowPullRequestPublisher';
 import { buildWorkflowPullRequestAutomationFixture, createWorkflowPullRequestPublicationTestkit } from './workflowPullRequestPublication.testkit';
 import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
@@ -128,6 +133,7 @@ import {
   AUTOMATION_TEMPLATE_V02_MCP_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_MCP_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_MCP_SELECTION,
 } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { projectWorkflowPermissionRequests } from '../../../../../apps/ui/sources/components/workflows/run/workflowPermissionRequests';
+import { installVitestRnShim } from '../../../../../apps/ui/sources/dev/vitestRnShim';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -159,6 +165,19 @@ import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const nativeLaunchBoundary = vi.hoisted(() => ({ child: null as ChildProcess | null,
   cancel: null as import('../spawn/startupLaunchCancellation').CancelStartupLaunch | null }));
+installVitestRnShim();
+
+// The real App projection imports Expo at module load. Use the existing native boundary.
+vi.mock('react-native-unistyles', async () => (
+  await import('../../../../../apps/ui/sources/dev/testkit/runtime/unistylesRuntime')
+).createUnistylesRuntime());
+vi.mock('@shopify/react-native-skia', async () => (
+  await import('../../../../../apps/ui/sources/dev/testkit/mocks/reactNativeSkia')
+).createReactNativeSkiaMock());
+vi.mock('expo-updates', async () => (
+  await import('../../../../../apps/ui/sources/dev/testkit/mocks/expoUpdates')
+).createExpoUpdatesMock());
+
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) =>
@@ -272,7 +291,7 @@ import { createTestGitScmBackendRegistry, runGit } from '@/scm/rpc/__tests__/tes
 import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { bindAutomationWorkflowInputs, isWorkflowJsonObject } from './input';
-import { createProductionWorkflowRunCoordinator } from './production';
+import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from './production';
 import { createWorkflowSessionStepExecutor, type WorkflowSessionStartup } from './sessionStepExecutor';
 import { createAdmittedWorkflowSessionHost, runAdmittedObservedWorkflowSessionStartup as runObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
@@ -5570,6 +5589,8 @@ it.each([
   ['explicit', { kind: 'exact', tests: [{ blockId: 'second' }] }, ['setup-step', 'second', 'cleanup']],
   ['loop row', { kind: 'exact', tests: [{ blockId: 'second', scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }] }] },
     ['setup-step', 'second', 'cleanup']],
+  ['W1 wrapped loop row', { kind: 'exact', tests: [{ blockId: 'second', scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }] }] },
+    ['setup-step', 'before-second', 'second', 'after-second', 'cleanup']],
   ['changed', { kind: 'changed_files', complete: true, paths: ['src/second/file.ts'] }, ['setup-step', 'second', 'cleanup']],
   ['unpatterned', { kind: 'changed_files', complete: true, paths: ['other/file.ts'] }, ['setup-step', 'third', 'cleanup']],
   ['none', { kind: 'changed_files', complete: true, paths: ['other/file.ts'] }, []],
@@ -5588,9 +5609,18 @@ it.each([
       inputs: [], defaults: retainedConversationDefaults(), blocks: [step(id)] } });
     return { kind: 'workflow' as const, id, workflowRef: artifactId, input: {}, onFailure: { then: 'continue' as const } };
   });
-  const testBlocks: WorkflowDefinitionV1['blocks'] = scenario === 'loop row' ? [blocks[0]!, {
-    kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [blocks[1]!],
-  }, blocks[2]!] : blocks;
+  const wrapped = scenario === 'W1 wrapped loop row';
+  const loopRow = wrapped || scenario === 'loop row';
+  const members: WorkflowDefinitionV1['blocks'] = wrapped ? blocks.map((test) => ({
+    kind: 'group', id: `wrap-${test.id}`,
+    body: [...(test.id === 'third' ? [] : [{
+      kind: 'group' as const, id: `setup-${test.id}`, purpose: 'setup' as const, body: [step(`before-${test.id}`)],
+    }]), test],
+    always: [step(`after-${test.id}`)],
+  })) : blocks;
+  const testBlocks: WorkflowDefinitionV1['blocks'] = loopRow ? [members[0]!, {
+    kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [members[1]!],
+  }, members[2]!] : members;
   const definition: WorkflowDefinitionV1 = { version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
     blocks: [{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('setup-step')] }, ...testBlocks], alwaysAtEnd: [step('cleanup')] };
   const saved = structuredClone(definition);
@@ -5660,14 +5690,14 @@ it.each([
     expect(admitProjectWorkspace).not.toHaveBeenCalled();
     expect(prepareWorkspace).not.toHaveBeenCalled();
   }
-  if (scenario === 'explicit' || scenario === 'changed' || scenario === 'loop row') {
+  if (scenario === 'explicit' || scenario === 'changed' || loopRow) {
     for (const id of ['first', 'third']) {
       const row = rowFor(storage, id)!;
       expect(row.lifecycle).toBe('skipped');
       expect(openRowProgress(storage, row).reason?.code).toBe('not_selected');
     }
   }
-  if (scenario === 'loop row') {
+  if (loopRow) {
     const occurrences = storage.rows().flatMap(({ index }) => {
       const progress = openRowProgress(storage, index);
       return progress.invocationPath.blockId === 'second' && progress.invocationPath.scope.length === 1 ? [{
@@ -9071,4 +9101,262 @@ it.each(['replacement verified', 'Agent not installed'] as const)('uses the sche
   expect(rerun).toBeDefined();
   await expect(execute(rerun!)).resolves.toMatchObject({ state: 'succeeded' });
   expect(stores.get(runId)?.run()).toMatchObject({ state: 'failed', errorCode: 'workflow_tests_failed' });
+});
+
+describe('W1 wrapped suite recovery', () => {
+  it.each(['uninterrupted', 'reclaimed'] as const)(
+    'settles a failed setup in one loop row and runs the next row (%s)', async mode => {
+      const directory = await projectDirectory();
+      const runId = randomUUID();
+      const workflowRef = randomUUID();
+      const defaults = retainedConversationDefaults();
+      const child: WorkflowDefinitionV1 = {
+        version: 1, purpose: 'test', inputs: [], defaults, blocks: [step('check-row')],
+      };
+      const definition: WorkflowDefinitionV1 = {
+        version: 1, purpose: 'suite', inputs: [], defaults, blocks: [{
+          kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+          body: [{
+            kind: 'group', id: 'row-wrapper', body: [
+              { kind: 'group', id: 'row-setup', purpose: 'setup', body: [step('prepare-row')] },
+              { kind: 'workflow', id: 'row-test', workflowRef, input: {}, onFailure: { then: 'continue' } },
+            ],
+            always: [step('clean-row')],
+          }],
+        }],
+      };
+      const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory,
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === workflowRef
+          ? { sourceKey: workflowRef, definition: child } : null,
+      });
+      const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' },
+        state: 'claimed', acceptedEnvelope });
+      const claim = { runId, attempt: 1, expectedRevision: storage.run().revision,
+        accountCurrentness: currentness, acceptedEnvelope };
+      const firstInput = sessionInputBoundary();
+      firstInput.observe.mockResolvedValueOnce({ ok: true, sessionId, localId: 'prepare-row',
+        result: { kind: 'failed', message: 'First row is unavailable' } });
+      const replacementInput = sessionInputBoundary();
+      if (mode === 'reclaimed') {
+        const interruption = new AbortController();
+        const lostProcessStorage: Pick<WorkflowRunStorageTestkit, 'execute'> = {
+          execute: async (operation, options) => {
+            interruption.signal.throwIfAborted();
+            const response = await storage.execute(operation, options);
+            if (operation.operation === 'invocations.fact' && operation.lifecycle === 'failed'
+              && operation.invocationId === rowFor(storage, 'row-setup')?.id) {
+              // Home has the terminal setup fact. Close this process before it can persist the test's row.
+              interruption.abort(new WorkflowRuntimeInterruption());
+            }
+            return response;
+          },
+        };
+        await expect(workflowDaemonProcess({ directory, storage: lostProcessStorage, sessionInput: firstInput })({
+          ...claim, signal: interruption.signal, storageSignal: interruption.signal,
+        })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        const setup = rowFor(storage, 'row-setup')!;
+        expect(setup.lifecycle).toBe('failed');
+        expect(openRowProgress(storage, setup).reason?.code).toBe('workflow_not_set_up');
+        expect(rowFor(storage, 'row-test')).toBeUndefined();
+        expect(firstInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['prepare-row']);
+        await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision,
+          state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+      }
+      const result = await workflowDaemonProcess({ directory, storage,
+        sessionInput: mode === 'reclaimed' ? replacementInput : firstInput })({
+        ...claim, attempt: mode === 'reclaimed' ? claim.attempt + 1 : claim.attempt, expectedRevision: storage.run().revision,
+      });
+      expect.soft(result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+      expect.soft([...firstInput.enqueue.mock.calls, ...replacementInput.enqueue.mock.calls].map(([request]) => leafLabel(request.text)))
+        .toEqual(['prepare-row', 'clean-row', 'prepare-row', 'check-row', 'clean-row']);
+      const owner = createWorkflowRunActionOwner({
+        resolveAccountId: async () => accountId, storage, definitions: { get: vi.fn() },
+        resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+      });
+      await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
+        context: { surface: 'rpc', authority: 'account_automation' } }))
+        .resolves.toMatchObject({ runSummaries: [{ outcome: 'not_set_up', memberResults: [
+          { blockId: 'row-test', row: [{ blockId: 'matrix', index: 0 }], outcome: 'not_set_up', errorCode: 'workflow_not_set_up' },
+          { blockId: 'row-test', row: [{ blockId: 'matrix', index: 1 }], outcome: 'passed' },
+        ] }] });
+    },
+  );
+});
+
+describe('W1 wrapped suite outcomes', () => {
+  it.each([
+    {
+      scenario: 'middle setup failure',
+      outcomes: { 'before-second': 'failed' },
+      expectedMembers: [['first', 'passed'], ['second', 'not_set_up'], ['third', 'passed']],
+      expectedRun: { state: 'failed', reason: WORKFLOW_NOT_SET_UP },
+      expectedCalls: ['before-first', 'test-first', 'after-first', 'before-second', 'after-second',
+        'before-third', 'test-third', 'after-third'],
+    },
+    {
+      scenario: 'middle setup failure and a later test failure',
+      outcomes: { 'before-second': 'failed', 'test-fourth': 'failed' },
+      expectedMembers: [['first', 'passed'], ['second', 'not_set_up'], ['third', 'passed'], ['fourth', 'failed']],
+      expectedRun: { state: 'failed', reason: WORKFLOW_TESTS_FAILED },
+      expectedCalls: ['before-first', 'test-first', 'after-first', 'before-second', 'after-second',
+        'before-third', 'test-third', 'after-third', 'before-fourth', 'test-fourth', 'after-fourth'],
+    },
+    {
+      scenario: 'first cleanup failure',
+      outcomes: { 'after-first': 'failed' },
+      expectedMembers: [['first', 'passed'], ['second', 'passed'], ['third', 'passed']],
+      expectedRun: { state: 'succeeded', completedWithFailures: true },
+      expectedCalls: ['before-first', 'test-first', 'after-first', 'before-second', 'test-second', 'after-second',
+        'before-third', 'test-third', 'after-third'],
+    },
+    {
+      scenario: 'suite-level setup failure',
+      outcomes: { 'before-suite': 'failed' },
+      expectedMembers: [['first', 'not_run'], ['second', 'not_run'], ['third', 'not_run']],
+      expectedRun: { state: 'failed', reason: WORKFLOW_NOT_SET_UP },
+      expectedCalls: ['before-suite'],
+    },
+  ] as const)('settles and reopens a suite with $scenario', async ({
+    outcomes, expectedMembers, expectedRun, expectedCalls,
+  }) => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const retryRunId = randomUUID();
+    const definitionId = randomUUID();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const rootSetupFailed = 'before-suite' in outcomes;
+    const children = new Map<string, WorkflowDefinitionV1>();
+    const wrappers: WorkflowDefinitionV1['blocks'] = expectedMembers.map(([id]) => {
+      const workflowRef = randomUUID();
+      children.set(workflowRef, {
+        version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks: [step(`test-${id}`)],
+      });
+      return {
+        kind: 'group', id: `wrap-${id}`,
+        body: [
+          { kind: 'group', id: `setup-${id}`, purpose: 'setup', body: [step(`before-${id}`)] },
+          { kind: 'workflow', id, workflowRef, input: {}, onFailure: { then: 'continue' } },
+        ],
+        always: [step(`after-${id}`)],
+      };
+    });
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
+      blocks: rootSetupFailed
+        ? [{ kind: 'group', id: 'suite-setup', purpose: 'setup', body: [step('before-suite')] }, ...wrappers]
+        : wrappers,
+    };
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    const retry = createWorkflowRunStorageTestkit({ runId: retryRunId, machineId, origin: { kind: 'direct' } });
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId,
+      storage: { execute: async (operation, options) =>
+        await (operation.runId === retryRunId ? retry : storage).execute(operation, options) },
+      definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Wrapped suite' } }) },
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async ref => {
+          if (ref.kind !== 'artifact') return null;
+          const child = children.get(ref.artifactId);
+          return child ? { sourceKey: ref.artifactId, definitionId: ref.artifactId, revision, definition: child } : null;
+        },
+      } }),
+      admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({
+        ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+      }) }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+    const source = { kind: 'saved', definitionId, revision } as const;
+    await owner.execute({
+      actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: WorkflowRunStartRequestV1Schema.parse({ runId, source }), context,
+    });
+    const sessionInput = sessionInputBoundary(outcomes);
+    const run = (store: WorkflowRunStorageTestkit, boundary: ReturnType<typeof sessionInputBoundary>) =>
+      workflowDaemonProcess({ directory, storage: store, sessionInput: boundary })({
+        runId: store.run().id, attempt: 0, expectedRevision: store.run().revision, accountCurrentness: currentness,
+        acceptedEnvelope: store.acceptedEnvelope()!,
+      });
+    const result = await run(storage, sessionInput);
+    expect.soft(result).toMatchObject(expectedRun);
+    expect.soft(storage.run()).toMatchObject({
+      state: expectedRun.state, ...('reason' in expectedRun ? { errorCode: expectedRun.reason } : {}),
+    });
+    expect.soft(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(expectedCalls);
+
+    const opened = storage.rows().map(({ index }) => ({ index, progress: openRowProgress(storage, index) }));
+    const byBlock = (blockId: string) => opened.find(({ progress }) => progress.invocationPath.blockId === blockId);
+    if (rootSetupFailed) {
+      expect.soft(opened.filter(({ progress }) => progress.blockKind === 'workflow')).toEqual([]);
+    }
+    if ('before-second' in outcomes) {
+      expect.soft(byBlock('before-second')?.progress.reason?.code).toBe('session_input_failed');
+      expect.soft(byBlock('setup-second')?.progress.reason?.code).toBe(WORKFLOW_NOT_SET_UP);
+      expect.soft(byBlock('second')).toMatchObject({
+        index: { lifecycle: 'failed' }, progress: { reason: { code: WORKFLOW_NOT_SET_UP } },
+      });
+    }
+    if ('after-first' in outcomes) {
+      expect.soft(byBlock('after-first')).toMatchObject({
+        index: { lifecycle: 'failed' }, progress: { reason: { code: 'session_input_failed' } },
+      });
+    }
+
+    const listed = listWorkflowSuiteTestsV1(definition);
+    expect.soft(listed.map(({ id }) => id)).toEqual(expectedMembers.map(([id]) => id));
+    expect.soft(listed.map(({ id }) => [
+      id,
+      readWorkflowTestOutcomeV1(opened.filter(({ progress }) =>
+        progress.blockKind === 'workflow' && progress.invocationPath.blockId === id)),
+    ])).toEqual(expectedMembers);
+
+    const checkpoint = openWorkflowCheckpointStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(storage.checkpointEnvelope()!),
+    });
+    if (checkpoint.kind !== 'available') throw new Error(checkpoint.kind);
+    const retained = await DurableWorkflowCoordinatorStore.load({
+      accountId, runId, machineId, parentAttempt: 0, revision: storage.run().revision, storage,
+      rootRecordId: checkpoint.content.rootRecordId, checkpoint: checkpoint.content,
+      encryption: { witness: currentness, runCrypto: { mode: 'plain' } },
+    });
+    const records = await retained.listByLifecycle({ runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 });
+    expect.soft(collectWorkflowPullRequestTests(records, definition).map(({ testId, attempts }) =>
+      [testId, readWorkflowTestOutcomeV1(attempts)])).toEqual(rootSetupFailed ? [] : expectedMembers);
+
+    const summary = WorkflowRunAddressedSummariesResultV1Schema.parse(await owner.execute({
+      actionId: WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, input: { runIds: [runId] },
+      context: { surface: 'rpc', authority: 'account_automation' },
+    })).runSummaries[0];
+    const memberResults = summary?.memberResults ?? null;
+    expect.soft(memberResults?.map(({ blockId, outcome }) => [blockId, outcome])).toEqual(expectedMembers);
+    const invocations = opened.map(({ index }) => index);
+    const { projectWorkflowInvocationStructure } = await import('../../../../../apps/ui/sources/components/workflows/run/workflowInvocationStructure');
+    const { projectWorkflowSuiteTests } = await import('../../../../../apps/ui/sources/components/workflows/run/workflowSuiteResult');
+    const projected = projectWorkflowSuiteTests({
+      definition, settled: true, memberResults, invocations,
+      structure: projectWorkflowInvocationStructure({
+        definition, invocations, progressByInvocationId: new Map(opened.map(({ index, progress }) => [index.id, progress])),
+      }),
+    });
+    expect.soft(projected.map(({ blockId, status }) => [blockId, status])).toEqual(expectedMembers);
+    if ('before-second' in outcomes) {
+      expect.soft(projected.find(({ blockId }) => blockId === 'second')).toMatchObject({
+        status: 'not_set_up', invocationId: byBlock('second')?.index.id ?? expect.any(String),
+      });
+    }
+    if ('before-second' in outcomes && !('test-fourth' in outcomes)) {
+      await expect(owner.execute({
+        actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+        input: WorkflowRunStartRequestV1Schema.parse({ runId: retryRunId, source, testSelection: { kind: 'failed_in_run', runId } }),
+        context,
+      })).resolves.toMatchObject({ admission: 'created', testSelection: { tests: [{ blockId: 'second', scope: [] }] } });
+      const retryInput = sessionInputBoundary();
+      await expect(run(retry, retryInput)).resolves.toMatchObject({ state: 'succeeded' });
+      expect(retryInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+        .toEqual(['before-second', 'test-second', 'after-second']);
+    }
+  });
 });
