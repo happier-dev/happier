@@ -34,27 +34,30 @@ export function seoFailure(error: unknown, text: SeoWords['text']): SeoFailure {
 export const seoSentence = (code: string, message: string): SeoFailure =>
   ({ status: 'error', code, message, authoredMessage: message, retryable: false });
 
-/** One read per dependency change, abandoned when the inputs change or the page leaves. */
+/**
+ * One read per dependency change, abandoned when the inputs change or the page leaves.
+ * An identity change also hides the settled result immediately, even when a refresh would retain it.
+ */
 export function useSeoRead<T>(
   read: ((signal: AbortSignal) => Promise<T>) | null,
   deps: readonly unknown[],
   resetOnRead = false,
-  options?: Readonly<{ retainKey?: string; active?: boolean }>,
+  options?: Readonly<{ retainKey?: string; identityKey?: string; active?: boolean }>,
 ): [Read<T>, () => void, (value: T) => void] {
   const text = usePluginTranslation();
   const hostScope = usePluginUiEphemeralSharedScope();
-  const { active, retainKey } = options ?? {};
+  const { active, retainKey, identityKey = retainKey } = options ?? {};
   const scope = retainKey === undefined ? null : hostScope;
   const [state, setState] = useState<{
     scope: typeof scope;
-    key: typeof retainKey;
+    key: typeof identityKey;
     read: Read<T>;
     completedInputs?: readonly unknown[];
   }>();
   const [attempt, setAttempt] = useState(0);
   const receive = useCallback((value: T, completedInputs?: readonly unknown[]) =>
-    setState({ scope, key: retainKey, read: { kind: 'ready', value }, completedInputs }), [scope, retainKey]);
-  const inputs = [...deps, attempt, read === null, resetOnRead, scope, retainKey];
+    setState({ scope, key: identityKey, read: { kind: 'ready', value }, completedInputs }), [scope, identityKey]);
+  const inputs = [...deps, attempt, read === null, resetOnRead, scope, retainKey, identityKey];
   useEffect(() => {
     if (active === false) return;
     // A tab can pause a read and reuse a settled result when it opens on the same inputs.
@@ -64,7 +67,7 @@ export function useSeoRead<T>(
       return { value, retainWhenIdle: true, dispose: () => { delete value.latest; } };
     });
     if (lease?.value.latest !== undefined) receive(lease.value.latest);
-    else if (read && resetOnRead) setState({ scope, key: retainKey, read: { kind: 'loading' } });
+    else if (read && resetOnRead) setState({ scope, key: identityKey, read: { kind: 'loading' } });
 
     if (!read) return () => lease?.release();
     const controller = new AbortController();
@@ -75,7 +78,7 @@ export function useSeoRead<T>(
         receive(value, active === true ? inputs : undefined);
       },
       (error) => {
-        if (!controller.signal.aborted) setState({ scope, key: retainKey,
+        if (!controller.signal.aborted) setState({ scope, key: identityKey,
           read: { kind: 'failed', code: errorCode(error), failure: seoFailure(error, text) } });
       },
     );
@@ -85,7 +88,7 @@ export function useSeoRead<T>(
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller names the read's inputs.
   }, [...inputs, active]);
-  const current = state && state.scope === scope && state.key === retainKey ? state.read : { kind: 'loading' as const };
+  const current = state && state.scope === scope && state.key === identityKey ? state.read : { kind: 'loading' as const };
   return [current, useCallback(() => setAttempt((value) => value + 1), []), receive];
 }
 

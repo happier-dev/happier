@@ -7,7 +7,7 @@ import { auditIssues, fixCriticalIntent, projectSearchCardHistory, type SeoAgent
 import { SearchSummary } from './Overview.js';
 import { latestSuccessfulSeoCrawl, parseSeoHistory, useSeoHomeCrawls, useSeoHomeRevision, useSeoPlacedHistory } from './historyReads.js';
 import { useSeoSitePlacement } from './SiteMove.js';
-import { useSeoSites } from './siteReads.js';
+import { seoSearchReportIdentity, useSeoSites } from './siteReads.js';
 import { useSeoRead } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
 
@@ -52,7 +52,7 @@ function LinkedSearchCard({ site }: Readonly<{ site: Site }>) {
   const searchRevision = readFromHome ? homeRevision : machineCrawls?.searchSyncedAt ?? null;
   const [report, retryReport] = useSeoRead(placed ? signal => host.executeAction(
     { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.gscReport }, { siteId: site.id }, { signal },
-  ) as Promise<SeoReport> : null, [host, site.id, readFromHome, searchRevision]);
+  ) as Promise<SeoReport> : null, [host, readFromHome, searchRevision], false, { identityKey: seoSearchReportIdentity(site) });
   const canReadAudit = placed && (!readFromHome || homeCrawls.kind !== 'loading');
   const [audit, retryAudit] = useSeoRead(canReadAudit ? signal => host.executeAction(
     { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.audit },

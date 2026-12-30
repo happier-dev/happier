@@ -498,6 +498,90 @@ describe('the site surface', () => {
     }
   });
 
+  it('discards the previous property and its in-flight refresh when the selected Search property changes', async () => {
+    const boundary = handlers(false, []);
+    const propertyB = 'https://fathom.dev/';
+    let site = SITES[0]!;
+    let content = history;
+    const inventory = liveSites(() => [site]);
+    const report = (clicks: number) => json({ ...REPORT,
+      daily: REPORT.daily.map(row => ({ ...row, clicks: row.date === '2026-11-26' ? clicks : 0 })),
+    });
+    const oldRefresh = Promise.withResolvers<JsonValue>();
+    const nextReport = Promise.withResolvers<JsonValue>();
+    const readSearch = vi.fn(async () => site.gscProperty === propertyB
+      ? nextReport.promise : content === history ? report(321) : oldRefresh.promise);
+    const executeAction = async (call: PluginUiTestkitExecuteActionInput) => {
+      if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.gscReport) return boundary.executeAction(call);
+      if (isCountryChoices(call.input)) return json({ countries: [] });
+      if ((call.input as { comparisonOnly?: boolean }).comparisonOnly) return json({
+        deployComparison: { status: 'comparable', incomplete: false,
+          before: { startDate: '2026-11-12', endDate: '2026-11-18' },
+          after: { startDate: '2026-11-19', endDate: '2026-11-25' },
+          changes: [{ url: site.gscProperty === propertyB ? 'https://fathom.dev/property-b' : 'https://fathom.dev/property-a',
+            impressionsDelta: -26 }],
+        },
+      });
+      return readSearch();
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary, ...inventory.host, executeAction, readResource: async () => content,
+    }, { siteId: site.id });
+    const clicks = () => mounted?.byTestId('seo-kpi-clicks')?.textContent;
+    await vi.waitFor(() => expect(clicks()).toContain('321'));
+    mounted.measure('seo-overview-chart', 900);
+    await mounted.pressByName('4f2a91c');
+    await mounted.pressByName('Search impact');
+    await vi.waitFor(() => expect(mounted!.text()).toContain('/property-a'));
+
+    content = { ...history, bytes: new TextEncoder().encode(JSON.stringify({ items: CRAWLS, searchSyncedAt: NOW + 1 })),
+      digest: `sha256:${'b'.repeat(64)}` };
+    await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest));
+    await vi.waitFor(() => expect(readSearch).toHaveBeenCalledTimes(2));
+    expect(clicks()).toContain('321');
+
+    site = { ...site, gscProperty: propertyB };
+    await inventory.publish(mounted);
+    expect.soft(clicks() ?? '').not.toContain('321');
+    expect.soft(mounted.text()).not.toContain('/property-a');
+    await vi.waitFor(() => expect(readSearch).toHaveBeenCalledTimes(3));
+    await act(async () => nextReport.resolve(report(654)));
+    await vi.waitFor(() => expect(clicks()).toContain('654'));
+    await vi.waitFor(() => expect(mounted!.text()).toContain('/property-b'));
+    await act(async () => oldRefresh.resolve(report(987)));
+    expect(clicks()).toContain('654');
+  });
+
+  it('reloads Search totals for the same selected country when the property changes', async () => {
+    const boundary = handlers(false, []);
+    const propertyB = 'https://fathom.dev/';
+    let site = SITES[0]!;
+    const inventory = liveSites(() => [site]);
+    const report = (clicks: number) => json({ ...REPORT,
+      daily: [{ ...REPORT.daily.at(-1), clicks, impressions: 1000 }],
+    });
+    const nextCountry = Promise.withResolvers<JsonValue>();
+    const executeAction = async (call: PluginUiTestkitExecuteActionInput) => {
+      if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.gscReport) return boundary.executeAction(call);
+      if (isCountryChoices(call.input)) return json({ countries: ['USA'] });
+      if ((call.input as { country?: string }).country !== 'USA') return json(REPORT);
+      return site.gscProperty === propertyB ? nextCountry.promise : report(321);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...inventory.host, executeAction }, { siteId: site.id });
+    await settle(mounted, 'All countries');
+    await mounted.pressByName('Country: All countries');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'USA' })));
+    const clicks = () => mounted?.byTestId('seo-kpi-clicks')?.textContent;
+    await vi.waitFor(() => expect(clicks()).toContain('321'));
+
+    site = { ...site, gscProperty: propertyB };
+    await inventory.publish(mounted);
+    expect.soft(clicks() ?? '').not.toContain('321');
+    await act(async () => nextCountry.resolve(report(654)));
+    await vi.waitFor(() => expect(clicks()).toContain('654'));
+    expect(await mounted.getByRole('button', { name: 'Country: USA' })).toBeDefined();
+  });
+
   it('reads the selected deploy’s Search impact on demand and keeps missing top rows distinct', async () => {
     const boundary = handlers(false, []);
     const deployCrawlId = 'crawl-142';

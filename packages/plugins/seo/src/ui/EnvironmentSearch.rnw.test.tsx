@@ -27,6 +27,7 @@ function inventory(items: readonly Site[]) {
   return {
     read: vi.fn(async () => snapshot()),
     watch: vi.fn(() => ({ digest: snapshot().digest })),
+    replace: (next: readonly Site[]) => { items = next; },
     unlink: () => { items = items.map(site => ({ ...site, environmentId: null })); },
     digest: () => snapshot().digest,
   };
@@ -166,6 +167,46 @@ describe('Search on the Environment Overview', () => {
     await act(async () => screen!.kit.invalidateResource(SEO_SITES_RESOURCE, source.digest()));
     await vi.waitFor(() => expect(screen?.text()).toBe(''));
     expect(source.read).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards the previous property and its in-flight refresh on the linked Environment', async () => {
+    const propertyB = 'https://fathom.dev/';
+    let site = FATHOM;
+    let searchSyncedAt = 1;
+    const source = inventory([site]);
+    const history = () => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items: [], searchSyncedAt }));
+      return { bytes, contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    };
+    const report = (clicks: number): JsonValue => JSON.parse(JSON.stringify({ ...REPORT,
+      daily: [{ ...REPORT.daily.at(-1), clicks, impressions: 1000 }],
+    }));
+    const oldRefresh = Promise.withResolvers<JsonValue>();
+    const nextReport = Promise.withResolvers<JsonValue>();
+    const readSearch = vi.fn(async (property: Site['gscProperty'], refreshed: boolean) => property === propertyB
+      ? nextReport.promise : refreshed ? oldRefresh.promise : report(321));
+    await open(source, target.serverId, () => readSearch(site.gscProperty, searchSyncedAt > 1), renderSurface, {
+      readResource: async () => history(),
+      watchResource: ({ resource }) => typeof resource === 'object' && 'localId' in resource && resource.localId === SEO_SITES_RESOURCE.localId
+        ? { digest: source.digest() } : { digest: history().digest },
+    });
+    const clicks = () => screen?.byTestId('seo-kpi-clicks')?.textContent;
+    await vi.waitFor(() => expect(clicks()).toContain('321'));
+
+    searchSyncedAt += 1;
+    await act(async () => screen!.kit.invalidateResource(SEO_PLACED_HISTORY_RESOURCE, history().digest));
+    await vi.waitFor(() => expect(readSearch).toHaveBeenCalledWith(FATHOM.gscProperty, true));
+    expect(clicks()).toContain('321');
+
+    site = { ...site, gscProperty: propertyB };
+    source.replace([site]);
+    await act(async () => screen!.kit.invalidateResource(SEO_SITES_RESOURCE, source.digest()));
+    expect.soft(clicks() ?? '').not.toContain('321');
+    await vi.waitFor(() => expect(readSearch).toHaveBeenCalledWith(propertyB, true));
+    await act(async () => nextReport.resolve(report(654)));
+    await vi.waitFor(() => expect(clicks()).toContain('654'));
+    await act(async () => oldRefresh.resolve(report(987)));
+    expect(clicks()).toContain('654');
   });
 
   it.each(['cloud', 'machine'] as const)('updates linked Search data when a %s sync publishes fresh history', async placement => {

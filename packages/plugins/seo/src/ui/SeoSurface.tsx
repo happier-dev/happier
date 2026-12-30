@@ -76,7 +76,7 @@ import {
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
 import { latestSuccessfulSeoCrawl, mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeCrawls, useSeoHomeRevision, useSeoPrivateDeployLabels, type SeoSpeedDemand } from './historyReads.js';
-import { useSeoSites } from './siteReads.js';
+import { seoSearchReportIdentity, useSeoSites } from './siteReads.js';
 import { SeoSiteForm, siteSettings } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
 import { SeoReadFailure } from './SeoReadFailure.js';
@@ -257,6 +257,8 @@ export function SeoSiteSurface(
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
   const searchAccountId = connectedAccount?.accountId;
+  const reportIdentity = site && seoSearchReportIdentity(site);
+  const connectedReportIdentity = JSON.stringify([reportIdentity, searchAccountId]);
   const hasGoogleImpact = !!(searchAccountId && site?.gscProperty);
   const hasBingImpact = !!site?.bingProperty;
   const readDeployImpact = React.useCallback((crawlId: string, signal: AbortSignal) =>
@@ -365,30 +367,28 @@ export function SeoSiteSurface(
             signal,
           )
       : null,
-    [exec, site?.id, historyBaseline.reportRevision, historyReadmission],
+    [exec, historyBaseline.reportRevision, historyReadmission],
     false,
-    { retainKey: site && JSON.stringify([SEO_ACTION_IDS.gscReport, site.serverId, siteId]) },
+    { retainKey: reportIdentity },
   );
   const hasSearchData = reportRead.kind === 'ready' && !!reportRead.value.latestFinalDate;
   const [countryChoices] = useSeoRead(
     readReport && site?.gscProperty && connectedAccount && hasSearchData
       ? signal => exec<SeoCountryChoices>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount, countriesOnly: true }, signal)
       : null,
-    [exec, site?.serverId, site?.id, site?.gscProperty, searchAccountId, historyBaseline.syncedAt,
-      historyPlacement?.revision, historyReadmission],
+    [exec, historyBaseline.syncedAt, historyPlacement?.revision, historyReadmission],
     true,
-    { active: !showSources && tab === 'overview' },
+    { active: !showSources && tab === 'overview', identityKey: connectedReportIdentity },
   );
   const [filteredReport, retryFilteredReport] = useSeoRead(
     site && readReport && connectedAccount && (device !== 'all' || country)
-      ? async signal => ({
-        country, device, report: await exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
-          ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
-        }, signal),
-      })
+      ? signal => exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
+        ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
+      }, signal)
       : null,
-    [exec, site?.id, searchAccountId, country, device, historyBaseline.reportRevision],
+    [exec, historyBaseline.reportRevision],
     true,
+    { identityKey: JSON.stringify([connectedReportIdentity, country, device]) },
   );
   const [auditRead, retryAudit] = useSeoRead(
     site && canReadPlaced && (cloud || !machinePending)
@@ -540,8 +540,7 @@ export function SeoSiteSurface(
     latestFinalDate: report?.latestFinalDate ?? null,
   }, words);
   const hasSelection = device !== 'all' || !!country;
-  const selectedReport = filteredReport.kind === 'ready' && filteredReport.value.country === country
-    && filteredReport.value.device === device ? filteredReport.value.report : null;
+  const selectedReport = filteredReport.kind === 'ready' ? filteredReport.value : null;
   const chartReport = (hasSelection ? selectedReport : null) ?? report;
   const observations = country ? selectedReport?.daily ?? [] : chartReport?.daily ?? [];
   const retainedDays = country ? report?.daily ?? observations : observations;
