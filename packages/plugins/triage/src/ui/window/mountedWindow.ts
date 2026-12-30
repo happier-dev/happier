@@ -368,6 +368,7 @@ export function acquireTriageListWindow(
               const task = change.tasks[0]!;
               const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId,
                 task.ownerAccountId === change.accountId ? undefined : task.ownerAccountId) };
+              if (store.refreshTaskRelations(source.sourceInstanceId, entryRef)) return;
               let taskEntry: ReturnType<typeof projectInternalTaskExactListEntryV1>;
               void reobserveTriagePostMutationRow(client, { entryRef }, snapshot.window?.lanes ?? [], source.sourceInstanceId, {
                 // The retained window outlives its creator's mount facade.
@@ -376,9 +377,12 @@ export function acquireTriageListWindow(
                 onExactRead: (read, observation) => {
                   taskEntry = projectInternalTaskExactListEntryV1(read, observation.entryRef, observation.sourceInstanceId);
                 },
-                publishObservation: observation => store.publishObservation(observation, false, {
-                  reconcileMembership: true, ...(taskEntry === undefined ? {} : { taskEntry }),
-                }),
+                publishObservation: observation => {
+                  store.refreshTaskRelations(source.sourceInstanceId, observation.entryRef, observation);
+                  return store.publishObservation(observation, false, {
+                    reconcileMembership: true, ...(taskEntry === undefined ? {} : { taskEntry }),
+                  });
+                },
               }).catch(() => {
                 // Keep the retained row on transport failure; explicit Refresh remains recovery.
               });

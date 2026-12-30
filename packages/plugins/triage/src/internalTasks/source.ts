@@ -316,7 +316,7 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
       input.localRef.collisionScope === 'personal' ? undefined : result.address.ownerAccountId), reason: result.reason };
   }
   if (result.status === 'failed') return { kind: 'unresolved', localRef: input.localRef, failure: { class: 'transient', code: result.reason } };
-  if (result.status === 'refused') return result.reason === 'task_not_found'
+  if (result.status === 'refused') return result.reason === 'task_not_found' || result.reason === 'task_deleted'
     ? { kind: 'absent', localRef: input.localRef }
     : { kind: 'unresolved', localRef: input.localRef, failure: { class: 'permission', code: result.reason } };
   const task = result.todo;

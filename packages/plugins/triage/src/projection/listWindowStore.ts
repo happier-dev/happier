@@ -5,7 +5,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { foldConnectionAnswers } from '../corpus/fold/connectionAnswer.js';
 import type { CorpusQualifiedObservationV1 } from '../corpus/fold/qualify.js';
-import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
+import { sameTriageEntryReference, sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { groupLaneObservationsFromWire } from './listWindowWire.js';
 import { readTriageLaneFailure } from './sourceHealth.js';
 import {
@@ -375,8 +375,9 @@ export function createTriageListWindowStore(deps: ListWindowDependencies) {
     // them. Both scopes use the same transport, observation and provider pacing.
     const allEntriesRead = openListWindowScope(deps, coordinator);
     const allEntries = allEntriesRead.view;
-    let tasks: TriageListWindowStoreV1 | undefined;
-    const views = () => tasks === undefined ? [allEntries] : [allEntries, tasks];
+    let tasks: ReturnType<typeof openListWindowScope> | undefined;
+    const scopes = () => tasks === undefined ? [allEntriesRead] : [allEntriesRead, tasks];
+    const views = () => scopes().map(scope => scope.view);
     return Object.freeze({
         ...allEntries,
         readScope(lens?: TriageListLensV1): TriageListWindowStoreV1 {
@@ -388,18 +389,18 @@ export function createTriageListWindowStore(deps: ListWindowDependencies) {
                 tasks = openListWindowScope(
                     { ...deps, lens }, coordinator,
                     lens.sort === undefined ? allEntriesRead.retainedAcquisition() : undefined,
-                ).view;
-                if (sourceMachineReadiness !== undefined) tasks.setSourceMachineReadiness(sourceMachineReadiness);
+                );
+                if (sourceMachineReadiness !== undefined) tasks.view.setSourceMachineReadiness(sourceMachineReadiness);
             }
-            return tasks;
+            return tasks.view;
         },
         observationSnapshot() {
             const snapshot = allEntries.getSnapshot();
-            return snapshot.configuredSources.length > 0 ? snapshot : tasks?.getSnapshot() ?? snapshot;
+            return snapshot.configuredSources.length > 0 ? snapshot : tasks?.view.getSnapshot() ?? snapshot;
         },
         refreshObservedRoster() {
             const retained = views().filter(view => view.getSnapshot().configuredSourcesReady === true);
-            for (const view of retained.length > 0 ? retained : [tasks ?? allEntries]) void view.refresh('view');
+            for (const view of retained.length > 0 ? retained : [tasks?.view ?? allEntries]) void view.refresh('view');
         },
         setSourceMachineReadiness(readiness: Parameters<TriageListWindowStoreV1['setSourceMachineReadiness']>[0]) {
             sourceMachineReadiness = readiness;
@@ -407,8 +408,15 @@ export function createTriageListWindowStore(deps: ListWindowDependencies) {
         },
         publishObservation(...args: Parameters<TriageListWindowStoreV1['publishObservation']>) {
             const row = allEntries.publishObservation(...args);
-            const taskRow = tasks?.publishObservation(...args);
+            const taskRow = tasks?.view.publishObservation(...args);
             return row ?? taskRow ?? null;
+        },
+        refreshTaskRelations(sourceInstanceId: string, entryRef: TriageListRowV1['entryRef'],
+            observation?: CorpusQualifiedObservationV1): boolean {
+            const mounted = scopes();
+            if (!mounted.some(scope => scope.taskRelationsAffected(sourceInstanceId, entryRef, observation))) return false;
+            for (const { view } of mounted) void view.refreshSources([sourceInstanceId]);
+            return true;
         },
         async refreshSources(sourceInstanceIds: readonly string[]) {
             await Promise.all(views().map(view => view.refreshSources(sourceInstanceIds)));
@@ -1909,6 +1917,31 @@ function openListWindowScope(
     } satisfies TriageListWindowStoreV1);
     return {
         view,
+        taskRelationsAffected(sourceInstanceId: string, entryRef: TriageListRowV1['entryRef'],
+            observation: CorpusQualifiedObservationV1 | undefined): boolean {
+            const retained = lanes.get(sourceInstanceId)?.observations;
+            if (retained === undefined) return false;
+            const matches = (ref: TriageListRowV1['entryRef'] | undefined) =>
+                ref !== undefined && sameTriageEntryReference(ref, entryRef);
+            const previous = retained.find(row => matches(row.entryRef))?.outcome;
+            const before = previous?.kind === 'present' ? previous.snapshot : undefined;
+            if ((before?.relations?.children?.total ?? 0) > 0) return true;
+            if (retained.some(({ outcome }) => outcome.kind === 'present'
+                && (matches(outcome.snapshot.relations?.parent) || outcome.snapshot.relations?.blockedBy?.some(matches)))) return true;
+
+            // An exact answer can discover a new parent or a child leaving its old parent.
+            const outcome = observation?.outcome;
+            if (outcome?.kind !== 'present' && outcome?.kind !== 'absent') return false;
+            const after = outcome.kind === 'present' ? outcome.snapshot : undefined;
+            if ((after?.relations?.children?.total ?? 0) > 0) return true;
+            const oldParent = before?.relations?.parent;
+            const newParent = after?.relations?.parent;
+            const sameParent = oldParent !== undefined && newParent !== undefined && sameTriageEntryReference(oldParent, newParent);
+            if (sameParent && before?.state.presentation === after?.state.presentation) return false;
+            return retained.some(row => row.outcome.kind === 'present'
+                && ((oldParent !== undefined && sameTriageEntryReference(row.entryRef, oldParent))
+                    || (newParent !== undefined && sameTriageEntryReference(row.entryRef, newParent))));
+        },
         retainedAcquisition(): RetainedListAcquisition | undefined {
             if (window === null || lens.tasks !== undefined || lens.sort !== undefined) return undefined;
             return { lanes, configuredSources, configuredSourcesStatus };
