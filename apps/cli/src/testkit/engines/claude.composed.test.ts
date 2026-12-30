@@ -19,6 +19,7 @@ import { describeEngine } from './engineContract';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { PLAN_HOLD_AGENT_GUIDANCE } from '@/agent/permissions/happierActionPermission';
 
 describeEngine('Claude', withClaudeEngine, recording);
 
@@ -95,7 +96,7 @@ it.each(['first input', 'active turn', 'following turn'] as const)(
       // An approval card on the App is also a settled outcome for this assertion.
       const asked = vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => ({ behavior: 'ask' }));
       await expect(Promise.race([reply, asked])).resolves.toMatchObject({
-        behavior: 'deny', message: expect.stringMatching(/^Plan refused this write.*Exit Plan/),
+        behavior: 'deny', message: expect.stringContaining(PLAN_HOLD_AGENT_GUIDANCE),
       });
       expect(session.asked).toBe(0);
     } finally { await session.dispose(); }
@@ -110,7 +111,7 @@ it.each(['read-only', 'plan'] as const)('decides Claude SDK workspace requests i
     await expect(engine.vendor.readToolApproval(askFirstEdit.name, askFirstEdit.input)).resolves.toMatchObject({
       behavior: 'deny',
       message: mode === 'read-only' ? expect.stringMatching(/^Read only refused this write.*Change Permissions/)
-        : expect.stringMatching(/^Plan refused this write.*Exit Plan/),
+        : expect.stringContaining(PLAN_HOLD_AGENT_GUIDANCE),
     });
     await vi.waitFor(() => {
       const { rows, agentState } = conversation.readAppTranscriptSources();
