@@ -3431,6 +3431,8 @@
 | `./protocol` | `internalTaskLocalRefV1` | value | any |
 | `./protocol` | `internalTaskOwnerAccountIdV1` | value | any |
 | `./protocol` | `isInternalTaskReferenceV1` | value | any |
+| `./protocol` | `isMachineRequestReachabilityFailureV1` | value | any |
+| `./protocol` | `isMachineTransferReachabilityFailureCodeV1` | value | any |
 | `./protocol` | `isOwnServerPreviewTargetV1` | value | any |
 | `./protocol` | `isPortableRelativePath` | value | any |
 | `./protocol` | `isReadyDeploymentPreviewDomainV1` | value | any |

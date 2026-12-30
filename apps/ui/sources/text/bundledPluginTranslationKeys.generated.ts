@@ -124,6 +124,8 @@ export type BundledPluginTranslationKey =
     | 'forgeCi.log.copyLoaded'
     | 'forgeCi.log.jumpLoadedEnd'
     | 'forgeCi.log.more'
+    | 'forgeCi.run.fix'
+    | 'forgeCi.run.fixWithAgent'
     | 'forgeCi.state.rateLimited.reset'
     | 'forgeCi.state.rateLimited.title'
     | 'forgeCi.state.rateLimited.waiting'
@@ -6124,8 +6126,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.releases.row.noAssets'
     | 'plugins.github.releases.session.choose'
     | 'plugins.github.releases.session.draft'
+    | 'plugins.github.releases.session.draftWithAgent'
     | 'plugins.github.releases.session.failed'
     | 'plugins.github.releases.session.notes'
+    | 'plugins.github.releases.session.notesWithAgent'
     | 'plugins.github.releases.session.selectionRequired'
     | 'plugins.github.releases.session.unavailable'
     | 'plugins.github.releases.session.uncertain'
@@ -12511,6 +12515,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "forgeCi.log.copyLoaded",
   "forgeCi.log.jumpLoadedEnd",
   "forgeCi.log.more",
+  "forgeCi.run.fix",
+  "forgeCi.run.fixWithAgent",
   "forgeCi.state.rateLimited.reset",
   "forgeCi.state.rateLimited.title",
   "forgeCi.state.rateLimited.waiting",
@@ -18511,8 +18517,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.releases.row.noAssets",
   "plugins.github.releases.session.choose",
   "plugins.github.releases.session.draft",
+  "plugins.github.releases.session.draftWithAgent",
   "plugins.github.releases.session.failed",
   "plugins.github.releases.session.notes",
+  "plugins.github.releases.session.notesWithAgent",
   "plugins.github.releases.session.selectionRequired",
   "plugins.github.releases.session.unavailable",
   "plugins.github.releases.session.uncertain",
