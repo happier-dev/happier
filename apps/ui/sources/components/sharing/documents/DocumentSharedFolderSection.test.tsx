@@ -86,6 +86,85 @@ afterEach(async () => {
 });
 
 describe('DocumentSharedFolderSection', () => {
+  it.each([true, false])('uses the saved move audience when its list is present: %s', async (hasSavedAudience) => {
+    const destination = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,
+      ownerAccountId: accountId, access: 'owner' };
+    const ada = { accountId: 'ada', displayName: 'Ada' };
+    const ben = { accountId: 'ben', displayName: 'Ben' };
+    const path = '/v1/artifacts/art-1/folder';
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://share-folders.test', accountId, currentAccount: true, accountMode: 'plain' }],
+      route: ({ method, path: requested }) => {
+        if (method === 'GET' && requested === path) return Response.json({ folder: null });
+        if (method === 'GET' && requested === '/v1/artifact-folders') return Response.json({ folders: [destination] });
+        if (method === 'POST' && requested === `${path}/preview`) {
+          return Response.json({ currentFolderId: null, accessLost: [], accessGained: [ada] });
+        }
+        if (method === 'PUT' && requested === path) {
+          return Response.json({ folder: destination, prepare: [], ...(hasSavedAudience ? { accessGained: [ada, ben] } : {}) });
+        }
+        return undefined;
+      },
+    });
+
+    const screen = await renderScreen(<DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable />);
+    try {
+      const choice = 'document-shared-folder.option.destination';
+      await vi.waitFor(() => expect(screen.findByTestId(choice)).not.toBeNull());
+      await screen.pressByTestIdAsync(choice);
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('shareSheet.folders.movedInto', { name: destination.name })));
+      const names = screen.getTextContent();
+      if (hasSavedAudience) expect(names).toContain(t('shareSheet.folders.gained', { people: 'Ada, Ben' }));
+      else expect(names).not.toContain('Ada');
+    } finally { await screen.unmount(); }
+  });
+
+  it.each(['editable', 'hidden'] as const)('offers Undo for a source whose name is not loaded, not for one the person may not see (%s)', async (visibility) => {
+    const origin = { id: 'origin', name: 'Planning', parentId: null, projectKey: null,
+      ownerAccountId: 'folder-owner', access: 'edit' };
+    let placement: string | null = origin.id;
+    const path = '/v1/artifacts/art-1/folder';
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://share-folders.test', accountId, currentAccount: true, accountMode: 'plain' }],
+      route: ({ method, path: requested, body }) => {
+        if (method === 'GET' && requested === path) {
+          // The placement and folder list were first read before the current folder's name was available.
+          return Response.json({ folder: null });
+        }
+        if (method === 'GET' && requested === '/v1/artifact-folders') return Response.json({ folders: [] });
+        if (method === 'POST' && requested === `${path}/preview`) {
+          return Response.json({ ...(visibility === 'hidden' && placement === origin.id ? {} : { currentFolderId: placement }),
+            losesAccess: placement === origin.id, accessLost: [] });
+        }
+        if (method === 'PUT' && requested === path) {
+          placement = (body as { folderId: string | null }).folderId;
+          return Response.json({ folder: placement === origin.id ? origin : null, prepare: [] });
+        }
+        return undefined;
+      },
+    });
+
+    const screen = await renderScreen(<DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable hasInheritedAudience />);
+    try {
+      const remove = 'document-shared-folder.remove';
+      await vi.waitFor(() => expect(screen.findByTestId(remove)).not.toBeNull());
+      await screen.pressByTestIdAsync(remove);
+      await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice')).not.toBeNull());
+      expect(placement).toBeNull();
+      expect(screen.getTextContent()).not.toContain(origin.name);
+      const undo = 'current-session-presentation-notice-undo';
+      if (visibility === 'editable') {
+        await screen.pressByTestIdAsync(undo);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('shareSheet.folders.via', { name: origin.name })));
+        expect(placement).toBe(origin.id);
+      } else {
+        expect(screen.findByTestId(undo)).toBeNull();
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('lets a viewer retry the first placement read and see the folder audience', async () => {
     const viewer = 'view-only-account';
     const folder = { id: 'planning', name: 'Planning', parentId: null, projectKey: null,

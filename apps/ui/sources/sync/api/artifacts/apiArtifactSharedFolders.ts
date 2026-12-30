@@ -288,7 +288,7 @@ export function createUiSharedArtifactFolderAction(account: LazyActionAccountCon
     if (!result.ok) return { ok: false, errorCode: result.code, error: result.code };
     const shown = presentation?.shownAccountIds;
     const split = splitFolderAudienceV1(result.value, input, shares);
-    const committed = 'accessGained' in split && shown
+    const committed = shares && 'accessGained' in split && shown
       ? { ...split, accessGained: split.accessGained?.filter(person => shown.includes(person.accountId)) } : split;
     const press = { actionId, input, gained: readGainedAccessV1(committed) };
     return completeSharedFolderMutationV1(committed, async changes => {

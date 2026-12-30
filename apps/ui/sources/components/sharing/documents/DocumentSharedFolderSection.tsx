@@ -176,11 +176,10 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
           if (targetFolderId === null) onRemovedFromSharedFolder?.();
         }
         showKeyPreparation(placed.value.keyPreparation, undefined, placed.value.accessWaiting);
-        const name = destination?.name ?? previousFolderName;
-        if (!undoing && name) showMoveNotice({
-          name,
+        if (!undoing) showMoveNotice({
+          name: destination?.name ?? previousFolderName ?? t('shareSheet.folders.section'),
           movedInto: destination !== null,
-          gained,
+          gained: placed.value.accessGained,
           ...(previousFolderId === undefined ? {} : {
             undo: () => void move(previousFolderId, { restores: lost.map((person) => person.accountId) }),
           }),
