@@ -1262,6 +1262,28 @@ export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParam
     return pending.publication;
 }
 
+/** Refresh the Machine projection while retaining its current Account Change hint. */
+export async function invalidateMachineProjectionInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    machineId: string;
+}>): Promise<void> {
+    const { accountId, machineId } = input;
+    const publish = async (transaction: Tx) => {
+        const retained = await transaction.accountChange.findUnique({
+            where: { accountId_kind_entityId: { accountId, kind: 'machine', entityId: machineId } },
+            select: { hint: true },
+        });
+        await markAccountChanged(transaction, { accountId, kind: 'machine', entityId: machineId, hint: retained?.hint ?? undefined });
+    };
+    const state = publicationPhase(tx);
+    if (state.phase === 'publishing') {
+        assertDeclaredPublication(state, [accountId]);
+        await publish(tx);
+    } else {
+        enqueueAccountChangePublication(tx, [accountId], publish);
+    }
+}
+
 /**
  * Batch-publish level-triggered `pluginDomain` availability invalidations for one Account
  * through the canonical plain-batch owner (1 PostgreSQL CTE or <= 3 SQLite statements).

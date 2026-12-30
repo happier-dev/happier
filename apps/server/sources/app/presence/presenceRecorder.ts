@@ -4,6 +4,7 @@ import { lockMachinePresenceInTx, persistMachinePresence, type MachinePresenceRo
 import { resolvePresenceTimeoutConfig, renewLocalMachinePresenceDeadline } from './timeout';
 import { publishPresenceDeadline } from './presenceRedisQueue';
 import { retainMachinePresenceTransitionInTx } from './machinePresenceTransitions';
+import { recordMachineCaretakingRecoveryInTx } from './machineCaretaking';
 import { db } from '@/storage/db';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
@@ -22,6 +23,7 @@ export interface MachineAliveAdmission {
     presencePersisted?: boolean;
     /** This observation changed the admitted activity projection. */
     managedActivityTransition?: true;
+    caretakingReturn?: true;
 }
 
 /** The containing semantic writer may share the same admitted observation. */
@@ -53,10 +55,14 @@ export async function recordMachineAliveInTx(
     const activityTransition = activity && (activity.kind !== machine.managedActivityKind
         || activity.kind === 'idle' && (machine.managedActivityIdleSince == null
             || !preserveIdleAnchor && activity.since !== machine.managedActivityIdleSince.getTime()));
-    if (current.wasOffline) await retainMachinePresenceTransitionInTx(tx, {
-        machineId: params.machineId, active: true, occurredAt: params.timestamp,
-        recipientAccountIds: current.recipientAccountIds,
-    });
+    let caretakingReturn = false;
+    if (current.wasOffline) {
+        await retainMachinePresenceTransitionInTx(tx, {
+            machineId: params.machineId, active: true, occurredAt: params.timestamp,
+            recipientAccountIds: current.recipientAccountIds,
+        });
+        caretakingReturn = await recordMachineCaretakingRecoveryInTx(tx, machine);
+    }
     afterTx(tx, () => {
         renewLocalMachinePresenceDeadline({ ...params, lastActiveAt: new Date(params.timestamp) });
         if (!current.wasOffline) return;
@@ -65,7 +71,9 @@ export async function recordMachineAliveInTx(
         // Whichever of its messages arrives first, waiting work for this Machine can go to it now.
         emitHostedPresetWake({ kind: 'machine', machineId: params.machineId });
     });
-    return activityTransition ? { ...current, managedActivityTransition: true } : current;
+    if (!activityTransition && !caretakingReturn) return current;
+    return { ...current, ...(activityTransition ? { managedActivityTransition: true } : {}),
+        ...(caretakingReturn ? { caretakingReturn: true } : {}) };
 }
 
 export async function recordMachineAlive(

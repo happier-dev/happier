@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Socket } from 'socket.io';
-import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { MachineUpdateStateRequestSchema, type MachineUpdateStateResponse } from '@happier-dev/protocol/machines/metadataUpdate';
 import { decodePlainMachineStoredContent, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { readDaemonStatePublicationMachineInTx, resolveMachineAccessForActorsInTx } from '@/app/machines/machineAccess';
@@ -195,6 +196,8 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                 const guestAccountIds = observed.machine.active ? [] :
                     await readManagedWakeControllerPublicationAccountIdsInTx(tx, [machineId]);
                 const recipientAccountIds = await acquireMachinePublicationLocksInTx(tx, machineId, guestAccountIds, {
+                    // An offline daemon-state write can also create the caretaking return Artifact.
+                    intent: observed.machine.active ? undefined : await resolveArtifactPublicationAdmissionIntent(tx),
                     optimisticCustodianAccountId: userId,
                     hintedAccountIds: retryHintedAccountIds,
                     onAudienceDiscovered: (discovered) => { retryHintedAccountIds = discovered; },
@@ -219,6 +222,9 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                     }, observed.machine);
                 if (retryFreshMachine !== null) {
                     const freshMachine: AdmittedMachine = retryFreshMachine;
+                    if (observed.machine.active && !freshMachine.active) {
+                        throw new TransactionReplayRequiredError('transaction-account-audience-changed');
+                    }
                     const retryTimestamp = Date.now();
                     const retryAdmission = await recordMachineAliveInTx(tx, { accountId: userId, machineId, timestamp: retryTimestamp },
                         async (_, machine) => {

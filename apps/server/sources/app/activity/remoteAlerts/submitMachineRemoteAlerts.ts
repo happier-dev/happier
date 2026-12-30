@@ -134,7 +134,7 @@ async function claimMachineRecoveryNotices(keys: readonly string[]): Promise<Set
 
 /** Presence owns the transition; current Machine custody and published consent own delivery. */
 export async function submitMachineRemoteAlerts(params: Readonly<{
-    machines: readonly Readonly<{ machineId: string; accountId: string }>[];
+    machines: readonly Readonly<{ machineId: string; accountId: string; caretakingReturn?: true }>[];
     phase: MachineRemoteAlertV1['phase'];
     onOfflineSubmitted?: (machineIds: ReadonlySet<string>) => Promise<void>;
 }>): Promise<void> {
@@ -248,6 +248,11 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
             enrolledCandidates.length > 0 ? getOrCreateServerIdentityId(process.env) : Promise.resolve(''),
             recoveryClaimKeys.length > 0 ? claimMachineRecoveryNotices(recoveryClaimKeys) : Promise.resolve(new Set<string>()),
         ]);
+        if (params.phase === 'recovered') {
+            for (const { accountId, machineId, caretakingReturn } of params.machines) {
+                if (caretakingReturn) recoveryClaims.add(recoveryRequestKey(accountId, machineId));
+            }
+        }
         const deliveries: AccountPushDelivery[] = [];
         const offlineTargets = new Map<AccountPushDelivery, string>();
         const tokensByAccount = new Map<string, typeof tokens>();

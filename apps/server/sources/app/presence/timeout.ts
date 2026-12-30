@@ -33,6 +33,8 @@ import type { PresenceDeadlineNotification } from './presenceDeadlineNotificatio
 import { expireAutomaticMachineRestart, listAutomaticMachineRestartDeadlines,
     type AutomaticRestartReceipt } from '@/app/machines/machineAutomaticRestart';
 import { retainMachinePresenceTransitionInTx } from './machinePresenceTransitions';
+import { isPendingMachineCaretaking, readMachineCaretakingEnrollment, recordMachineCaretakingOutageInTx,
+    retainPendingMachineCaretakingInTx, listPendingMachineCaretaking } from './machineCaretaking';
 import { withWebLatencyProducerTrace } from '@/utils/webLatencyTrace';
 
 export interface PresenceTimeoutConfig {
@@ -98,7 +100,13 @@ type TimedOutPresenceCandidate = {
     kind?: MachineKind;
 };
 type MachinePresenceObservation = Readonly<{ accountId: string; machineId: string; lastActiveAt: Date }>;
-export type MachineOfflinePublication = TimedOutPresenceCandidate & { recipientAccountIds: string[]; wentOfflineAt: Date };
+export type MachineOfflinePublication = TimedOutPresenceCandidate & {
+    recipientAccountIds: string[];
+    wentOfflineAt: Date;
+    caretaking: boolean;
+    atDeadline: boolean;
+    told: boolean;
+};
 
 /** Which computers answer, for a Workflow on a Machine Pool that an expiry here starts. */
 let poolTransport: MachineDaemonPresenceSource | undefined;
@@ -107,6 +115,9 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
     for (const machine of machines) {
         // Runner presence belongs to its Session, not broad Machine inventory.
         if (!isPersistentMachine(machine)) continue;
+        if (machine.caretaking && !machine.atDeadline) scheduleLocalMachinePresenceDeadline({
+            machineId: machine.id, accountId: machine.accountId, lastActiveAt: machine.lastActiveAt,
+        });
         // A computer the Home runs may need its Happier started again.
         emitHostedPresetWake({ kind: 'machine', machineId: machine.id });
         for (const accountId of machine.recipientAccountIds) eventRouter.emitEphemeral({
@@ -116,9 +127,11 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
         });
     }
     await Promise.all([
-        submitMachineRemoteAlerts({ machines: machines.map(machine => ({ machineId: machine.id, accountId: machine.accountId })),
+        submitMachineRemoteAlerts({
+            machines: machines.filter(machine => !machine.caretaking || machine.told)
+                .map(machine => ({ machineId: machine.id, accountId: machine.accountId })),
             phase: 'offline', async onOfflineSubmitted(accepted) {
-                await Promise.all(machines.filter(machine => accepted.has(machine.id) && isPersistentMachine(machine))
+                await Promise.all(machines.filter(machine => !machine.caretaking && accepted.has(machine.id) && isPersistentMachine(machine))
                     .map(machine => recordSubmittedMachineOfflineNotice({ machineId: machine.id, accountId: machine.accountId },
                         machine.wentOfflineAt.getTime())));
             } }),
@@ -129,14 +142,21 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
     ]);
 }
 
-async function persistMachineOfflineInTx(tx: Tx, machine: MachinePresenceRow) {
+async function persistMachineOfflineInTx(tx: Tx, machine: MachinePresenceRow, atDeadline = false) {
     if (await markMachinePresenceInactive(tx, { accountId: machine.accountId, machineId: machine.id,
         lastActiveAt: machine.lastActiveAt }) !== 1) return null;
     const recipientAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machine.id);
     const wentOfflineAt = await readTransactionDatabaseTime(tx);
+    const occurredAt = Date.now();
     await retainMachinePresenceTransitionInTx(tx, { machineId: machine.id, active: false,
-        occurredAt: Date.now(), recipientAccountIds });
-    return { ...machine, recipientAccountIds, wentOfflineAt };
+        occurredAt, recipientAccountIds });
+    const enrollment = await readMachineCaretakingEnrollment(tx, machine);
+    let told = false;
+    if (enrollment) {
+        if (atDeadline) told = await recordMachineCaretakingOutageInTx(tx, machine, enrollment, occurredAt);
+        else await retainPendingMachineCaretakingInTx(tx, enrollment);
+    }
+    return { ...machine, recipientAccountIds, wentOfflineAt, caretaking: enrollment !== null, atDeadline, told };
 }
 
 /** A confirmed managed Stop withdraws server presence through the same owner as socket expiry. */
@@ -222,19 +242,27 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                 // lock or opening an expiry transaction. Actual expiry still
                 // reads under the same row lock as the canonical presence writer.
                 const observed = await db.machine.findUnique({ where: { id: observation.machineId },
-                    select: { id: true, accountId: true, active: true, lastActiveAt: true,
+                    select: { id: true, accountId: true, kind: true, active: true, lastActiveAt: true,
                         revokedAt: true, replacedByMachineId: true } });
                 if (!observed || observed.revokedAt || observed.replacedByMachineId) return { kind: 'silenced' as const };
-                if (!observed.active && !silenceListeners.has(observation.machineId)) return null;
                 if (isMachineHeartbeatFresh(observed, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine: observed };
-                if (!observed.active) return { kind: 'silenced' as const };
+                // A peer may have observed the disconnect before this deadline fired.
+                if (!observed.active && !isPendingMachineCaretaking(await readMachineCaretakingEnrollment(db, observed))) {
+                    return { kind: 'silenced' as const };
+                }
                 return inTx(async tx => {
                     const machine = await lockMachinePresenceInTx(tx, observation.machineId);
                     if (!machine || machine.revokedAt || machine.replacedByMachineId) return { kind: 'silenced' as const };
-                    if (!machine.active && !silenceListeners.has(observation.machineId)) return null;
                     if (isMachineHeartbeatFresh(machine, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine };
-                    if (!machine.active) return { kind: 'silenced' as const };
-                    const expired = await persistMachineOfflineInTx(tx, machine);
+                    if (!machine.active) {
+                        const enrollment = await readMachineCaretakingEnrollment(tx, machine);
+                        if (isPendingMachineCaretaking(enrollment)
+                            && await recordMachineCaretakingOutageInTx(tx, machine, enrollment)) {
+                            return { kind: 'told' as const, machine };
+                        }
+                        return { kind: 'silenced' as const };
+                    }
+                    const expired = await persistMachineOfflineInTx(tx, machine, true);
                     return expired ? { kind: 'expired' as const, machine: expired } : null;
                 });
             }).then(async result => {
@@ -246,6 +274,9 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                 else if (result) {
                     silenceListeners.get(observation.machineId)?.forEach(listener => listener());
                     if (result.kind === 'expired') await publishInactiveMachines([result.machine]);
+                    if (result.kind === 'told') await submitMachineRemoteAlerts({
+                        phase: 'offline', machines: [{ machineId: result.machine.id, accountId: result.machine.accountId }],
+                    });
                 }
             });
             inFlight.add(expiry);
@@ -292,6 +323,10 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                 for (const machine of machines) schedule({ ...machine, machineId: machine.id });
                 if (machines.length < MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE) break;
                 afterId = machines[machines.length - 1]!.id;
+            }
+            for await (const machine of listPendingMachineCaretaking(MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE)) {
+                if (stopped) return;
+                schedule({ ...machine, machineId: machine.id });
             }
         },
         async stop(): Promise<void> {

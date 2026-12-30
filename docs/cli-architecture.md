@@ -12608,9 +12608,20 @@ submitting recovery, so repeated alive reads and later outages stay quiet.
 UI and agent settings Actions use the same enrollment producer and server
 writer. Disabling consent clears the request. Existing Account/device delivery
 policy still applies to the visible notice; a suppressed return retires the
-request rather than carrying it into another outage. There is no new presence flag,
-timer or notification lifecycle. These development paths do not claim released
-availability or physical push certification.
+request rather than carrying it into another outage.
+
+In 0.3 development, choosing **This Home** for a persistent Machine enrolls it
+in caretaking. An observed disconnect updates Online presence immediately.
+Caretaking qualifies that outage at the existing Machine heartbeat deadline
+(default 180 seconds from the last committed heartbeat). A reconnect before the
+deadline skips the caretaker notice. With **Tell you** enabled, the presence
+owner records one generic Account Inbox notice for the outage and one on the
+next admitted return. The Inbox works without a registered phone, and the
+existing Account and device policies still govern phone delivery. The watch
+and its current outage observation live on the existing enrollment row.
+
+These development paths do not claim released availability or physical push
+certification.
 Native optional name enrichment uses the authenticated current
 Account and admitted Machine-mode codec, without including the name in the
 server payload. A requested return uses the same Expo/native presenter and

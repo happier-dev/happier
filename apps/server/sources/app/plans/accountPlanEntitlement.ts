@@ -326,6 +326,25 @@ function managedServerEnrollmentRows(accountScope: Prisma.Sql, accountId: Prisma
     return { scope, enrolled };
 }
 
+export async function* listInactiveManagedServerEnrollmentMachines(store: Pick<Tx, '$queryRaw'>, value: string, pageSize: number) {
+    const { sql, identifier: id } = storageSql();
+    let afterId: string | undefined;
+    while (true) {
+        const { scope } = managedServerEnrollmentRows(sql.sql`enrollment.${id('value')} = ${value}
+            AND machine.${id('active')} = false
+            ${afterId === undefined ? sql.empty : sql.sql`AND machine.${id('id')} > ${afterId}`}`, sql.sql`machine.${id('accountId')}`);
+        const rows: Array<{ id: string; accountId: string; lastActiveAt: Date }> = await store.$queryRaw(sql.sql`
+            SELECT machine.${id('id')}, machine.${id('accountId')}, machine.${id('lastActiveAt')}
+            ${scope}
+            ORDER BY machine.${id('id')}
+            LIMIT ${pageSize}
+        `);
+        yield* rows;
+        if (rows.length < pageSize) return;
+        afterId = rows[rows.length - 1]!.id;
+    }
+}
+
 function accountManagedServerEnrollmentRows(accountId: string) {
     const { sql, identifier: id } = storageSql();
     return { sql, id, ...managedServerEnrollmentRows(sql.sql`machine.${id('accountId')} = ${accountId}`, sql.sql`${accountId}`) };

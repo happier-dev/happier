@@ -116,7 +116,8 @@ import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, type SocketRpcMachineAdmissionCont
 import { registerCloudMachineDefaultAccessRoutes } from './registerCloudMachineDefaultAccessRoutes';
 import { registerMachineAccessRoutes } from './machineAccessRoutes';
 import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRoutes';
-import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1, MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { readMachineCaretakingEnrollment, readMachineCaretakingObservation } from '@/app/presence/machineCaretaking';
 import { parseStoredMachinePresenceTransitions } from '@/app/presence/machinePresenceTransitions';
 import {
     isPostQuantumAccount,
@@ -1623,7 +1624,19 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         const projection = request.externalActionHandoffDestinationHostFacts ? 'hostFacts'
             : readMachineProjection(request) ?? (domainHostRead ? 'hostFactsWithInstallation'
                 : request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
-        const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0] ?? null);
+        const wantsCaretaking = request.headers.accept === MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1
+            && request.authAuthority === 'present_user' && request.authTokenKind === 'account'
+            && request.externalActionExecutionAuthorized !== true;
+        const result = await inReadSnapshot(async tx => {
+            const opening = (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0];
+            if (!opening) return null;
+            const enrollment = wantsCaretaking && opening.owned && classifyMachineAvailabilityState(opening.machine) === 'available'
+                ? await readMachineCaretakingEnrollment(tx, opening.machine) : null;
+            return {
+                ...opening,
+                ...(enrollment ? { caretakingObservation: readMachineCaretakingObservation(opening.machine, enrollment.value) } : {}),
+            };
+        });
 
         if (!result) {
             return reply.code(404).send({ error: 'Machine not found' });
@@ -1642,6 +1655,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
 
         return {
             machine: result.projection,
+            ...(result.caretakingObservation ? { caretakingObservation: result.caretakingObservation } : {}),
         };
     });
 

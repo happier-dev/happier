@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
+import { AlwaysOnServerEnrollmentSetResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -20,7 +21,8 @@ import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/sock
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAlwaysOnServerEnrollmentRoutes } from '@/app/api/routes/machines/registerAlwaysOnServerEnrollmentRoutes';
 import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
-import { createMachinePresenceDeadlineOwner, stopLocalMachinePresenceTimeout } from './timeout';
+import { createMachinePresenceDeadlineOwner, recordMachineDisconnect, resolvePresenceTimeoutConfig,
+    stopLocalMachinePresenceTimeout } from './timeout';
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { inTx } from '@/storage/inTx';
 import { eraseManagedComputerNoticeEpisodesForAccountInTx, managedComputerNoticeAccountPrefix } from '@/app/activity/managedComputerNoticeEpisodes';
@@ -671,6 +673,124 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         expect(countSqlTable(staleRecovery.summary!, 'AccountPushToken')).toBe(0);
         expect(messages()).toEqual([]);
         expect(await db.simpleCache.count({ where: { key: { in: requestKeys } } })).toBe(0);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('leaves one Inbox outage and return for an enrolled Home computer without a phone (%s)', async mode => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const { machineTimeoutMs } = resolvePresenceTimeoutConfig();
+        const recipient = tweetnacl.box.keyPair();
+        const owner = mode === 'plain' ? await account() : await db.account.create({ data: {
+            encryptionMode: mode, ...createSignedAccountContentBinding(recipient.publicKey),
+        } });
+        const row = await machine(owner.id);
+        await db.machine.update({ where: { id: row.id }, data: { active: false } });
+        const token = await auth.createToken(owner.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: row.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: row.installationId } }),
+        { handshake: { auth: { token } }, disconnect: vi.fn() });
+        machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+            ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+        } });
+        const alive = async () => {
+            socket.connected = true;
+            await getSocketHandler(socket, 'machine-alive')({ machineId: row.id, time: Date.now() });
+        };
+        const disconnect = async () => {
+            socket.connected = false;
+            await recordMachineDisconnect({ accountId: owner.id, machineId: row.id }, async () => true, async () => {});
+        };
+        const readPresence = () => db.machine.findUniqueOrThrow({ where: { id: row.id }, select: { active: true, lastActiveAt: true } });
+        const accountArtifacts = { where: { accountId: owner.id } };
+        const countNotices = () => db.artifact.count(accountArtifacts);
+        const openNotice = async (artifact: Awaited<ReturnType<typeof db.artifact.findMany>>[number]) => {
+            const header = openArtifactStoredContentBytes({ accountId: owner.id, artifactId: artifact.id, field: 'header',
+                mode, content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey });
+            if (!header) throw new Error('Inbox artifact has no readable header');
+            let decoded: unknown;
+            if (mode === 'e2ee') {
+                expect(decodePlainArtifactStoredContent(header)).toBeNull();
+                const key = openEncryptedDataKeyEnvelopeV1({ envelope: artifact.dataEncryptionKey,
+                    recipientSecretKeyOrSeed: recipient.secretKey });
+                if (!key) throw new Error('Inbox data key was not sealed to the recipient');
+                const opened = await openSessionDataKeyBundle(header, key);
+                if (opened.status !== 'authenticated') throw new Error('Expected authenticated Inbox content');
+                decoded = opened.value;
+            } else {
+                decoded = decodePlainArtifactStoredContent(header);
+            }
+            const notice = AccountNoticeArtifactHeaderV1Schema.parse(decoded);
+            expect(notice).toMatchObject({ type: 'update', source: { kind: 'host', topic: 'notify_me' } });
+            expect(JSON.stringify(notice)).not.toContain('private-machine-name');
+            return notice;
+        };
+
+        await alive();
+        expect(await readPresence()).toEqual({ active: true, lastActiveAt: new Date() });
+        await withAuthenticatedTestApp(registerAlwaysOnServerEnrollmentRoutes, async app => {
+            const enrolled = await app.inject({ method: 'POST', url: '/v1/machines/always-on/enrollment/set',
+                headers: { 'x-test-user-id': owner.id }, payload: { machineId: row.id, enabled: true } });
+            expect(enrolled.statusCode, enrolled.body).toBe(200);
+            expect(AlwaysOnServerEnrollmentSetResultV1Schema.parse(enrolled.json())).toMatchObject({
+                ok: true, machineId: row.id, enabled: true,
+            });
+        });
+        const initialSettings = accountSettingsParse({});
+        const settings = accountSettingsParse(buildMachineOfflineAlertSettingMutation(initialSettings, row.id, true));
+        const save = (expectedVersion: number, next: typeof settings) => inTx(tx => writeAccountSettingsInTx({
+            tx, accountId: owner.id, expectedVersion,
+            next: { kind: 'v2', content: mode === 'plain' ? { t: 'plain', v: next } : { t: 'encrypted', c: `opaque-settings-${expectedVersion}` },
+                remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(next) },
+        }));
+        expect(await save(0, settings)).toMatchObject({ status: 'success', version: 1 });
+        expect(await db.accountPushToken.count({ where: { accountId: owner.id } })).toBe(0);
+
+        await disconnect();
+        expect(await readPresence()).toMatchObject({ active: false });
+        await vi.advanceTimersByTimeAsync(machineTimeoutMs - 1);
+        expect(await countNotices()).toBe(0);
+        await alive();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await readPresence()).toMatchObject({ active: true });
+        expect(await countNotices()).toBe(0);
+
+        // One owner also restarts during the wait, as during a Home deployment.
+        await alive();
+        await disconnect();
+        const replacement = mode === 'e2ee' ? createMachinePresenceDeadlineOwner() : null;
+        if (replacement) {
+            await stopLocalMachinePresenceTimeout();
+            await replacement.start();
+        }
+        try {
+            await vi.advanceTimersByTimeAsync(machineTimeoutMs - 1);
+            expect(await countNotices()).toBe(0);
+            await vi.advanceTimersByTimeAsync(1);
+        } finally {
+            if (replacement) await replacement.stop();
+            else await stopLocalMachinePresenceTimeout();
+        }
+        const outage = await db.artifact.findMany(accountArtifacts);
+        expect(outage).toHaveLength(1);
+        const outageNotice = await openNotice(outage[0]!);
+
+        await alive();
+        await alive();
+        expect(await readPresence()).toMatchObject({ active: true });
+        const both = await db.artifact.findMany(accountArtifacts);
+        expect(both).toHaveLength(2);
+        const returned = await openNotice(both.find(artifact => artifact.id !== outage[0]!.id)!);
+        expect(returned.title).not.toBe(outageNotice.title);
+
+        const disabled = accountSettingsParse(buildMachineOfflineAlertSettingMutation(settings, row.id, false));
+        expect(await save(1, disabled)).toMatchObject({ status: 'success', version: 2 });
+        await disconnect();
+        await vi.advanceTimersByTimeAsync(machineTimeoutMs);
+        await stopLocalMachinePresenceTimeout();
+        await alive();
+        expect(await countNotices()).toBe(2);
+        const forComputer = messages().filter(message => MachineRemoteAlertV1Schema.safeParse(message.data).data?.machineId === row.id);
+        expect(forComputer).toEqual([]);
     });
 
     it('tells the person once when a server this Home looks after stays away, and refuses another person\'s server', async () => {
