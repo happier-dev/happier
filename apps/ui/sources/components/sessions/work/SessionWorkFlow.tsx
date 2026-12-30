@@ -207,7 +207,7 @@ function WideFlow(props: PictureProps) {
     const measure = React.useCallback((key: string, height: number) => setHeights(current => current.get(key) === height ? current : new Map(current).set(key, height)), []);
     const depths = React.useMemo(() => new Map(flow.rows.flat().flatMap(part => [...readWorkFlowDepths(part.pieces.map(({ key }) => key), flow.before)])), [flow]);
     const blockerKey = flow.blocker?.piece.key;
-    if (bare) return <PartPieces part={flow.rows[0]![0]!} depths={depths} flow={flow} entryByKey={entryByKey} blockerKey={blockerKey} chosenKey={chosen?.key} line={line} onPress={props.onPress} />;
+    if (bare) return <PartPieces part={flow.rows[0]![0]!} depths={depths} flow={flow} entryByKey={entryByKey} blockerKey={blockerKey} chosenKey={chosen?.key} line={line} show={props.show} onPress={props.onPress} />;
 
     // Boxes that fit stand beside each other in the middle, the others in lines under them.
     const room = width - 2 * BOX_INSET_PX;

@@ -169,7 +169,7 @@ it.each(['delegate', 'review'] as const)('counts one active OpenCode Run with a 
 it('counts a lead that has finished its turn while its helpers work, because it is stopped with them', async () => {
     const now = Date.now();
     const lead = createSessionFixture({ id: 'lead', serverId: 'home', active: true, activeAt: now, latestTurnStatus: 'completed',
-        latestTurnStatusObservedAt: now - 1_000, managedSessions: { working: 2, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null } });
+        latestTurnStatusObservedAt: now - 1_000, managedSessions: { total: 2, working: 2, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null } });
     const leadStatus = resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(lead, now) });
     expect(leadStatus.state).toBe('background_active');
     const crew = await renderCrew([{ id: 'hours', bucket: 'working' }, { id: 'holidays', bucket: 'working' }], {}, undefined, null, 'known', [], leadStatus);

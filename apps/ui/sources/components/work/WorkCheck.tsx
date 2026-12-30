@@ -13,7 +13,7 @@ export function WorkCheck(props: Readonly<{
     const theme = useWorkTheme();
     const size = props.size ?? 20;
     return (
-        <HappierPressable accessibilityRole="checkbox" accessibilityState={{ checked: props.checked }} accessibilityLabel={t('stepIn.selectNamed', { name: props.name })}
+        <HappierPressable accessibilityRole="checkbox" checked={props.checked} accessibilityLabel={t('stepIn.selectNamed', { name: props.name })}
             onPress={props.onPress} onFocusChange={props.onFocusChange} testID={props.testID} hitSlop={9} style={[styles.check, { width: size, height: size }, props.checked ? styles.checked : null] as HappierStyleProp}>
             {props.checked ? <Icon name="check" size={12} color={theme.colors.surface} /> : null}
         </HappierPressable>
