@@ -729,6 +729,17 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
     const [focusedEntryId, setFocusedEntryId] = React.useState<string | null>(null);
     const listDomId = React.useId();
     const listRef = React.useRef<VirtualizedListRef | null>(null);
+    const maintainPosition = React.useMemo(() => Platform.OS === 'web' && ({
+        data: true,
+        size: true,
+        // Keep the reader's turn in place, but let a new turn (and day heading) appear at the top.
+        // A day heading stays put when its day gains a turn, so only a turn can hold the position.
+        shouldRestorePosition: (row: TranscriptNavigationTimelineRow) => {
+            if (row.kind !== 'entry') return false;
+            const viewport = listRef.current?.getScrollableNode?.();
+            return typeof HTMLElement !== 'undefined' && viewport instanceof HTMLElement && viewport.scrollTop > 0;
+        },
+    }), []);
     const [pressStates, setPressStates] = React.useState<ReadonlyMap<string, EntryPressState>>(() => new Map());
     const [pressTokensRef] = React.useState(() => ({ current: new Map<string, number>() }));
     const mountedRef = React.useRef(true);
@@ -980,7 +991,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 style={styles.root}
                 contentContainerStyle={styles.content}
                 keyboardShouldPersistTaps="handled"
-                maintainVisibleContentPosition={false}
+                maintainVisibleContentPosition={maintainPosition}
                 onLayout={onViewportLayout}
                 ListFooterComponent={footer}
             />
