@@ -46,7 +46,7 @@ describe('registered release Actions through real GitHub admission', () => {
     const stub = createStubGithubTransport({ nativeMaterialization: { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } },
       respond: request => new URL(request.url).pathname.endsWith('/releases/latest')
         ? { status: 200, body: release(7, { draft: false, published_at: stamp }) }
-        : { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true,
+        : { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true, visibility: 'private',
           html_url: 'https://github.com/acme/widgets', clone_url: 'https://github.com/acme/widgets.git', default_branch: 'develop' } } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
       http: stub.context.services.http, connectedAccounts: stub.context.services.connectedAccounts,
@@ -59,7 +59,7 @@ describe('registered release Actions through real GitHub admission', () => {
       paths.push(path);
       return new Response(JSON.stringify(path.endsWith('/releases/latest')
         ? release(7, { draft: false, published_at: stamp })
-        : { id: 42, full_name: 'acme/widgets', private: true,
+        : { id: 42, full_name: 'acme/widgets', private: true, visibility: 'private',
           html_url: 'https://github.com/acme/widgets', clone_url: 'https://github.com/acme/widgets.git', default_branch: 'develop' }), { status: 200 });
     });
     try {
