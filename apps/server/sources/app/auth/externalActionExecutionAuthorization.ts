@@ -1656,14 +1656,14 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
 }
 
 type SignedExecutionCurrentness = Readonly<{
-    retainedRestrictedSession?: true;
+    retainedRestrictedSession?: 'session' | 'restricted-machine';
     pressedWorkflowSessionBirth?: true;
     requesterSignInId?: string;
     onApiTokenNotCurrent?: () => void;
 }>;
 
 async function isResumedSpawnCredentialCurrentInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
-    startSignInId: string, retainedRestrictedSession?: true): Promise<boolean> {
+    startSignInId: string, retainedRestrictedSession?: SignedExecutionCurrentness['retainedRestrictedSession']): Promise<boolean> {
     if (!('authentication' in binding) || binding.authentication.kind !== 'account' || binding.actionId !== 'session.spawn_new'
         || binding.accountId === binding.custodianAccountId
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
@@ -1679,10 +1679,14 @@ async function isResumedSpawnCredentialCurrentInTx(reader: Tx, binding: External
     const place = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(reader, session);
     if (!place || place.homeId !== binding.serverIdentityId || place.machineId !== binding.machineId
         || place.installationId !== binding.installationId) return false;
-    if (retainedRestrictedSession && binding.restrictedTarget
-        && await resolveEffectiveMachineAccessClassInTx(reader, { machineId: place.machineId, actorAccountId: place.accountId }) === 'restricted') {
-        return readRestrictedSessionSignInInTx(reader, place, startSignInId,
-            binding.authentication.tokenEpoch, binding.accountEncryptionMode);
+    if (retainedRestrictedSession && binding.restrictedTarget) {
+        const restricted = await resolveEffectiveMachineAccessClassInTx(reader, { machineId: place.machineId, actorAccountId: place.accountId }) === 'restricted';
+        if (restricted || retainedRestrictedSession === 'session' && binding.accountEncryptionMode === 'e2ee') {
+            const admitted = await readRestrictedSessionSignInInTx(reader, place, startSignInId,
+                binding.authentication.tokenEpoch, binding.accountEncryptionMode);
+            // Returning to Full does not restore Work access. The exact Session can still use its own sign-in.
+            if (admitted || restricted) return admitted;
+        }
     }
     if (binding.accountEncryptionMode !== 'e2ee' || !await hasFullGuestSignInAccessInTx(reader, place)) return false;
     const signInId = await readSessionRequesterSignInGrantIdInTx(reader, place);
@@ -3503,9 +3507,14 @@ async function verifyCommon(
             ? { acceptedDeploymentReceipt: { read: acceptedPreparationRead } } : {}) };
 
     const { restrictedMachineSessionRoute } = proof;
-    const retainedRestrictedSession = boundMachineSigned && effectActionId.data === binding.actionId
-        && restrictedMachineSessionRoute !== undefined && restrictedMachineSessionRoute !== 'birth'
-        && restrictedMachineSessionRoute !== 'session_key';
+    const retainedRestrictedSession: SignedExecutionCurrentness['retainedRestrictedSession'] =
+        !boundMachineSigned || effectActionId.data !== binding.actionId ? undefined
+            : restrictedMachineSessionRoute === 'runtime-detail' || restrictedMachineSessionRoute === 'runtime-call'
+                || restrictedMachineSessionRoute === 'runtime-socket' || restrictedMachineSessionRoute === 'envelope'
+                || restrictedMachineSessionRoute === 'follow-inactive-observation' ? 'session'
+            : restrictedMachineSessionRoute === 'team_model' || restrictedMachineSessionRoute === 'selected_grants'
+                || restrictedMachineSessionRoute === 'runtime-quota-retry' ? 'restricted-machine'
+            : undefined;
 
     // One signed request admits each fact once. A change after this point applies
     // at the next request; the holder stops already-admitted work on its local signal.
@@ -3513,7 +3522,7 @@ async function verifyCommon(
     const currentPrincipal = signedChildPurpose.workflowStep && boundMachineSigned && 'grant' in binding
         ? projectAcceptedDeploymentPrincipal(binding)
         : await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission,
-            { requesterSignInId, ...(retainedRestrictedSession ? { retainedRestrictedSession: true } : {}),
+            { requesterSignInId, retainedRestrictedSession,
                 ...(proof.approvedAskReplay ? { onApiTokenNotCurrent: () => { apiTokenNotCurrent = true; } } : {}) });
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return apiTokenNotCurrent
@@ -9588,7 +9597,8 @@ export async function verifyExternalActionMachineRpcExecution(
         ? projectAcceptedDeploymentPrincipal(binding)
         : await verifyCurrentExternalActionPrincipalForPurpose(binding, undefined, undefined, undefined,
             restrictedQuotaContinuation || scopedSessionFollowInput
-                ? { requesterSignInId: claims.requesterSignInId, retainedRestrictedSession: true } : undefined);
+                ? { requesterSignInId: claims.requesterSignInId,
+                    retainedRestrictedSession: scopedSessionFollowInput ? 'session' : 'restricted-machine' } : undefined);
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
     const credentialAction = isTransitionRoot || refineInputPurpose || messageChildPurpose || nestedRunStartPurpose || projectPrepareReviewPurpose || reviewScmPreparationPurpose ? parseExternalActionEffectAction(binding, binding.actionId) : binding.handoffContinuation

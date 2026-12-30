@@ -17,6 +17,7 @@ import {
     type SessionRuntimeIssueV1,
     type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import type { ManagedConnectionState, ManagedConnectionPhase } from '@happier-dev/connection-supervisor';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -624,7 +625,9 @@ describe('bootstrapMachineSyncRuntime', () => {
     it.each([
         ['admits the exact terminal Turn and resumes an absent Follow receiver on reconnect and daemon recreation', false],
         ['publishes signed Discussion resource changes to the exact Account and Home', true],
-    ] as const)('%s', async (_name, discussionOnly) => {
+        ['continues exact guest Follow observation after Full Work sign-in is dropped', false],
+    ] as const)('%s', async (name, discussionOnly) => {
+        const accessChange = name === 'continues exact guest Follow observation after Full Work sign-in is dropped';
         const channel = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => channel.close());
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-follow-wake-' }, async ({ homeDir }) => {
@@ -656,6 +659,9 @@ describe('bootstrapMachineSyncRuntime', () => {
             let requesterSessionReadMode: 'ready' | 'unconfirmed' | 'forbidden' = 'ready';
             let requesterSessionReads = 0;
             const requesterFollowReads: (string | undefined)[] = [];
+            const scopedFollowReads: unknown[] = [];
+            const scopedDispatches: unknown[] = [];
+            let requesterMachineAccess = true;
             let noticeSettingsVersion = 42;
             let noticeHint: 'with-other-work' | 'alone' | undefined;
             const metadata = { machineId, path: homeDir, flavor: 'claude', claudeSessionId: 'follow-native-session',
@@ -825,16 +831,23 @@ describe('bootstrapMachineSyncRuntime', () => {
                 acknowledged.push(request.body);
                 return { ok: true, v: 1 };
             });
-            app.post(`/v2/sessions/${requesterSessionId}/follows/inactive-observations`, async request => {
+            app.post(`/v2/sessions/${requesterSessionId}/follows/inactive-observations`, async (request, reply) => {
                 requesterFollowReads.push(request.headers.authorization);
+                const signedStart = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+                if (signedStart) {
+                    scopedFollowReads.push({ signedStart, signature: request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER], body: request.body });
+                    if (!requesterMachineAccess) return reply.code(403).send({ ok: false, v: 1, error: 'forbidden' });
+                }
                 return SessionFollowObserveInactiveResponseV1Schema.parse({
                     ok: true, v: 1, sessionId: requesterSessionId,
                     target: { ...target, accountId: requesterAccountId, sessionId: requesterSessionId },
-                    currentSourceSessionIds: [], observations: [],
+                    currentSourceSessionIds: signedStart ? [sourceSessionId] : [],
+                    observations: signedStart ? [{ sourceSessionId, destinationSessionId: requesterSessionId, relation: 'follower',
+                        policy: observation.policy, delivered: observation.delivered, observed: observation.observed }] : [],
                 });
             });
             const homeOrigin = new URL(resolveServerHttpBaseUrl()).origin;
-            const restoreHttp = installAxiosFastifyAdapter({ app, origin: homeOrigin });
+            const restoreHttp = installAxiosFastifyAdapter({ app, origin: homeOrigin, restoreSignedRequests: accessChange });
             const fetch = globalThis.fetch;
             const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
                 const url = input instanceof Request ? input.url : String(input);
@@ -911,6 +924,10 @@ describe('bootstrapMachineSyncRuntime', () => {
                         stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => running,
                         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: target.homeId, machineId }),
                         dispatchSessionFollowOccurrence: async request => {
+                            if ('observations' in request && request.scopedReceiver) {
+                                scopedDispatches.push(request);
+                                return { receiverSessionIds: [] };
+                            }
                             if ('observations' in request) return dispatcher.dispatchReceiverRange(request);
                             if ('sourceSessionIdChanged' in request) return {
                                 receiverSessionIds: await dispatcher.readReceiverSessionIds(request.sourceSessionIdChanged),
@@ -1051,6 +1068,51 @@ describe('bootstrapMachineSyncRuntime', () => {
                                 watchLifetime.abort();
                                 await eventServices.dispose();
                             }
+                            return;
+                        }
+                        if (accessChange) {
+                            const hint = { full: false, workflowRunIds: [], receiverSessionIds: [requesterSessionId], requesterOnly: true } as const;
+                            const trackingKey = legacyPidSessionTrackingKey(12_351);
+                            await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1,
+                                happySessionId: requesterSessionId,
+                                respawn: { version: 1, directory: homeDir, permissionMode: 'read-only' },
+                                scopedSessionRequester: { homeServerIdentityId: target.homeId, attribution: requesterAttribution,
+                                    sessionKeyDigest: 'c'.repeat(64), picks: {}, start: { v: 1, token: 'signed-start', binding: {
+                                        actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+                                        accountEncryptionMode: 'e2ee', accountId: requesterAccountId, custodianAccountId: accountId,
+                                        serverIdentityId: target.homeId, machineId, installationId, restrictedTarget: true,
+                                        restrictedSessionSpawnCodec: true,
+                                        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+                                    } } },
+                            });
+                            // Work sign-in custody is the input here. The live journey separately proved its withdrawal.
+                            requesterState = 'ready';
+                            const before = requesterFollowReads.length;
+                            await followChanged(hint);
+                            expect(requesterFollowReads.slice(before)).toEqual([requesterAuthorization]);
+                            requesterState = undefined;
+                            expect(await readSessionMarker(trackingKey)).toMatchObject({ scopedSessionRequester: { attribution: requesterAttribution } });
+                            const beforeRestrictedHint = followHomeRequests.length;
+                            await followChanged(hint);
+                            expect(followHomeRequests.slice(beforeRestrictedHint), 'the exact guest receiver still needs observation after Work sign-in is dropped')
+                                .toContain(`POST /v2/sessions/${requesterSessionId}/follows/inactive-observations`);
+                            expect(requesterFollowReads.slice(before + 1)).toEqual([`Bearer ${credentials.token}`]);
+                            expect(scopedFollowReads).toEqual([{ signedStart: 'signed-start', signature: expect.any(String),
+                                body: { v: 1, machineId, installationId } }]);
+                            expect(scopedDispatches).toEqual([expect.objectContaining({ destinationSessionId: requesterSessionId,
+                                scopedReceiver: expect.objectContaining({ accountId: requesterAccountId }),
+                                observations: [expect.objectContaining({ sourceSessionId, destinationSessionId: requesterSessionId })] })]);
+                            expect(followHomeRequests.slice(beforeRestrictedHint).filter(request => request.includes('/follows/')))
+                                .toEqual([`POST /v2/sessions/${requesterSessionId}/follows/inactive-observations`]);
+
+                            requesterState = 'ready';
+                            await followChanged(hint);
+                            expect(requesterFollowReads.at(-1)).toBe(requesterAuthorization);
+                            requesterState = undefined;
+                            requesterMachineAccess = false;
+                            await followChanged(hint);
+                            expect(scopedFollowReads).toHaveLength(2);
+                            expect(scopedDispatches).toHaveLength(1);
                             return;
                         }
                         if (daemonAttempt === 0) {

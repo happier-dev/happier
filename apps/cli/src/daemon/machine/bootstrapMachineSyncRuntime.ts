@@ -72,6 +72,7 @@ import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/s
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
+import { readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
 import { deleteAttachedExecutionRunHistory, type RemoveMemberReviewWork } from '../executionRunRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
@@ -1998,6 +1999,7 @@ export async function bootstrapMachineSyncRuntime(
         reconcile: (context?: RequesterSessionRuntimeContext) => Promise<void>,
         requireCurrent: boolean,
         requesterOnly = false,
+        reconcileScoped?: () => Promise<void>,
       ): Promise<void> => {
         const discovery = await params.readRequesterSessionCredentialBindings?.();
         const custody = discovery ? findRequesterSessionCredentialBinding(discovery, sessionId) : { status: 'absent' } as const;
@@ -2006,8 +2008,7 @@ export async function bootstrapMachineSyncRuntime(
           if (requireCurrent) throw new Error('manager_notice_requester_bindings_unavailable');
           return;
         }
-        // Someone else's Session without their sign-in here waits until it is next opened.
-        if (custody.status === 'absent') return requesterOnly ? undefined : reconcile();
+        if (custody.status === 'absent') return requesterOnly ? reconcileScoped?.() : reconcile();
         const binding = custody.binding;
         // A known requester never falls back to the Machine custodian's Account.
         if (binding.attribution.machineId !== params.machineId) return;
@@ -2025,7 +2026,18 @@ export async function bootstrapMachineSyncRuntime(
         }
       };
       const reconcileFollowReceiver = async (sessionId: string, sourceSessionId?: string, requesterOnly = false): Promise<void> =>
-        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false, requesterOnly);
+        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false, requesterOnly,
+          sourceSessionId ? undefined : async () => {
+            if (followLifetime.signal.aborted || params.isShuttingDown()) return;
+            const home = { token: credentials.token, serverId: followHome.serverId, serverHttpBaseUrl: followHome.serverUrl };
+            const observed = await readScopedSessionFollowObservations({ destinationSessionId: sessionId, home,
+              machineId: params.machineId, signal: followLifetime.signal });
+            if (!observed || followLifetime.signal.aborted || params.isShuttingDown()) return;
+            const observations = observed.observations.filter((observation): observation is SessionFollowSessionPendingObservationV1 =>
+              'sourceSessionId' in observation && !('kind' in observation) && observation.relation !== 'rule');
+            await params.dispatchSessionFollowOccurrence?.({ destinationSessionId: sessionId, observations,
+              scopedReceiver: { accountId: observed.target.accountId, serverId: home.serverId, serverHttpBaseUrl: home.serverHttpBaseUrl } });
+          });
       const recoverFollowReceivers = async (context?: RequesterSessionRuntimeContext, receivers?: ReadonlySet<string>): Promise<void> => {
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation || followLifetime.signal.aborted || params.isShuttingDown()

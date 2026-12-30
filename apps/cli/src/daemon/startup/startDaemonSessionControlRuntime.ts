@@ -11,6 +11,7 @@ import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/pro
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import { readLentTeamModel, readLentTeamModelForRun, readRestrictedTeamModelAccess, readWithdrawnDirectResources } from '../providers/lentTeamModel';
+import { createAccountSessionFollowRuleCache } from '@/agent/runtime/session/follow/accountSessionFollowRuleCache';
 import { createScopedSessionFollowTransport } from '../agentRuntime/createScopedSessionFollowTransport';
 import { type createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { createSessionAttachFile } from '../sessionAttachFile';
@@ -15216,6 +15217,36 @@ export async function startDaemonSessionControlRuntime(
     if (isRuntimePublicationQuiescing()) {
       if (diagnostic) logger.debug('[Session Follow] Daemon dispatch', { ...diagnostic, phase: 'publication', status: 'held', reason: 'quiescing' });
       return;
+    }
+    if ('observations' in request && request.scopedReceiver) {
+      const { accountId, serverId, serverHttpBaseUrl } = request.scopedReceiver;
+      const machine = params.getApiMachineForSessions();
+      const installation = readInstallationIdentityIfExistsSync();
+      const signal = shutdownCancellationDomains.daemonWorkSignal;
+      if (!machine || !installation || !request.observations.length || serverId !== params.serverId) return;
+      const isCurrent = async () => !isRuntimePublicationQuiescing() && params.getApiMachineForSessions() === machine;
+      // This exact dispatch holds no Account rule subscription between hints.
+      const subscribeInvalidation = () => () => {};
+      // The installed credential is only the carrier for this Session's own signed calls.
+      const credentials = { token: params.credentials.token, encryption: null };
+      const rulesCache = createAccountSessionFollowRuleCache({ scope: 'scoped_session', accountId, serverHttpBaseUrl,
+        signal, isCurrent, subscribeInvalidation });
+      const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId, credentials, serverId, serverHttpBaseUrl,
+        machineId: params.machineId, installationId: installation.installationId, signal, isCurrent, rulesCache,
+        subscribeInvalidation, dispatchReceiverRange: async () => {}, resolveSourceKeyContext: async () => null,
+        isPersonalCurrent: () => false, dispatchPersonal: async () => undefined,
+        resolveServerFeaturesSnapshot: readFollowServerFeaturesSnapshot,
+        scopedFollow: createScopedSessionFollowTransport({
+          accountId, home: { token: credentials.token, serverId, serverHttpBaseUrl }, signal,
+          machineAdmissionTransport: (input, options) => machine.enqueueSessionPendingByMachine(input, options),
+        }),
+      });
+      try {
+        return await dispatcher.dispatchReceiverRange(request);
+      } finally {
+        dispatcher.dispose();
+        rulesCache.dispose();
+      }
     }
     if (diagnostic) logger.debug('[Session Follow] Daemon dispatch', { ...diagnostic, phase: 'requester_context', status: 'started' });
     const sessionId = 'sourceSessionIdChanged' in request ? request.contextSessionId ?? null

@@ -78,7 +78,8 @@ type AccountFollowSourceRange = Readonly<{ sourceSessionId?: string; source?: Ru
 export type SessionFollowOccurrenceDispatch = Readonly<
   { occurrence: SessionFollowRuleSourceOccurrenceV1 | SessionFollowRunOccurrence; destinationSessionId?: never; contextSessionId?: string }
   | { occurrence: SessionFollowAccountOccurrence; destinationSessionId: string }
-  | (SessionFollowReceiverRangeRequest & { sourcePublisher?: SessionFollowRuleSourceOccurrenceV1['sourcePublisher']; occurrence?: never })
+  | (SessionFollowReceiverRangeRequest & { sourcePublisher?: SessionFollowRuleSourceOccurrenceV1['sourcePublisher']; occurrence?: never;
+    scopedReceiver?: Readonly<{ accountId: string; serverId: string; serverHttpBaseUrl: string }> })
   | { sourceSessionIdChanged: string; followSourceChanged?: false; followReceiverAvailabilityChanged?: boolean;
     contextSessionId?: string; occurrence?: never; destinationSessionId?: never }
   | { accountFollowSourcesChanged: AccountFollowSourceRange; occurrence?: never; destinationSessionId?: never }

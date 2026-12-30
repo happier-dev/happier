@@ -211,9 +211,10 @@ function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<Re
   return { act, start };
 }
 
-it.each(['e2ee', 'plain'] as const)('queues a completed Follow once for a guest after a shared daemon restart (%s)', async mode => {
+it.each(['e2ee', 'plain', 'access changes'] as const)('queues a completed Follow once for a guest after a shared daemon restart (%s)', async scenario => {
+  const mode = scenario === 'plain' ? 'plain' : 'e2ee';
   const shared = await shareComputer('echo-user-text', undefined, mode === 'plain' ? { mode } : undefined);
-  const { fixture, guest, machine } = shared;
+  const { fixture, owner, guest, agent, machine } = shared;
   const baseUrl = fixture.server.baseUrl;
   const token = guest.auth.token;
   await guest.withPersonActionClient(async (execute, _compose, openSession) => {
@@ -240,9 +241,16 @@ it.each(['e2ee', 'plain'] as const)('queues a completed Follow once for a guest 
       expect(SessionFollowGuestSourceKeyRecipientResponseV1Schema.parse(installed.data).outcome).toBe('installed');
     }
 
-    await act('session.stop', { sessionId: destinationSessionId });
-    await waitForApi(async () => !(await fetchSessionV2(baseUrl, token, destinationSessionId)).active,
-      { context: 'the Follow recipient is stopped', timeoutMs: 60_000 });
+    const stopReceiver = async () => {
+      await act('session.stop', { sessionId: destinationSessionId });
+      await waitForApi(async () => !(await fetchSessionV2(baseUrl, token, destinationSessionId)).active,
+        { context: 'the Follow recipient is stopped', timeoutMs: 60_000 });
+    };
+    const keepsReceiverWorkSignIn = async () =>
+      (await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []))
+        .some(name => name.endsWith(`session-${encodeURIComponent(destinationSessionId)}.json`));
+    if (scenario === 'access changes') expect(await keepsReceiverWorkSignIn()).toBe(true);
+    await stopReceiver();
     await machine.restart();
 
     const finishSourceTurn = async (sourceSessionId: string) => {
@@ -279,13 +287,41 @@ it.each(['e2ee', 'plain'] as const)('queues a completed Follow once for a guest 
 
     await machine.restart();
     expect((await pending()).filter(row => row.localId === first)).toHaveLength(1);
+    if (scenario === 'access changes') {
+      const setAccess = async (accessClass: 'full' | 'restricted') => {
+        // Keep the guest App connected while the owner changes the grant from their own sign-in.
+        const grant = bindMachineAccessActionHttpRequestV1('machines.access.grant.set', {
+          ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(guest) },
+        });
+        expect(await fetchJson(new URL(grant.path, baseUrl).href, { method: grant.method,
+          headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(grant.body) })).toMatchObject({ status: 200 });
+      };
+      await setAccess('restricted');
+      await waitFor(async () => !await keepsReceiverWorkSignIn(),
+        { context: 'the stopped receiver loses its Full Work sign-in', timeoutMs: 60_000 });
+      const restricted = await finishSourceTurn(sourceSessionId);
+      await expectQueuedFollow(restricted);
+      await expectQueuedFollow(first);
+
+      const reopenText = `follow-receiver-reopen-${randomUUID()}`;
+      await act('session.message.send', { sessionId: destinationSessionId, message: reopenText, reply: 'none' });
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(reopenText), { timeoutMs: 60_000 });
+      expect(await keepsReceiverWorkSignIn()).toBe(false);
+      await stopReceiver();
+      await expectQueuedFollow(await finishSourceTurn(sourceSessionId));
+
+      await setAccess('full');
+      await expectQueuedFollow(await finishSourceTurn(sourceSessionId));
+      expect(await keepsReceiverWorkSignIn()).toBe(false);
+    }
     await act('follow.remove', edge);
     if (mode === 'e2ee') expect((await readGrant()).status).toBe(404);
     const withdrawn = await finishSourceTurn(sourceSessionId);
     await machine.restart();
     expect((await pending()).some(row => row.localId === withdrawn)).toBe(false);
 
-    if (mode === 'e2ee') {
+    if (scenario === 'e2ee') {
       const ownMachine = await fixture.enrollDaemon(guest, { env: { HAPPIER_CLAUDE_PATH: shared.agent.executablePath } });
       const ownSource = await guestCalls(execute, { ...shared, machine: ownMachine }).start();
       await openSession(ownSource);

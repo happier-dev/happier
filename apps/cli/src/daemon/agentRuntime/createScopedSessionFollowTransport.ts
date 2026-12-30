@@ -11,28 +11,52 @@ import { readScopedSessionHomeAuthority } from '@/daemon/spawn/scopedSessionHome
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { resolveSessionTransportContextFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
+import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
 
 import { readGuestSessionFollowSourceProjection } from './readGuestSessionFollowSourceProjection';
 
 type MachineAdmission = NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
 
+type ScopedFollowHome = Parameters<typeof readScopedSessionHomeAuthority>[0];
+
+async function readScopedFollowReceiver(home: ScopedFollowHome, sessionId: string) {
+  const destination = await readKeptScopedSession(sessionId);
+  if (!destination) return null;
+  const requester = destination.scopedSessionRequester;
+  const signed = await readScopedSessionHomeAuthority(home, requester);
+  if (!signed) return null;
+  const { binding } = signed.authorization;
+  if (binding.accountId === binding.custodianAccountId || binding.accountEncryptionMode !== 'e2ee') return null;
+  return { destination, requester, ...signed, binding };
+}
+
+export async function readScopedSessionFollowObservations(input: Readonly<{
+  destinationSessionId: string; home: ScopedFollowHome; machineId: string; signal: AbortSignal;
+}>) {
+  const { home, signal, destinationSessionId } = input;
+  const receiver = await readScopedFollowReceiver(home, destinationSessionId);
+  if (!receiver || receiver.binding.machineId !== input.machineId || signal.aborted) return null;
+  const { binding, authority } = receiver;
+  const observed = await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () =>
+    fetchInactiveSessionFollowObservations({ token: home.token, destinationSessionId, machineId: binding.machineId,
+      installationId: binding.installationId, reason: 'receiver-recovery', signal, authorizeRequest: authority.authorizeRequest }));
+  if (!observed?.ok || observed.target.homeId !== binding.serverIdentityId || observed.target.accountId !== binding.accountId
+    || observed.target.machineId !== binding.machineId || observed.target.installationId !== binding.installationId) return null;
+  return observed;
+}
+
 export function createScopedSessionFollowTransport(input: Readonly<{
   accountId: string;
-  home: Parameters<typeof readScopedSessionHomeAuthority>[0];
+  home: ScopedFollowHome;
   machineAdmissionTransport: MachineAdmission;
   signal: AbortSignal;
 }>) {
   const { home, signal } = input;
   return async (destinationSessionId: string) => {
-    const destination = await readKeptScopedSession(destinationSessionId);
-    if (!destination || destination.scopedSessionRequester.attribution.accountId !== input.accountId) return null;
-    const requester = destination.scopedSessionRequester;
-    const signed = await readScopedSessionHomeAuthority(home, requester);
-    if (!signed) return null;
-    const { authorization, authority } = signed;
-    const { binding } = authorization;
-    if (binding.accountId === binding.custodianAccountId || binding.accountEncryptionMode !== 'e2ee') return null;
+    const receiver = await readScopedFollowReceiver(home, destinationSessionId);
+    if (!receiver || receiver.binding.accountId !== input.accountId) return null;
+    const { destination, requester, authorization, authority, binding } = receiver;
     return {
       async readSource(sourceSessionId: string, observations: readonly SessionFollowSessionPendingObservationV1[]) {
         const kept = await readScopedSessionRequester(sourceSessionId);

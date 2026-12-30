@@ -59,6 +59,7 @@ import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionC
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1, SessionManagedCreationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SESSION_BIRTH_PROJECT_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 export type RestrictedMachineSessionPlacement = Readonly<{
@@ -72,7 +73,7 @@ export type RestrictedMachineSessionAdmission =
     | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string;
         /** A start by API key that names saved secrets, which the Home itself seals. */
         apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
-    | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-quota-retry" } & RestrictedMachineSessionPlacement>
+    | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-quota-retry" | "follow-inactive-observation" } & RestrictedMachineSessionPlacement>
     | Readonly<{ kind: "runtime-call"; stepReplyUnavailable?: true } & RestrictedMachineSessionPlacement>;
 
 export type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
@@ -84,6 +85,7 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
     const path = request.routeOptions?.url;
     if (path === "/v1/sessions" && request.method === "POST") return "birth";
     if (path === "/v2/sessions/:sessionId" && request.method === "GET") return "runtime-detail";
+    if (path === SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.inactiveObservations && request.method === "POST") return "follow-inactive-observation";
     if (path === "/v2/sessions/:sessionId/pending/:localId/action" && request.method === "PATCH"
         && readRecord(request.body)?.expectedQuotaRefusalAtMs !== undefined) return "runtime-quota-retry";
     // Only an installed sign-in sends a bearer beside its proof; every other signed read keeps its exact URL.
@@ -169,6 +171,11 @@ export async function admitRestrictedMachineActionRoute(
         || binding.sessionActionOrigin || binding.workflowActionOrigin || binding.handoffContinuation || binding.managedContinuation) return false;
 
     const start = readRestrictedSpawnSessionIdentityV1(binding);
+    if (sessionRoute === "follow-inactive-observation") {
+        if (!installation || binding.accountId === binding.custodianAccountId || binding.accountEncryptionMode !== "e2ee"
+            || binding.nativeCredentialSpawnChild || binding.enrolledWorkflowRunStep || binding.movesSession) return false;
+        return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
+    }
     const body = readRecord(request.body);
     if (sessionRoute === "birth") {
         // A start that moves a Session creates none.

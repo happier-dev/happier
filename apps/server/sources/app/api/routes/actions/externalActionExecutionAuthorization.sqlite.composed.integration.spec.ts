@@ -6469,6 +6469,8 @@ describe("external Action execution authorization", () => {
             const { sessionPendingRoutes } = await import('../session/pendingRoutes');
             const teamsEnv = { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1' };
             for (const [name, value] of Object.entries(teamsEnv)) vi.stubEnv(name, value);
+            const exerciseFollow = custodianMode === 'plain' && accessClass === 'full';
+            if (exerciseFollow) vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
             const signingRoot = resolveServerFeaturesForGating(harness.envBase).capabilities.machines.peerMediation.grantSigningKeys[0];
             if (!signingRoot) throw new Error('Expected the Home to sign route grants');
             const shared = await sharedFullMachine(custodianMode, 'account', 'view', { configure: routes => {
@@ -6847,6 +6849,45 @@ describe("external Action execution authorization", () => {
                         headers, payload: { signInId: listed[0]!.id } });
                     expect(ended.statusCode).toBe(200);
                 };
+                const receiverScope = { v: 1, machineId, installationId };
+                const observe = (destinationId: string, signs: Parameters<typeof signedByMachine>[3] = {}, payload = receiverScope) =>
+                    signedByMachine('POST', `/v2/sessions/${destinationId}/follows/inactive-observations`, payload, signs);
+                const followSource = exerciseFollow ? await (async () => {
+                    const { prepareSessionFollowGuestSourceKeyV1 } = await import('@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1');
+                    const { createSessionDataKeyCipher } = await import('@/app/session/follow/sessionFollowGuestSourceKey.testkit');
+                    const id = crypto.randomUUID();
+                    const sourceDataKey = randomBytes(32);
+                    const source = await db.session.create({ data: {
+                        id, accountId: requester.accountId, tag: deriveRestrictedSpawnSessionCreationTagV1(otherStart.binding),
+                        encryptionMode: 'e2ee', metadata: 'sealed', seq: 1,
+                        runtimeMachineTarget: { homeId, accountId: requester.accountId, sessionId: id, machineId, installationId },
+                    } });
+                    await db.accessKey.create({ data: { accountId: requester.accountId, machineId, sessionId: id,
+                        data: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self',
+                            dataKey: sourceDataKey, contentRoot: requester.rotatedRoot, randomBytes })) } });
+                    const edge = await app.inject({ method: 'PUT', url: `/v2/sessions/${sessionId}/follows/sessions/${source.id}`,
+                        headers: { ...currentAccountStoredContentCompatibilityHeaders, ...headers }, payload: { policy: { preset: 'important' } } });
+                    expect(edge.statusCode, edge.body).toBe(200);
+                    const prepared = await prepareSessionFollowGuestSourceKeyV1({
+                        sourceSessionId: source.id, destinationSessionId: sessionId, relation: 'follower', requesterAccountId: requester.accountId, homeId,
+                        sourceDataKey, randomBytes, createSessionCipher: createSessionDataKeyCipher,
+                        openDestinationDataKey: async () => dataKey.slice(),
+                        request: async request => (await app.inject({ method: request.method, url: request.path,
+                            headers: { ...currentAccountStoredContentCompatibilityHeaders, ...headers },
+                            ...(request.method === 'PUT' ? { payload: request.body } : {}) })).json(),
+                    });
+                    expect(prepared).toEqual({ kind: 'prepared' });
+                    const publishFollowMessage = async (seq: number) => {
+                        const localId = crypto.randomUUID();
+                        const content = { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0({
+                            role: 'agent', content: { type: 'text', text: `follow update ${seq}` },
+                        }, sourceDataKey)) };
+                        await db.sessionMessage.create({ data: { sessionId: source.id, localId, seq, messageRole: 'agent', content } });
+                        await db.session.update({ where: { id: source.id }, data: { seq } });
+                        return { localId, seq, content };
+                    };
+                    return { id: source.id, waitingMessage: await publishFollowMessage(2), publishFollowMessage };
+                })() : null;
                 const signOutBeforeLowering = accessClass === 'full' && custodianMode === 'classic E2EE' && installedSignInKind === 'terminal';
                 const socketBefore = await connect();
                 expect(socketBefore).not.toBeNull();
@@ -6864,6 +6905,107 @@ describe("external Action execution authorization", () => {
                         principal: { kind: 'account', accountId: requester.accountId }, level: 'view', accessClass: 'restricted' })))
                         .toMatchObject({ kind: 'saved' });
                     await vi.waitFor(async () => expect(await db.accountSignIn.count({ where: { id: workSignInId, kind: 'terminal' } })).toBe(0));
+                    if (followSource) {
+                        const { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } =
+                            await import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1');
+                        const { SessionFollowSourceProjectionResponseV1Schema } =
+                            await import('@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1');
+                        const sourceId = followSource.id;
+                        const bearerProof = { method: 'GET' as const, path: socketPath };
+                        const envelopePath = `/v1/access-keys/${sessionId}/${machineId}`;
+                        const ownMessagesPath = `/v1/sessions/${sessionId}/messages?afterSeq=0&limit=1`;
+                        const sourceMessagesPath = `/v1/sessions/${sourceId}/messages?afterSeq=0&limit=1`;
+                        const event = SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
+                        await db.machine.update({ where: { id: machineId }, data: { operationProtocolCapabilities: {
+                            requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] },
+                        } } });
+                        const socket = createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+                            data: { clientType: 'machine-scoped', machineId, verifiedMachineInstallationId: installationId } });
+                        machineUpdateHandler(fixture.account.id, socket as unknown as Socket, {
+                            operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+                        });
+                        const enqueue = getSocketHandler(socket, event);
+                        const sendFollow = async (sourceMessage: { localId: string; seq: number }, destinationSessionId = sessionId) => {
+                            const original = { sourceSessionId: sourceId, sourceMessage };
+                            const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId, original });
+                            const request = { v: 1, sessionId: destinationSessionId, targetMachineId: machineId, localId,
+                                content: { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0({
+                                    role: 'user', content: { type: 'text', text: 'Follow notice' },
+                                }, dataKey)) },
+                                requestedAction: { v: 1, kind: 'enqueue' },
+                                followDeliveryV1: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn', original, event: { kind: 'update_posted' } }),
+                                followRelations: [{ relation: 'follower' }],
+                            };
+                            const target = { kind: 'session' as const, sessionId: destinationSessionId };
+                            const effectActionId = 'session.message.send' as const;
+                            const machineSignature = signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token, requesterAccountContext: authorization.requesterAccountContext,
+                                target, effectActionId, installationId, requestId: authorization.binding.requestId, event, method: event,
+                                params: request, privateKey: fixture.keyPair.secretKey });
+                            let result: unknown;
+                            await enqueue({ ...request, externalAction: { v: 1, authorization, target, effectActionId, installationId, machineSignature } },
+                                (value: unknown) => { result = value; });
+                            return { result, localId };
+                        };
+                        const project = (transcriptSeq: number) =>
+                            signedByMachine('POST', `/v2/sessions/${sessionId}/follows/source-projection`, {
+                                v: 1, sourceSessionId: sourceId, relation: 'follower', includeGuestSourceKey: true,
+                                afterTranscriptSeq: transcriptSeq - 1, observedTranscriptSeq: transcriptSeq, limit: 1,
+                            }, bearerProof);
+                        const followAtCurrentAccess = async (sourceMessage: Awaited<ReturnType<typeof followSource.publishFollowMessage>>) => {
+                            const observed = await observe(sessionId);
+                            expect.soft(observed.statusCode, observed.body).toBe(200);
+                            expect.soft(observed.json()).toMatchObject({ ok: true, v: 1, sessionId,
+                                target: { homeId, accountId: requester.accountId, sessionId, machineId, installationId },
+                                currentSourceSessionIds: [sourceId], observations: [expect.objectContaining({ sourceSessionId: sourceId })] });
+                            const projected = await project(sourceMessage.seq);
+                            expect.soft(projected.statusCode, projected.body).toBe(200);
+                            const parsed = SessionFollowSourceProjectionResponseV1Schema.safeParse(projected.json());
+                            expect.soft(parsed.success, projected.body).toBe(true);
+                            if (parsed.success) {
+                                expect(parsed.data.guestSourceKey).toBeDefined();
+                                expect(parsed.data.messages).toEqual([expect.objectContaining(sourceMessage)]);
+                            }
+                            const detail = await signedByMachine('GET', detailPath);
+                            expect.soft(detail.statusCode, detail.body).toBe(200);
+                            const messages = await signedByMachine('GET', ownMessagesPath, undefined, bearerProof);
+                            expect.soft(messages.statusCode, messages.body).toBe(200);
+                            expect((await signedByMachine('GET', sourceMessagesPath, undefined, bearerProof)).statusCode).toBe(403);
+                            const envelope = await signedByMachine('GET', envelopePath);
+                            expect.soft(envelope.statusCode, envelope.body).toBe(200);
+                            expect.soft(envelope.json()).toMatchObject({ accessKey: { machineEnvelope: encodeBase64(machineEnvelope) } });
+                            const { localId, result } = await sendFollow({ localId: sourceMessage.localId, seq: sourceMessage.seq });
+                            expect.soft(result, JSON.stringify(result)).toMatchObject({ result: { status: 'accepted', localId } });
+                            expect.soft(await db.sessionPendingMessage.count({ where: { sessionId, localId } })).toBe(1);
+                            return sourceMessage;
+                        };
+
+                        expect((await observe(sourceId)).statusCode, 'same Account, different Session').toBe(403);
+                        expect((await observe(sessionId, { token: otherStart.token })).statusCode, 'different Start').toBe(403);
+                        expect((await observe(sessionId, {}, { ...receiverScope, installationId: crypto.randomUUID() })).statusCode).toBe(403);
+                        expect((await observe(sessionId, bearerProof)).statusCode, 'socket proof cannot observe').toBe(403);
+                        expect((await signedByMachine('POST', '/v2/follows/pending-receivers', receiverScope)).statusCode).toBe(403);
+                        const restricted = await followAtCurrentAccess(followSource.waitingMessage);
+                        expect(await sendFollow({ localId: restricted.localId, seq: restricted.seq }, sourceId))
+                            .toMatchObject({ result: { result: { status: 'rejected' } } });
+                        const setAccessClass = (next: 'full' | 'restricted') => inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                            actorAccountId: fixture.account.id, machineId, level: 'view', accessClass: next,
+                            principal: { kind: 'account', accountId: requester.accountId },
+                        }));
+                        expect(await setAccessClass('full')).toMatchObject({ kind: 'saved' });
+                        expect(await db.accountSignIn.count({ where: { id: workSignInId, kind: 'terminal' } })).toBe(0);
+                        expect(await readTeam()).toMatchObject({ error: 'credential_scope_denied' });
+                        expect.soft(await connect()).not.toBeNull();
+                        await followAtCurrentAccess(await followSource.publishFollowMessage(3));
+                        expect(await setAccessClass('restricted')).toMatchObject({ kind: 'saved' });
+                        const removed = await app.inject({ method: 'DELETE', url: `/v2/sessions/${sessionId}/follows/sessions/${sourceId}`,
+                            headers: { ...currentAccountStoredContentCompatibilityHeaders, ...headers } });
+                        expect(removed.statusCode, removed.body).toBe(200);
+                        expect(removed.json()).toMatchObject({ changed: true });
+                        await followSource.publishFollowMessage(4);
+                        const afterUnfollow = await observe(sessionId);
+                        expect(afterUnfollow.statusCode, afterUnfollow.body).toBe(200);
+                        expect(afterUnfollow.json()).toMatchObject({ currentSourceSessionIds: [], observations: [] });
+                    }
                     if (!signOutBeforeLowering) {
                         const reopened = await signedByMachine('GET', detailPath);
                         expect(reopened.statusCode).toBe(200);
@@ -6933,6 +7075,10 @@ describe("external Action execution authorization", () => {
                     await auth.signOutEverywhere(requester.accountId);
                     const nextPerson = await auth.createToken(requester.accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
                     await bringSignIn(nextPerson);
+                    expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                        principal: { kind: 'account', accountId: requester.accountId } }))).toMatchObject({ kind: 'removed' });
+                    expect((await observe(sessionId)).statusCode, 'Machine access withdrawn').toBe(403);
+                    expect((await signedByMachine('GET', detailPath)).statusCode).toBe(403);
                 }
             } finally { await app.close(); }
         });

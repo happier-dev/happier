@@ -316,17 +316,21 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
         const params = destinationParamsSchema.safeParse(request.params);
         const body = SessionFollowObserveInactiveRequestV1Schema.safeParse(request.body);
         if (!params.success || !body.success) return reply.code(400).send({ ok: false, v: 1, error: 'invalid_request' });
-        if (request.externalActionExecutionAuthorized === true
-            || request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal') {
+        const admission = request.restrictedMachineSessionAdmission;
+        const scopedStart = admission?.kind === 'follow-inactive-observation' ? admission : undefined;
+        if (!scopedStart && (request.externalActionExecutionAuthorized === true
+            || request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal')) {
             return reply.code(403).send({ ok: false, v: 1, error: 'forbidden' });
         }
-        return reply.send(await observePendingSessionFollowForInactiveDestination({
+        const result = await observePendingSessionFollowForInactiveDestination({
             accountId: request.userId,
             destinationSessionId: params.data.destinationSessionId,
             machineId: body.data.machineId,
             installationId: body.data.installationId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
-        }));
+            scopedStart,
+        });
+        return scopedStart && !result.ok && result.error === 'forbidden' ? reply.code(403).send(result) : reply.send(result);
     });
 
     app.get(SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, {

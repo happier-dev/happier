@@ -82,7 +82,7 @@ import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContex
 import { resolveReadableWorkflowRunAccountsInTx } from '@/app/workflows/workflowRunAccess';
 import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
 import { canReadFollowSourceInTx, canReadFollowSourcesInTx, readExecutionRunFollowMachineAdmissionInTx } from './followSourceAdmission';
-import { readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessForMachinesInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { readActiveMachineAdmissionInTx, readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessForMachinesInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -505,8 +505,10 @@ function projectSource(edge: EdgeRow, source: SessionRow | null, dormant: boolea
     };
 }
 
-async function loadSession(tx: Tx, sessionId: string, extra?: Readonly<{ placement?: boolean; mode?: boolean }>) {
-    return await tx.session.findUnique({ where: { id: sessionId },
+async function loadSession(tx: Tx, sessionId: string, extra?: Readonly<{
+    placement?: boolean; mode?: boolean; start?: RestrictedMachineSessionPlacement['start'];
+}>) {
+    return await tx.session.findUnique({ where: { id: sessionId, AND: extra?.start },
         select: { ...withSessionContentSelect(SESSION_SELECT), runtimeMachineTarget: extra?.placement === true,
             encryptionMode: extra?.mode === true } }).then(decodeSessionStoredContent);
 }
@@ -1775,19 +1777,29 @@ export async function observePendingSessionFollowForInactiveDestinationInTx(tx: 
     machineId: string;
     installationId: string;
     authentication: SessionAccessAuthentication;
+    scopedStart?: RestrictedMachineSessionPlacement;
 }>): Promise<SessionFollowObserveInactiveResponseV1> {
     const denied = { ok: false, v: 1, error: 'forbidden' } as const;
-    const destination = await loadSession(tx, input.destinationSessionId);
+    const { scopedStart } = input;
+    if (scopedStart && (scopedStart.accountId !== input.accountId || scopedStart.machineId !== input.machineId
+        || scopedStart.installationId !== input.installationId)) return denied;
+    const destination = await loadSession(tx, input.destinationSessionId, { placement: true, start: scopedStart?.start });
     if (!destination || destination.accountId !== input.accountId || destination.archivedAt !== null
         || !await isActingAccountActive(tx, input.accountId)
         || !await canSubmitDestinationInput(tx, input.accountId, destination.id, input.authentication)) return denied;
-    const target = await readCurrentCommittedSessionInputMachineTargetInTx(tx, destination.id);
+    const active = scopedStart
+        ? await readActiveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId })
+        : undefined;
+    if (scopedStart && !active) return denied;
+    const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, destination,
+        active ? { admitted: { kind: 'admitted', ...active } } : undefined);
     if (!target || target.accountId !== input.accountId || target.machineId !== input.machineId
-        || target.installationId !== input.installationId) return denied;
+        || target.installationId !== input.installationId || scopedStart && target.homeId !== scopedStart.homeId) return denied;
     const observation = await observePendingSessionFollowEdgesInTx(tx, {
         destinationSessionId: destination.id,
         destinationRuntimeAccountId: input.accountId,
         includeManager: true,
+        edgesOnly: scopedStart !== undefined,
         admitSources: sourceSessionIds => mayInjectSessionContextForSourcesInTx(tx, {
             configuringAccountId: input.accountId, sourceSessionIds,
             destinationSessionId: destination.id, authentication: input.authentication,
@@ -1808,6 +1820,7 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
     destinationSessionId: string;
     destinationRuntimeAccountId: string;
     includeManager?: boolean;
+    edgesOnly?: boolean;
     admitSources: (sourceSessionIds: readonly string[]) => Promise<ReadonlyMap<string, Readonly<{ ok: boolean }>>>;
 }>): Promise<SessionFollowObservationResultV1> {
     const readDeliveryMuted = createDeliveryMuteReaderInTx(tx, {
@@ -1823,8 +1836,9 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
     });
 
     const edges = rows.flatMap(row => { const edge = readSessionEdge(row); return edge ? [edge] : []; });
-    const ruleSelections = await readStalledSessionFollowRulesInTx(tx, { accountId: input.destinationRuntimeAccountId,
-        destinationSessionId: input.destinationSessionId, readMuted: readDeliveryMuted });
+    const ruleSelections = input.edgesOnly ? [] : await readStalledSessionFollowRulesInTx(tx, {
+        accountId: input.destinationRuntimeAccountId, destinationSessionId: input.destinationSessionId, readMuted: readDeliveryMuted,
+    });
     const sources = new Map<string, SessionRow>();
     const sourceIds = [...new Set(edges.map(edge => edge.sourceSessionId))];
     for (const ids of portableQueryChunks({ values: sourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
