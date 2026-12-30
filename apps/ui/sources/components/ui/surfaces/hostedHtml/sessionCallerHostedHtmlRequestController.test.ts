@@ -765,6 +765,7 @@ describe('mounted Session Work Resource', () => {
             expect(events).toHaveLength(1);
             expect((await readValue()).rows).toMatchObject([{ key, title }]);
             // A commit moves the Session's Git target under the same mounted page.
+            if (!allowed.updateSurfaceTarget) throw new Error('Expected the mounted controller to update its Session target');
             for (const headOid of ['1'.repeat(40), '2'.repeat(40)]) {
                 allowed.updateSurfaceTarget({ kind: 'session', sessionId: 'session-1', headOid });
             }
@@ -794,6 +795,7 @@ describe('mounted Session Work Resource', () => {
             current = true;
             const turnedOff = make('allowed');
             await expect(turnedOff.handleRequest(watch)).resolves.toMatchObject({ subscriptionId: 'one' });
+            if (!turnedOff.updateSurfaceTarget) throw new Error('Expected the mounted controller to update its Session target');
             turnedOff.updateSurfaceTarget({ kind: 'session', sessionId: 'session-1', headOid: '3'.repeat(40) });
             changePolicy(normalizeActionsSettingsV1({ v: 1, actions: {}, callerSurfacePolicies: {
                 foreign_session_html: { 'session.work.get': 'ask_first' },

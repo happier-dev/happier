@@ -141,7 +141,7 @@ describe('Companion rail real Session facts', () => {
         storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
         storage.getState().applySessions([createSessionFixture({ id: 'worker', serverId: runtime.serverId, active: true, activeAt: Date.now(),
             metadata: { ...base.metadata!, machineId: machine.id, path: '/repo', host: 'Build computer' } })]);
-        const item: WorkItem = { key: 'session:worker', kind: 'session', level: 0, title: 'Compare routes', facts: [], parentKey: null, progress: null,
+        const item: WorkItem = { key: 'session:worker', kind: 'session', level: 0, title: 'Compare routes', agentId: null, facts: [], parentKey: null, progress: null,
             status: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
             open: { kind: 'session', sessionId: 'worker' } };
         recordMachineRequestSucceeded({ serverId: runtime.serverId, accountId: 'account-a', machineId: machine.id });

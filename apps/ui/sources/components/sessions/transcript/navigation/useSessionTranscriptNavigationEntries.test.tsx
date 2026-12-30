@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderHook as renderBaseHook, standardCleanup, createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import type { Message } from "@happier-dev/session-core/messages";
+import type { Message, MessageMeta } from "@happier-dev/session-core/messages";
 import type { SessionMessageHistoryRemoteRow } from '@/sync/engine/sessions/fetchUserMessageHistoryPage';
 import { resetUserMessageHistoryRemoteEntriesForTests } from '@/hooks/session/useUserMessageHistory';
 
@@ -473,7 +473,7 @@ describe('useSessionTranscriptNavigationEntries', () => {
         };
         storage.setState({ sessions: { worker: worker('Prepare the itinerary') } });
         const text = 'Followed source changed. Read the original source context.';
-        const meta = (status: 'completed' | 'failed') => ({
+        const meta = (status: 'completed' | 'failed'): MessageMeta => ({
             happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
             happierInputAuthorityV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
                 permission: { admittedPermissionCeiling: 'default' },

@@ -8,6 +8,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
+import type { MessageMeta } from '@happier-dev/session-core/messages';
 import type { FetchUserMessageHistoryPageResult } from '@/sync/engine/sessions/fetchUserMessageHistoryPage';
 import type { UserMessageHistoryEntriesData } from './useUserMessageHistoryEntries';
 
@@ -1052,7 +1053,7 @@ describe('useUserMessageHistory server role query', () => {
     });
 
     it('offers only what the person wrote, never an update the host wrote for the Agent, loaded or from an earlier page', async () => {
-        const updateMeta = {
+        const updateMeta: MessageMeta = {
             happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
             happierInputAuthorityV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
                 permission: { admittedPermissionCeiling: 'default' },

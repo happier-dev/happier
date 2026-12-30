@@ -120,7 +120,7 @@ describe('Project Changes destination', () => {
         await screen.pressByTestIdAsync('workspace-scm-open-review');
         await flushHookEffects({ cycles: 20 });
         const read = { cwd: rootPath, source, commitSelection: { paths: [selected[0]], patches: [patch] } };
-        const target = (input: unknown) => workspace ? { v: 1, kind: 'targeted_action_rpc', target: workspace, input } : input;
+        const target = (input: object) => workspace ? { v: 1, kind: 'targeted_action_rpc', target: workspace, input } : input;
         const captureRequests = () => fixture.requests.filter(request => request.method === 'scm.diffSummary.capture');
         expect(captureRequests()[0]?.payload).toMatchObject(target(read));
         await measureReview(screen);

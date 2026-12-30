@@ -101,7 +101,7 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
         return React.createElement('CodeEditor', { testID: props.testID, value: props.value, onChangeText: props.onChange });
     }) };
 });
-import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { ArtifactView } from './ArtifactView';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useDocCollaboration } from './useDocCollaboration';
@@ -1074,7 +1074,7 @@ describe('Artifact composed view reads', () => {
             await vi.waitFor(() => expect(screen.findByTestId('artifact:body')).not.toBeNull());
             expect(screen.findByTestId('artifact:edit')).not.toBeNull();
             expect(screen.findByTestId('artifact:share')).not.toBeNull();
-            expect(screen.findByType(PageHeaderMenu).props.actions.map(action => action.id)).toEqual(canDelete ? ['download', 'delete'] : ['download']);
+            expect(screen.findByType(PageHeaderMenu).props.actions.map((action: PageHeaderMenuAction) => action.id)).toEqual(canDelete ? ['download', 'delete'] : ['download']);
         } finally {
             await screen.unmount();
         }
