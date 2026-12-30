@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import {
@@ -44,6 +44,7 @@ import { useWorkflowRequesterDisclosure } from '../presentation/WorkflowRequeste
 import { publishWorkflowTriggerPostWriteFailure } from '../presentation/workflowPostWriteNotice';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { readHeldWorkflowSteps, useHeldWorkflowSignIns } from './useHeldWorkflowSignIns';
 
 type ArmKind = NonNullable<ReturnType<typeof readAutomationArmingKindV1>>;
@@ -313,7 +314,7 @@ function usePresetCustody(props: Readonly<{
   const custody = useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
   const unheldSet = custody && !props.off && props.unchangedSet?.enabled && !props.unchangedSet.arming
     && kind !== 'hosted-unavailable' && (kind !== 'hosted-workflow' || hostedWorkflowCustody.choice === 'on') ? props.unchangedSet : undefined;
-  const appRequired = Platform.OS === 'web' && (props.unchangedSet ?? props.kept)?.context?.armedWorkflow?.holder?.kind === 'broker';
+  const appRequired = readInstalledBrokerClient() === null && (props.unchangedSet ?? props.kept)?.context?.armedWorkflow?.holder?.kind === 'broker';
   const roleChanged = props.kept?.armedRolesOutdated === true && !props.off;
   const isOlder = roleChanged || props.outdated === true && !props.off;
   const olderSet = isOlder && (roleChanged || !appRequired) ? props.unchangedSet : undefined;

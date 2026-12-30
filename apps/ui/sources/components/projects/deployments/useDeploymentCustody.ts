@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Platform } from 'react-native';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -9,6 +8,7 @@ import { readBoundServerCredentials, readCurrentServerCredentialAccountScopeReso
 import { inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 
 /** `null`: the Home answered without naming one. `undefined`: it hasn't answered yet. */
@@ -39,7 +39,7 @@ export function useDeploymentCustody(serverId: string, enabled: boolean, variabl
   const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: enabled && !cloudHome, serverId });
   const signedSavedSecrets = installedCustody.kind === 'bound' || (installedCustody.kind === 'unbound' && installedCustody.matchesInstalledPin);
   const holdsVariables = installedCustody.kind === 'none' && custody === 'home';
-  const brokerHomeId = installedCustody.kind === 'bound' && Platform.OS !== 'web' ? installedCustody.pin.homeId : null;
+  const brokerHomeId = installedCustody.kind === 'bound' && readInstalledBrokerClient() !== null ? installedCustody.pin.homeId : null;
   const accountMode = useAccountEncryptionMode({ binding: variableAccount ?? null, enabled: enabled && (holdsVariables || brokerHomeId !== null) });
   const [signer, setSigner] = useState<{
     lifetime: ServerAccountScopeLifetime; homeId: string; mode: 'plain' | 'e2ee'; available: boolean;
@@ -64,8 +64,8 @@ export function useDeploymentCustody(serverId: string, enabled: boolean, variabl
 
   const hostedVariablesPlacement = ((): HostedVariablesPlacement => {
     if (!enabled) return 'checking';
-    // Only the phone app carries this Home's pin, so a browser or desktop app knows its key service from the Home alone.
-    if (Platform.OS === 'web' && (installedCustody.kind !== 'none' || custody === 'broker')) return 'phone';
+    // Only an installed App (phone or packaged desktop) carries this Home's pin; a browser tab knows its key service from the Home alone.
+    if (readInstalledBrokerClient() === null && (installedCustody.kind !== 'none' || custody === 'broker')) return 'phone';
     if (installedCustody.kind === 'none') {
       if (custody === undefined) return 'checking';
       if (custody !== 'home') return 'unavailable';

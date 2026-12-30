@@ -13,7 +13,7 @@ import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-d
 import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -123,6 +123,7 @@ import {
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
 
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
 
 
@@ -1152,7 +1153,7 @@ export function DeploymentPlatformTargetEditor(
   const awaitingNotice = (props.presentation === 'card' || needsGitInspection) && noticeKey !== null && currentNotice === null;
   const waitingOnRead = Boolean(connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource)
     || (autoCheck && busy === 'check'));
-  const privateCheckUnavailable = Platform.OS === 'web' ? t('projects.deployments.platformLink.brokerPilot.nativeOnly')
+  const privateCheckUnavailable = readInstalledBrokerClient() === null ? t('projects.deployments.platformLink.brokerPilot.nativeOnly')
     : cloudHome ? t('projects.deployments.platformLink.brokerPilot.grantPinUnavailable') : null;
   const privateCheck = t('projects.deployments.platformLink.brokerPilot.check');
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null

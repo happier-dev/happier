@@ -16,7 +16,6 @@ import { createDeploymentSecretsSavedForRefusalV1 } from '@happier-dev/protocol/
 import { prepareInstalledBrokerPress, signInstalledDeploymentTargetClaim, verifyInstalledDeploymentTargetClaim, type InstalledBrokerJobAuthority, type SelectedBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { openOwnedDeploymentSavedSecretBrokerEntry, readOwnedDeploymentSavedSecretBrokerEntry } from '@/sync/ops/settings/deploymentSavedSecretBroker';
-import { Platform } from 'react-native';
 import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DeploymentObservationGetInputV1Schema, DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentListWithArtifactsInputV1Schema,
     DeploymentEnvironmentListWithArtifactsResultV1Schema,
@@ -79,6 +78,7 @@ import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deplo
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
 import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerEnrollmentPackageV1,
     type DeploymentTargetHostedOptionsInputV1, type SignedPrivateBrokerOperationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -117,7 +117,7 @@ async function signHostedDeploymentTargetRead(account: LazyActionAccountContext,
     const { broker } = custody;
     const entry = await readOwnedDeploymentSavedSecretBrokerEntry(account, pin, signal);
     if (!entry) return undefined;
-    if (Platform.OS === 'web' || account.credentialAuthorityKind !== 'account' || !presentUser) throw refuse();
+    if (readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account' || !presentUser) throw refuse();
     const operand = read();
     if (!operand) throw refuse();
     const job = await prepareInstalledBrokerPress(await broker.authority(), {
@@ -173,7 +173,7 @@ export async function signPrivateDeploymentBrokerRequest(params: Readonly<{
 }>): Promise<SignedPrivateBrokerOperationV1> {
     const { lifetime, signal } = params;
     const unavailable = () => { throw new WorkflowActionError({ rawCode: 'broker_signer_unavailable', message: 'broker_signer_unavailable' }); };
-    if (Platform.OS === 'web' || !lifetime.isCurrent() || signal.aborted) return unavailable();
+    if (readInstalledBrokerClient() === null || !lifetime.isCurrent() || signal.aborted) return unavailable();
     const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
     try {
         if (account.credentialAuthorityKind !== 'account') return unavailable();
@@ -385,7 +385,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             && context.authority === 'present_user' && account.credentialAuthorityKind === 'account';
         const requestsBrokerEntry = (deliverGetArtifacts
             || actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 && 'hostedProvider' in input)
-            && Platform.OS !== 'web' && context.authority === 'present_user' && account.credentialAuthorityKind === 'account';
+            && readInstalledBrokerClient() !== null && context.authority === 'present_user' && account.credentialAuthorityKind === 'account';
         const custody = nativePreview || requestsBrokerEntry || hostedCredential || actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
             ? resolveUiDeploymentBrokerCustody(account, context.signal) : undefined;
         const previewBroker = nativePreview && custody?.kind === 'bound' ? custody.broker : null;
@@ -428,7 +428,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 const { broker } = custody;
                 const entry = await readOwnedDeploymentSavedSecretBrokerEntry(account, stopCredential, context.signal);
                 if (entry) {
-                    if (Platform.OS === 'web' || account.credentialAuthorityKind !== 'account' || context.authority !== 'present_user') {
+                    if (readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account' || context.authority !== 'present_user') {
                         return failure('broker_signer_unavailable');
                     }
                     const brokerJob = await prepareInstalledBrokerPress(await broker.authority(), {
@@ -448,7 +448,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             && isDeploymentBrokerGrantResourceIdV1(hostedCredential.resourceId);
         if (hostedIntent && hostedCredential && !grantDeploy && isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
             const review = 'brokerReview' in hostedIntent ? hostedIntent.brokerReview : undefined;
-            if (!review || Platform.OS === 'web' || context.surface !== 'ui' || context.authority !== 'present_user'
+            if (!review || readInstalledBrokerClient() === null || context.surface !== 'ui' || context.authority !== 'present_user'
                 || context.actionCaller?.kind !== 'host' || account.credentialAuthorityKind !== 'account'
                 || (context.presentUserApproval?.actionId !== actionId && !admitPresentUserConfirmationV1(actionId, input, context))) {
                 return failure('broker_signer_unavailable');
@@ -483,7 +483,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 : DeploymentHostedRollbackAdmissionInputV1Schema.parse(storageInput);
         }
         if (hostedIntent && hostedCredential && hostedReview && hostedBrokerEntry && usesSavedKey) {
-            if (custody?.kind !== 'bound' || Platform.OS === 'web' || account.credentialAuthorityKind !== 'account' || context.authority !== 'present_user') {
+            if (custody?.kind !== 'bound' || readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account' || context.authority !== 'present_user') {
                 return failure('broker_signer_unavailable');
             }
             const { accountCurrentness, entryMaterial } = hostedBrokerEntry;
@@ -653,7 +653,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const custody = resolveUiDeploymentBrokerCustody(account, context.signal);
         if (custody.kind === 'none') return { ok: true as const, custody };
         const caller = readInitiatingActionCallerV1(context.actionCaller);
-        if (custody.kind === 'unbound' || Platform.OS === 'web' || account.credentialAuthorityKind !== 'account'
+        if (custody.kind === 'unbound' || readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account'
             || context.authority !== 'present_user' || context.agentAuthoredContent || caller && caller.kind !== 'host') {
             return failure('broker_signer_unavailable');
         }
@@ -957,7 +957,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             const { brokerCredential } = input;
             const { request } = brokerCredential;
             if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)
-                || Platform.OS === 'web' || account.credentialAuthorityKind !== 'account'
+                || readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account'
                 || request.homeId !== account.serverIdentityId || request.accountId !== account.accountId) {
                 return failure('broker_signer_unavailable');
             }
@@ -979,7 +979,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         deploymentTargetCheck: async (input, context, inspect) => {
             if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
             if ('brokerInspection' in input) {
-                if (Platform.OS === 'web' || context.surface !== 'ui' || context.authority === 'account_automation'
+                if (readInstalledBrokerClient() === null || context.surface !== 'ui' || context.authority === 'account_automation'
                     || account.credentialAuthorityKind !== 'account' || input.brokerInspection.request.homeId !== account.serverIdentityId
                     || input.brokerInspection.request.accountId !== account.accountId) return failure('broker_signer_unavailable');
                 const answer = await requestHomeDomain({ scope: account.accountLifetime.scope, path: DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1,

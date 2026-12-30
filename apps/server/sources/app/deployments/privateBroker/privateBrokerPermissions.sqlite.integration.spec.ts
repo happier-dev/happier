@@ -40,7 +40,7 @@ import { db } from '@/storage/db';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { installLocalStorageMock } from '../../../../../ui/sources/auth/storage/tokenStorage.web.testHelpers';
+import { createDesktopSecureStorageBoundary } from '../../../../../ui/sources/dev/testkit/mocks/desktopSecureStorage';
 import { prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import {
     prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal, verifyInstalledBrokerPermissionWithdrawal,
@@ -70,8 +70,11 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
     }
     const { Platform } = native;
     const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
-    const browserStorage = encryptionMode === 'plain' ? installLocalStorageMock() : null;
-    if (browserStorage) Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    if (encryptionMode === 'plain') {
+        Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+    }
     try {
         const homeId = await readCurrentServerIdentityId();
         if (!homeId) throw new Error('Expected the Home identity');
@@ -1313,7 +1316,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
             await brokerDb.close();
         }
     } finally {
-        browserStorage?.restore();
+        vi.unstubAllGlobals();
         if (platformDescriptor) Object.defineProperty(Platform, 'OS', platformDescriptor);
         await home.close();
     }

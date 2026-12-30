@@ -4,7 +4,6 @@ import { reconcileInstalledBrokerWebhookPermissions } from './actionBrokerWebhoo
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
-import { Platform } from 'react-native';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { createUiSessionRead } from './sessionReadAction';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -152,6 +151,7 @@ import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workfl
 import { createUiAccountRoleSourceReader, readUiAccountRoleOverrides, readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 
 function targetUnavailable(): never {
@@ -799,7 +799,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         runBrokerRentalNow: (input, caller) => withActionAccountRequestSignal(account, caller.signal, async signal => {
             account.assertCurrent();
             signal?.throwIfAborted();
-            if (Platform.OS === 'web' || account.credentialAuthorityKind !== 'account'
+            if (readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account'
                 || !hasActiveTerminalRecoveryKey(account.credentials)) {
                 throw Object.assign(new Error('automation_rearm_required'), { code: 'automation_rearm_required' });
             }
@@ -847,7 +847,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
                 || input.presetTarget.homeId !== account.serverIdentityId) return null;
             // A browser can't sign for the Broker, so saving there again never helps.
-            if (Platform.OS === 'web') throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
+            if (readInstalledBrokerClient() === null) throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
             const { homeId, presetId } = input.presetTarget;
             const reviewed = input.scheduled;
             const { triggerId, trigger, withdrawalPublicKey } = reviewed;

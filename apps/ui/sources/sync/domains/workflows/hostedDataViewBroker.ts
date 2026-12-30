@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, isDatabaseQueryAnalyticsViewV1,
     resolveAnalyticsViewAlertSeriesV1, resolveHostedDatabaseViewDeliveryProjectionV1, resolveHostedProductAnalyticsViewDeliveryProjectionV1,
     type AnalyticsViewHostedDatabaseSourceV1Schema, type SavedAnalyticsViewV1,
@@ -33,6 +32,7 @@ import { enrollPlainInstalledBrokerSigningSeed, plainInstalledBrokerSignerKey, r
 import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { WorkflowActionError } from './workflowActionError';
 
 type Operation = Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal?: AbortSignal }>;
@@ -68,13 +68,8 @@ export function brokerRefusal(code: string): never {
     throw new WorkflowActionError({ rawCode: code, message: code });
 }
 
-/** A browser holds no broker signer. */
-export function canSignHostedDataViewHere() {
-    return Platform.OS !== 'web';
-}
-
 export function requireInstalledDataViewBrokerClient({ accountLifetime, signal }: Operation) {
-    if (!canSignHostedDataViewHere()) brokerRefusal('broker_signer_unavailable');
+    if (readInstalledBrokerClient() === null) brokerRefusal('broker_signer_unavailable');
     signal?.throwIfAborted();
     if (!accountLifetime.isCurrent()) brokerRefusal('action_account_scope_changed');
 }

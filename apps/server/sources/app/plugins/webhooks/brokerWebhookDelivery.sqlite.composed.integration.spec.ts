@@ -46,6 +46,11 @@ vi.mock('@react-native-async-storage/async-storage', () => {
     } };
 });
 
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
+
 vi.mock('expo-secure-store', () => {
     const stored = new Map<string, string>();
     return {

@@ -30,7 +30,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
-import { installLocalStorageMock } from '../../../../../ui/sources/auth/storage/tokenStorage.web.testHelpers';
+import { createDesktopSecureStorageBoundary } from '../../../../../ui/sources/dev/testkit/mocks/desktopSecureStorage';
 import { createAccountTokenForTests as createAppTokenFixture } from '../../../../../ui/sources/dev/testkit/fixtures/accountToken';
 import {
     prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof, verifyInstalledBrokerWithdrawalReceipt,
@@ -269,8 +269,11 @@ describe('signed Broker jobs', () => {
         const brokerDb = await createBrokerTestDatabase();
         const { Platform } = await import('../../../../../ui/sources/dev/reactNativeStub');
         const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
-        const browserStorage = encryptionMode === 'plain' ? installLocalStorageMock() : null;
-        if (browserStorage) Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+        if (encryptionMode === 'plain') {
+            Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+            vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+            vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        }
         try {
             const homeId = 'oauth-home';
             const accountId = 'oauth-account';
@@ -494,8 +497,8 @@ describe('signed Broker jobs', () => {
                 await broker.close();
             }
         } finally {
-            browserStorage?.restore();
-            if (browserStorage && platformDescriptor) Object.defineProperty(Platform, 'OS', platformDescriptor);
+            vi.unstubAllGlobals();
+            if (platformDescriptor) Object.defineProperty(Platform, 'OS', platformDescriptor);
             await brokerDb.close();
         }
     });

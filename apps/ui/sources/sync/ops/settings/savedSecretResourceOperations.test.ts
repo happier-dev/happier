@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { EMAIL_CHANNEL_PLUGIN_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID } from '@happier-dev/channels-protocol/v1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -125,6 +125,7 @@ import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/c
 import { applySavedSecretCatalogVoiceCredentialSourceMutationV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { createAccountVoiceCredentialReplacementMutation, mutateScopedAccountVoiceCredentialSource } from '@/voice/credentials/accountVoiceCredential';
 import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { clearActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -3617,6 +3618,11 @@ describe('Saved Secret operations through their real Account and Action owners',
     });
     it.each(['plain', 'e2ee'] as const)('lets the owner of a Broker-backed %s Saved Secret confirm local removal from an App without the Home pin', async mode => {
         const account = await openAccount(mode);
+        if (mode === 'plain') {
+            vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+            vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+            onTestFinished(() => vi.unstubAllGlobals());
+        }
         const resourceId = 'retained-broker-secret';
         const expectedRevision = 3;
         const brokerId = 'private-broker';

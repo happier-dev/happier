@@ -87,6 +87,11 @@ import { BROKER_SESSIONS_PATH, privateBrokerSessionAcceptedSchema, privateBroker
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
+
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 

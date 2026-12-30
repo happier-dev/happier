@@ -47,6 +47,11 @@ import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
+
 it.each(['plain', 'e2ee'] as const)('connects, renews, publishes, repeats and disconnects through the App owners (%s)', mode =>
     exerciseBrokerAccount(mode));
 
@@ -550,6 +555,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 const manifestResult = ingestPluginManifestV2(social.PLUGIN_MANIFEST);
                 if (!manifestResult.ok) throw new Error(JSON.stringify(manifestResult.diagnostics));
                 const { manifest } = manifestResult;
+                await (await import('../../../../../ui/sources/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader')).loadBundledPluginUiArtifacts();
                 availability.replacePluginAccountAvailabilityProjection({ scope: accountLifetime.scope, snapshot: {
                     availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId: manifest.id, response: {
                         availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
     QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -14,7 +15,15 @@ installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 
-afterEach(async () => { await connection?.dispose(); connection = undefined; await homes.reset(); vi.restoreAllMocks(); });
+const originalPlatform = Platform.OS;
+
+afterEach(async () => {
+    await connection?.dispose();
+    connection = undefined;
+    await homes.reset();
+    vi.restoreAllMocks();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+});
 
 it('lists identity candidates only for the captured Account and service', async () => {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -197,6 +206,7 @@ it.each([
 
 
 it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer to save a connected Account (%s)', async mode => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountBroker } = await import('./connectedAccountBroker');
     const { BrokerEntrySubmissionV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySealContextV1,
@@ -304,6 +314,7 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
 });
 
 it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App registers the %s plugin', async plugin => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountAuthenticationRuntime } = await import('./connectedAccountAuthenticationRuntime');
     const appConfig = await import('@/sync/runtime/appConfig');
@@ -662,6 +673,7 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
 });
 
 it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the installed Action host (%s)', async mode => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
     const { createUiConnectedAccountActionServices } = await import('./connectedAccountActionServices');

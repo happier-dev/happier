@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
@@ -52,6 +51,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { WebhookAllowedSenders } from './WebhookAllowedSenders';
 import { useGithubHomeAppReturn } from './useGithubHomeAppReturn';
 import { alertWebhookOperationFailure, useCopyWebhookUrl } from './useCopyWebhookUrl';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import {
     useWebhookAdministrationStatus,
     type WebhookEndpointStatus as EndpointStatus,
@@ -633,7 +633,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     showChevron={false}
                 />
             ) : null}
-            {Platform.OS !== 'web' && props.privateBrokerAvailable && !brokerEnrollment && privateStatus?.status === 'available' ? (
+            {readInstalledBrokerClient() !== null && props.privateBrokerAvailable && !brokerEnrollment && privateStatus?.status === 'available' ? (
                 <Item
                     testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.privateCredential`}
                     title={t('settingsPlugins.webhookAdministration.enrollPrivateCredential')}
@@ -643,7 +643,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     showChevron={false}
                 />
             ) : null}
-            {Platform.OS !== 'web' && privateStatus?.status === 'enrolled' ? (
+            {readInstalledBrokerClient() !== null && privateStatus?.status === 'enrolled' ? (
                 <>
                     {!retired && props.privateBrokerAvailable ? (
                         <Item
@@ -794,7 +794,7 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     // administer and the read would only surface as a load failure.
     const webhooksAvailable = useFeatureEnabled('plugins.webhooks');
     const privateBrokerAvailable = usePrivateBrokerAvailable(scope?.serverId,
-        webhooksAvailable && scope !== null && Platform.OS !== 'web');
+        webhooksAvailable && scope !== null && readInstalledBrokerClient() !== null);
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const { status, loading, loadingMore, error, refresh, loadMore, acknowledgeDelivery, acknowledgeEndpoint } =
         useWebhookAdministrationStatus(client, scope, webhooksAvailable, privateBrokerAvailable);

@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -17,6 +16,7 @@ import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import { prepareInstalledBrokerPressForVerifiedEntries, type SelectedBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { openOwnedDeploymentSavedSecretBrokerEntry, type SavedSecretBroker } from '@/sync/ops/settings/deploymentSavedSecretBroker';
 
 const unavailable: ActionExecuteFailure = { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' };
@@ -50,7 +50,7 @@ export async function resolveDeploymentBrokerPreviewRows(input: Readonly<{
         if (!('candidate' in row)) return row;
         return settled.get(linkKey(row)) ?? failedRow(row, failure);
     });
-    if (!broker || Platform.OS === 'web' || account.credentialAuthorityKind !== 'account') return complete(cannotSign);
+    if (!broker || readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account') return complete(cannotSign);
     const repository = selection.previewRepository && normalizeScmHostingRepositoryIdentity(selection.previewRepository);
     const selector = selection.findPreview;
     if (!repository || !selector || !accountCurrentness) return complete(unavailable);

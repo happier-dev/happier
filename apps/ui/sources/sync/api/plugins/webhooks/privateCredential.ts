@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -14,6 +13,7 @@ import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from 
 import { createPersistentUiState } from '@/sync/domains/state/persistentUiState';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { signBrokerConsentWithInstalledAccount } from '@/sync/domains/workflows/hostedDataViewBroker';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { HappyError } from '@/utils/errors/errors';
 
 function refuse(code: string): never {
@@ -58,7 +58,7 @@ export async function prepareInstalledPrivateWebhookCredential(input: Readonly<{
     signal?: AbortSignal;
 }>) {
     const { lifetime, operation, providerSigningSecret, signal } = input;
-    if (Platform.OS === 'web' || !lifetime.isCurrent()) refuse('broker_signer_unavailable');
+    if (readInstalledBrokerClient() === null || !lifetime.isCurrent()) refuse('broker_signer_unavailable');
     const enrollment = PrivateWebhookEnrollmentPackageV1Schema.safeParse(input.enrollment);
     if (!enrollment.success) refuse('broker_scope_mismatch');
     const { binding, target, wrappingKey, accountSigningPublicKey, proofLifetimeMs } = enrollment.data;

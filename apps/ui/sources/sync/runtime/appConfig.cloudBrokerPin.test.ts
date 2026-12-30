@@ -61,7 +61,10 @@ describe('Cloud Broker pin from the installed app', () => {
         platform.updateConfig = appConfigWithPin(updatePin);
     });
 
-    afterEach(() => vi.unstubAllGlobals());
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+    });
 
     it.each(['ios', 'android'])('preserves the %s installed pin when an update reports a different key', (os) => {
         platform.os = os;
@@ -100,6 +103,42 @@ describe('Cloud Broker pin from the installed app', () => {
     it('does not return a key to the Home-served web app', () => {
         platform.os = 'web';
         platform.embeddedManifest = appConfigWithPin({ ...installedPin, rentalReceiptPublicKey });
+
+        expect(loadAppConfig()).not.toHaveProperty('happierCloudBrokerPin');
+    });
+
+    it.each(['tauri://localhost/', 'http://tauri.localhost/', 'https://tauri.localhost/'])(
+        'reads the packaged desktop export at %s without accepting an update pin',
+        (href) => {
+            platform.os = 'web';
+            vi.stubGlobal('location', new URL(href));
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: () => undefined });
+            vi.stubEnv('APP_MANIFEST', JSON.stringify(appConfigWithPin(installedPin)));
+
+            expect(loadAppConfig()).toHaveProperty('happierCloudBrokerPin', installedPin);
+        },
+    );
+
+    it('does not take an update pin when the packaged desktop export has none', () => {
+        platform.os = 'web';
+        vi.stubGlobal('location', new URL('tauri://localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: () => undefined });
+        vi.stubEnv('APP_MANIFEST', '{}');
+
+        expect(loadAppConfig()).not.toHaveProperty('happierCloudBrokerPin');
+    });
+
+    it.each([
+        ['browser serving the same files', 'https://home.example.test/', false],
+        ['desktop renderer on a Home', 'https://home.example.test/', true],
+        ['desktop dev renderer', 'http://localhost:8081/', true],
+        ['desktop renderer on a neighboring origin', 'http://tauri.localhost:8081/', true],
+        ['browser without a desktop bridge', 'http://tauri.localhost/', false],
+    ])('refuses the same exported pin in a %s', (_context, href, desktop) => {
+        platform.os = 'web';
+        vi.stubGlobal('location', new URL(href));
+        vi.stubGlobal('__TAURI_INTERNALS__', desktop ? { invoke: () => undefined } : undefined);
+        vi.stubEnv('APP_MANIFEST', JSON.stringify(appConfigWithPin(installedPin)));
 
         expect(loadAppConfig()).not.toHaveProperty('happierCloudBrokerPin');
     });

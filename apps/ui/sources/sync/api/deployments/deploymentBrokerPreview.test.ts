@@ -31,6 +31,7 @@ import {
     createLegacyAccountEncryptionCurrentnessFixture,
     createPlainAccountEncryptionCurrentnessFixture,
 } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import { prepareInstalledBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
@@ -50,20 +51,29 @@ const originalPlatform = Platform.OS;
 afterEach(async () => {
     vi.restoreAllMocks();
     await homes.reset();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
 });
 
 it.each([
-    { candidateCount: 2, mode: 'plain', unavailableCredential: 'none' },
-    { candidateCount: 20, mode: 'plain', unavailableCredential: 'none' },
-    { candidateCount: 2, mode: 'e2ee', unavailableCredential: 'none' },
-    { candidateCount: 20, mode: 'e2ee', unavailableCredential: 'none' },
-    { candidateCount: 2, mode: 'e2ee', unavailableCredential: 'old-encryption-key' },
-    { candidateCount: 2, mode: 'e2ee', unavailableCredential: 'old-signing-key' },
-] as const)('looks up $candidateCount Broker preview candidates for a $mode Account in two Home requests with one signed job ($unavailableCredential)', async ({
-    candidateCount, mode, unavailableCredential,
-}) => {
-    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    { client: 'mobile', candidateCount: 2, mode: 'plain', unavailableCredential: 'none' },
+    { client: 'mobile', candidateCount: 20, mode: 'plain', unavailableCredential: 'none' },
+    { client: 'mobile', candidateCount: 2, mode: 'e2ee', unavailableCredential: 'none' },
+    { client: 'mobile', candidateCount: 20, mode: 'e2ee', unavailableCredential: 'none' },
+    { client: 'mobile', candidateCount: 2, mode: 'e2ee', unavailableCredential: 'old-encryption-key' },
+    { client: 'mobile', candidateCount: 2, mode: 'e2ee', unavailableCredential: 'old-signing-key' },
+    { client: 'desktop', candidateCount: 2, mode: 'plain', unavailableCredential: 'none' },
+    { client: 'desktop', candidateCount: 2, mode: 'e2ee', unavailableCredential: 'none' },
+] as const)('looks up $candidateCount Broker preview candidates for a $mode Account in two Home requests with one signed job ($unavailableCredential, $client)', async (scenario) => {
+    const { candidateCount, mode, unavailableCredential } = scenario;
+    const desktop = scenario.client === 'desktop';
+    const secureStorage = desktop ? createDesktopSecureStorageBoundary() : undefined;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: desktop ? 'web' : 'ios' });
+    if (secureStorage) {
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: secureStorage.invoke });
+    }
     const homeId = 'srv_native_broker_preview';
     const homeOrigin = 'https://native-broker-preview.test';
     const accountId = 'preview-owner';
@@ -83,11 +93,14 @@ it.each([
         secretKey.fill(0);
         const brokerId = 'preview-broker';
         const wrappingKey = { keyId: 'broker-key', publicKey: encodeBase64(publicKey, 'base64url') };
-        vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({
-            ...appConfig.loadAppConfig(),
-            happierCloudBrokerPin: { v: 1, homeOrigin, homeId, brokerId, wrappingKey, proofLifetimeMs: 55_000,
-                callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback' },
-        });
+        const pin = { v: 1 as const, homeOrigin, homeId, brokerId, wrappingKey, proofLifetimeMs: 55_000,
+            callbackUrl: 'https://broker.example.test/v1/broker/oauth/callback',
+            appCallbackUrl: 'https://app.example.test/oauth/connected-account/callback' };
+        if (desktop) {
+            vi.stubEnv('APP_MANIFEST', JSON.stringify({ extra: { app: { happierCloudBrokerPin: pin } } }));
+        } else {
+            vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: pin });
+        }
         const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } as const;
         const selector = { pullRequestNumber: 42, headBranch: 'preview', headSha: 'a'.repeat(40) };
         const target = { pluginId: 'happier.deploy.vercel', localId: 'runtime' };
@@ -106,6 +119,9 @@ it.each([
             if (!entry) throw new Error('Expected the App to enroll a Broker entry');
             return { resourceId, entry };
         }));
+        if (secureStorage && mode === 'plain') {
+            expect(secureStorage.values.get(signerKey)).toEqual(expect.any(String));
+        }
         const contentPublicKey = mode === 'e2ee' ? (await createEncryptionFromAuthCredentials(account.credentials)).contentDataKey : null;
         const candidates = Array.from({ length: candidateCount }, (_, index) => {
             const { resourceId, entry: { entryDigest, signedEntry } } = signedEntries[index % signedEntries.length]!;

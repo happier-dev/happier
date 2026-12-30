@@ -1,6 +1,5 @@
 import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo-modules-core';
-import { Platform } from 'react-native';
 import { z } from 'zod/mini';
 
 import { readBrokerOAuthAppCallbackV1, readBrokerOAuthCallbackV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -10,6 +9,7 @@ import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { readWebRuntimeConfigString } from '@/sync/runtime/webRuntimeConfig';
 
 const cloudBrokerWrappingPin = z.strictObject({
@@ -91,6 +91,8 @@ function readConfiguredFilesPreviewMaxBytesEnv(): number | undefined {
  */
 export function loadAppConfig(): AppConfig {
     const config: Partial<AppConfig> = {};
+    const brokerClient = readInstalledBrokerClient();
+    let embeddedBrokerPin: unknown;
 
     try {
         // 1. Try ExponentConstants native module directly
@@ -112,10 +114,7 @@ export function loadAppConfig(): AppConfig {
             if (appConfig && typeof appConfig === 'object') {
                 const { happierCloudBrokerPin, ...settings } = appConfig;
                 Object.assign(config, settings);
-                if (Platform.OS === 'ios' || Platform.OS === 'android') {
-                    const pin = cloudBrokerPin.safeParse(happierCloudBrokerPin);
-                    if (pin.success) config.happierCloudBrokerPin = pin.data;
-                }
+                if (brokerClient === 'mobile') embeddedBrokerPin = happierCloudBrokerPin;
                 if (__DEV__) console.log('[loadAppConfig] Loaded from ExponentConstants:', Object.keys(config));
             }
         }
@@ -136,6 +135,25 @@ export function loadAppConfig(): AppConfig {
         }
     } catch (e) {
         console.warn('[loadAppConfig] Error accessing Constants.expoConfig:', e);
+    }
+
+    if (brokerClient === 'desktop') {
+        // Expo inlines this manifest into the exported bundle. Constants.expoConfig can
+        // read an update manifest, so it cannot supply the packaged desktop pin.
+        const manifest = process.env.APP_MANIFEST;
+        if (manifest) {
+            try {
+                const embedded = JSON.parse(manifest) as { extra?: { app?: { happierCloudBrokerPin?: unknown } } } | null;
+                embeddedBrokerPin = embedded?.extra?.app?.happierCloudBrokerPin;
+            } catch (e) {
+                console.warn('[loadAppConfig] Failed to parse embedded desktop manifest:', e);
+            }
+        }
+    }
+
+    if (embeddedBrokerPin !== undefined) {
+        const pin = cloudBrokerPin.safeParse(embeddedBrokerPin);
+        if (pin.success) config.happierCloudBrokerPin = pin.data;
     }
 
     // Override with EXPO_PUBLIC_* env vars if present at runtime and different

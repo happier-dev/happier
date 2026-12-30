@@ -20,6 +20,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -400,7 +401,9 @@ describe('installed plaintext Broker device custody', () => {
 
         const originalPlatform = Platform.OS;
         Object.defineProperty(Platform, 'OS', { value: 'web' });
-        const firstDevice = installLocalStorageMock();
+        const firstDevice = createDesktopSecureStorageBoundary();
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', firstDevice);
         try {
             await entropy.withImplementation(realRandom.getRandomBytes, async () => {
                 const authority = {
@@ -424,12 +427,13 @@ describe('installed plaintext Broker device custody', () => {
                 const firstPress = await prepareInstalledBrokerPress(authority, pressInput);
                 expect(firstPress?.press.request.entries).toEqual([{ entryDigest: entry.entryDigest }]);
 
-                const secondDevice = installLocalStorageMock();
+                const secondDevice = createDesktopSecureStorageBoundary();
+                vi.stubGlobal('__TAURI_INTERNALS__', secondDevice);
                 try {
                     await expect(prepareInstalledBrokerPress(authority, pressInput)).resolves.toBeNull();
-                    expect(secondDevice.store.size).toBe(0);
+                    expect(secondDevice.values.size).toBe(0);
                 } finally {
-                    secondDevice.restore();
+                    vi.stubGlobal('__TAURI_INTERNALS__', firstDevice);
                 }
 
                 const resumed = await prepareInstalledBrokerPress(authority, pressInput);
@@ -437,9 +441,18 @@ describe('installed plaintext Broker device custody', () => {
                 const { request, signature } = resumed.press;
                 await expect(verifyBrokerOwnerSignatureV1(entry.signedEntry.entry.ownerSigningPublicKey, signature,
                     createBrokerPressSigningInputV1(request))).resolves.toBe(true);
+
+                const browser = installLocalStorageMock();
+                try {
+                    vi.stubGlobal('__TAURI_INTERNALS__', undefined);
+                    for (const [key, value] of firstDevice.values) browser.store.set(key, value);
+                    await expect(prepareInstalledBrokerPress(authority, pressInput)).resolves.toBeNull();
+                } finally {
+                    browser.restore();
+                }
             });
         } finally {
-            firstDevice.restore();
+            vi.unstubAllGlobals();
             Object.defineProperty(Platform, 'OS', { value: originalPlatform });
         }
     });

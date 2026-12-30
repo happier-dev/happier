@@ -199,8 +199,12 @@ Home key until the first verified Broker connection succeeds.
    provider entries serve their owners only.
    For signed rental Starts, set `rentalReceiptPublicKey` in the existing
    `HAPPIER_CLOUD_BROKER_PIN_JSON` to the canonical unpadded base64url ML-DSA-65
-   public key. Use the same public pin JSON for the native app build and the Broker
-   worker. The installed iOS and Android app reads the key from its embedded pin.
+   public key. Use the same public pin JSON for the installed app build and the Broker
+   worker. The installed iOS, Android, and packaged Tauri desktop apps read the key
+   from their embedded pin. On desktop the plain Account's signing seed lies in the
+   OS-protected storage. Its commands are allowed only for the bundled app: adding a
+   remote address to `apps/ui/src-tauri/capabilities/default.json` would open the seeds
+   to that address.
    On the worker, set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_RECEIPT_SEED_FILE`
    to a file containing the separate canonical base64url 32-byte signing seed.
    Startup checks that the pin names this Broker and that its public key matches
