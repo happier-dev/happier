@@ -2274,10 +2274,33 @@ why and offers **Continue**. An Agent that keeps its own goal, such as Claude,
 gets the goal when its Session starts. If it doesn't take the goal, the Goal
 control says so and offers **Retry**.
 
-Under **How we'll know it worked** you can add conditions, each with a name and
-what it should be. A condition nobody has checked yet reads **Not known yet**.
-Open a line to see the step that answered it. When you change a condition,
-earlier answers stay in its history and no longer count.
+#### How we'll know it worked
+
+In unreleased 0.3 source, a goal can carry conditions next to its sentence.
+Choose **Add how we'll know it worked**, name what you look at and write what
+must be true. **Who says so** decides how each condition is answered:
+
+- **The agent checks it** or **A second agent checks it**: a check of the goal
+  answers it with what it found.
+- **I say so myself**: only a person can answer it. Press **I looked, it works**
+  once you have looked. **Not yet** takes your answer back.
+- **A script** or **A command** of the Project: Happier compares the number it
+  reports with your target, such as "At most 2 s". **Read it now** shows today's
+  number while you write the condition; you can save without it.
+
+The goal is reached only when every condition is met. A condition nobody could
+answer reads **Not known yet** with the reason, and the goal stays open. When
+work stops, **Still missing** names what is left.
+
+Press a condition to change it. An answer counts only for the condition as it
+was when it was given, so a changed condition has to be answered again; earlier
+answers stay under **Show history**. If a condition can't be answered, choose
+**Leave it out**. Happier first shows what the goal still says without it, then
+keeps the condition struck through as left out, not as met.
+
+The goal is also the first line of the conversation. A goal with conditions
+shows them in a card under the latest message, where you can answer them or
+leave them out. Neither is part of what the Agent reads as chat.
 
 Keep going also checks whether the selected Agent can enforce read-only access
 for its Judge and optional Second opinion. A proven refusal prevents arming.
@@ -2297,7 +2320,7 @@ no-progress checks**; both are editable. Four rounds mean at most four checks
 and three continuation turns. Without reported usage, the budget stop is
 unavailable; the round and strike stops still apply.
 
-**Ask for a second opinion before finishing** is off by default. When enabled,
+**Independent check before finishing** is off by default. When enabled,
 only agreement marks the goal complete and removes its trigger. Disagreement
 or uncertainty sends **Notify me**, leaves the goal and trigger active, and
 completes the Run without a hold. Budget, strikes, and exhaustion also leave the
