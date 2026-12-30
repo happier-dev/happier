@@ -771,23 +771,20 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             if (targetedSelection === null) return canonicalRequestError(envelope, message, 'invalid_payload');
             let admission: PluginUiJsonValueV1 | undefined;
             if (HOSTED_WEB_HOST_RESOURCE_SUBSCRIPTION_METHODS.has(message.method)) {
-                // Establishment reaches the mount's own `watchResource`,
-                // factual `watchComposer`, or Composer-lock handler. The
-                // guest's own id is the key, so request retirement and typed
-                // event delivery address the same existing lifecycle rather
-                // than a second channel.
                 if (!hasMountedRequestHandler) {
                     return canonicalRequestError(envelope, message, 'unavailable');
                 }
-                // The envelope owns the subscription identity: it is stamped
-                // after the guest payload, so admission, event routing and
-                // retirement all address the one watch the bridge tracks.
-                const requestPayload = {
-                    ...(message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
-                        ? message.payload
-                        : {}),
-                    subscriptionId: message.subscriptionId,
-                };
+                // Openable Content uses subscription callbacks for its wire identity
+                // and keeps its strict ref payload intact. In-band subscriptions
+                // take their identity from the envelope after the guest payload.
+                const requestPayload = message.method === 'watchOpenableContent'
+                    ? message.payload
+                    : {
+                        ...(message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
+                            ? message.payload
+                            : {}),
+                        subscriptionId: message.subscriptionId,
+                    };
                 hostResourceSubscriptions.set(message.subscriptionId, 'pending');
                 const cancellation = new AbortController();
                 canonicalPending.set(message.requestId, cancellation);
