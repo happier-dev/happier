@@ -58,6 +58,8 @@ import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
 import { workerUpdateFallbackTitle } from './workerUpdateTitle';
 import { readWorkerResult } from './readWorkerResult';
 import { useSessionWorkSources } from './sessionWorkSources';
+import { useWorkReportContentDemand } from './useWorkReportContentDemand';
+import type { WorkItem } from './workProjection';
 
 const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
 
@@ -176,12 +178,17 @@ function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliv
  * current eligible card, so historical reports do not subscribe to or display later requests;
  * once it is answered anywhere, it leaves the current card.
  */
-const WorkerUpdateAnswers = React.memo(function WorkerUpdateAnswers(props: Readonly<{ address: SessionAddress }>) {
-    const { session, prompts } = useSessionPendingPrompts(props.address);
+const WorkerUpdateAnswers = React.memo(function WorkerUpdateAnswers({ address }: Readonly<{ address: SessionAddress }>) {
+    const { serverId, sessionId } = address;
+    const reports = React.useMemo<readonly Pick<WorkItem, 'open'>[]>(() => [
+        { open: { kind: 'session', sessionId } },
+    ], [sessionId]);
+    useWorkReportContentDemand(reports, serverId, true, true);
+    const { session, prompts } = useSessionPendingPrompts(address);
     if (!session || !prompts) return null;
     return (
         <View testID="worker-update-answers" style={styles.answers}>
-            <WorkerPendingPrompts testID="worker-update-prompts" address={props.address} session={session} prompts={prompts} />
+            <WorkerPendingPrompts testID="worker-update-prompts" address={address} session={session} prompts={prompts} />
         </View>
     );
 });

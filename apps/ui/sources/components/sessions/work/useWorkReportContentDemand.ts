@@ -12,7 +12,7 @@ const NO_SESSION_ADDRESSES: readonly SessionAddress[] = [];
  * names (which row of a Crew it is, what a helper asks) needs each Session's `wholeRecord`: the short copy a list keeps
  * to name it says neither, even when it arrived first. Records the App already holds are not read again.
  */
-export function useWorkReportContentDemand(items: readonly WorkItem[] | undefined, serverId: string | null, active: boolean, wholeRecord = false): void {
+export function useWorkReportContentDemand(items: readonly Pick<WorkItem, 'open'>[] | undefined, serverId: string | null, active: boolean, wholeRecord = false): void {
     const addresses = React.useMemo(() => serverId && items ? items.flatMap(item =>
         item.open.kind === 'session' ? [{ serverId, sessionId: item.open.sessionId }] : [],
     ) : NO_SESSION_ADDRESSES, [items, serverId]);

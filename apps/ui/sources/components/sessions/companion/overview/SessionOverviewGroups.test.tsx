@@ -14,6 +14,14 @@ import {
     SessionAgentActivityHeadlineV1Schema,
 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+
+import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
+import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
+import type { Message } from '@happier-dev/session-core/messages';
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
+import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
@@ -142,13 +150,25 @@ function Groups({ demanded = false, foreign = false, sessionId = leadId, onSourc
 }
 
 /** The same question above the lead's message field. */
-function QuestionAboveMessageField() {
+function QuestionAboveMessageField({ leadAsks = false }: { leadAsks?: boolean }) {
     const lead = useSession(leadId, runtime.serverId)!;
     const activity = useSessionAgentActivity({ sessionId: lead.id, serverId: runtime.serverId, session: lead });
     const sources = useSessionWorkSourcesOwner({
         sessionId: lead.id, serverId: runtime.serverId, ownerMetadata: lead.metadata, agentActivity: activity,
     });
-    return <SessionWorkerQuestion scopeId={null} sources={sources} needsYou={groupWorkByState(sources.projection).needsYou} />;
+    return <SessionWorkerQuestion scopeId={null} sources={sources} needsYou={groupWorkByState(sources.projection).needsYou}
+        leadAsks={leadAsks} />;
+}
+
+function ReportInChat({ update, messageId }: { update: WorkerUpdateV1; messageId: string }) {
+    const address = { sessionId: leadId, serverId: runtime.serverId };
+    const { session: lead, unanswered } = useSessionPendingPrompts(address);
+    return <AppSessionTranscriptSourceProvider {...address}>
+        <TranscriptEventRow {...address} messageId={messageId} event={{ type: 'worker-update', update }} />
+        <QuestionAboveMessageField leadAsks={unanswered !== null} />
+        {lead && unanswered ? <SessionPendingPromptCards {...address} session={lead}
+            permissions={unanswered.permissions} userActions={unanswered.userActions} testID="lead-prompts" /> : null}
+    </AppSessionTranscriptSourceProvider>;
 }
 
 function Content({ presentation }: { presentation: 'full' | 'rail' }) {
@@ -173,6 +193,26 @@ function session(id: string, overrides: Parameters<typeof createSessionFixture>[
         ...(id === leadId ? {} : { manager: { sessionId: leadId } }),
         ...overrides,
     });
+}
+
+function seedShortListWaitingHelper(question: string) {
+    const now = Date.now();
+    const viewer = createSessionViewerFixture({ attention: {
+        needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full',
+    } });
+    homeHelper = session('named-helper', { viewer, pendingUserActionRequestCount: 1, pendingRequestObservedAt: now, agentState: { requests: {
+        slot: { kind: 'user_action', tool: 'AskUserQuestion', createdAt: now, arguments: { questions: [{
+            question, header: 'Slot', multiSelect: false,
+            options: [{ label: 'Morning', description: '9 to 12' }, { label: 'Afternoon', description: '14 to 17' }],
+        }] } },
+    } } });
+    storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [runtime.serverId]: {
+        ...state.sessionListRowsByServerId[runtime.serverId],
+        'named-helper': createSessionListRenderableSessionFixture({
+            id: 'named-helper', serverId: runtime.serverId, active: true, activeAt: now, manager: { sessionId: leadId },
+            metadata: homeHelper!.metadata, viewer, hasPendingUserActionRequests: true, pendingRequestObservedAt: now,
+        }),
+    } } }));
 }
 
 function heldReturn(sessionId = leadId) {
@@ -291,29 +331,49 @@ describe('Session Overview groups', () => {
         ['in Overview', <Groups key="overview" demanded />],
         ['above the message field', <QuestionAboveMessageField key="field" />],
     ])('shows what a helper asks %s when only its name had arrived before', async (_place, surface) => {
-        const now = Date.now();
         const question = 'Which slot should the helper take?';
-        const viewer = createSessionViewerFixture({ attention: {
-            needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full',
-        } });
-        homeHelper = session('named-helper', { viewer, pendingUserActionRequestCount: 1, pendingRequestObservedAt: now, agentState: { requests: {
-            slot: { kind: 'user_action', tool: 'AskUserQuestion', createdAt: now, arguments: { questions: [{
-                question, header: 'Slot', multiSelect: false,
-                options: [{ label: 'Morning', description: '9 to 12' }, { label: 'Afternoon', description: '14 to 17' }],
-            }] } },
-        } } });
         storage.getState().applySessions([session(leadId)]);
-        storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [runtime.serverId]: {
-            ...state.sessionListRowsByServerId[runtime.serverId],
-            'named-helper': createSessionListRenderableSessionFixture({
-                id: 'named-helper', serverId: runtime.serverId, active: true, activeAt: now, manager: { sessionId: leadId },
-                metadata: homeHelper!.metadata, viewer, hasPendingUserActionRequests: true, pendingRequestObservedAt: now,
-            }),
-        } } }));
+        seedShortListWaitingHelper(question);
         const screen = await renderScreen(<runtime.Wrapper>{surface}</runtime.Wrapper>);
         try {
             expect(screen.findByTestId('session-work-needs-you:session:named-helper')).not.toBeNull();
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(question), { timeout: 5_000 });
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows the helper report answers from a short list copy while the lead has its own question', async () => {
+        const leadQuestion = 'Which branch should the lead use?';
+        const helperQuestion = 'Which slot should the helper take?';
+        const now = Date.now();
+        seedShortListWaitingHelper(helperQuestion);
+        const state = storage.getState();
+        expect(state.sessions['named-helper']).toBeUndefined();
+        state.applySessions([session(leadId, { pendingUserActionRequestCount: 1, pendingRequestObservedAt: now,
+            agentState: { requests: { branch: { kind: 'user_action', tool: 'AskUserQuestion', createdAt: now, arguments: {
+                questions: [{ question: leadQuestion, header: 'Branch', multiSelect: false,
+                    options: [{ label: 'Keep', description: 'Keep the branch' }, { label: 'Switch', description: 'Switch branches' }] }],
+            } } } },
+        })]);
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'session', workerId: 'named-helper',
+            ownerState: 'needs_input', wake: 'needs_you', headline: 'Helper report', canInspect: true };
+        const messageId = 'waiting-helper-report';
+        const message: Message = { kind: 'agent-event', id: messageId, localId: messageId, createdAt: now,
+            event: { type: 'worker-update', update } };
+        storage.setState(current => ({ sessionMessages: { ...current.sessionMessages,
+            [leadId]: createSessionMessagesFixture({ isLoaded: true, messageIdsOldestFirst: [message.id],
+                messagesById: { [message.id]: message } }),
+        } }));
+        const screen = await renderScreen(<runtime.Wrapper><ReportInChat update={update} messageId={messageId} /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(leadQuestion));
+            expect(screen.findHostByTestId('worker-update-state')?.props.children)
+                .toContain(t('sessionWork.workerUpdate.state.needsYou'));
+            expect(screen.findHostByTestId('session-work-needs-you:session:named-helper')).toBeNull();
+            await vi.waitFor(() => {
+                const answers = screen.findByTestId('worker-update-answers');
+                expect(answers).not.toBeNull();
+                expect(screen.getTextContent(answers!)).toContain(helperQuestion);
+            }, { timeout: 5_000 });
         } finally { await screen.unmount(); }
     });
 
