@@ -24,7 +24,7 @@ import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/s
 import { SessionRolesV1Schema, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
-import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { SessionTeamCredentialBindingIntentsV1Schema, replaceProviderModelCredentialBinding } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { CATALOG_AGENT_IDS } from '@/agent/catalog/ids';
 import {
   SessionRunnerRespawnDescriptorV1Schema,
@@ -1772,6 +1772,8 @@ export async function updateSessionMarkerModelBinding(params: Readonly<{
   trackingKey: SessionTrackingKey;
   sessionId: string;
   spawnOptions: SpawnSessionOptions;
+  /** A scoped Session's kept pick of a shared model, when the runner opened on another one. */
+  sharedModelPick?: Parameters<typeof replaceProviderModelCredentialBinding>[1];
 }>): Promise<boolean> {
   return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
     const existing = await readSessionMarker(params.trackingKey);
@@ -1779,7 +1781,10 @@ export async function updateSessionMarkerModelBinding(params: Readonly<{
     const respawn = replaceSessionRunnerRespawnModelBinding(existing.respawn, params.spawnOptions);
     if (!respawn) return false;
     const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
-    await writeSessionMarkerUnlocked({ ...rest, respawn });
+    const requester = existing.scopedSessionRequester;
+    await writeSessionMarkerUnlocked({ ...rest, respawn, ...(requester?.picks?.teamCredentialBindings && params.sharedModelPick !== undefined
+      ? { scopedSessionRequester: { ...requester, picks: { ...requester.picks,
+        teamCredentialBindings: replaceProviderModelCredentialBinding(requester.picks.teamCredentialBindings, params.sharedModelPick) } } } : {}) });
     return true;
   });
 }

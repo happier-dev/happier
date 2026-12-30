@@ -673,6 +673,7 @@ import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, i
   readScopedConnectedAccountChoices, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { keepScopedSessionRole } from '../sessions/scopedSessionRole';
 import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
+import { keepOpenedModel, type SharedSessionModelRef } from '../agentRuntime/runningModelBinding';
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
 import { admitDaemonConnectedServices } from '../spawn/prepareDaemonConnectedServices';
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
@@ -14650,10 +14651,10 @@ export async function startDaemonSessionControlRuntime(
   // pinned to the resource revision it opened at. Absent: never opened here.
   const sessionBrokeredTeamEndpointCurrentness = new WeakMap<TrackedSession, 'current' | 'not_current'>();
   const refusedNativeSignIns = new WeakSet<TrackedSession>();
-  const sessionDirectModelBinding = new WeakMap<TrackedSession, { resourceId: string; teamId: string | null } | null>();
+  const sessionSharedModelBinding = new WeakMap<TrackedSession, SharedSessionModelRef | null>();
   const readTrackedDirectModel = (tracked: TrackedSession) => {
-    const opened = sessionDirectModelBinding.get(tracked);
-    if (opened !== undefined) return opened;
+    const opened = sessionSharedModelBinding.get(tracked);
+    if (opened !== undefined) return opened?.deliveryMode === 'direct' ? { resourceId: opened.resourceId, teamId: opened.teamId } : null;
     const launched = tracked.spawnOptions?.teamCredentialBindings?.find(binding =>
       binding.slot.kind === 'provider_model' && binding.resourceId !== null && binding.deliveryMode === 'direct');
     return tracked.lentTeamModelMaterial?.payload ?? (launched?.resourceId
@@ -16603,6 +16604,9 @@ export async function startDaemonSessionControlRuntime(
               } };
             }
             let openPublication: ReturnType<typeof enqueueOwnerPublication> | undefined;
+            const { providerBinding: openedBinding, configuration: openedConfiguration } = operation.request;
+            const openedSource = openedBinding && 'source' in openedBinding ? openedBinding.source : undefined;
+            const openedConnectionId = openedBinding && 'connectionId' in openedBinding ? openedBinding.connectionId : undefined;
             let admittedBinding: typeof tracked.admittedProviderBindingMetadata;
             const attestation =
               await recordTrackedRunnerAgentSessionOpenAttestation({
@@ -16619,6 +16623,8 @@ export async function startDaemonSessionControlRuntime(
                 onRecorded: (recorded, openedRuntimeDescriptor) => {
                   if (operation.phase === 'commit') {
                     sessionRunnerRespawnManager.observeAgentOpened(sessionId);
+                    // Opened on a model that isn't shared: the shared one it used before no longer decides about its messages.
+                    if (openedSource?.kind !== 'team_resource') sessionSharedModelBinding.set(tracked, null);
                     admittedBinding = tracked.admittedProviderBindingMetadata;
                     // A later identity commit repeats no start. Seal the facts of this commit in one owner update.
                     const start = !operation.awaitProviderSessionIdPersistence
@@ -16646,6 +16652,14 @@ export async function startDaemonSessionControlRuntime(
                   sessionLiveWorkProducer.notifySessionChanged(sessionId);
                 },
               });
+            // A stopped Session of another person starts again from what is kept here; its Home names only a shared model.
+            if (attestation && operation.phase === 'commit' && tracked.scopedSessionRequester) {
+              const shared = sessionSharedModelBinding.get(tracked);
+              if (!openedSource) {
+                await keepOpenedModel(tracked, { own: { providerConnectionId: openedConnectionId ?? null,
+                  modelId: openedBinding?.model.id ?? openedConfiguration?.model.value ?? null } });
+              } else if (openedSource.kind === 'team_resource' && shared?.resourceId === openedSource.resourceId) await keepOpenedModel(tracked, { shared });
+            }
             const sealed = attestation && (admittedBinding || operation.awaitProviderSessionIdPersistence)
               ? await openPublication : undefined;
             const opened = typeof sealed === 'object' && 'identityPersisted' in sealed ? sealed : undefined;
@@ -16789,7 +16803,7 @@ export async function startDaemonSessionControlRuntime(
               throw new SessionTeamCredentialLaunchUnavailableError();
             }
             let opened;
-            let directModel: { resourceId: string; teamId: string | null } | null = null;
+            let sharedModel: SharedSessionModelRef | null = null;
             const timing = { sessionId };
             let finishRequesterCustody: ReturnType<typeof startSessionLaunchPhase> | undefined =
               startSessionLaunchPhase('team_binding_requester_custody', timing);
@@ -16859,7 +16873,10 @@ export async function startDaemonSessionControlRuntime(
                   const lentDirectMaterial = scoped && binding.acceptedDirect
                     ? await readLentTeamModel(lentHome, { sessionId, tracked, scoped, accepted: binding.acceptedDirect,
                         signedStart: restrictedAccess?.signedStart, signal }) : undefined;
-                  if (binding.deliveryMode === 'direct') directModel = { resourceId: operation.resourceId, teamId: binding.teamId };
+                  sharedModel = { source: 'team_resource', teamId: binding.teamId, resourceId: operation.resourceId,
+                    expectedResourceRevision: binding.expectedResourceRevision, deliveryMode: binding.deliveryMode,
+                    ...(binding.nativeDelivery ? { nativeDelivery: binding.nativeDelivery } : {}),
+                    agentTargetKey: operation.agentTargetKey, modelId: operation.modelId };
                   const acceptedDirectSelection = binding.acceptedDirect?.providerModelSelection;
                   const placedBroker = binding.deliveryMode === 'brokered'
                     && operation.consumer?.kind !== 'execution_run' && sessionAgentRunsInManagedTarget(tracked);
@@ -17001,7 +17018,7 @@ export async function startDaemonSessionControlRuntime(
             // This daemon now holds the Session's endpoint; read only for a brokered binding.
             if (!bindingId) {
               sessionBrokeredTeamEndpointCurrentness.set(tracked, 'current');
-              sessionDirectModelBinding.set(tracked, directModel);
+              sessionSharedModelBinding.set(tracked, sharedModel);
             }
             if (bindingId)
               providerBrokerBindingReleaseById.set(bindingId, {

@@ -43,7 +43,7 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import type { SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { presentSessionTeamCredentialDenial } from '../../../../ui/sources/components/sessions/presentation/sessionTeamCredentialDenialPresentation';
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { AGENT_RUNTIME_DAEMON_SERVICES_PATH } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { logger } from '@/ui/logger';
 import { createDaemonMachineIrohRuntime, type DaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
@@ -81,6 +81,12 @@ import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessi
 import { spawnPublicInstalledProjectAgentSession } from '@/daemon/testkit/publicInstalledProjectAgentSpawn.testkit';
 import { resolveRequesterSessionExecutionIdentityForHost } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
+  createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { AgentRuntimeDaemonSessionOpenRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { authorizeResolvedAgentNativeExecLaunchForHost, issueAgentNativeLaunchQualifierForHost, spawnAuthorizedHostExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -537,6 +543,181 @@ it.each(['direct', 'brokered'] as const)('opens A, B and A again for the same re
   expect(opened).toEqual(['original-model', 'replacement-model', 'original-model']);
 });
 
+it('goes on with the person’s own model after the shared model it used was withdrawn', { timeout: 60_000 }, async () => {
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
+    openTeamCredentialProviderBinding: async input => ({ providerBinding: {
+      source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
+      upstream: { protocol: 'openai-responses', normalizedUrl: 'https://provider.test/v1', credential: 'apiKey' },
+      model: { id: input.modelId, name: input.modelId }, materialization: { v: 1, kind: 'spawnEnv' },
+    }, environmentOverlay: [], additionalRedactionValues: [], cleanup: () => undefined }),
+  });
+  let dispatch: typeof h.dispatch = h.dispatch;
+  const shared = (resourceId: string) => ({ v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId, teamId: 'team',
+    deliveryMode: 'direct' as const, expectedResourceRevision: 3, providerModelSelection: { agentTargetKey, modelId: 'shared-model' } });
+  const sharedSelection = (resourceId: string) => ({ v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, resourceId,
+    teamId: 'team', deliveryMode: 'direct' as const, expectedResourceRevision: 3, agentTargetKey, modelId: 'shared-model' } });
+  const ownSelection = { v: 1 as const, updatedAt: 2, ref: { agentTargetKey, providerConnectionId: null, modelId: 'own-model' } };
+  h.tracked.spawnOptions = { ...h.tracked.spawnOptions, teamCredentialBindings: [shared('first')], modelSelection: sharedSelection('first') };
+  const path = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing });
+  h.tracked.agentRuntimeDaemonServiceAuthorityFilePath = path;
+  await writeSessionMarker({ trackingKey: h.tracked.trackingKey, pid: h.tracked.pid, happySessionId: h.sessionId, startedBy: 'daemon', cwd: h.cwd,
+    agentRuntimeDaemonServiceAuthorityFilePath: path });
+
+  // The Home: which binding the Session has now, and which shared models it still names for the person.
+  let accepted: ReturnType<typeof shared> | null = shared('first');
+  const withdrawn = new Set<string>();
+  const asked: string[] = [];
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, options) => String(url).endsWith(`/v2/sessions/${h.sessionId}`)
+    ? { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain', acceptedTeamCredentialBinding: accepted }) } }
+    : get(url, options));
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, data, options) => {
+    if (new URL(String(url)).pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) return post(url, data, options);
+    const ids = TeamCredentialResourceDiscoverInputV1Schema.parse(data).resourceIds ?? [];
+    asked.push(...ids);
+    return { status: 200, data: { failures: [], nextCursor: null, resources: ids.filter(id => !withdrawn.has(id)).map(id =>
+      TeamCredentialResourceCatalogEntryV1Schema.parse({ id, teamId: 'team', displayName: null, resourceRevision: 3, readiness: { kind: 'available' },
+        recoveryAction: null, mayBroker: true, mayReceiveDirect: true, allowedRoutes: ['direct', 'brokered'], directMaterialState: 'current',
+        sessionUsePolicy: 'personal_allowed', sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.voice.openai', localId: 'openai' } },
+        connectedServiceSelections: [], providerModels: [] })) } };
+  });
+
+  // The runner: its real Session plan, with each daemon call going to the real daemon above. The Agent program is outside.
+  const contributions = createExternalContributionFixtures('codex');
+  const pluginId = 'happier.agent.codex';
+  const answeredBy: string[] = [];
+  let agentFailsToOpen = false;
+  let calls = 0;
+  const planOn = (resourceId: string | null) => createNativeAgentRuntimeSessionPlanFixture({
+    backend: { ...contributions.backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
+    agent: { ...contributions.agent, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
+    lease: { ...createLease('codex'), pluginId }, createSessionHostServiceOwners,
+    sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+    prepareTeamCredentialProviderBinding: async ({ signal: _signal, ...request }) => {
+      const response = await dispatch({ kind: 'provider_broker.binding.open', requestId: `open-${++calls}`,
+        resourceId: request.resourceId, expectedResourceRevision: request.expectedResourceRevision, agentTargetKey, modelId: request.modelId });
+      if (!response.ok || response.result.kind !== 'provider_broker.binding') throw new Error(JSON.stringify(response));
+      const { providerBinding, environmentOverlay, additionalRedactionValues } = response.result;
+      return { providerBinding, environmentOverlay, additionalRedactionValues, cleanup: () => undefined };
+    },
+    authorizeNewTurn: async witness => {
+      const response = await dispatch({ kind: 'turn.admission.authorize', requestId: `turn-${++calls}`, keepsGitName: true,
+        witness: { turnId: witness.turnId, inputId: witness.inputId, userMessageSeq: null, userMessageSeqs: [] } });
+      if (!response.ok || response.result.kind !== 'turn.admission') throw new Error(JSON.stringify(response));
+      if (response.result.status === 'denied') throw Object.assign(new Error(response.result.reason), { code: response.result.reason });
+      return { status: 'admitted' };
+    },
+    attestSessionOpen: async ({ signal: _signal, request, ...attestation }) => {
+      const response = await dispatch({ ...attestation, kind: 'session.open.attest', requestId: `attest-${++calls}`,
+        request: AgentRuntimeDaemonSessionOpenRequestV1Schema.parse(request) });
+      if (!response.ok) throw new Error(JSON.stringify(response));
+    },
+    runtime: { sessions: { open: async request => {
+      if (agentFailsToOpen) throw new Error('The Agent did not start');
+      const source = request.providerBinding?.source;
+      const model = source?.kind === 'team_resource' ? source.resourceId : 'own';
+      let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      let sequence = 0;
+      const emit = (event: Record<string, unknown>) => listener?.({ sessionId: h.sessionId, sequence: ++sequence, emittedAtMs: sequence, ...event } as AgentSessionRuntimeEvent);
+      return {
+        async send(input) {
+          answeredBy.push(model);
+          emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+          emit({ kind: 'turn-complete', turnId: input.delivery.turnId });
+          return { status: 'admitted' as const };
+        },
+        watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+        dispose() {},
+      };
+    } } },
+    sessionInput: buildPluginSessionBindingInput({
+      credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+      directory: h.cwd, startedBy: 'daemon', backendTarget: { kind: 'backend', backendId: 'codex' },
+      modelSelection: resourceId ? sharedSelection(resourceId) : ownSelection, ...(resourceId ? { teamCredentialBindings: [shared(resourceId)] } : {}),
+    }),
+  });
+  type Runtime = Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof planOn>>['config']['createSessionRuntime']>>>;
+  let running: Runtime | undefined;
+  // Choosing a model reopens the Agent on it, as closing and reopening the Session does.
+  const openOn = async (resourceId: string | null) => {
+    await running?.operations.resetOrDisposeRuntime();
+    running = undefined;
+    accepted = resourceId ? shared(resourceId) : null;
+    const { createSessionRuntime } = (await planOn(resourceId)).config;
+    if (!createSessionRuntime) throw new Error('Missing Session factory');
+    const session = createNativeSessionClientTestPort(h.sessionId, { getAcceptedTeamCredentialBinding: () => accepted });
+    running = await createSessionRuntime({ directory: h.cwd, metadata: {}, machineId: 'machine',
+      session, transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default',
+      setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
+  };
+  const send = async (text: string) => {
+    if (!running) throw new Error('The Session is closed');
+    await running.operations.sendTurnPrompt(text, { localId: text, turnId: `turn-${text}` });
+  };
+  const askDaemon = (id: string) => dispatch({ kind: 'turn.admission.authorize', requestId: id, keepsGitName: true,
+    witness: { turnId: id, inputId: id, userMessageSeq: null, userMessageSeqs: [] } });
+  const askForRun = (resourceId: string) => dispatch({ kind: 'execution_run.model_withdrawal.read_v1', model: { resourceId, teamId: 'team' } });
+  const refused = { ok: true, result: { status: 'denied', reason: 'access_removed', credentialScope: 'team' } };
+  onTestFinished(async () => { await running?.operations.resetOrDisposeRuntime(); });
+
+  await openOn('first');
+  await send('on-the-share');
+  withdrawn.add('first');
+  await expect(send('after-withdrawal')).rejects.toThrow();
+  expect(answeredBy).toEqual(['first']);
+
+  // A change that didn't take effect leaves the withdrawn model in place.
+  agentFailsToOpen = true;
+  await expect(openOn(null)).rejects.toThrow();
+  await expect(askDaemon('after-failed-change')).resolves.toMatchObject(refused);
+  agentFailsToOpen = false;
+
+  await openOn(null);
+  asked.length = 0;
+  await send('on-the-own-model');
+  await openOn(null);
+  await send('after-reopening');
+  expect(answeredBy).toEqual(['first', 'own', 'own']);
+  expect(asked).toEqual([]);
+  // A Run that still uses the withdrawn model stays refused.
+  await expect(askForRun('first')).resolves.toMatchObject({ ok: true, result: { credentialScope: 'team' } });
+
+  // The next shared model decides again, also after another one before it.
+  await openOn('second');
+  await send('on-the-second-share');
+  await openOn('third');
+  withdrawn.add('second');
+  await send('on-the-third-share');
+  withdrawn.add('third');
+  await expect(send('after-third-withdrawal')).rejects.toThrow();
+  await openOn(null);
+  await send('own-again');
+  expect(answeredBy).toEqual(['first', 'own', 'own', 'second', 'third', 'own']);
+
+  // After a daemon restart the surviving runner is known only from what was kept for it on disk.
+  const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(h.tracked.spawnOptions!);
+  if (!respawn) throw new Error('Missing restart record');
+  const now = Date.now();
+  const restored = await restoreMarkerSpawnOptions({ marker: { trackingKey: h.tracked.trackingKey, happySessionId: h.sessionId, pid: h.tracked.pid,
+    happyHomeDir: configuration.happyHomeDir, createdAt: now, updatedAt: now, respawn } });
+  if (!restored?.spawnOptions) throw new Error('Missing restored runner options');
+  const reattached: typeof h.tracked = { ...h.tracked, reattachedFromDiskMarker: true, spawnOptions: restored.spawnOptions };
+  h.trackedSessionsByKey.set(h.tracked.trackingKey, reattached);
+  const services = boundary.control!.agentRuntimeDaemonServices!;
+  dispatch = async operation => AgentRuntimeDaemonServiceResponseV1Schema.parse(await services.dispatch(
+    AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1, context: { token: 'a'.repeat(43), sessionId: h.sessionId }, operation }),
+    { sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, trackedSession: reattached,
+      invocationContext: reattached.runnerAgentInvocationContext!, isCurrent: async () => true, signal: h.signal }));
+  asked.length = 0;
+  await send('after-a-daemon-restart');
+  expect(answeredBy.at(-1)).toBe('own');
+  expect(asked).toEqual([]);
+});
+
+
 it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as const)("reopens the %s's %s Team model with Restricted access from the retained start", async (person, deliveryMode) => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   const tokenFor = (claims: object) => 'e30.' + Buffer.from(JSON.stringify({ sub: 'custodian', ...claims })).toString('base64url') + '.signature';
@@ -796,6 +977,34 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     await expect(open()).resolves.toMatchObject({ ok: true, result: { providerBinding: { model: { id: 'team-model' } } } });
     expect(opened.at(-1)?.lent).toEqual(rotated);
   }
+  // What a stopped Session starts from follows the model its Agent really opened on.
+  const kept = async () => {
+    const { respawn, scopedSessionRequester } = (await listSessionMarkers()).find(candidate => candidate.happySessionId === h.sessionId)!;
+    return { ref: respawn?.modelSelection?.ref, picks: scopedSessionRequester?.picks?.teamCredentialBindings, bindings: respawn?.teamCredentialBindings };
+  };
+  const path = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing });
+  h.tracked.agentRuntimeDaemonServiceAuthorityFilePath = path;
+  await writeSessionMarker({ trackingKey: h.tracked.trackingKey, happySessionId: h.sessionId, pid: h.tracked.pid, respawn,
+    scopedSessionRequester: { ...h.tracked.scopedSessionRequester!, picks: { teamCredentialBindings: [binding] } }, agentRuntimeDaemonServiceAuthorityFilePath: path });
+  const agentOpened = (phase: 'commit' | 'refused', providerBinding?: AgentSessionProviderBindingV1) => h.dispatch({ kind: 'session.open.attest', phase,
+    requestId: 'opened-' + phase, providerSessionId: null, request: { kind: 'create', sessionId: h.sessionId, cwd: h.cwd,
+      ...(providerBinding ? { providerBinding } : {}), configuration: { mode: { value: null, updatedAtMs: 1 },
+        model: { value: 'own-model', updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 }, options: {} } } });
+  const sharedStart = { ref: { source: 'team_resource', resourceId: 'resource', deliveryMode, modelId: 'team-model' } };
+  expect(await kept()).toMatchObject(sharedStart);
+  await agentOpened('refused');
+  expect(await kept()).toMatchObject(sharedStart);
+  expect(await agentOpened('commit')).toMatchObject({ ok: true });
+  const own = await kept();
+  expect(own.ref).toEqual({ agentTargetKey, providerConnectionId: null, modelId: 'own-model' });
+  expect([...own.picks ?? [], ...own.bindings ?? []].filter(candidate => candidate.resourceId)).toEqual([]);
+  // The shared model is kept again only once the Agent opened on it.
+  const again = await open();
+  if (!again.ok || again.result.kind !== 'provider_broker.binding') throw new Error(JSON.stringify(again));
+  expect((await kept()).ref).toEqual(own.ref);
+  expect(await agentOpened('commit', again.result.providerBinding)).toMatchObject({ ok: true });
+  expect(await kept()).toMatchObject(sharedStart);
+
   const lastOpenCount = opened.length;
   recorded = null;
   await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });

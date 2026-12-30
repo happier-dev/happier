@@ -1983,6 +1983,9 @@ already opened works at the vendor until its owner replaces it there. A message
 refused this way reads as not sent. Once a share was withdrawn and given back, an
 open Run goes on, but not after its computer restarted: its key was lent for the
 share as it was. Start a new Run then; in a Session, choose the model again.
+Once a Session has opened on a model that isn't shared, the shared one it used
+before decides about nothing any more: its messages and its next start go on, also
+when that sharing ends. A change that couldn't open keeps the earlier model's rules.
 Agent-native child definitions retain their Agent's own model rules.
 
 In 0.3 development, a Voice Start refusal retains the typed Provider error through
