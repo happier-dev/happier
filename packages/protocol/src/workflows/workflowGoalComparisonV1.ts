@@ -191,8 +191,9 @@ export function compareWorkflowGoalCandidatesV1({ conditions, baseline, candidat
     } else {
       relative = compareTrial(trial, base, priorities);
       if (guard === 'guard_failed') relative = { ...relative, comparison: 'worse', reason: guard };
-      else if (guard || (absolute.status === 'not_known'
-        && (relative.comparison !== 'not_comparable' || relative.reason === 'conflicting_measures'))) {
+      // Only a version that could still win needs its open answers; worse and equal are decided by the numbers.
+      else if (relative.comparison !== 'worse' && relative.comparison !== 'tie' && (guard || (absolute.status === 'not_known'
+        && (relative.comparison === 'better' || relative.reason === 'conflicting_measures')))) {
         relative = { ...relative, comparison: 'not_comparable', reason: guard ?? 'candidate_unresolved' };
       }
     }

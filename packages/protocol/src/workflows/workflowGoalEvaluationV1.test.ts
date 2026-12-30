@@ -331,6 +331,25 @@ describe('workflow Goal comparison', () => {
     ] });
   });
 
+  it('keeps a measured worse or equal result when what must stay was not checked', () => {
+    const unchecked = (id: string, speed: number[], transfer: number[]) => {
+      const { expected, evidence } = version(id, speed, transfer);
+      return { id, expected, evidence: evidence.filter(({ conditionId }) => conditionId !== 'payments') };
+    };
+    const result = compareWorkflowGoalCandidatesV1({ conditions: experimentConditions, baseline, repeat, candidates: [
+      unchecked('slower', [4, 4.1], [325, 326]),
+      unchecked('same', [2.99, 3.09], [299, 303]),
+      unchecked('faster', [1.5, 1.6], [225, 228]),
+      unchecked('mixed', [1.35, 1.4], [326, 328]),
+    ] });
+    expect(result).toMatchObject({ retainId: 'base', bestCandidateIds: [], candidates: [
+      { id: 'slower', comparison: 'worse' }, { id: 'same', comparison: 'tie' },
+      { id: 'faster', comparison: 'not_comparable', reason: 'guard_unresolved' },
+      { id: 'mixed', comparison: 'not_comparable', reason: 'guard_unresolved' },
+    ] });
+    expect(result.candidates[0]).not.toHaveProperty('reason');
+  });
+
   it('shows the two distinct best measured versions among twenty without collapsing conflicting objectives', () => {
     const candidates = [
       version('fast', [1.5, 1.6], [225, 228]),
