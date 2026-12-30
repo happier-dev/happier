@@ -1,8 +1,7 @@
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
 import { isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/plugin-sdk/errors';
-import { readTaskBlockerAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
-import { TodoStateV1Schema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { readTaskBlockerAddressV1 } from '@happier-dev/plugin-sdk/events';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import type { Disposable, PluginWorkItemV1, PluginWorkItemsFindLinkedRequestV1, PluginWorkItemsFindLinkedResultV1, PluginWorkItemTransitionInputV1, PluginWorkItemsWatchRequestV1, PluginWorkItemsResolveRequestV1, PluginWorkItemsResolveResultV1, PluginWorkItemsRuntime } from '@happier-dev/plugin-sdk';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
@@ -21,7 +20,7 @@ import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRel
 import { observeTriageSourceSessionLinks } from '../sessions/sessionLinksObservation.js';
 import { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../ui/navigation/location.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1, isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
-import { getInternalTasks, internalTaskRef, internalTaskSessionLinks, readPassInternalTaskList } from '../internalTasks/source.js';
+import { getInternalTasks, INTERNAL_TASK_STATES_V1, internalTaskRef, internalTaskSessionLinks, readPassInternalTaskList } from '../internalTasks/source.js';
 import { readInternalTaskDetailDataV1 } from '../internalTasks/detailData.js';
 
 type WorkItemContext = Pick<TriageDataActionContext, 'services' | 'signal' | 'invokedAtMs'>;
@@ -206,7 +205,7 @@ async function readWorkItems(
             .map(({ id, label, category }) => ({ id, label, category }));
         const observation = request.includeNativeTaskFacts ? native.get(task)?.observation : undefined;
         const detail = observation?.kind === 'present' ? readInternalTaskDetailDataV1(observation.detailData) : null;
-        const state = TodoStateV1Schema.safeParse(detail?.state);
+        const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === detail?.state);
         const address = detail && inventory ? readTaskBlockerAddressV1(task.entryRef, inventory.scope.accountId) : null;
         const item: PluginWorkItemV1 = {
             ...(address !== null && inventory !== null ? { task: {
@@ -215,7 +214,7 @@ async function readWorkItems(
                     const blocker = readTaskBlockerAddressV1(ref, inventory.scope.accountId);
                     return blocker === null ? [] : [blocker];
                 }) ?? [],
-                ...(state.success ? { state: state.data } : {}),
+                ...(state === undefined ? {} : { state }),
                 ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
                 ...(detail?.claim === undefined ? {} : { claim: detail.claim.attemptBinding }),
                 ...(detail?.assignedAgent?.sessionId === undefined ? {} : { assigneeSessionId: detail.assignedAgent.sessionId }),

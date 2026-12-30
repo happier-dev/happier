@@ -4,7 +4,7 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
+import { InternalTaskGraphPreviewV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
   TodoReadinessReasonV1ProtocolSchema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../todos/todoSessionLinkV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -12,7 +12,6 @@ import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '../plugins/actions/protocolComposableSchema.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
 import { PlanOutputTasksV1Schema } from '../messages/structured/planOutputV1.js';
 export * from '../todos/taskResourceV1.js';
@@ -71,17 +70,6 @@ const taskGraphPreviewInput = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('delete') }),
   z.strictObject({ kind: z.literal('move'), parentId: z.nullable(taskAddress.taskId) }),
 ]);
-const taskGraphPreviewTask = defineProtocolObject({
-  taskId: defineProtocolString({ minLength: 1 }), title: defineProtocolString(),
-}, { policy: 'closed' });
-export const InternalTaskGraphPreviewV1ProtocolSchema = defineProtocolObject({
-  children: defineProtocolNumber({ integer: true, minimum: 0 }),
-  released: defineProtocolArray(taskGraphPreviewTask),
-  revision: defineProtocolString({ minLength: 1 }),
-  group: defineProtocolLiteral(true).optional(),
-  parent: taskGraphPreviewTask.optional(),
-  incomplete: defineProtocolLiteral(true).optional(),
-}, { policy: 'closed' });
 export const InternalTaskGraphPreviewV1Schema = asProtocolZod(InternalTaskGraphPreviewV1ProtocolSchema);
 export type InternalTaskGraphPreviewV1 = z.infer<typeof InternalTaskGraphPreviewV1Schema>;
 

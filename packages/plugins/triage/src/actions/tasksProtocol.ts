@@ -1,7 +1,6 @@
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, InternalTaskGraphPreviewV1ProtocolSchema, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import { InternalTaskGraphPreviewV1ProtocolSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import {
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,

@@ -280,7 +280,7 @@ export { TodoClaimAttemptBindingV1ProtocolSchema } from './taskClaims.js';
 export { TodoClaimMutationV1ProtocolSchema } from './taskClaims.js';
 export type { TodoClaimObservationV1 } from './taskClaims.js';
 export type { TodoReadinessV1 } from './taskClaims.js';
-export { TodoReadinessV1ProtocolSchema, WorkerKeptArtifactAddressV1ProtocolSchema } from './taskClaims.js';
+export { InternalTaskGraphPreviewV1ProtocolSchema, TodoReadinessV1ProtocolSchema, WorkerKeptArtifactAddressV1ProtocolSchema } from './taskClaims.js';
 export type { TranscriptAnnotationV1 } from './transcriptAnnotation.js';
 export { TriageCollisionScopeV1ProtocolSchema } from './triageEntryRef.js';
 export type { TriageEntryRefV1 } from './triageEntryRef.js';

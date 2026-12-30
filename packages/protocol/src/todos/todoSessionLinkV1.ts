@@ -89,6 +89,18 @@ export const TodoReadinessV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ ready: defineProtocolLiteral(false), reason: onHoldReason, taskId: taskIdentity, hold: todoHold }, { policy: 'closed' }),
 ]);
 export type TodoReadinessV1 = ReturnType<typeof TodoReadinessV1ProtocolSchema.parse>;
+/** What moving or deleting a Task would do, and the exact graph that answer is about. */
+const taskGraphPreviewTask = defineProtocolObject({
+  taskId: defineProtocolString({ minLength: 1 }), title: defineProtocolString(),
+}, { policy: 'closed' });
+export const InternalTaskGraphPreviewV1ProtocolSchema = defineProtocolObject({
+  children: defineProtocolNumber({ integer: true, minimum: 0 }),
+  released: defineProtocolArray(taskGraphPreviewTask),
+  revision: defineProtocolString({ minLength: 1 }),
+  group: defineProtocolLiteral(true).optional(),
+  parent: taskGraphPreviewTask.optional(),
+  incomplete: defineProtocolLiteral(true).optional(),
+}, { policy: 'closed' });
 const todoClaimAttempt = asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema);
 const taskFields = {
   notes: z.optional(z.string()), owner: z.optional(z.string().check(z.minLength(1))), dueAt: z.optional(z.number()),

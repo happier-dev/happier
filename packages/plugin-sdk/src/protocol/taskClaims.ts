@@ -8,6 +8,7 @@ export const ResourceCallerAccessV1ProtocolSchema: ProtocolComposableSchema<Reso
     projectZodProtocolSchema(ResourceCallerAccessV1Schema);
 
 export {
+    InternalTaskGraphPreviewV1ProtocolSchema,
     TodoAssigneeV1ProtocolSchema,
     TodoClaimAttemptBindingV1ProtocolSchema,
     TodoClaimMutationV1ProtocolSchema,
