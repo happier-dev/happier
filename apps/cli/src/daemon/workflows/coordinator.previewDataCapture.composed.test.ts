@@ -175,6 +175,7 @@ describe('Workflow preview data creation capture composition', () => {
         { name: 'removes its Neon branch after failure', providerKind: 'neon', terminal: 'failed' },
         { name: 'removes its Neon branch after cancellation', providerKind: 'neon', terminal: 'cancelled' },
         { name: 'replays an approved Neon branch delete only for its creating Run', providerKind: 'neon', terminal: 'succeeded', replay: true },
+        { name: 'names the Run branch when its open deletion approval is cancelled on restart', providerKind: 'neon', terminal: 'succeeded', replay: true, canceledDelete: true },
         { name: 'correlates a grouped branch creation with its Run without authored ids', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true },
         { name: 'refuses a grouped branch create authored with another Run id', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true, foreignCreate: true },
         { name: 'allows link teardown after the Run branch becomes current', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true, linkedBranch: true },
@@ -1497,6 +1498,23 @@ describe('Workflow preview data creation capture composition', () => {
                 const original = ownerApproval && await readTargetApproval(ownerApproval);
                 if (!ownerApproval || !original || !deleteContext) throw new Error('Creator Run approval was not retained');
                 expect(original).toMatchObject({ status: 'open', executionOriginV1: { caller: { kind: 'workflowRun', runId } } });
+
+                if ('canceledDelete' in scenario) {
+                    // Simulate the approval storage update that ends the question when its original caller exits.
+                    const canceled = TargetActionApprovalRequestV1Schema.parse({ ...original, status: 'canceled' });
+                    expect(admitTargetActionApprovalTransition(original, canceled)).toMatchObject({ ok: true });
+                    targetApprovals.set(ownerApproval, settleTargetActionApprovalReplayInputs(canceled));
+                    const reopened = await DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0,
+                        rootRecordId, checkpoint, encryption, storage: workflowStorage, revision: stored.run().revision });
+                    await makeCoordinator(reopened).run({ ...accepted, runId });
+                    const cleanupFailure = stored.rows().map(readProgress).find(row => row.invocationPath.blockId === 'run-delete')?.reason;
+                    expect(mutations).toEqual(['branch']);
+                    expect(cleanupFailure?.code).toBe('approval_canceled');
+                    expect(cleanupFailure?.message).toContain('workflow-data');
+                    expect(cleanupFailure?.message).toContain(neonBranch.id);
+                    expect(cleanupFailure?.message).toContain('Delete it at the provider');
+                    return;
+                }
 
                 // A different accepted Run submits the same branch and creation reference.
                 const foreign = await executor.execute('action.invoke', {

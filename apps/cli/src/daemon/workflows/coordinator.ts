@@ -6,6 +6,7 @@ import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/a
 import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
 import { addAbortListener } from 'node:events';
 import { WorkflowDataCreationResultSchema } from '@/deployments/targets/workflowDataCreationResult';
+import { DeploymentDataCreationReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -2440,6 +2441,30 @@ function readWorkflowActionTarget(actionId: string, input: Record<string, Workfl
   return wrapped?.success ? wrapped.data : parseQualifiedPluginActionId(actionId) ?? undefined;
 }
 
+async function cancelledBranchRemovalMessage(
+  context: ExecutionContext,
+  actionId: string,
+  input: Record<string, WorkflowJsonValue>,
+) {
+  const remove = actionId === 'action.invoke' ? input.input : input;
+  if (!isWorkflowJsonObject(remove) || typeof remove.branchId !== 'string') return;
+  const reference = DeploymentDataCreationReferenceV1Schema.safeParse(remove.correlation);
+  if (!reference.success || reference.data.runId !== context.runId) return;
+
+  const creation = await context.deps.store.readByLogicalInvocation(reference.data.invocationId);
+  if (creation?.runId !== context.runId || creation.execution?.kind !== 'action') return;
+  const captured = WorkflowDataCreationResultSchema.safeParse(creation.execution.output);
+  if (!captured.success || captured.data.operands.branchId !== remove.branchId) return;
+  const target = readWorkflowActionTarget(actionId, input);
+  if (target?.pluginId !== captured.data.deleteAction.pluginId
+    || target.localId !== captured.data.deleteAction.localId) return;
+
+  const authored = creation.execution.actionId === 'action.invoke' ? creation.execution.input.input : creation.execution.input;
+  const name = isWorkflowJsonObject(authored) && typeof authored.name === 'string' ? authored.name : undefined;
+  const branch = name ? `${name} (${remove.branchId})` : remove.branchId;
+  return `Database branch ${branch} wasn’t removed, because the question about it was cancelled. Delete it at the provider if it is still there.`;
+}
+
 function stoppedBranchCreationReason(
   execution: Extract<WorkflowCoordinatorInvocation['execution'], { kind: 'action' }>,
   output?: WorkflowJsonValue,
@@ -4559,9 +4584,12 @@ async function executeActionBlock(
           resultValue: settlement.result,
         });
       }
+      const removalMessage = settlement.code === 'approval_canceled'
+        ? await cancelledBranchRemovalMessage(context, actionId, approvalExecution.input)
+        : undefined;
       return await fail(settlement.code ?? 'action_failed', 'failed', true,
         settlement.kind === 'failed' ? settlement.result : undefined, settlement.kind === 'failed' ? settlement.failureCause : undefined,
-        settlement.kind === 'failed' ? settlement.message : undefined);
+        removalMessage ?? (settlement.kind === 'failed' ? settlement.message : undefined));
     }
     const completionContext = frozen.actionContract.completion ? await context.deps.action.buildContext({
       runId: context.runId, invocationRecordId: row.recordId, authorization: context.authorization,
