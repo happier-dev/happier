@@ -50,7 +50,7 @@ it('uses the Account Codex mode for the picker, cache and Session launch', () =>
     await engine.vendor.finishTurn();
     expect(await session.outcome()).toMatchObject({ status: 'completed' });
   } finally { await session.dispose(); }
-}, undefined, ['plan', 'code']));
+}, undefined, ['code', 'plan']));
 
 it('delivers the first read-only input when Codex ACP has no saved rollout', () => withCodexAcpEngine(async engine => {
   const session = await openSession(engine, null);
