@@ -33,6 +33,7 @@ import { getAutomationDefinition, getAutomationRunDetail } from '../../../../app
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowRunListRowRoute, readWorkflowRunTarget } from '../../../../apps/ui/sources/sync/domains/workflows/workflowRunRoute';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
@@ -276,7 +277,9 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     expect(history.runs.map(row => row.state)).toEqual(['missed']);
     const [row] = history.runs;
     if (!row) throw new Error('The missed History row is unavailable');
-    const route = new URL(createWorkflowRunListRowRoute({ id: row.id, summary: row, automation: null }, serverId), actionServerApiUrl);
+    const viewerAccountId = readAccountIdFromToken(account.credentials.token);
+    if (!viewerAccountId) throw new Error('History viewer Account identity unavailable');
+    const route = new URL(createWorkflowRunListRowRoute({ id: row.id, summary: row, automation: null }, serverId, viewerAccountId), actionServerApiUrl);
     expect(route.searchParams.get('serverId')).toBe(serverId);
     const target = readWorkflowRunTarget({ ...Object.fromEntries(route.searchParams), runId: decodeURIComponent(route.pathname.split('/').at(-1)!) });
     expect(target).toEqual({ kind: 'occurrence', automationId: trigger.set.automationId, runId: row.id });
@@ -628,7 +631,7 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
         open: true,
         fromOverflow: false,
         onOpenChange: () => undefined,
-      }));
+      }), { withModalProvider: true });
       const rowsForListeners = () => screen!.findAllByType(SessionRunningProgramRow).map(row => row.props.program);
       await waitForTestEvent(screen.subscribe, rowsForListeners, rows => selected.port !== sibling.port
         && rows.some(row => row.ports?.includes(selected.port) && row.canStop)
@@ -638,7 +641,11 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       expect(screen.findAllHostsByTestId(`session-program-row-${selectedProgram.id}`)).toHaveLength(1);
       expect(screen.findAllHostsByTestId(`session-program-stop-${selectedProgram.id}`)).toHaveLength(1);
 
+      expect(selectedProgram.closingTerminal?.port).toBe(selected.port);
       await screen.pressByTestIdAsync(`session-program-stop-${selectedProgram.id}`);
+      const confirmClose = 'machine-processes-port-close-terminal-confirm';
+      await waitForTestEvent(screen.subscribe, () => screen!.findAllHostsByTestId(confirmClose), buttons => buttons.length === 1);
+      await screen.pressByTestIdAsync(confirmClose);
       await waitFor(async () => {
         const probe = await readListener(selected.port);
         return probe.kind === 'refused' && probe.code === 'ECONNREFUSED';
