@@ -6,7 +6,7 @@ import {
 } from './workflowGoalConditionsV1.js';
 import { compareWorkflowGoalCandidatesV1, type WorkflowGoalVersionV1 } from './workflowGoalComparisonV1.js';
 import { evaluateWorkflowGoalV1 } from './workflowGoalEvaluationV1.js';
-import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowProgressV1.js';
+import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
 import { WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import type { WorkflowRunGetResultV1 } from './actionsV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1 } from './workflowStepSelectionV1.js';
