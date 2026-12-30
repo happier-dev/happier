@@ -52,10 +52,12 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
     const ui = manifest.contributes.ui;
     const view = ui?.views?.find(candidate => viewer && 'destination' in viewer && candidate.id === viewer.destination);
     const renderer = ui?.renderers?.find(candidate => candidate.id === view?.renderer);
-    if (!view || renderer?.kind !== 'hostedWeb' || renderer.source.kind !== 'artifact') {
+    const source: unknown = renderer?.kind === 'hostedWeb' ? renderer.source : undefined;
+    if (!view || typeof source !== 'object' || !source || !('kind' in source) || source.kind !== 'artifact'
+        || !('artifact' in source) || typeof source.artifact !== 'string') {
         throw new Error('Files does not use a built hosted artifact for .xlsx');
     }
-    const artifactId = renderer.source.artifact;
+    const artifactId = source.artifact;
 
     const [before, after] = await Promise.all([workbookEdition('before'), workbookEdition('after')]);
     const change = {
