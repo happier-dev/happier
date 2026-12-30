@@ -70,9 +70,9 @@ type AgentInputFieldAccessoryDefinition = Readonly<{
 }>;
 
 export const AGENT_INPUT_FIELD_ACCESSORY_REGISTRY: readonly AgentInputFieldAccessoryDefinition[] = [
+    { id: 'expression', titleKey: 'agentInput.expressions.open', icon: 'smiley', defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'hidden'] },
     { id: 'promptLibrary', titleKey: 'actionFamilies.prompt_library', icon: 'book-open', defaultPlacement: 'pinned' },
     { id: 'dictate', titleKey: 'voicePresence.dictate', icon: 'microphone', defaultPlacement: 'pinned' },
-    { id: 'expression', titleKey: 'agentInput.expressions.open', icon: 'smiley', defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'hidden'] },
 ];
 
 export function getAgentInputFieldAccessoryPlacement<Id extends AgentInputFieldAccessoryId>(

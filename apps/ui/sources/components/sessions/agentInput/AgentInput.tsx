@@ -352,7 +352,7 @@ import { AgentInputDocumentPanelContext, AgentInputPopoverClearanceContext, Agen
 import { AgentInputFieldAccessories, resolveAgentInputFieldAccessoryGeometry } from './components/AgentInputFieldAccessories';
 import { buildAgentInputPlacementDescriptors, resolveAgentInputPlacementContext } from './controls/buildAgentInputPlacementDescriptors';
 import type { AgentInputPlacementContext } from './controls/agentInputControlTypes';
-import { getAgentInputFieldAccessoryPlacement } from './controls/agentInputControlRegistry';
+import { AGENT_INPUT_FIELD_ACCESSORY_REGISTRY, getAgentInputFieldAccessoryPlacement } from './controls/agentInputControlRegistry';
 import { ExpressionComposerControl, type ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
@@ -4082,11 +4082,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             ...(hasFiles ? [{ id: 'files' as const }] : []),
         ],
         chips: extraActionChips,
-        accessories: [
-            ...(accessoryPlacements.promptLibrary ? [accessoryPlacements.promptLibrary] : []),
-            ...(accessoryPlacements.dictate ? [accessoryPlacements.dictate] : []),
-            ...(accessoryPlacements.expression ? [accessoryPlacements.expression] : []),
-        ],
+        accessories: AGENT_INPUT_FIELD_ACCESSORY_REGISTRY.flatMap(({ id }) => accessoryPlacements[id] ?? []),
         phone: phoneHardware,
         newSession: placementContext === 'newSession',
         ...(compactControls ? { containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS } : {}),

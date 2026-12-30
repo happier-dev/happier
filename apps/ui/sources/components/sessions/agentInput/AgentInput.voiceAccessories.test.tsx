@@ -478,7 +478,7 @@ describe('AgentInput voice accessory slots', () => {
             expect(area.height).toBeGreaterThanOrEqual(WCAG_MINIMUM_TARGET);
         }
         const drawnOrder = readSlotOrder(cluster, ...areas.keys());
-        expect(drawnOrder).toHaveLength(areas.size);
+        expect(drawnOrder).toEqual(['agent-input-expression', 'agent-input-prompt-library', 'agent-input-dictation']);
         for (let index = 1; index < drawnOrder.length; index++) {
             expect(hitAreaOverlap(areas.get(drawnOrder[index - 1]!)!, areas.get(drawnOrder[index]!)!, { axis: 'horizontal' })).toBe(0);
         }
