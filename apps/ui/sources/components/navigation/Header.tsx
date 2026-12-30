@@ -113,7 +113,7 @@ export const Header = React.memo((props: HeaderProps) => {
                     <View
                         testID="desktop-route-header-center"
                         pointerEvents="box-none"
-                        style={[styles.centerContainer, !hasLeading && styles.centerContainerAtPageEdge]}
+                        style={[styles.centerContainer, title ? styles.centerContainerNamed : null, !hasLeading && styles.centerContainerAtPageEdge]}
                     >
                         {subtitle ? <HeaderTitleStack title={title} subtitle={subtitle} subtitleStyle={headerSubtitleStyle} /> : title}
                     </View>
@@ -372,13 +372,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingHorizontal: HEADER_CONTENT_PADDING_PX,
         width: '100%',
     },
-    // Back, the title and the trailing controls share a narrow bar by their own widths: each gives up room in
-    // proportion to what it holds, so Back's parent name and a long control shorten before the title is cut to
-    // its first letters (phone 390: "← PRs & Issues  f.  [machine chip]").
+    // In a narrow bar the title gives up its room first, down to a readable part of it. A control as wide as its words
+    // can't: narrowed, it ran out of its box and under the Side Chat launcher. Only then do Back's parent name and a
+    // long control shorten (phone 390: "← PRs & Issues  f.  [machine chip]").
     leftContainer: {
         flexGrow: 0,
         flexShrink: 1,
-        minWidth: 0,
+        // Back's arrow stays whole.
+        minWidth: BACK_GLYPH_SIZE_PX,
         // A row, so Back itself shortens with the bar rather than overflowing a narrowed column.
         flexDirection: 'row',
         alignItems: 'center',
@@ -394,6 +395,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         justifyContent: Platform.OS === 'ios' ? 'center' : 'flex-start',
         paddingLeft: theme.space.s12,
         paddingRight: theme.space.s12,
+    },
+    centerContainerNamed: {
+        flexShrink: 1000,
+        minWidth: '30%',
     },
     // With nothing before it (a deep link with no Back), a leading-aligned title starts on the page's own
     // text edge, the line its purpose and sections start on, not a back button's width in.
