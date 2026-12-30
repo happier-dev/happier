@@ -13,7 +13,7 @@ import { createCounterWidgetFixture, registerAccountHomeHttp, registerPlainArtif
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 
-it.each(['delete', 'update', 'add'] as const)('applies widget %s when the app approves a CLI Ask from another Home profile', async operation => {
+it.each(['delete', 'update', 'add', 'add to a Board', 'boards.apply', 'another Home'] as const)('settles widget %s when the app approves a CLI Ask from another Home profile', async operation => {
     const app = fastify();
     const home = 'http://widget-approval.test';
     const restore = installAxiosFastifyAdapter({ app, origin: home });
@@ -28,14 +28,16 @@ it.each(['delete', 'update', 'add'] as const)('applies widget %s when the app ap
     const artifacts = registerPlainArtifactRoutes(app, accountId);
     const common = { token, credentials, sessionId: 'cli-global', mode: 'plain' as const, ctx: null,
         serverIdentityId, serverHttpBaseUrl: home };
-    const { executor: cli } = createCliActionExecutorHarness({ ...common, serverId: creatorProfile, actionsSettingsProvider: {
+    const actionsSettingsProvider = {
         getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {
             'widgets.definition.delete': { approvalRequiredSurfaces: ['cli'] },
             'widgets.definition.update': { approvalRequiredSurfaces: ['cli'] },
             'widgets.item.add': { approvalRequiredSurfaces: ['cli'] },
+            'boards.apply': { approvalRequiredSurfaces: ['cli'] },
         } }),
         getAccountSettings: () => ({}),
-    } });
+    };
+    const { executor: cli } = createCliActionExecutorHarness({ ...common, serverId: creatorProfile, actionsSettingsProvider });
     const { executor: appExecutor } = createCliActionExecutorHarness({ ...common, serverId: reviewerProfile }, {
         isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === accountId && origin.serverIdentityId === serverIdentityId,
     });
@@ -50,7 +52,18 @@ it.each(['delete', 'update', 'add'] as const)('applies widget %s when the app ap
             body: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Watched pull requests' } } },
         } }, { ...cliContext, bypassApprovals: true });
         expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { definition: { id: artifactId } } });
-        const surface = { ...account, owner: { kind: 'home' } } as const;
+        const boardId = '80101104-0000-4000-8000-000000000002';
+        const onBoard = operation === 'add to a Board' || operation === 'boards.apply' || operation === 'another Home';
+        if (onBoard) {
+            const board = await cli.execute('boards.apply', { intent: { kind: 'create', board: { id: boardId, name: 'Garden' } } },
+                { ...cliContext, bypassApprovals: true });
+            expect(board, JSON.stringify(board)).toMatchObject({ ok: true });
+        }
+        const surface = { ...account, owner: onBoard ? { kind: 'workBoard' as const, boardId } : { kind: 'home' as const } };
+        // The asking host calls this Home by its own name and lets the foreign target through: only the App's replay can refuse it.
+        const { executor: otherHome } = createCliActionExecutorHarness({ ...common, serverId: creatorProfile, actionsSettingsProvider },
+            { widgetAccountScope: () => ({ serverId: creatorProfile, accountId, isSameServerId: () => true }) });
+        const instance = { v: 1, id: 'watched-prs', definition: { kind: 'artifact', artifactId }, bindings: {} } as const;
         const reviewerContext = { surface: 'ui', authority: 'present_user', serverId: reviewerProfile, serverIdentityId,
             runtimeAccountId: accountId } as const;
         const homeArtifactId = buildHomeHubArtifactIdV1(accountId);
@@ -59,20 +72,33 @@ it.each(['delete', 'update', 'add'] as const)('applies widget %s when the app ap
         const requestContext = { ...cliContext, actionRequestId: `widget-${operation}` };
         const asked = operation === 'delete' ? await cli.execute('widgets.definition.delete', { account, artifactId }, requestContext)
             : operation === 'update' ? await cli.execute('widgets.definition.update', { account, artifactId, patch: { name: 'Updated widget' } }, requestContext)
-                : await cli.execute('widgets.item.add', { surface, instance: { v: 1, id: 'watched-prs',
-                    definition: { kind: 'artifact', artifactId }, bindings: {} } }, requestContext);
+                : operation === 'another Home' ? await otherHome.execute('boards.apply', { intent: { kind: 'widget_add', boardId,
+                    ref: { surface: { ...surface, serverId: 'another-home' }, instanceId: instance.id }, instance } }, requestContext)
+                : operation === 'boards.apply' ? await cli.execute('boards.apply', { intent: { kind: 'widget_add', boardId,
+                    ref: { surface, instanceId: instance.id }, instance } }, requestContext)
+                : await cli.execute('widgets.item.add', { surface, instance }, requestContext);
         expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
         if (!asked.ok || typeof asked.result !== 'object' || !asked.result || !('artifactId' in asked.result)
             || typeof asked.result.artifactId !== 'string') throw new Error('Missing approval Artifact');
         expect(artifacts.read(artifactId)).toEqual(original);
         expect(artifacts.read(homeArtifactId)).toBeUndefined();
         const result = await appExecutor.execute('approval.request.decide', { artifactId: asked.result.artifactId, decision: 'approve' }, reviewerContext);
+        if (operation === 'another Home') {
+            expect(JSON.stringify(result)).toContain('server_target_mismatch');
+            const boards = await appExecutor.execute('boards.list', {}, reviewerContext);
+            expect(boards).toMatchObject({ ok: true, result: { boards: [{ id: boardId }] } });
+            expect(JSON.stringify(boards)).not.toContain('watched-prs');
+            return;
+        }
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
         if (operation === 'delete') {
             expect(artifacts.read(artifactId)).toBeUndefined();
         } else if (operation === 'update') {
             expect(await appExecutor.execute('widgets.definition.get', { account: { ...account, serverId: reviewerProfile }, artifactId }, reviewerContext))
                 .toMatchObject({ ok: true, result: { definition: { id: artifactId, name: 'Updated widget' } } });
+        } else if (onBoard) {
+            expect(await appExecutor.execute('boards.list', {}, reviewerContext)).toMatchObject({ ok: true, result: { boards: [{ id: boardId,
+                widgets: [{ instance: { id: 'watched-prs', definition: { kind: 'artifact', artifactId } } }] }] } });
         } else {
             expect(await appExecutor.execute('widgets.item.list', { surface: { ...surface, serverId: reviewerProfile } }, reviewerContext))
                 .toMatchObject({ ok: true, result: { instances: expect.arrayContaining([
