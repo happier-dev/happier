@@ -22,7 +22,6 @@ import type {
 import { registrySourceFailureLine } from '@/registries/describeRegistrySourceStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RegistrySourcesUnavailable } from '@/components/capabilities/add/RegistrySourcesUnavailable';
-import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -32,6 +31,7 @@ import { NavigationBackChromeProvider, useNavigationBackControl } from '@/compon
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -44,6 +44,7 @@ import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/Markdow
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { Modal } from '@/modal';
 import {
   readMyCommunityListings,
@@ -60,7 +61,6 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
-import { ROW_MARK_PX } from '../StoreKindPage';
 import { storeListingKindWord } from '../catalog/storeKindCopy';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import {
@@ -88,6 +88,7 @@ type ListingStatus = MyListing['status'];
 type NavigationHref = Parameters<ReturnType<typeof useRouter>['push']>[0];
 
 const HEADER_MARK_PX = 40;
+const updatedDate = Object.freeze({ day: 'numeric', month: 'short' } as const);
 const LIST_LAYOUT = {
   estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight,
 };
@@ -124,6 +125,13 @@ function currentVersion(listing: MyListing) {
         : latest,
     null,
   );
+}
+
+/** A live listing's picture has a public address; a restricted one's comes with its owner's read. */
+function listingImageUri(destination: StorePublishDestination, listing: MyListing, key: string): string | undefined {
+  if (listing.status === 'live') return storeListingGalleryImageUrl(destination, listing.slug, key);
+  const media = listing.restrictedGallery?.find(candidate => candidate.key === key);
+  return media && `data:${media.mediaType};base64,${media.contentBase64}`;
 }
 
 function StatusBadge(
@@ -315,6 +323,7 @@ export function StoreMyListingsScreen(
           pageLayout={LIST_LAYOUT}
           renderItem={(row) => (
             <ListingRow
+              destination={row.destination}
               listing={row.listing}
               destinationLabel={destinations.length > 1 ? row.destination.label : undefined}
               onOpen={() =>
@@ -368,9 +377,7 @@ export function StoreMyListingsScreen(
             </View>
           ) : null}
           {restricted ? (
-            <View style={styles.inset}>
-              <RestrictedNotice destination={restricted.destination} listing={restricted.listing} />
-            </View>
+            <RestrictedNotice destination={restricted.destination} listing={restricted.listing} />
           ) : null}
           {hasListings && mine.failure ? (
             <View style={styles.inset}>
@@ -404,42 +411,54 @@ export function StoreMyListingsScreen(
 }
 
 function ListingRow(
-  props: Readonly<{ listing: MyListing; destinationLabel?: string; onOpen: () => void }>,
+  props: Readonly<{ destination: StorePublishDestination; listing: MyListing; destinationLabel?: string; onOpen: () => void }>,
 ) {
-  const { listing } = props;
-  const version = currentVersion(listing)?.version ?? '';
+  const { destination, listing } = props;
+  const phone = useDeviceType() === 'phone';
+  const current = currentVersion(listing);
+  const coverUri = listing.cover ? listingImageUri(destination, listing, listing.cover) : undefined;
+  const withdrawn = listing.status === 'withdrawn';
+  const facts = [props.destinationLabel, t('capabilities.store.community.mine.row', {
+    kind: storeListingKindWord(listing.kind),
+    version: current?.version ?? '',
+    licence: listing.license,
+  })].filter(Boolean).join(' · ');
+  const status = <StatusBadge status={listing.status} testID={`store.mine.row.${listing.slug}.status`} />;
+  const reports = listing.reportCount > 0 ? (
+    <Text variant="meta" style={styles.quiet} testID={`store.mine.row.${listing.slug}.reports`}>
+      {t('capabilities.store.community.mine.reports', { count: listing.reportCount })}
+    </Text>
+  ) : null;
+  const updated = current ? formatWithCachedDateTimeFormatter(current.createdAt, undefined, updatedDate) : null;
   return (
-    <CapabilityRow
+    <Item
       testID={`store.mine.row.${listing.slug}`}
+      rowRole="catalogRow"
+      density="compact"
       title={listing.title}
-      description={[props.destinationLabel, t('capabilities.store.community.mine.row', {
-        kind: storeListingKindWord(listing.kind),
-        version,
-        licence: listing.license,
-      })].filter(Boolean).join(' · ')}
-      mark={<ListingMark listing={listing} size={ROW_MARK_PX} />}
-      dimmed={listing.status === 'withdrawn'}
-      divider={false}
-      stackActionWhenNarrow
-      action={
-        <View style={styles.rowFacts}>
-          <StatusBadge
-            status={listing.status}
-            testID={`store.mine.row.${listing.slug}.status`}
-          />
-          {listing.reportCount > 0 ? (
-            <Text
-              variant="meta"
-              style={styles.quiet}
-              testID={`store.mine.row.${listing.slug}.reports`}
-            >
-              {t('capabilities.store.community.mine.reports', {
-                count: listing.reportCount,
-              })}
-            </Text>
-          ) : null}
+      titleLines={0}
+      titleStyle={withdrawn ? styles.withdrawn : undefined}
+      leadingMedia={
+        <View style={[styles.cover, withdrawn ? styles.withdrawn : null]}>
+          {coverUri ? <SafeExpoImage source={{ uri: coverUri }} contentFit="cover" style={styles.coverImage} />
+            : <ListingMark listing={listing} size={ICON_SIZE.md} />}
         </View>
       }
+      subtitle={phone ? (
+        <View style={styles.phoneFacts}>
+          <Text variant="body" style={styles.quiet}>{facts}</Text>
+          <View style={styles.rowFacts}>{status}{reports}</View>
+        </View>
+      ) : facts}
+      rightElement={phone ? undefined : (
+        <View style={styles.columns}>
+          <View style={styles.statusColumn}>{status}</View>
+          <View style={styles.factColumn}>{reports}</View>
+          <View style={styles.factColumn}>{updated ? <Text variant="meta" style={styles.quiet}>{updated}</Text> : null}</View>
+        </View>
+      )}
+      showChevron={false}
+      showDivider={false}
       onPress={props.onOpen}
     />
   );
@@ -451,20 +470,20 @@ function RestrictedNotice(
 ) {
   const { destination, listing } = props;
   return (
-    <SurfaceStateCard
+    <AttentionBanner
       testID="store.mine.restricted"
-      size="line"
-      kind="warning"
       title={t('capabilities.store.community.mine.restrictedTitle', {
         name: listing.title,
       })}
-      reason={t('capabilities.store.community.mine.restrictedBody', {
+      description={t('capabilities.store.community.mine.restrictedBody', {
         reason:
           listing.restrictionReason ??
           t('capabilities.store.community.listing.restrictedFallback'),
       })}
+      compactActionPlacement="full-width"
       action={{
         label: t('capabilities.store.community.mine.appeal'),
+        display: 'default',
         onPress: () => showStoreAppealSheet({ destination, slug: listing.slug }),
         testID: 'store.mine.appeal',
       }}
@@ -601,11 +620,14 @@ function ListingBack(props: Readonly<{ children: React.ReactNode }>) {
   );
 }
 
-function ListingVersionSource({ destination, listing, reload }: Readonly<{
+/** The version history; its header publishes the next version from the item this Account published. */
+function ListingVersions({ destination, listing, reload, children }: Readonly<{
   destination: StorePublishDestination;
   listing: MyListing;
   reload: () => void;
+  children: React.ReactNode;
 }>) {
+  const { theme } = useUnistyles();
   const { scope } = destination;
   const kinds = React.useMemo(() => {
     const publishKinds = storePublishArtifactKindsForRegistryKindV1(listing.kind);
@@ -622,12 +644,24 @@ function ListingVersionSource({ destination, listing, reload }: Readonly<{
     });
     return { artifactId: source?.id ?? null, sourceKind: source?.rawHeader?.kind ?? null, loaded: isArtifactInventoryReady(state, kinds), allRead: isArtifactInventoryLoaded(state, kinds) };
   }), heldCopyScope);
-  const { failed, retry } = useArtifactInventoryRead(artifactId === null && !loaded, kinds);
+  const { failed, retry } = useArtifactInventoryRead(listing.status !== 'withdrawn' && artifactId === null && !loaded, kinds);
   const freeze = React.useRef<AbortController | null>(null);
   const [opening, setOpening] = React.useState(false);
   React.useEffect(() => () => freeze.current?.abort(), []);
+  const section = (action: React.ReactNode, note: React.ReactNode) => (
+    <ItemGroup
+      testID="store.mine.versions"
+      title={t('capabilities.store.community.mine.versionsTitle')}
+      description={t('capabilities.store.community.mine.versionsHint')}
+      action={action}
+    >
+      {note}
+      {children}
+    </ItemGroup>
+  );
+  if (listing.status === 'withdrawn') return section(undefined, null);
   if (!artifactId) {
-    if (!loaded && failed) return (
+    if (!loaded && failed) return section(undefined,
       <SurfaceStateCard
         testID="store.mine.source.failed"
         size="line"
@@ -637,10 +671,10 @@ function ListingVersionSource({ destination, listing, reload }: Readonly<{
       />
     );
     // A locked Work may be the source, so the hint needs every matching item to be readable.
-    return allRead && !failed && listing.kind === 'designTemplate' ? (
+    return section(undefined, allRead && !failed && listing.kind === 'designTemplate' ? (
       <Item mode="info" showChevron={false} testID="store.mine.publishFromRepository"
         title={t('capabilities.store.community.mine.publishFromRepository')} />
-    ) : null;
+    ) : null);
   }
   const openVersion = async () => {
     if (freeze.current) return;
@@ -674,8 +708,11 @@ function ListingVersionSource({ destination, listing, reload }: Readonly<{
       if (!controller.signal.aborted) setOpening(false);
     }
   };
-  return <Item title={t('capabilities.store.community.publish.newVersion')} testID="store.mine.publishVersion"
-    disabled={opening} onPress={() => void openVersion()} />;
+  return section(
+    <RoundButton title={t('capabilities.store.community.publish.newVersion')} testID="store.mine.publishVersion"
+      size="small" display="secondary" disabled={opening}
+      leading={<Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.primary} />}
+      onPress={() => void openVersion()} />, null);
 }
 
 function ListingDetail(
@@ -730,14 +767,9 @@ function ListingDetail(
   const listingTarget = usePublishedListingTarget(live && current ? {
     destination, slug: listing.slug, version: current.version, listingKind: listing.kind,
   } : null);
-  const restrictedGallery = React.useMemo(() => new Map(listing.restrictedGallery?.map(media => [media.key, media])),
-    [listing.restrictedGallery]);
-  const storedImageUrl = (key: string) => {
-    if (live) return storeListingGalleryImageUrl(destination, listing.slug, key);
-    const media = restrictedGallery.get(key);
-    return media && `data:${media.mediaType};base64,${media.contentBase64}`;
-  };
-  const galleryUnavailable = listing.status === 'restricted' && listing.galleryKeys.some(key => !restrictedGallery.has(key));
+  const storedImageUrl = (key: string) => listingImageUri(destination, listing, key);
+  const galleryUnavailable = listing.status === 'restricted'
+    && listing.galleryKeys.some(key => !listing.restrictedGallery?.some(media => media.key === key));
   const coverUri = listing.cover ? storedImageUrl(listing.cover) : undefined;
   const rowEditProps = (field: ListingDetailEdit) => ({ field, editable, expanded: edit === field, toggle: toggleEdit });
   const textField = (field: 'title' | 'summary' | 'tags' | 'category', summary?: React.ReactNode) => {
@@ -893,9 +925,7 @@ function ListingDetail(
             ]}
           />
           {listing.status === 'restricted' ? (
-            <View style={styles.inset}>
-              <RestrictedNotice destination={destination} listing={listing} />
-            </View>
+            <RestrictedNotice destination={destination} listing={listing} />
           ) : null}
           {refreshFailure ? (
             <View style={styles.inset}>
@@ -1022,6 +1052,19 @@ function ListingDetail(
             ) : (
               <View style={styles.saveNote} />
             )}
+            {Object.keys(edits).length > 0 ? (
+              <RoundButton
+                title={t('common.discardChanges')}
+                display="inverted"
+                testID="store.mine.details.discard"
+                disabled={!editable}
+                onPress={() => {
+                  setEdits({});
+                  setEdit(null);
+                  setSave({ kind: 'idle' });
+                }}
+              />
+            ) : null}
             <RoundButton
               title={t('capabilities.store.community.mine.save')}
               testID="store.mine.details.save"
@@ -1031,12 +1074,7 @@ function ListingDetail(
             />
           </View>
 
-          <ItemGroup
-            testID="store.mine.versions"
-            title={t('capabilities.store.community.mine.versionsTitle')}
-            description={t('capabilities.store.community.mine.versionsHint')}
-          >
-            {listing.status !== 'withdrawn' ? <ListingVersionSource destination={destination} listing={listing} reload={reload} /> : null}
+          <ListingVersions destination={destination} listing={listing} reload={reload}>
             {versions.map((version) => (
               <StoreListingVersionRow
                 key={version.version}
@@ -1045,7 +1083,7 @@ function ListingDetail(
                 current={version.version === current?.version}
               />
             ))}
-          </ItemGroup>
+          </ListingVersions>
 
           {listing.status === 'withdrawn' ? null : (
             <ItemGroup testID="store.mine.withdrawGroup">
@@ -1074,6 +1112,13 @@ const styles = StyleSheet.create((theme) => ({
   detailCover: { width: HEADER_MARK_PX, height: HEADER_MARK_PX, borderRadius: theme.borderRadius.md },
   inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
   rowFacts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+  phoneFacts: { gap: theme.space.s4, paddingTop: theme.space.s2 },
+  columns: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
+  statusColumn: { width: 96, alignItems: 'flex-start' },
+  factColumn: { width: 72, alignItems: 'flex-end' },
+  cover: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.inset },
+  coverImage: { width: '100%', height: '100%' },
+  withdrawn: { opacity: HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity },
   quiet: { color: theme.colors.text.secondary },
   saveRow: {
     flexDirection: 'row',

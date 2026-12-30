@@ -600,6 +600,25 @@ describe('Store → My listings', () => {
     }
   });
 
+  it('puts the saved details back when the publisher discards the edits', async () => {
+    const { screen, writes } = await open('warm-paper');
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.save')).not.toBeNull());
+      expect(screen.findByTestId('store.mine.details.discard')).toBeNull();
+      await screen.pressByTestIdAsync('store.mine.details.edit.title');
+      await act(async () => screen.changeTextByTestId('store.mine.details.title', 'Cold Paper'));
+      expect(screen.findByTestId('store.mine.details.save')?.props.disabled).toBe(false);
+      await screen.pressByTestIdAsync('store.mine.details.discard');
+      expect(screen.findByTestId('store.mine.details.discard')).toBeNull();
+      expect(screen.findByTestId('store.mine.details.save')?.props.disabled).toBe(true);
+      expect(screen.getTextContent()).toContain('Warm Paper');
+      expect(screen.getTextContent()).not.toContain('Cold Paper');
+      expect(writes).toEqual([]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('preserves stored tags across title edits and when tags are added or removed', async () => {
     const summary = '  A calm editorial system.  ';
     const tags = ['Editorial, Print', 'PAPER'];
