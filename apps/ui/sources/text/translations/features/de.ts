@@ -8565,6 +8565,10 @@ const de: typeof en = {
         title: 'Rechner',
         description: 'Verbindung zu deinen Rechnern.',
         group: 'Rechner',
+        sessionHelperAccountLoans: {
+            title: 'Helfer nutzen deine Konten',
+            description: 'Auf einem mit dir geteilten Computer können Agents, die deine Session startet, deine eigenen KI-Konten nutzen.',
+        },
         pools: {
             title: 'Rechner-Pools',
             description: 'Weiche auf den nächsten Rechner aus, wenn einer offline ist.',

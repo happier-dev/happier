@@ -8453,6 +8453,10 @@ const zhHans: typeof en = {
         title: '机器',
         description: '与你的机器的连接。',
         group: '机器',
+        sessionHelperAccountLoans: {
+            title: '助手使用你的账户',
+            description: '在与你共享的电脑上，你的会话启动的代理可以使用你自己的 AI 账户。',
+        },
         pools: {
             title: '机器池',
             description: '一台机器离线时切换到下一台。',

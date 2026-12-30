@@ -8474,6 +8474,10 @@ const zhHant: typeof en = {
         title: '機器',
         description: '與你的機器的連線。',
         group: '機器',
+        sessionHelperAccountLoans: {
+            title: '助手使用你的帳號',
+            description: '在與你分享的電腦上，你的工作階段啟動的代理可以使用你自己的 AI 帳號。',
+        },
         pools: {
             title: '機器池',
             description: '一台機器離線時切換到下一台。',

@@ -215,6 +215,10 @@ export const en = {
         title: 'Machines',
         description: 'Connecting to your machines.',
         group: 'Machines',
+        sessionHelperAccountLoans: {
+            title: 'Helpers use your accounts',
+            description: 'On a computer shared with you, let agents your session starts use your own AI accounts.',
+        },
         pools: {
             title: 'Machine pools',
             description: 'Fall back to the next machine when one is offline.',

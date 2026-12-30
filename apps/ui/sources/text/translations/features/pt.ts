@@ -8550,6 +8550,10 @@ const pt: typeof en = {
         title: 'Máquinas',
         description: 'A ligação às suas máquinas.',
         group: 'Máquinas',
+        sessionHelperAccountLoans: {
+            title: 'Os ajudantes usam as suas contas',
+            description: 'Num computador partilhado consigo, os agentes iniciados pela sua sessão podem usar as suas próprias contas de IA.',
+        },
         pools: {
             title: 'Pools de máquinas',
             description: 'Passa para a máquina seguinte quando uma está offline.',

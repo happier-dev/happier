@@ -8580,6 +8580,10 @@ const pl: typeof en = {
         title: 'Maszyny',
         description: 'Połączenie z twoimi maszynami.',
         group: 'Maszyny',
+        sessionHelperAccountLoans: {
+            title: 'Pomocnicy używają twoich kont',
+            description: 'Na udostępnionym ci komputerze agenci uruchamiani przez twoją sesję mogą używać twoich własnych kont AI.',
+        },
         pools: {
             title: 'Pule maszyn',
             description: 'Przechodzi na następną maszynę, gdy jedna jest offline.',

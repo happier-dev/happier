@@ -8556,6 +8556,10 @@ const ca: typeof en = {
         title: 'Màquines',
         description: 'La connexió amb les teves màquines.',
         group: 'Màquines',
+        sessionHelperAccountLoans: {
+            title: 'Els ajudants fan servir els teus comptes',
+            description: 'En un ordinador compartit amb tu, els agents que inicia la teva sessió poden fer servir els teus comptes d’IA.',
+        },
         pools: {
             title: 'Pools de màquines',
             description: 'Passa a la màquina següent quan una està fora de línia.',

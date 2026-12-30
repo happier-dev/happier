@@ -8513,6 +8513,10 @@ const ja: typeof en = {
         title: 'マシン',
         description: 'マシンへの接続。',
         group: 'マシン',
+        sessionHelperAccountLoans: {
+            title: 'ヘルパーが自分のアカウントを使用',
+            description: '共有されたコンピューターで、あなたのセッションが開始したエージェントがあなた自身のAIアカウントを使えるようにします。',
+        },
         pools: {
             title: 'マシンプール',
             description: 'マシンがオフラインのときは次のマシンに切り替えます。',
