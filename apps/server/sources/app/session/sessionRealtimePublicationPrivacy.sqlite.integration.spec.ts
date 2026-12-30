@@ -156,9 +156,12 @@ describe("session realtime publication privacy (SQLite integration)", () => {
             authentication,
         });
 
-        expect(result).toMatchObject({ ok: true, didChange: false, lastViewedSessionSeq: 7, readState: "read" });
+        expect(result).toMatchObject({ ok: true, didChange: true, lastViewedSessionSeq: 7, readState: "read" });
         expect(await db.accountSessionFollow.count({ where: { sessionId: session.id } })).toBe(0);
-        expect(await db.accountChange.findMany({ where: { sessionId: session.id } })).toEqual([]);
+        expect(await db.accountChange.findMany({
+            where: { sessionId: session.id },
+            select: { accountId: true, hint: true },
+        })).toEqual([{ accountId: collaborator.id, hint: expect.objectContaining({ lastViewedSessionSeq: 7, teamSharedResourcesAffect: false }) }]);
     });
 
     it("filters rollback eligibility facts while suppressing unpublished finite turn state for collaborators", async () => {
