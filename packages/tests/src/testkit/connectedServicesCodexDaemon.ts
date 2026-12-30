@@ -82,6 +82,7 @@ export type StartedConnectedServicesCodexDaemonFixture = Readonly<{
   daemon: StartedDaemon;
   daemonHomeDir: string;
   workspaceDir: string;
+  agentHome: string;
   serverId: string;
   daemonPort: number;
   controlToken: string | undefined;
@@ -98,6 +99,7 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
   authMode?: 'legacy' | 'dataKey';
   serverExtraEnv?: NodeJS.ProcessEnv;
   daemonExtraEnv?: Readonly<Record<string, string>>;
+  requireMachineControlReady?: boolean;
   resolveDaemonServerBaseUrl?: (serverBaseUrl: string) => Promise<string>;
 }>): Promise<StartedConnectedServicesCodexDaemonFixture> {
   const startedAt = new Date().toISOString();
@@ -177,7 +179,12 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     ...params.daemonExtraEnv,
   };
 
-  const daemon = await startTestDaemon({ testDir: params.testDir, happyHomeDir: daemonHomeDir, env: daemonEnv });
+  const daemon = await startTestDaemon({
+    testDir: params.testDir,
+    happyHomeDir: daemonHomeDir,
+    env: daemonEnv,
+    requireMachineControlReady: params.requireMachineControlReady,
+  });
   const daemonPort = daemon.state.httpPort;
   const controlToken = daemon.state.controlToken;
   await waitFor(async () => {
@@ -197,6 +204,7 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     daemon,
     daemonHomeDir,
     workspaceDir,
+    agentHome,
     serverId,
     daemonPort,
     controlToken,

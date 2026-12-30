@@ -1,35 +1,34 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as z from 'zod/mini';
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { homedir, hostname } from 'node:os';
-import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
 
+import { readPreferredHostName } from '@happier-dev/cli-common/process';
 import {
   SessionUsageLimitRecoveryOperationResultV1Schema,
-  buildConnectedServiceCredentialRecord,
   normalizeSessionUsageLimitRecoveryOperationResultV1,
-  sealAccountScopedBlobCiphertext,
   type ConnectedServiceId,
   type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
+import { createTestTerminalAuth } from '../../src/testkit/auth';
 import {
   startConnectedServicesCodexDaemon,
   startFakeTokenServer,
   type FakeTokenServerRequest,
   type StartedConnectedServicesCodexDaemonFixture,
 } from '../../src/testkit/connectedServicesCodexDaemon';
-import { createQualifiedConnectedAccountGroup } from '../../src/testkit/connectedServicesRecovery';
+import { createInactiveConnectedServiceSession } from '../../src/testkit/connectedServiceInactiveSession';
+import { createConnectedServiceProfile, createQualifiedConnectedAccountGroup } from '../../src/testkit/connectedServicesRecovery';
 import { fetchJson } from '../../src/testkit/http';
+import { createMachineInstallationIdentityFixture, registerMachineIdentity, replaceMachineManually } from '../../src/testkit/machineIdentity';
+import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 
-const execFileAsync = promisify(execFile);
 const run = createRunDirs({ runLabel: 'core', logsDir: process.env.HAPPIER_E2E_LOGS_DIR });
 
 const CONNECTED_SERVICES_USAGE_LIMIT_FEATURE_ENV = {
@@ -45,79 +44,6 @@ type SessionTurnMutationResponse = Readonly<{ success?: unknown; reason?: unknow
 function asRecord(value: unknown): UnknownRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as UnknownRecord;
-}
-
-async function resolvePreferredHostName(): Promise<string> {
-  const fallback = hostname();
-  if (process.platform !== 'darwin') return fallback;
-  for (const key of ['HostName', 'LocalHostName', 'ComputerName'] as const) {
-    try {
-      const { stdout } = await execFileAsync('scutil', ['--get', key], { timeout: 400 });
-      const value = typeof stdout === 'string' ? stdout.trim() : '';
-      if (value.length > 0) return value;
-    } catch {
-      // Keep parity with the daemon helper: try the next macOS host-name source.
-    }
-  }
-  return fallback;
-}
-
-async function createConnectedServiceProfile(params: Readonly<{
-  fixture: StartedConnectedServicesCodexDaemonFixture;
-  serviceId: ConnectedServiceId;
-  profileId: string;
-  providerEmail: string;
-}>): Promise<void> {
-  const now = Date.now();
-  const record = buildConnectedServiceCredentialRecord({
-    now,
-    serviceId: params.serviceId,
-    profileId: params.profileId,
-    kind: 'oauth',
-    expiresAt: now + 60 * 60_000,
-    oauth: {
-      accessToken: `access-${params.profileId}`,
-      refreshToken: `refresh-${params.profileId}`,
-      idToken: `id-${params.profileId}`,
-      scope: null,
-      tokenType: null,
-      providerAccountId: `acct-${params.profileId}`,
-      providerEmail: params.providerEmail,
-    },
-  });
-  const machineKey = params.fixture.machineKey;
-  const ciphertext = sealAccountScopedBlobCiphertext({
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-    kind: 'connected_service_credential',
-    material: machineKey
-      ? { type: 'dataKey', machineKey }
-      : { type: 'legacy', secret: params.fixture.accountSecret },
-    payload: record,
-    randomBytes: (length) => randomBytes(length),
-  });
-
-  const response = await fetchJson<{ success?: boolean }>(
-    `${params.fixture.serverBaseUrl}/v2/connect/${params.serviceId}/profiles/${params.profileId}/credential`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.fixture.auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        sealed: { format: 'account_scoped_v1', ciphertext },
-        metadata: {
-          kind: 'oauth',
-          providerEmail: params.providerEmail,
-          providerAccountId: `acct-${params.profileId}`,
-          expiresAt: record.expiresAt,
-        },
-      }),
-      timeoutMs: 20_000,
-    },
-  );
-  expect(response.status).toBe(200);
-  expect(response.data?.success).toBe(true);
 }
 
 async function postSessionTurnMutation(params: Readonly<{
@@ -145,7 +71,7 @@ async function postSessionTurnMutation(params: Readonly<{
 function buildUsageLimitIssue(params: Readonly<{
   serviceId: ConnectedServiceId;
   profileId: string;
-  groupId: string;
+  groupId: string | null;
 }>): SessionRuntimeIssueV1 {
   const occurredAt = Date.now();
   return {
@@ -162,7 +88,7 @@ function buildUsageLimitIssue(params: Readonly<{
       resetAtMs: occurredAt + 60_000,
       retryAfterMs: 60_000,
       quotaScope: 'account',
-      recoverability: 'switch_account',
+      recoverability: params.groupId ? 'switch_account' : 'wait',
       providerLimitId: 'primary',
       planType: 'pro',
       utilization: 100,
@@ -171,7 +97,7 @@ function buildUsageLimitIssue(params: Readonly<{
         serviceId: params.serviceId,
         profileId: params.profileId,
         groupId: params.groupId,
-        groupExhausted: true,
+        ...(params.groupId ? { groupExhausted: true } : {}),
       },
     },
   };
@@ -180,55 +106,40 @@ function buildUsageLimitIssue(params: Readonly<{
 async function createInactiveCodexUsageLimitSession(params: Readonly<{
   fixture: StartedConnectedServicesCodexDaemonFixture;
   serviceId: ConnectedServiceId;
-  groupId: string;
+  groupId: string | null;
   profileId: string;
-  sessionMachineId: string;
-  host: string;
-  homeDir: string;
+  machine: Readonly<{
+    machineId: string;
+    terminalToken: string;
+    host: string;
+    homeDir: string;
+  }>;
 }>): Promise<string> {
   const metadata = {
-    v: 1,
     name: 'Inactive Codex usage-limit recovery e2e',
     path: params.fixture.workspaceDir,
-    host: params.host,
-    homeDir: params.homeDir,
-    machineId: params.sessionMachineId,
+    host: params.machine.host,
+    homeDir: params.machine.homeDir,
+    machineId: params.machine.machineId,
     flavor: 'codex',
     connectedServices: {
       v: 1,
       bindingsByServiceId: {
         [params.serviceId]: {
           source: 'connected',
-          selection: 'group',
           profileId: params.profileId,
-          groupId: params.groupId,
+          ...(params.groupId ? { selection: 'group', groupId: params.groupId } : { selection: 'profile' }),
         },
       },
     },
   };
 
-  const response = await fetchJson<{ session?: { id?: unknown } }>(
-    `${params.fixture.serverBaseUrl}/v1/sessions`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.fixture.auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        tag: `usage-limit-operation-result-${run.runId}`,
-        metadata: JSON.stringify(metadata),
-        agentState: null,
-        dataEncryptionKey: null,
-        encryptionMode: 'plain',
-      }),
-      timeoutMs: 20_000,
-    },
-  );
-  const sessionId = response.data?.session?.id;
-  if (response.status !== 200 || typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw new Error(`Failed to create inactive Codex usage-limit session (status=${response.status})`);
-  }
+  const { sessionId } = await createInactiveConnectedServiceSession({
+    serverBaseUrl: params.fixture.serverBaseUrl,
+    accountSecret: params.fixture.accountSecret,
+    machineId: params.machine.machineId,
+    terminalToken: params.machine.terminalToken,
+  }, metadata);
 
   const turnId = `turn-${randomUUID()}`;
   const occurredAt = Date.now();
@@ -268,7 +179,8 @@ async function createInactiveCodexUsageLimitSession(params: Readonly<{
     const updated = await fetchSessionV2(params.fixture.serverBaseUrl, params.fixture.auth.token, sessionId);
     return updated.latestTurnStatus === 'failed'
       && updated.lastRuntimeIssue?.source === 'usage_limit'
-      && updated.lastRuntimeIssue.usageLimit?.connectedService?.groupId === params.groupId;
+      && updated.lastRuntimeIssue.usageLimit?.connectedService?.profileId === params.profileId
+      && updated.lastRuntimeIssue.usageLimit.connectedService.groupId === params.groupId;
   }, {
     timeoutMs: 20_000,
     context: 'inactive Codex usage-limit issue persisted before recovery control',
@@ -314,6 +226,7 @@ describe('core e2e: usage-limit recovery operation result roundtrip', () => {
       idToken: 'usage-limit-roundtrip-id-initial',
       expiresAt: Date.now() + 60 * 60_000,
       authMode: 'dataKey',
+      serverExtraEnv: CONNECTED_SERVICES_USAGE_LIMIT_FEATURE_ENV,
       daemonExtraEnv: CONNECTED_SERVICES_USAGE_LIMIT_FEATURE_ENV,
     });
     if (!fixture.machineKey) throw new Error('Expected data-key daemon fixture');
@@ -339,9 +252,12 @@ describe('core e2e: usage-limit recovery operation result roundtrip', () => {
       serviceId,
       groupId,
       profileId: 'work',
-      sessionMachineId: fixture.machineId,
-      host: await resolvePreferredHostName(),
-      homeDir: homedir(),
+      machine: {
+        machineId: fixture.machineId,
+        terminalToken: fixture.terminalToken,
+        host: await readPreferredHostName(),
+        homeDir: fixture.agentHome,
+      },
     });
 
     const machineRpc = createTestAccountMachineRpcClient({ auth: fixture.auth, token: fixture.terminalToken, serverUrl: fixture.serverBaseUrl });
@@ -364,9 +280,9 @@ describe('core e2e: usage-limit recovery operation result roundtrip', () => {
     expect(normalizeSessionUsageLimitRecoveryOperationResultV1(rawResult, { sessionId })).toEqual(parsed.data);
   }, 360_000);
 
-  it('routes inactive usage-limit controls for a replaced same-host machine instead of returning remote unavailable', async () => {
+  it('starts an inactive usage-limit wait on the Machine that replaced the Session’s Machine', async () => {
     const serviceId = 'openai-codex' satisfies ConnectedServiceId;
-    const groupId = `usage-limit-stale-machine-${randomUUID()}`;
+    // A profile can arm a wait directly. A pool needs a daemon runtime-auth attempt.
     tokenServer = await startFakeTokenServer({
       respond: (_request: FakeTokenServerRequest) => ({
         status: 200,
@@ -389,34 +305,46 @@ describe('core e2e: usage-limit recovery operation result roundtrip', () => {
       idToken: 'usage-limit-stale-id-initial',
       expiresAt: Date.now() + 60 * 60_000,
       authMode: 'dataKey',
+      serverExtraEnv: CONNECTED_SERVICES_USAGE_LIMIT_FEATURE_ENV,
       daemonExtraEnv: CONNECTED_SERVICES_USAGE_LIMIT_FEATURE_ENV,
+      requireMachineControlReady: true,
     });
     if (!fixture.machineKey) throw new Error('Expected data-key daemon fixture');
 
-    await createConnectedServiceProfile({
-      fixture,
-      serviceId,
-      profileId: 'backup',
-      providerEmail: 'usage-limit-stale-backup@example.test',
+    const predecessorTerminal = await createTestTerminalAuth(fixture.serverBaseUrl, fixture.auth);
+    // Both locality fields differ so the successor must use Home's actual replacement.
+    const host = `predecessor-${randomUUID()}.invalid`;
+    const homeDir = join(dirname(fixture.agentHome), 'predecessor-home');
+    const predecessor = await registerMachineIdentity({
+      baseUrl: fixture.serverBaseUrl,
+      token: predecessorTerminal.token,
+      installation: createMachineInstallationIdentityFixture(),
+      metadata: encryptLegacyBase64({
+        host,
+        platform: process.platform,
+        homeDir,
+        happyHomeDir: join(homeDir, '.happier'),
+        happyCliVersion: '0.0.0-e2e',
+      }, fixture.accountSecret),
     });
-    await createQualifiedConnectedAccountGroup({
-      serverBaseUrl: fixture.serverBaseUrl,
-      authToken: fixture.auth.token,
-      legacyServiceId: serviceId,
-      groupId,
-      activeConnectedAccountId: 'work',
-      memberConnectedAccountIds: ['work', 'backup'],
-    });
-    const staleMachineId = `${fixture.machineId}-stale`;
+    expect(predecessor.status, 'predecessor Machine registration').toBe(200);
+    expect(predecessor.machine?.id).toBe(predecessor.machineId);
     const sessionId = await createInactiveCodexUsageLimitSession({
       fixture,
       serviceId,
-      groupId,
+      groupId: null,
       profileId: 'work',
-      sessionMachineId: staleMachineId,
-      host: await resolvePreferredHostName(),
-      homeDir: homedir(),
+      machine: { machineId: predecessor.machineId, terminalToken: predecessorTerminal.token, host, homeDir },
     });
+
+    const replacement = await replaceMachineManually({
+      baseUrl: fixture.serverBaseUrl,
+      token: fixture.auth.token,
+      oldMachineId: predecessor.machineId,
+      replacementMachineId: fixture.machineId,
+    });
+    expect(replacement.status, 'Home accepted the Machine replacement').toBe(200);
+    expect(asRecord(asRecord(replacement.data)?.machine)?.replacedByMachineId).toBe(fixture.machineId);
 
     const machineRpc = createTestAccountMachineRpcClient({ auth: fixture.auth, token: fixture.terminalToken, serverUrl: fixture.serverBaseUrl });
     const rawResult = unwrapDataKeyRpcResult(
@@ -434,7 +362,7 @@ describe('core e2e: usage-limit recovery operation result roundtrip', () => {
         error: z.formatError(parsed.error),
       })}`);
     }
-    expect(parsed.data).toMatchObject({
+    expect(parsed.data, parsed.data.ok ? undefined : parsed.data.errorCode).toMatchObject({
       ok: true,
       status: 'waiting',
       sessionId,

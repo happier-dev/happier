@@ -6,7 +6,7 @@ import { getOrCreateSessionByTag } from '../../../../apps/cli/src/session/transp
 import type { StartedConnectedServicesCodexDaemonFixture } from './connectedServicesCodexDaemon';
 
 export async function createInactiveConnectedServiceSession(
-  fixture: StartedConnectedServicesCodexDaemonFixture,
+  fixture: Pick<StartedConnectedServicesCodexDaemonFixture, 'serverBaseUrl' | 'terminalToken' | 'accountSecret' | 'machineId'>,
   metadata: Record<string, unknown>,
 ): Promise<{ sessionId: string; credentials: Credentials }> {
   const credentials: Credentials = {
