@@ -28,7 +28,7 @@ import { AutomationCloudDataViewTargetSchema, AutomationPublicCloudGrowthTargetS
 import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
 import { AutomationOnceScheduleSchema } from '../../automations/automationSchedule.js';
 import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
-import { AutomationSubjectV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
+import { AutomationSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationIdV1Schema } from '../../automations/automationIdV1.js';
 import { AutomationManualIdempotencyKeyV1Schema } from '../../automations/automationOccurrenceV1.js';
 import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchema,
@@ -290,7 +290,7 @@ const WorkflowTriggerLifetimeSessionV1Schema = lazyZodSchema(() => z.strictObjec
   onComplete: z.optional(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete),
 }));
 /** A Machine-local Database Event already names the accepted checkout where it can run. */
-export function readWorkflowTriggerSubjectProjectV1(trigger: Readonly<{ kind: string; subject?: AutomationSubjectV1 }>): WorkflowProjectTargetV1 | undefined {
+export function readWorkflowTriggerSubjectProjectV1(trigger: Readonly<{ kind: string; subject?: z.input<typeof AutomationSubjectV1Schema> }>): WorkflowProjectTargetV1 | undefined {
   if (trigger.kind !== 'pluginEvent' || trigger.subject?.kind !== 'database') return undefined;
   const { target, serverId } = trigger.subject;
   if (target.kind !== 'worktree' && target.kind !== 'manual') return undefined;

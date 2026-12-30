@@ -753,6 +753,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         const present = vi.fn<NonNullable<Parameters<typeof configurePluginEventAutomationSetup>[0]['present']>>(({ form }) => form.cancel());
         const dispatch: PluginContributedActionDispatch = async ({ input, contributedAction }) => {
             if (!contributedAction) throw new Error('Expected the setup Action to target the watcher');
+            if (input === undefined) throw new Error('Expected input for the Machine outcome setup Action');
             const result = await kit.invokeAction(setupRef.localId, input, {
                 surface: 'ui',
                 chosenMachine: { machineId: contributedAction.machineId, installationId: 'watcher-installation',
