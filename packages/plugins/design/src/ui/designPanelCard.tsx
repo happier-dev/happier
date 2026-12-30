@@ -37,7 +37,7 @@ import {
   type DesignMixPart,
   type DesignMixPinned,
 } from './editor/designNavigation.js';
-import { designFrameViewports, designViewports } from './editor/designWorkProjection.js';
+import { designFrameViewports, designViewports, type DesignViewport } from './editor/designWorkProjection.js';
 import { resolveDesignFrameModeId } from '../render/resolveDesignRenderScene.js';
 import { say, sayCount, inSentence } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
@@ -277,6 +277,8 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   height: number | '100%';
   /** Another viewport of the same linked frame, as selected in Export. */
   viewportId?: string;
+  /** A resolved viewport when the surrounding presentation also uses its dimensions. */
+  viewport?: Pick<DesignViewport, 'width' | 'height'>;
   marks?: readonly DesignPreviewMark[];
   /**
    * A comparison slider covers the box left of this fraction of its width: each mark's number slides right to stay on
@@ -304,7 +306,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   const [height, setHeight] = useState(0);
   const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
   const [markBoxes, setMarkBoxes] = useState<readonly MarkBox[]>([]);
-  const viewport = designPreviewViewport(props.work, props.frameId, props.reflow && width > 0 && width < NARROW_PREVIEW, props.viewportId);
+  const viewport = props.viewport ?? designPreviewViewport(props.work, props.frameId, props.reflow && width > 0 && width < NARROW_PREVIEW, props.viewportId);
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;

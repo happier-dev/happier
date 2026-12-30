@@ -8,9 +8,8 @@ import { projectDesignDiscussionMessage, type readDesignCanvasDiscussions } from
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { say } from '../designText.js';
-import { designFrameViewports, type DesignViewport } from '../editor/designWorkProjection.js';
 import type { SavedDesignBuildRequest } from './savedDesignBuildHandoff.js';
-import { designBuiltTop, designDrawingPlace, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltSide, type DesignBuiltVersion } from './designBuiltView.js';
+import { designBuiltScreen, designBuiltTop, designDrawingPlace, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltSide, type DesignBuiltVersion } from './designBuiltView.js';
 
 const ListedSchema = z.object({ builds: z.array(z.object({
     number: z.number(), createdAt: z.number(), bytes: z.number(),
@@ -148,7 +147,6 @@ export function projectDesignBuiltThread({ build, first, archived }: BuiltDiscus
 type SourceInput = Readonly<{
     actions: DesignBuiltActions;
     work: () => DesignWorkV1;
-    viewports?: () => readonly DesignViewport[];
     /** The discussions about pictures, of every build. */
     threads?: () => readonly DesignBuiltThread[];
     accountId?: string;
@@ -226,7 +224,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         const build = await actions.read(number, stop);
         const { author, selection } = build;
         await Promise.all([...new Set([...builders, author.sessionId, ...(build.repairs ?? []).map(({ sessionId }) => sessionId)])].flatMap((id) => id === undefined ? [] : [follow(id)]));
-        const project = () => projectSavedDesignBuild(build, input.work(), input.viewports?.(), input.threads?.().filter((thread) => thread.number === number), works);
+        const project = () => projectSavedDesignBuild(build, input.threads?.().filter((thread) => thread.number === number), works);
         if (number === controls?.versions[0]?.number) latest = { number, build, opened: project() };
         known.set(number, {
             ...known.get(number), author,
@@ -347,24 +345,21 @@ const repairSessions = (build: SavedDesignBuild) => [
     ...(build.repairs ?? []).map(({ sessionId }) => sessionId), ...(build.failedLook ? [build.failedLook.sessionId] : []), ...(build.author.sessionId !== undefined && build.observations?.some(({ next }) => next === 'repair') ? [build.author.sessionId] : []),
 ];
 
-export function projectSavedDesignBuild(build: SavedDesignBuild, work: DesignWorkV1 | undefined, viewports?: readonly DesignViewport[], threads?: readonly DesignBuiltThread[],
+function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly DesignBuiltThread[],
     works: (sessionId: string | undefined) => boolean = () => false): DesignBuiltOpened {
     const sent = (sessionId: string | undefined, rightSince: number | undefined) => rightSince !== undefined ? 'open' as const
         : works(sessionId) ? 'repairing' as const : build.failedLook ? 'repaired' as const : 'open' as const;
     const titles = new Set(build.views.map(({ frameId }) => frameId));
     return {
         pairs: build.views.map((view): DesignBuiltPair => {
-            const viewport = work?.frames[view.frameId] ? designFrameViewports(work, view.frameId, viewports).find(({ id }) => id === view.viewportId) : undefined;
-            const picture = view.reference ?? view.built;
-            // A design that no longer has this size still says how wide it was.
-            const screen = viewport ?? view.built?.measuredViewport ?? picture ?? { width: 1, height: 1 };
-            const size = viewport?.name ?? `${screen.width}`;
+            const screen = designBuiltScreen(view);
+            const size = `${screen.width}`;
             const { built } = view;
             const kind = built?.capture?.kind;
             return {
                 id: view.id, frameId: view.frameId, viewportId: view.viewportId, modeId: view.modeId,
                 label: view.label ?? (titles.size > 1 && view.frameTitle ? `${view.frameTitle}, ${size}` : size),
-                screen: { width: screen.width, height: screen.height },
+                screen,
                 ...(view.reference ? { design: { width: view.reference.width, height: view.reference.height } } : {}),
                 ...(built ? { built: {
                     width: built.width, height: built.height, wholePage: built.wholePage ?? false,

@@ -1,5 +1,5 @@
 import type { DesignBuildManifestV1 } from '../../artifacts/designBuildManifestV1.js';
-import { designBuiltLook, designBuiltTop, type DesignBuiltLook, type DesignBuiltPair } from './designBuiltView.js';
+import { designBuiltLook, designBuiltScreen, designBuiltTop, type DesignBuiltLook, type DesignBuiltPair } from './designBuiltView.js';
 
 type View = DesignBuildManifestV1['views'][number];
 type Seen = Pick<NonNullable<DesignBuildManifestV1['observations']>[number], 'id' | 'viewId' | 'place' | 'look' | 'designLook'>;
@@ -36,7 +36,7 @@ export function designBuiltPairPicture(build: Pick<DesignBuildManifestV1, 'views
     const design = { width: reference.width, height: reference.height };
     const top = designBuiltTop(built);
     const pair: DesignBuiltPair = {
-        id: view.id, frameId: view.frameId, label: view.label ?? '', screen: built.measuredViewport ?? design, design,
+        id: view.id, frameId: view.frameId, label: view.label ?? '', screen: designBuiltScreen(view), design,
         built: { width: built.width, height: built.height, top, wholePage: built.wholePage ?? false },
     };
     const things = told?.things.filter(({ viewId }) => viewId === view.id) ?? [];

@@ -23,6 +23,15 @@ export type DesignBuiltVersion = Readonly<{
 export type DesignBuiltPicture = Readonly<{ width: number; height: number }>;
 export type DesignBuiltSide = 'design' | 'built';
 
+/** The screen recorded with a pair, with retained picture dimensions for earlier records. */
+export function designBuiltScreen({ reference, built }: Readonly<{
+    reference?: DesignBuiltPicture;
+    built?: DesignBuiltPicture & Readonly<{ measuredViewport?: DesignBuiltPicture; seen?: DesignBuiltPicture }>;
+}>): DesignBuiltPicture {
+    const { width, height } = built?.measuredViewport ?? built?.seen ?? reference ?? built ?? { width: 1, height: 1 };
+    return { width, height };
+}
+
 /** One screen at one size: the design it was given and the picture of the work. */
 export type DesignBuiltPair = Readonly<{
     id: string;

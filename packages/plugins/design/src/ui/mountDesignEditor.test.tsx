@@ -4648,6 +4648,86 @@ describe('Studio tools on a brand-new Work', () => {
         expect(built).toEqual([2, { viewId: 'desktop', kind: 'reference' }, { viewId: 'desktop', kind: 'built' }]);
     });
 
+    it('opens the historical Built breakpoint and uses the edited breakpoint only for today’s design', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const original = createPricingWork();
+        const frameId = Object.keys(original.frames)[0]!;
+        const stored = (width: number, height: number) => ({
+            blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width, height,
+        });
+        const executeAction = async (id: string, input: Readonly<Record<string, unknown>>) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 2, createdAt: 2, bytes: 20 }, { number: 1, createdAt: 1, bytes: 10 }] };
+            if (id !== DESIGN_ACTION_IDS.builtRead) return {};
+            if (input.picture) return { picture: { data: 'AA==', mime: 'image/png' } };
+            return { manifest: {
+                v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'person', accountId: 'me' },
+                selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+                views: [
+                    { id: 'desktop', frameId, viewportId: 'desktop', modeId: 'light', label: 'Original desktop',
+                        reference: stored(1440, 2000), built: { ...stored(2880, 4000), measuredViewport: { width: 1440, height: 900 } } },
+                    { id: 'mobile', frameId, viewportId: 'mobile', modeId: 'light', label: 'Original phone',
+                        reference: stored(390, 844), built: stored(390, 844) },
+                ],
+            } };
+        };
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        const mount = async (work: typeof original, bodyVersion: number) => {
+            const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion }, title: 'Mug', work, canEdit: true };
+            await act(async () => {
+                detach?.();
+                detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home',
+                    chrome: 'studio', selfAccountId: 'me', opened, reopen: async () => opened, onStatus() {} });
+            });
+            await settle();
+        };
+        const press = async (name: string, scope: ParentNode = host) => {
+            const button = [...scope.querySelectorAll('button')].find(item => item.textContent?.trim() === name);
+            expect(button, name).toBeDefined();
+            await act(async () => button!.click());
+            await settle();
+        };
+        const page = (number: number) => host.querySelector(`section[aria-label="Built ${number}"]`)!;
+        const expectScreen = (number: number, ratio: number) => {
+            const section = page(number);
+            expect(section.querySelector('[aria-label="Size"] [aria-checked="true"]')?.textContent).toBe('Original desktop');
+            const picture = section.querySelector<HTMLElement>('[role="figure"][aria-label="Design"]')?.lastElementChild;
+            expect(picture).toBeDefined();
+            const style = getComputedStyle(picture!);
+            const [width, height] = style.aspectRatio.split('/').map(Number);
+            expect(width! / (height ?? 1), picture!.getAttribute('style') ?? '').toBeCloseTo(ratio);
+        };
+
+        await mount(original, 1);
+        await press('Built 2');
+        expectScreen(2, 1440 / 900);
+
+        const edited = { ...original, viewports: original.viewports.map((viewport) => viewport.id === 'desktop'
+            ? { ...viewport, name: 'Edited desktop', width: 1200, height: 600 }
+            : viewport) };
+        await mount(edited, 2);
+        await press('Built 2');
+        await press('Built 2', host.querySelector('[aria-label="Design or built"]')!);
+        const previous = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+            .find(item => item.querySelector('b')?.textContent === 'Built 1');
+        expect(previous).toBeDefined();
+        await act(async () => previous!.click());
+        await settle();
+        expectScreen(1, 1440 / 900);
+
+        await press('Built 2', page(1));
+        expectScreen(2, 1440 / 900);
+        await press('See today’s design', page(2));
+        expectScreen(2, 1200 / 600);
+        await press('The one it was built from', page(2));
+        expectScreen(2, 1440 / 900);
+    });
+
     it('repairs in the Session that built it, and offers a new one when that Session is gone', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

@@ -92,7 +92,7 @@ import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
-import { DesignFramePreview } from '../designPanelCard.js';
+import { DesignFramePreview, designPreviewViewport } from '../designPanelCard.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportItem, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
@@ -2000,8 +2000,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const builtControls = built?.onChangeDesign && { ...built, onChangeDesign: async (number: number, observationId: string) => { await built.onChangeDesign!(number, observationId); pickSurface('design'); } };
   const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage key="built" controls={builtControls ?? built} number={openBuilt} viewId={props.initialBuiltView} onNumber={showBuilt} placement={chrome === 'touch' ? 'phone' : 'page'}
     designVersion={typeof exportRevision === 'number' ? exportRevision : 0} deleting={deletingBuilt} onDeletingChange={setDeletingBuilt} onNotice={props.onNotice}
-    drawToday={pair => work.frames[pair.frameId] ? <DesignFramePreview work={work} frameId={pair.frameId} modeId={pair.modeId ?? null} height="100%" viewportId={pair.viewportId}
-      resolveAsset={props.resolveAsset} fonts={props.fonts} /> : null} /> : null;
+    drawToday={pair => {
+      if (!work.frames[pair.frameId]) return null;
+      const viewport = designPreviewViewport(work, pair.frameId, false, pair.viewportId);
+      return {
+        size: viewport,
+        picture: <DesignFramePreview work={work} frameId={pair.frameId} modeId={pair.modeId ?? null} height="100%" viewport={viewport}
+          resolveAsset={props.resolveAsset} fonts={props.fonts} />,
+      };
+    }} /> : null;
   const buildAgain = builtOpen && built.onBuild && built.versions[0] && !built.working && !built.designChanged?.takenOver && built.versions[0].designVersion !== undefined && built.versions[0].designVersion !== exportRevision
     ? () => { void built.onBuild!().catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.')))); } : undefined;
   if (phoneBuilt && builtPage) {

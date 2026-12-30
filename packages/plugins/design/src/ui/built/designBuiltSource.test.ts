@@ -215,3 +215,29 @@ it('sends each answer to the Session that built it, and shows it at work at once
     designVersion = 6;
     expect(source.controls()!.designChanged).toBeUndefined();
 });
+
+
+it('projects frozen labels and screen geometry after the design changes a breakpoint with the same id', async () => {
+    const currentWork = { ...work, viewports: work.viewports.map((viewport) => viewport.id === 'desktop'
+        ? { ...viewport, name: 'Current desktop', width: 1200, height: 600 }
+        : viewport) };
+    const seen = saved.views[0]!;
+    const record = { ...saved, views: [seen, {
+        ...seen, id: 'named', label: 'Original desktop',
+        built: { ...seen.built!, measuredViewport: { width: 1440, height: 810 } },
+    }] };
+    const actions = {
+        list: async () => [{ number: 2, createdAt: 2, bytes: 20 }, { number: 1, createdAt: 1, bytes: 10 }],
+        read: async () => record,
+        picture: async () => ({ data: 'AA==', mime: 'image/png' }),
+    };
+    const { signal } = new AbortController();
+    const source = createDesignBuiltSource({ actions, work: () => currentWork, signal, onChange() {} });
+    await source.refresh();
+
+    const opened = await source.controls()!.open(1, signal);
+    expect(opened.pairs).toMatchObject([
+        { label: '1440', screen: { width: 1440, height: 900 }, design: { width: 1440, height: 2000 } },
+        { label: 'Original desktop', screen: { width: 1440, height: 810 }, design: { width: 1440, height: 2000 } },
+    ]);
+});

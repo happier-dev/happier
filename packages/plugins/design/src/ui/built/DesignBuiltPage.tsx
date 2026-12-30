@@ -11,7 +11,7 @@ import { DesignIcon } from '../editor/designIcons.js';
 import { designBuiltBy, designBuiltName, designBuiltTime } from './DesignBuiltSwitch.js';
 import {
     designBuiltLook, designBuiltMark, designBuiltSeen, designDrawingLook, designDrawingPlace,
-    type DesignBuiltAudience, type DesignBuiltSide, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair,
+    type DesignBuiltAudience, type DesignBuiltSide, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltPicture,
 } from './designBuiltView.js';
 
 const FAILED = () => say('plugins.design.built.failed', 'That didn’t work. Try again.');
@@ -26,7 +26,7 @@ type PageProps = Readonly<{
     /** The design's version now. */
     designVersion: number;
     /** The design as it is today, drawn in the frame of one pair; nothing when that screen is gone. */
-    drawToday: (pair: DesignBuiltPair) => ReactNode;
+    drawToday: (pair: DesignBuiltPair) => Readonly<{ size: DesignBuiltPicture; picture: ReactNode }> | null;
     placement: 'page' | 'phone';
     /** The person asked for this version to go, in the list of versions. */
     deleting: boolean;
@@ -263,8 +263,8 @@ function BuiltVersion(props: PageProps & Readonly<{
         {why ? <span>{why}</span> : null}
         {children ? <span className="ac">{children}</span> : null}
     </div>;
+    const now = pair && today ? props.drawToday(pair) : null;
     const designSide = (of: DesignBuiltPair): HappierPictureComparisonSide => {
-        const now = today ? props.drawToday(of) : null;
         const { width, height } = of.design ?? of.screen;
         const pins = opened?.comments?.filter(({ viewId }) => viewId === of.id) ?? [];
         const of_ = today ? props.designVersion : version.designVersion;
@@ -275,8 +275,8 @@ function BuiltVersion(props: PageProps & Readonly<{
                 : today ? say('plugins.design.built.versionToday', '{version}, as it is today', { version: revision })
                     : changed ? say('plugins.design.built.versionBuiltFrom', '{version}, the one it was built from', { version: revision }) : revision,
             ...(phone && shown !== 'slider' ? { caption: null } : {}),
-            size: { width, height, screen: width * of.screen.height / of.screen.width },
-            ...(today ? { picture: { draw: () => now ?? <div className="dce-builtwait">{say('plugins.design.built.screenGone', 'This screen isn’t in the design any more.')}</div> } } : of.design ? read(pictures.design)
+            size: now?.size ?? { width, height, screen: width * of.screen.height / of.screen.width },
+            ...(today ? { picture: { draw: () => now?.picture ?? <div className="dce-builtwait">{say('plugins.design.built.screenGone', 'This screen isn’t in the design any more.')}</div> } } : of.design ? read(pictures.design)
                 : { placeholder: nothing(of.missing?.design) }),
             ...(pins.length ? { overlay: pins.map((pin) => <span key={pin.id} className={`dce-builtpin${pin.cleared ? ' off' : ''}`} role="img"
                 aria-label={pin.cleared ? say('plugins.design.built.clearedCommentPin', 'Cleared comment: {text}', { text: pin.text }) : say('plugins.design.built.commentPin', 'Comment: {text}', { text: pin.text })}
@@ -309,7 +309,8 @@ function BuiltVersion(props: PageProps & Readonly<{
         };
     };
     const seen = selected && pair ? designBuiltSeen(selected, pair.id) : undefined;
-    const natural = pair ? pair.screen.width / pair.screen.height : 1;
+    const screen = now?.size ?? pair?.screen;
+    const natural = screen ? screen.width / screen.height : 1;
     const lookShape = Math.max(natural, phone ? 1 : 0.8);
     const look = drawn ? drawn.length && pair?.built ? designDrawingLook(drawn, pair.built) : undefined : seen && pair ? designBuiltLook(seen, pair, lookShape) : undefined;
     const looks = !look ? {} : own ? { before: seen?.designLook, after: look } : { before: look, after: look };
