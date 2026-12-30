@@ -17,6 +17,7 @@ import type { SessionCollectiveAccessSnapshot } from "./sessionAccessWhere";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { mayInjectSessionContextInTx } from './sessionContextInjection';
 import {
+    backgroundDeliveryAuthentication,
     qualifySessionTeamAuthenticationsInTx,
     resolveQualifiedSessionTeamIdsByAccountInTx,
     type SessionAccessAuthentication,
@@ -865,6 +866,37 @@ export async function resolveSessionAccessForOperation(reader: Tx, input: Sessio
     }
     const { capability, accessMode, ...actor } = input;
     return (await resolveSessionAccessCapabilityDecisions(reader, actor, [{ capability, accessMode }]))[0]!;
+}
+
+type SessionRecipientReadAccess = "allowed" | "conditional" | "denied";
+
+/** A recipient's transcript access without borrowing the manager's credential. */
+export async function readSessionRecipientTranscriptAccessInTx(tx: Tx, input: Readonly<{
+    sessionId: string;
+    accountIds: readonly string[];
+}>): Promise<ReadonlyMap<string, SessionRecipientReadAccess>> {
+    const verdicts = new Map<string, SessionRecipientReadAccess>();
+    const authentication = backgroundDeliveryAuthentication();
+    const accountIds = [...new Set(input.accountIds)];
+    for (let offset = 0; offset < accountIds.length; offset += SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE) {
+        const batch = accountIds.slice(offset, offset + SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE);
+        const row = await readSessionDeliveryAccessRowInTx(tx, input.sessionId, batch);
+        if (!row || !isSessionTranscriptShareable(row)) return verdicts;
+        // Team qualification is shared because no recipient's credential evidence was presented.
+        const teamQualifications = await qualifySessionTeamAuthenticationsInTx(tx, {
+            accountId: batch[0]!, teams: sessionGrantTeams(row), authentication,
+        });
+        for (const accountId of batch) {
+            const [decision] = await resolveSessionAccessCapabilityDecisionsFromRow(
+                tx, { accountId, sessionId: input.sessionId, authentication }, [{ capability: "readTranscript" }], row, teamQualifications,
+            );
+            const status = decision!.status;
+            if (status === "allowed") verdicts.set(accountId, "allowed");
+            else if (status === "authentication_required" || status === "authentication_unavailable") verdicts.set(accountId, "conditional");
+            else verdicts.set(accountId, "denied");
+        }
+    }
+    return verdicts;
 }
 
 /** One row/facts pass, with independent capability and released-reader projections. */

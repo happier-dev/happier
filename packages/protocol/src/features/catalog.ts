@@ -184,6 +184,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'server',
   },
+  'sharing.sessionMinimumView': {
+    description: 'Preserve an existing direct Session grant when requesting at least View.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['sharing.session'],
+    representation: 'server',
+  },
   'sharing.public': {
     description: 'Public sharing link support for session content.',
     defaultFailMode: 'fail_closed',

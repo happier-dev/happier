@@ -105,12 +105,14 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
   sharing: z._default(z.optional(z
     .object({
       session: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      sessionMinimumView: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       public: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       contentKeys: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       pendingQueueV2: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       pendingDeliveryState: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
     })), {
       session: DEFAULT_GATE_DISABLED,
+      sessionMinimumView: DEFAULT_GATE_DISABLED,
       public: DEFAULT_GATE_DISABLED,
       contentKeys: DEFAULT_GATE_DISABLED,
       pendingQueueV2: DEFAULT_GATE_DISABLED,

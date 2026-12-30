@@ -1,6 +1,7 @@
 import type { Prisma, SessionGrant } from '@prisma/client';
+import { SESSION_TRANSCRIPT_NOT_SHAREABLE_V1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
-import { resolveStructuralSessionAccessForAccountsInTx, resolveStructuralSessionAccessForSessionsInTx } from "./sessionAccess";
+import { readSessionRecipientTranscriptAccessInTx, resolveStructuralSessionAccessForAccountsInTx, resolveStructuralSessionAccessForSessionsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx, resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
 import { admitPreparedSessionGrantEnvelope, prepareAdmittedSessionGrantRecipientInTx, readSessionGrantRecipientsInTx,
@@ -10,9 +11,15 @@ import { ShareAccessLevel, TeamSessionCreationPolicy } from "@/storage/prisma";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import {
+    isSessionMetadataPrivacyUpgradeRequiredError,
+    projectSessionMetadataForRecipient,
+    readSessionMetadataOwnerAccountMode,
+} from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { storageSql } from "@/storage/storageSql";
 import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
+    projectStoredSessionRecipientEnvelope,
     readStoredSessionDataKeyEnvelopeInTx,
     writeNewbornSessionDataKeyEnvelopesInTx,
     writeSessionDataKeyEnvelopeInTx,
@@ -74,6 +81,7 @@ export type SessionAccessGrantErrorCode =
     | DirectSessionRecipientEnvelopeError
     | "session_access_forbidden"
     | "session_access_session_not_found"
+    | typeof SESSION_TRANSCRIPT_NOT_SHAREABLE_V1
     | "session_access_permission_delegation_forbidden"
     | "session_access_permission_delegation_requires_edit"
     | "session_access_team_policy_required"
@@ -127,8 +135,16 @@ export type PutSessionAccessGrantResult =
         requiredByTeamPolicy: boolean;
         /** Whether the grant already lets its people read the Session, or waits for the import. */
         transcriptShareable: boolean;
+        canOpen?: boolean;
+        alreadyHadAccess?: true;
         directShare: SessionAccessDirectShareRow | null;
         effects: SessionAccessGrantEffects;
+    }>
+    | Readonly<{
+        ok: true;
+        changed: false;
+        alreadyHadAccess: true;
+        subject: Extract<ShareSubject, { kind: "account" }>;
     }>
     | Readonly<{ ok: false; error: SessionAccessGrantErrorCode }>;
 
@@ -913,6 +929,26 @@ export async function prepareSessionGrantRecipientInTx(tx: Tx, params: Readonly<
     return { ok: true, value: await prepareAdmittedSessionGrantRecipientInTx(tx, params.recipientAccountId) };
 }
 
+async function hasProjectableSharedSessionMetadataInTx(tx: Tx, sessionId: string, accountId: string): Promise<boolean> {
+    const session = await tx.session.findUnique({
+        where: { id: sessionId },
+        select: {
+            id: true, accountId: true, runtimeMachineTarget: true,
+            metadataLayoutVersion: true, metadata: true, metadataVersion: true, ownerMetadata: true,
+            agentState: true, agentStateVersion: true, encryptionMode: true, originKind: true, originRunId: true,
+        },
+    });
+    if (!session) return false;
+    try {
+        const ownerAccountMode = await readSessionMetadataOwnerAccountMode(tx, session.accountId);
+        projectSessionMetadataForRecipient({ session, recipient: { type: "shared", accountId, ownerAccountMode } });
+        return true;
+    } catch (error) {
+        if (isSessionMetadataPrivacyUpgradeRequiredError(error)) return false;
+        throw error;
+    }
+}
+
 export async function putSessionAccessGrantInTx(
     tx: Tx,
     params: Readonly<{
@@ -921,6 +957,7 @@ export async function putSessionAccessGrantInTx(
         subject: ShareSubject;
         grant: SessionAccessGrantValue;
         accountEnvelopeInput?: unknown;
+        atLeastView?: true;
         /** Verified request/runtime credential context supplied by the entry point. */
         authentication: SessionAccessAuthentication;
     }>,
@@ -951,15 +988,17 @@ export async function putSessionAccessGrantInTx(
     if (sessionEncryptionMode === null) return { ok: false, error: "invalid_request" };
     const transcriptShareable = isSessionTranscriptShareable(session);
 
-    // Transcript shareability is a disclosure rule, not an admission rule: a grant
-    // on a not-yet-published Session pre-authorizes its recipient, and
-    // `projectEffectiveSessionAccess` withholds every non-owner decision until the
-    // transcript publishes. Initial access has always composed grants this way; the
-    // edit path must not decide the same question a second time.
+    // Ordinary grants can authorize access that takes effect after import.
+    // Minimum View refuses while the transcript is still unpublished.
     if (params.grant.canApprovePermissions && params.grant.accessLevel === "view") {
         return { ok: false, error: "session_access_permission_delegation_requires_edit" };
     }
-    const value = normalizeGrantValue(params.grant);
+    if (params.atLeastView) {
+        if (params.subject.kind !== "account" || params.grant.accessLevel !== "view") {
+            return { ok: false, error: "invalid_request" };
+        }
+        if (!transcriptShareable) return { ok: false, error: SESSION_TRANSCRIPT_NOT_SHAREABLE_V1 };
+    }
 
     const { stored, directShare: storedDirectShare } = await loadStoredGrantInTx(
         tx,
@@ -967,6 +1006,22 @@ export async function putSessionAccessGrantInTx(
         params.subject,
     );
 
+    // A structural entitlement can require Team sign-in. A direct grant here
+    // would bypass that condition and survive withdrawal of the collective grant.
+    const minimumSubject = params.atLeastView && params.subject.kind === "account" ? params.subject : null;
+    const minimumAccess = minimumSubject && (await readSessionRecipientTranscriptAccessInTx(tx, {
+        sessionId: params.sessionId, accountIds: [minimumSubject.accountId],
+    })).get(minimumSubject.accountId);
+    if (minimumAccess === undefined) return { ok: false, error: "session_access_session_not_found" };
+    const alreadyHadAccess = minimumAccess === "allowed" || minimumAccess === "conditional";
+    if (minimumSubject && alreadyHadAccess && stored === null) {
+        return { ok: true, changed: false, alreadyHadAccess: true, subject: minimumSubject };
+    }
+
+    const retain = params.atLeastView && stored !== null;
+    const value = normalizeGrantValue(retain
+        ? { accessLevel: stored.accessLevel, canApprovePermissions: stored.canApprovePermissions }
+        : params.grant);
     const resolution = await resolveSessionGrantSubjectInTx(tx, {
         actorAccountId: params.actorAccountId,
         resourceOwnerAccountId: session.accountId,
@@ -1018,6 +1073,7 @@ export async function putSessionAccessGrantInTx(
         requiredByTeamPolicy = stillRequired;
     }
 
+    let hasUsableEnvelope = false;
     let envelopeToWrite: AdmittedSessionGrantEnvelope | null = null;
     if (subject.kind !== "account") {
         if (params.accountEnvelopeInput !== undefined) {
@@ -1031,25 +1087,38 @@ export async function putSessionAccessGrantInTx(
             return { ok: false, error: "data_key_not_required" };
         }
     } else {
-        const recipients = await readSessionGrantRecipientsInTx(tx, [subject.accountId]);
-        const envelopeAdmission = admitPreparedSessionGrantEnvelope(recipients.get(subject.accountId), params.accountEnvelopeInput);
-        if (envelopeAdmission.outcome === "rejected") return { ok: false, error: envelopeAdmission.error };
-        if (envelopeAdmission.outcome === "write") {
-            const encryptedDataKey = decodeBase64(envelopeAdmission.encryptedDataKey);
-            const storedTuple = await readStoredSessionDataKeyEnvelopeInTx(tx, {
-                sessionId: params.sessionId,
-                recipientAccountId: subject.accountId,
+        const recipient = (await readSessionGrantRecipientsInTx(tx, [subject.accountId])).get(subject.accountId);
+        if (retain) {
+            const tuple = await readStoredSessionDataKeyEnvelopeInTx(tx, {
+                sessionId: params.sessionId, recipientAccountId: subject.accountId,
             });
-            if (!sameEncryptedDataKey(storedTuple?.encryptedDataKey ?? null, encryptedDataKey)
-                || storedTuple?.recipientContentPublicKeyFingerprint !== envelopeAdmission.recipientContentPublicKeyFingerprint) {
-                envelopeToWrite = {
-                    encryptedDataKey,
-                    suite: envelopeAdmission.suite,
-                    recipientContentPublicKeyFingerprint: envelopeAdmission.recipientContentPublicKeyFingerprint,
-                };
+            hasUsableEnvelope = recipient?.status === "available"
+                && projectStoredSessionRecipientEnvelope(tuple, recipient.value.recipient.bindingFingerprint) === "prepared";
+        } else {
+            const envelopeAdmission = admitPreparedSessionGrantEnvelope(recipient, params.accountEnvelopeInput);
+            if (envelopeAdmission.outcome === "rejected") return { ok: false, error: envelopeAdmission.error };
+            if (envelopeAdmission.outcome === "write") {
+                hasUsableEnvelope = true;
+                const encryptedDataKey = decodeBase64(envelopeAdmission.encryptedDataKey);
+                const storedTuple = await readStoredSessionDataKeyEnvelopeInTx(tx, {
+                    sessionId: params.sessionId,
+                    recipientAccountId: subject.accountId,
+                });
+                if (!sameEncryptedDataKey(storedTuple?.encryptedDataKey ?? null, encryptedDataKey)
+                    || storedTuple?.recipientContentPublicKeyFingerprint !== envelopeAdmission.recipientContentPublicKeyFingerprint) {
+                    envelopeToWrite = {
+                        encryptedDataKey,
+                        suite: envelopeAdmission.suite,
+                        recipientContentPublicKeyFingerprint: envelopeAdmission.recipientContentPublicKeyFingerprint,
+                    };
+                }
             }
         }
     }
+    const opening = params.atLeastView ? {
+        canOpen: subject.kind === "account" && transcriptShareable && (sessionEncryptionMode === "plain" || hasUsableEnvelope)
+            && await hasProjectableSharedSessionMetadataInTx(tx, params.sessionId, subject.accountId),
+    } : {};
     const valueChanges = stored === null
         || stored.accessLevel !== value.accessLevel
         || stored.canApprovePermissions !== value.canApprovePermissions
@@ -1064,16 +1133,17 @@ export async function putSessionAccessGrantInTx(
             value,
             requiredByTeamPolicy,
             transcriptShareable,
+            ...opening,
+            ...(alreadyHadAccess ? { alreadyHadAccess: true as const } : {}),
             directShare: storedDirectShare,
             effects: EMPTY_EFFECTS,
         };
     }
 
     const affectedAccountIds = await resolveAffectedAccountIdsInTx(tx, subject);
-    const before = await resolveStructuralSessionAccessForAccountsInTx(tx, {
-        sessionId: params.sessionId,
-        accountIds: affectedAccountIds,
-    });
+    const before = minimumSubject && minimumAccess === "denied"
+        ? new Map([[minimumSubject.accountId, null]])
+        : await resolveStructuralSessionAccessForAccountsInTx(tx, { sessionId: params.sessionId, accountIds: affectedAccountIds });
 
     let directShare: SessionAccessDirectShareRow | null = null;
     if (subject.kind === "account") {
@@ -1187,6 +1257,7 @@ export async function putSessionAccessGrantInTx(
         value,
         requiredByTeamPolicy,
         transcriptShareable,
+        ...opening,
         directShare,
         effects,
     };

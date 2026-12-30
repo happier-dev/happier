@@ -302,4 +302,115 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
         expect(archived.json().candidates.map((candidate: { reason: string | null }) => candidate.reason))
             .toEqual(['session_access_external_sharing_disabled', 'session_access_external_sharing_disabled']);
     });
+
+    it("reports current transcript access for the listed Accounts when the manager opts in", async () => {
+        const account = () => db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const [owner, direct, teammate, groupmate, unshared, revoked, signInMember] = await Promise.all(
+            Array.from({ length: 7 }, account),
+        );
+        const [team, groupTeam, signInTeam] = await Promise.all([
+            db.team.create({ data: { name: "Readers" } }),
+            db.team.create({ data: { name: "Review Team" } }),
+            db.team.create({ data: {
+                name: "Sign-in Team",
+                authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }] },
+            } }),
+        ]);
+        for (const [member, memberTeam] of [[teammate, team], [groupmate, groupTeam], [signInMember, signInTeam]]) {
+            await inTx(tx => admitTeamMemberInTx(tx, {
+                teamId: memberTeam.id, accountId: member.id, role: "member", historyAccess: "all_existing",
+            }));
+        }
+        const membership = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: groupTeam.id, accountId: groupmate.id } },
+        });
+        const group = await db.teamGroup.create({
+            data: { teamId: groupTeam.id, name: storedPlainPrivateLabel("Reviewers") },
+        });
+        await db.teamGroupMembership.create({
+            data: { teamId: groupTeam.id, teamGroupId: group.id, teamMembershipId: membership.id },
+        });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}", currentStorageState: "hosted",
+        } });
+        const grant = { sessionId: session.id, createdByAccountId: owner.id, accessLevel: "view" as const };
+        await db.sessionGrant.createMany({ data: [
+            { ...grant, principalKind: "account", accountId: direct.id },
+            { ...grant, principalKind: "account", accountId: revoked.id },
+            { ...grant, principalKind: "team", teamId: team.id, effectiveAt: new Date() },
+            { ...grant, principalKind: "group", teamGroupId: group.id, effectiveAt: new Date() },
+            { ...grant, principalKind: "team", teamId: signInTeam.id, effectiveAt: new Date() },
+        ] });
+        const accountSubjects = [direct, teammate, groupmate, unshared, revoked, signInMember].map(
+            ({ id: accountId }) => ({ kind: "account" as const, accountId }),
+        );
+        const subjects = [...accountSubjects, { kind: "team", teamId: team.id }, accountSubjects[0]];
+        const headers = { "x-test-user-id": owner.id };
+        const inspect = (includeRecipientReadAccess?: boolean) => app.inject({
+            method: "POST", url: "/v2/sessions/access-candidates/inspect", headers,
+            payload: { v: 1, sessionId: session.id, subjects, includeRecipientReadAccess },
+        });
+        const legacy = await inspect();
+        expect(legacy.statusCode, legacy.body).toBe(200);
+        expect(legacy.json().candidates).toEqual(subjects.slice(0, -1).map(subject => ({ subject, reason: null })));
+
+        const expected = (revokedCanRead: boolean) => [
+            ...[true, true, true, false, revokedCanRead].map((canReadSession, index) => ({
+                subject: accountSubjects[index], reason: null, canReadSession,
+            })),
+            { subject: accountSubjects[5], reason: null },
+            { subject: subjects[6], reason: null },
+        ];
+        const before = await inspect(true);
+        expect(before.statusCode, before.body).toBe(200);
+        expect(SessionAccessCandidatesInspectResponseV1Schema.parse(before.json()).candidates).toEqual(expected(true));
+
+        const removed = await app.inject({
+            method: "POST", url: "/v2/sessions/access-grants/remove", headers,
+            payload: { sessionId: session.id, subject: { kind: "account", accountId: revoked.id } },
+        });
+        expect(removed.statusCode, removed.body).toBe(200);
+        expect(removed.json()).toMatchObject({ changed: true });
+        const after = await inspect(true);
+        expect(after.statusCode, after.body).toBe(200);
+        expect(after.json().candidates).toEqual(expected(false));
+    });
+
+    it("preserves manager admission refusals and returns no candidate rows", async () => {
+        const account = () => db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        const [owner, reader, unqualifiedAdmin, stranger] = await Promise.all(Array.from({ length: 4 }, account));
+        const team = await db.team.create({ data: {
+            name: "Restricted administrators",
+            authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }] },
+        } });
+        await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: unqualifiedAdmin.id, role: "admin", historyAccess: "all_existing",
+        }));
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), metadata: "{}", currentStorageState: "hosted",
+        } });
+        await db.sessionGrant.createMany({ data: [
+            { sessionId: session.id, principalKind: "account", createdByAccountId: owner.id, accountId: reader.id, accessLevel: "view" },
+            { sessionId: session.id, principalKind: "team", teamId: team.id, accessLevel: "admin", effectiveAt: new Date() },
+        ] });
+        const missingSessionId = crypto.randomUUID();
+        const inspect = (actorAccountId: string, sessionId: string, includeRecipientReadAccess?: boolean) => app.inject({
+            method: "POST", url: "/v2/sessions/access-candidates/inspect", headers: { "x-test-user-id": actorAccountId },
+            payload: { v: 1, sessionId, subjects: [{ kind: "account", accountId: reader.id }], includeRecipientReadAccess },
+        });
+        const answer = (response: Awaited<ReturnType<typeof inspect>>) => ({ status: response.statusCode, body: response.json() });
+        for (const includeRecipientReadAccess of [undefined, true]) {
+            for (const viewer of [reader, stranger]) {
+                const expected = { status: 403, body: { error: "session_access_forbidden" } };
+                expect(answer(await inspect(viewer.id, missingSessionId, includeRecipientReadAccess))).toEqual(expected);
+                expect(answer(await inspect(viewer.id, session.id, includeRecipientReadAccess))).toEqual(expected);
+            }
+            expect(answer(await inspect(unqualifiedAdmin.id, session.id, includeRecipientReadAccess))).toEqual({
+                status: 403, body: { error: "session_access_authentication_required" },
+            });
+        }
+        const response = await inspect(owner.id, session.id, true);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json().candidates[0]).toMatchObject({ canReadSession: true });
+    });
 });

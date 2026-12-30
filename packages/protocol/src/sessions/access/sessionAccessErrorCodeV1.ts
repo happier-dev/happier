@@ -14,8 +14,11 @@ export const SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1 =
 export const SESSION_RESPONSIBILITY_CANDIDATES_INVALID_CURSOR_V1 =
   'invalid_cursor' as const;
 
+/** Why nobody but the owner can read a Session yet: its conversation is not published to the Home. */
+export const SESSION_TRANSCRIPT_NOT_SHAREABLE_V1 = 'session_transcript_not_shareable' as const;
+
 export const SessionAccessErrorCodeV1Schema = lazyZodSchema(() => z.enum([
-  'session_access_forbidden', 'session_access_session_not_found',
+  'session_access_forbidden', 'session_access_session_not_found', SESSION_TRANSCRIPT_NOT_SHAREABLE_V1,
   'session_access_subject_not_found', 'session_access_subject_ineligible',
   'session_access_owner_grant_invalid', 'session_access_self_grant_invalid',
   'session_access_permission_delegation_forbidden', 'session_access_permission_delegation_requires_edit',

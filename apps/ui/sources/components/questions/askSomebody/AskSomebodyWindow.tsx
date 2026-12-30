@@ -20,6 +20,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { inspectSessionAccessCandidates } from '@/sync/api/session/sessionAccessApi';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -30,7 +31,7 @@ import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
 
 import { AskPassagesForm } from './AskPassagesForm';
 import { AskSomebodyForm, type AskCard, type AskPick, type AskSomebodyValue } from './AskSomebodyForm';
-import { consultationFailureLabel } from './consultationFailureLabel';
+import { consultationFailureLabel, consultationFailureWithSharing } from './consultationFailureLabel';
 import { showLeftOutQuestions } from './showLeftOutQuestions';
 import { consultationOccurrenceKey, type ConsultationDraft } from './consultationState';
 import { useQuestionContextPassages } from './useQuestionContextPassages';
@@ -195,13 +196,16 @@ function BoundWindow(props: WindowProps & Readonly<{
         }));
     }, [items, occurrences, repeat, scope, sessionIds, titles]);
 
+    const shareCandidateId = adviser?.kind === 'person' && occurrences.every(occurrence => 'sessionId' in occurrence)
+        ? adviser.accountId : null;
+    const canShare = useShareSourceOffer(passageLifetime, shareCandidateId, sessionIds);
     const ask = React.useCallback(async () => {
         if (!adviser) return;
         setPending(true);
         setFailure(null);
         try {
             const actions = createConsultationActions(scope);
-            const recipient: ConsultationRecipient = adviser.kind === 'person' ? { adviser, share: value.share } : { adviser, share: false };
+            const recipient: ConsultationRecipient = adviser.kind === 'person' ? { adviser, share: canShare && value.share } : { adviser, share: false };
             const content = { ...recipient, line: value.line.trim(), picked: value.picked };
             const result = retryId.current ? await actions.retry(retryId.current)
                 : again ? await actions.askAgain(again.id, content) : await actions.ask({
@@ -210,21 +214,24 @@ function BoundWindow(props: WindowProps & Readonly<{
             // Another Account took over meanwhile: these questions aren't theirs to see.
             if (readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope.accountId !== scope.accountId) return;
             // Once it is on its way the question itself shows how it goes, also when that isn't sure yet.
-            const done = result.ok || result.consultation?.state === 'notConfirmed'
+            const done = result.ok || (result.consultation?.state === 'notConfirmed' && result.consultation.occurrences.length > 0)
                 || result.failure.errorCode === 'consultation_questions_settled';
             if (done) onClose();
             showLeftOutQuestions(result.leftOut ?? [], result.ok ? adviser.name : null);
             if (!done) {
-                retryId.current = result.consultation?.state === 'failed' ? result.consultation.id : null;
-                setFailure([consultationFailureLabel(result.failure), result.consultation?.canOpenAlready
-                    ? t('askSomebody.help.canOpenAlready', { name: result.consultation.adviser.name }) : null].filter(Boolean).join(' '));
+                retryId.current = result.consultation?.state === 'failed' && result.consultation.occurrences.length
+                    ? result.consultation.id : null;
+                setFailure(consultationFailureWithSharing(
+                    consultationFailureLabel(result.failure), adviser.name, result.consultation?.sourceSharing,
+                    result.consultation?.state === 'failed',
+                ));
             }
         } catch {
             setFailure(t('askSomebody.failed'));
         } finally {
             setPending(false);
         }
-    }, [adviser, again, cards, items, onClose, scope, serverId, value]);
+    }, [adviser, again, canShare, cards, items, onClose, scope, serverId, value]);
 
     const subtitle = count === 1 ? repeat?.title ?? cards[0]?.question : null;
     const togglePassage = (text: string) => {
@@ -259,7 +266,7 @@ function BoundWindow(props: WindowProps & Readonly<{
             question={<></>} />
             : screen === 'passages' ? <QuestionContextPassages lifetime={passageLifetime} occurrences={occurrences} picked={value.picked} onToggle={togglePassage} />
             : <AskSomebodyForm picks={picks} loading={loading} cards={cards} sources={Math.max(1, sessionIds.length)}
-                value={{ ...value, pick: chosenId }} canGive={false} canShare={false} disabled={pending}
+                value={{ ...value, pick: chosenId }} canGive={false} canShare={canShare} disabled={pending}
                 onChange={({ pick, ...change }) => {
                     if (pick) pressPick(pick);
                     if (Object.keys(change).length > 0) {
@@ -269,6 +276,40 @@ function BoundWindow(props: WindowProps & Readonly<{
                 }}
                 onSomebodyElse={() => setScreen('who')} onAddPassage={askerSessionId ? () => setScreen('passages') : undefined} />}
     </View>;
+}
+
+type ShareSourcePreview = 'offer' | 'refused' | 'skip';
+
+function useShareSourceOffer(binding: ServerAccountScopeLifetime | null, accountId: string | null, sessionIds: readonly string[]): boolean {
+    const requests = React.useMemo(() => new Map<string, Promise<ShareSourcePreview>>(), [binding]);
+    const selection = React.useMemo(() => ({ requests, accountId, sessionIds }), [requests, accountId, sessionIds]);
+    const [offer, setOffer] = React.useState<typeof selection | null>(null);
+    React.useEffect(() => {
+        if (!binding || !accountId) return;
+        let active = true;
+        const previews = sessionIds.map(sessionId => {
+            const key = JSON.stringify([accountId, sessionId]);
+            let preview = requests.get(key);
+            if (!preview) {
+                preview = inspectSessionAccessCandidates({
+                    scope: binding.scope, isCurrent: binding.isCurrent, sessionId,
+                    subjects: [{ kind: 'account', accountId }], includeRecipientReadAccess: true,
+                }).then((result): ShareSourcePreview => {
+                    const candidate = result.candidates.find(({ subject }) => subject.kind === 'account' && subject.accountId === accountId);
+                    if (!candidate || candidate.canReadSession === true) return 'skip';
+                    if (candidate.reason !== null) return 'refused';
+                    return candidate.canReadSession === false ? 'offer' : 'skip';
+                }, (): ShareSourcePreview => 'skip');
+                requests.set(key, preview);
+            }
+            return preview;
+        });
+        void Promise.all(previews).then(results => {
+            if (active && binding.isCurrent() && results.includes('offer') && !results.includes('refused')) setOffer(selection);
+        });
+        return () => { active = false; };
+    }, [accountId, binding, requests, selection, sessionIds]);
+    return offer === selection;
 }
 
 function QuestionContextPassages(props: Readonly<{

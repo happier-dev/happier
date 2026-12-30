@@ -1,6 +1,8 @@
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindSessionAccessActionHttpRequestV1, isSessionAccessActionIdV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SessionGrantMutationV1Schema, type SessionGrantIntentV1, type SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import { sealPreparedSessionGrantRecipientV1, SessionRecipientEnvelopeBindingError } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
 import { PrepareSessionGrantRecipientRequestV1Schema, RemoveSessionAccessGrantRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
@@ -40,9 +42,10 @@ import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePl
 import { readServedSessionKeyRow } from './servedSessionKeyRow';
 
 /** Batch preview from the same Home policy owner that admits a grant. Older Homes fail closed. */
-export async function inspectSessionAccessCandidates(options: SessionAccessRequestOptions & Readonly<{
+export async function inspectSessionAccessCandidates(options: Pick<SessionAccessRequestOptions, 'scope' | 'signal' | 'isCurrent'> & Readonly<{
     sessionId: string;
     subjects: readonly PrincipalRefV1[];
+    includeRecipientReadAccess?: boolean;
 }>) {
     const check = () => {
         if (options.signal?.aborted || options.isCurrent?.() === false) throw new SessionAccessApiError('session_access_stale_scope');
@@ -51,7 +54,9 @@ export async function inspectSessionAccessCandidates(options: SessionAccessReque
         activeRequest: async () => { throw new SessionAccessApiError('session_access_stale_scope'); },
     }, async (authority) => {
         check();
-        const body = SessionAccessCandidatesInspectRequestV1Schema.parse({ v: 1, sessionId: options.sessionId, subjects: options.subjects });
+        const body = SessionAccessCandidatesInspectRequestV1Schema.parse({
+            v: 1, sessionId: options.sessionId, subjects: options.subjects, includeRecipientReadAccess: options.includeRecipientReadAccess,
+        });
         const response = await authority.request('/v2/sessions/access-candidates/inspect', {
             method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: options.signal,
         });
@@ -256,6 +261,10 @@ async function materializeSessionGrant(params: Readonly<{
     const admittedSnapshot = await readSessionShareSnapshot(preparation);
     // Use the Home's decision before a share statement or layout migration can fail as a metadata edit.
     if (admittedSnapshot.session.access?.capabilities.manageAccess === false) {
+        if ('atLeastView' in params.mutation && params.mutation.atLeastView) {
+            // Let the grant transaction return its own refusal without preparing an envelope.
+            return { mutation: params.mutation, missingSessionKey: null, checkCurrentness: checkEncryptionScope };
+        }
         throw new SessionAccessApiError('session_access_forbidden', 403);
     }
     const snapshot = await prepareSessionShareSnapshot(preparation, admittedSnapshot);
@@ -276,7 +285,9 @@ async function materializeSessionGrant(params: Readonly<{
     }
     if (!key) {
         // Only Home commit can decide whether a retained tuple can carry this grant.
-        return { mutation: params.mutation, missingSessionKey: classifyMissingShareSessionKey(snapshot), checkCurrentness: checkEncryptionScope };
+        return { mutation: params.mutation,
+            missingSessionKey: params.mutation.atLeastView ? null : classifyMissingShareSessionKey(snapshot),
+            checkCurrentness: checkEncryptionScope };
     }
     const recipientAccountId = params.mutation.subject.accountId;
     const body = PrepareSessionGrantRecipientRequestV1Schema.parse({
@@ -458,6 +469,13 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
             }
             if (actionId === 'session.access.grant.set') {
                 const { sessionId, requiredTeamCredential: _requiredTeamCredential, ...grant } = publicInput as Record<string, unknown> & { sessionId: string };
+                if (grant.atLeastView === true) {
+                    const snapshot = await getServerFeaturesSnapshot({ serverId: authority.scope.serverId, signal });
+                    check();
+                    if (snapshot.status !== 'ready' || readServerEnabledBit(snapshot.features, 'sharing.sessionMinimumView') !== true) {
+                        throw new SessionAccessApiError('session_access_sharing_unavailable');
+                    }
+                }
                 const materialized = await materializeSessionGrant({
                     authority,
                     check,

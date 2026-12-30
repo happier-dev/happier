@@ -122,7 +122,7 @@ export function useQuestionHelp(input: Readonly<{
             const reply = replies[index];
             return {
                 id: latest.id, name: latest.adviser.name, person: latest.adviser.kind === 'person',
-                state: advice.status, failure, canOpenAlready: latest.canOpenAlready,
+                state: advice.status, failure, sourceSharing: latest.sourceSharing,
                 said: reply ? { text: reply.text, draft: !reply.suggestion ? 'none' : filled?.has(index) ? 'filled' : 'offered' } : null,
             };
         }) : noHelp,

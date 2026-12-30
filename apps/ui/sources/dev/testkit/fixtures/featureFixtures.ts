@@ -146,6 +146,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
         },
         sharing: {
             session: { enabled: true },
+            sessionMinimumView: { enabled: false },
             public: { enabled: true },
             contentKeys: { enabled: true },
             pendingQueueV2: { enabled: false },

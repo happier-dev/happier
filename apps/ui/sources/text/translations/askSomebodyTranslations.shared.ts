@@ -36,8 +36,6 @@ export type AskSomebodyCopy = Readonly<{
     source: (params: { count: number }) => string;
     sourceStays: (params: { count: number }) => string;
     sourceOpen: (params: { name: string; count: number }) => string;
-    canOpen: (params: { count: number }) => string;
-    canOpenAccessibility: (params: { name: string }) => string;
     looksAt: (params: { name: string }) => string;
     mayAnswer: (params: { name: string }) => string;
     youAnswer: string;
@@ -55,7 +53,7 @@ export type AskSomebodyCopy = Readonly<{
     noteTurn: string;
     notePerson: (params: { name: string }) => string;
     ask: (params: { name: string }) => string;
-    shareFirst: string;
+    shareFirst: (params: { count: number }) => string;
     shareFirstLine: (params: { name: string }) => string;
     failed: string;
     leftOutTitle: string;
@@ -70,7 +68,9 @@ export type AskSomebodyCopy = Readonly<{
         /** Accepted, but the message that tells them is missing. */
         untold: (params: { name: string }) => string;
         /** Asking failed after the chat was opened to them. */
-        canOpenAlready: (params: { name: string }) => string;
+        questionNotSent: string;
+        sharedSession: (params: { name: string }) => string;
+        sharedSessions: (params: { name: string; shared: number; total: number }) => string;
         takingBack: (params: { name: string }) => string;
         stopped: (params: { name: string }) => string;
         failed: (params: { name: string }) => string;

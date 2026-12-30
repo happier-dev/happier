@@ -7,7 +7,7 @@ import { buildSessionMessagesPath, SessionMessageV1Schema } from '@happier-dev/p
 
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { answerDiscussionThreadForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -289,6 +289,103 @@ it.each(['invite', 'post'] as const)("goes on after the %s of somebody else's Bo
     oneOf(sent('/messages').map(row => row.localId));
     expect(sent('/participants/invite')).toHaveLength(2);
     expect(sent('/messages')).toHaveLength(step === 'invite' ? 1 : 2);
+});
+
+it.each([false, true])('asking again starts with sharing off (storage interrupted: %s)', async storageInterrupted => {
+    const { serverId, scope, input } = await fixture();
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { conversations: { enabled: true } } } });
+    Object.assign(features.features.sharing, { sessionMinimumView: { enabled: true } });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const session = createSessionFixture({
+        id: 'private-source', serverId, encryptionMode: 'plain', access: createSessionAccessFixture('owner'),
+    });
+    homes.answer(serverId, '/v2/sessions/private-source', { body: createPlainSessionByIdResponseFixture(session) });
+    const grantPath = '/v2/sessions/access-grants/set';
+    const device = getPersistenceStorage();
+    const read = device.getString.bind(device);
+    const savedKey = `ui-state:question-consultations-v1:${serverAccountScopeKeySuffix(scope)}`;
+    let storageUnavailable = false;
+    const spy = vi.spyOn(device, 'getString').mockImplementation(key => {
+        if (key === savedKey && storageUnavailable) throw new Error('device storage unavailable');
+        return read(key);
+    });
+    homes.answer(serverId, 'POST ' + grantPath, { select: () => {
+        storageUnavailable = storageInterrupted;
+        return { body: { changed: true,
+            grant: { subject: { kind: 'account', accountId: 'bob' }, accessLevel: 'view', canApprovePermissions: false },
+            canOpen: true,
+        } };
+    } });
+    const actions = createConsultationActions(scope);
+    answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    if (input.adviser.kind !== 'person') throw new Error('Expected a person');
+    let asked = await actions.ask({ ...input, adviser: input.adviser, share: true });
+    spy.mockRestore();
+    if (storageInterrupted) {
+        expect(asked).toMatchObject({
+            ok: false, failure: { errorCode: 'consultation_storage_unavailable' }, consultation: { sourceSharing: { shared: 1, total: 1 } },
+        });
+        expect(homes.requestsFor('/v1/discussions')).toHaveLength(0);
+        asked = await actions.retry(asked.consultation!.id);
+    }
+    expect(asked).toMatchObject({ ok: true, consultation: { share: true, sourceSharing: { shared: 1, total: 1 } } });
+    if (!asked.ok) throw new Error(JSON.stringify(asked));
+    const thread = answerDiscussionThreadForTests(homes, serverId, { discussionId: 'asked-again-private', loseCreate: false, loseFirstRejoin: false });
+    const again = await actions.askAgain(asked.consultation.id);
+    expect(again).toMatchObject({ ok: true, consultation: { share: false, sourceSharing: undefined } });
+    expect(again.consultation?.id).not.toBe(asked.consultation.id);
+    expect(thread.messages).toHaveLength(1);
+    expect(homes.requestsFor(grantPath)).toHaveLength(1);
+});
+
+it.each([false, true])('does not grant a second source after retirement during the first grant (refused: %s)', async refused => {
+    const { serverId, scope, input } = await fixture();
+    const [city, train] = input.items;
+    const second = { ...train!, occurrence: { ...train!.occurrence, sessionId: 'second-source' } };
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { conversations: { enabled: true } } } });
+    expect(tryWriteServerEnabledBitInPlace(features, 'sharing.sessionMinimumView', true)).toBe(true);
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    for (const item of [city!, second]) {
+        if (!('sessionId' in item.occurrence)) throw new Error('Expected a Session');
+        const { sessionId: id, requestId, turnId } = item.occurrence;
+        const session = createSessionFixture({
+            id, serverId, encryptionMode: 'plain', access: createSessionAccessFixture('owner'),
+            agentState: { requests: { [requestId]: {
+                tool: 'AskUserQuestion', arguments: { questions: item.questions }, kind: 'user_action', turnId, createdAt: 1,
+            } }, completedRequests: {} },
+            pendingUserActionRequestCount: 1,
+        });
+        homes.answer(serverId, '/v2/sessions/' + id, { body: createPlainSessionByIdResponseFixture(session) });
+    }
+    const grantPath = '/v2/sessions/access-grants/set';
+    const { forgetQuestionConsultationOccurrence } = await import('./consultationState');
+    homes.answer(serverId, 'POST ' + grantPath, { select: () => {
+        const failedRetirement = refused ? vi.spyOn(getPersistenceStorage(), 'set').mockImplementationOnce(() => {
+            throw new Error('device storage unavailable');
+        }) : undefined;
+        try { forgetQuestionConsultationOccurrence(scope, second.occurrence); }
+        finally { failedRetirement?.mockRestore(); }
+        if (refused) return { status: 403, body: { error: 'session_access_forbidden' } };
+        return { body: {
+            changed: true, canOpen: true,
+            grant: { subject: { kind: 'account', accountId: 'bob' }, accessLevel: 'view', canApprovePermissions: false },
+        } };
+    } });
+    answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    if (input.adviser.kind !== 'person') throw new Error('Expected a person');
+    const result = await createConsultationActions(scope).ask({ ...input, adviser: input.adviser, items: [city!, second], share: true });
+    expect(homes.requestsFor(grantPath)).toHaveLength(1);
+    expect(homes.requestsFor('/v1/discussions')).toHaveLength(0);
+    expect(result).toMatchObject({
+        ok: false, failure: { errorCode: refused ? 'session_access_forbidden' : 'consultation_changed' },
+        consultation: { occurrences: [city!.occurrence], sourceSharing: refused ? undefined : { shared: 1, total: 2 } },
+    });
 });
 
 it('refuses secret questions before it makes a Discussion', async () => {

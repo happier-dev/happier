@@ -18,6 +18,7 @@ describe('session access failure presentation', () => {
     const grantAndContextOutcomes: Partial<Record<SessionAccessErrorCodeV1, readonly [number, () => string]>> = {
         session_access_forbidden: [403, () => t('session.access.ownerOrAdminOnly')],
         session_access_session_not_found: [404, () => t('session.access.sessionNotAvailable')],
+        session_transcript_not_shareable: [409, () => t('externalSessions.sharingImportIncomplete')],
         session_access_subject_not_found: [404, () => t('session.access.subjectNotFound')],
         session_access_subject_ineligible: [400, () => t('session.access.subjectIneligible')],
         session_access_owner_grant_invalid: [400, () => t('session.access.ownerGrantManaged')],

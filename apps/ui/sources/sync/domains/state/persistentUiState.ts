@@ -128,6 +128,11 @@ export function createPersistentUiState<T>(
         });
         webObservationStarted = true;
     }
+    const retain = (key: string, value: T, persisted: true | string) => {
+        values.set(key, value);
+        loadedKeys.set(key, persisted);
+        publish(key);
+    };
     const set = (key: string, value: T, strict: boolean): boolean => {
         ensureWebObservation();
         const serialized = JSON.stringify(value);
@@ -143,9 +148,7 @@ export function createPersistentUiState<T>(
             handleWriteRefusal(error, strict);
             persisted = serialized;
         }
-        values.set(key, value);
-        loadedKeys.set(key, persisted);
-        publish(key);
+        retain(key, value, persisted);
         return persisted === true;
     };
     const remove = (key: string, strict: boolean): void => {
@@ -230,6 +233,7 @@ export function createPersistentUiState<T>(
         readStrict,
         set: (key: string, value: T): void => { set(key, value, false); },
         setWithPersistenceResult: (key: string, value: T): boolean => set(key, value, false),
+        retainWhileStorageUnavailable: (key: string, value: T): void => retain(key, value, JSON.stringify(value)),
         remove: (key: string) => remove(key, false),
         setStrict: (key: string, value: T): void => { set(key, value, true); },
         removeStrict: (key: string) => remove(key, true),

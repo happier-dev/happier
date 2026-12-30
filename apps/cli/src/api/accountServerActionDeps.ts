@@ -2566,7 +2566,8 @@ export function createAccountServerActionDeps(input: Readonly<{
             ...(signal ? { signal } : {}),
           });
           const physicalInput = materialized.input;
-          retainedEnvelopeFallback = materialized.retainedEnvelopeFallback;
+          retainedEnvelopeFallback = !('atLeastView' in physicalInput && physicalInput.atLeastView)
+            && materialized.retainedEnvelopeFallback;
           repairActionId = materialized.repairActionId;
           const accountEnvelopeInput = 'accountEnvelopeInput' in physicalInput
             ? physicalInput.accountEnvelopeInput

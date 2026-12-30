@@ -289,6 +289,91 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         });
     });
 
+    it("keeps a person's existing Edit grant when asked for at least View", async () => {
+        const { owner, recipient } = await fixture();
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const created = await app.inject({ method: "POST", url: "/v1/sessions", headers: headers(owner.id), payload: body("minimum-view") });
+            expect(created.statusCode, created.body).toBe(200);
+            const session = created.json().session as { id: string };
+            const grant = { sessionId: session.id, subject: { kind: "account", accountId: recipient.id }, canApprovePermissions: false };
+            const set = (payload: object) => app.inject({
+                method: "POST", url: "/v2/sessions/access-grants/set", headers: headers(owner.id), payload,
+            });
+            expect((await set({ ...grant, accessLevel: "edit" })).statusCode).toBe(200);
+            const minimum = await set({ ...grant, accessLevel: "view", atLeastView: true });
+            expect(minimum.statusCode, minimum.body).toBe(200);
+            expect(minimum.json()).toMatchObject({ changed: false, grant: { accessLevel: "edit" }, canOpen: true, alreadyHadAccess: true });
+            const detail = await app.inject({ method: "GET", url: `/v2/sessions/${session.id}`, headers: headers(recipient.id) });
+            expect(detail.statusCode, detail.body).toBe(200);
+            const denied = await app.inject({
+                method: "POST", url: "/v2/sessions/access-grants/set", headers: headers(recipient.id),
+                payload: { ...grant, accessLevel: "view", atLeastView: true },
+            });
+            expect(denied.statusCode).toBe(403);
+            expect(denied.json()).toMatchObject({ error: "session_access_forbidden" });
+        });
+    });
+
+    it("acknowledges existing collective access without returning a direct grant", async () => {
+        const { owner, recipient, team } = await fixture();
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const created = await app.inject({
+                method: "POST", url: "/v1/sessions", headers: headers(owner.id), payload: body("minimum-collective"),
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const { id: sessionId } = created.json().session;
+            const set = (subject: object, atLeastView?: true) => app.inject({
+                method: "POST", url: "/v2/sessions/access-grants/set", headers: headers(owner.id),
+                payload: { sessionId, subject, accessLevel: "view", canApprovePermissions: false, atLeastView },
+            });
+            const collective = await set({ kind: "team", teamId: team.id });
+            expect(collective.statusCode, collective.body).toBe(200);
+            const subject = { kind: "account", accountId: recipient.id };
+            const minimum = await set(subject, true);
+            expect(minimum.statusCode, minimum.body).toBe(200);
+            expect(minimum.json()).toEqual({ changed: false, alreadyHadAccess: true, subject });
+        });
+    });
+
+    it("withholds the recipient read verdict and refuses minimum View until import", async () => {
+        const { owner, recipient, team } = await fixture();
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const created = await app.inject({
+                method: "POST", url: "/v1/sessions", headers: headers(owner.id), payload: body("minimum-after-import"),
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const { id: sessionId } = created.json().session;
+            await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "machine_only" } });
+            const write = (route: string, value: object) => app.inject({
+                method: "POST", url: "/v2/sessions/access-grants/" + route, headers: headers(owner.id),
+                payload: { sessionId, ...value },
+            });
+            const grant = { accessLevel: "view", canApprovePermissions: false };
+            const collective = { kind: "team", teamId: team.id };
+            const account = { kind: "account", accountId: recipient.id };
+            const put = await write("set", { ...grant, subject: collective });
+            expect(put.statusCode, put.body).toBe(200);
+            expect(put.json()).toMatchObject({ changed: true });
+            const inspect = await app.inject({
+                method: "POST", url: "/v2/sessions/access-candidates/inspect", headers: headers(owner.id),
+                payload: { v: 1, sessionId, subjects: [account], includeRecipientReadAccess: true },
+            });
+            expect(inspect.statusCode, inspect.body).toBe(200);
+            const minimum = await write("set", { ...grant, subject: account, atLeastView: true });
+            const withdrawn = await write("remove", { subject: collective });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(withdrawn.json()).toMatchObject({ changed: true });
+            await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "snapshot_complete",
+                materializationPublicationId: "import-1", materializedThroughSourceAt: 1_700_000_000_000n, publishedThroughServerSeq: 0 } });
+            const detail = await app.inject({ method: "GET", url: `/v2/sessions/${sessionId}`, headers: headers(recipient.id) });
+
+            expect.soft(inspect.json().candidates).toEqual([{ subject: account, reason: null }]);
+            expect.soft(minimum.statusCode, minimum.body).toBe(409);
+            expect.soft(minimum.json()).toEqual({ error: "session_transcript_not_shareable" });
+            expect.soft(detail.statusCode, detail.body).toBe(404);
+        });
+    });
+
     it("notes that a person added before the import sees the Session after it, and then shows it without adding them again", async () => {
         const { owner, recipient } = await fixture();
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {

@@ -23,7 +23,7 @@ type PersonAdviser = Extract<ConsultationAdviser, { kind: 'person' }>;
 type ExecutableAdviser = Exclude<ConsultationAdviser, PersonAdviser>;
 
 export type ConsultationRecipient =
-    | Readonly<{ adviser: PersonAdviser; share: boolean }>
+    | Readonly<{ adviser: PersonAdviser; share?: boolean }>
     | Readonly<{ adviser: ExecutableAdviser; share: false }>;
 
 export type AskConsultationInput = ConsultationRecipient & Readonly<{
@@ -55,7 +55,8 @@ export type Consultation = Readonly<{
     line: string;
     picked: readonly string[];
     share: boolean;
-    canOpenAlready: boolean;
+    /** Sessions this consultation actually shared, acknowledged by their Home. */
+    sourceSharing?: Readonly<{ shared: number; total: number }>;
     state: 'asking' | 'sent' | 'stopped' | 'failed' | 'notConfirmed';
     failure?: ConsultationFailure;
 }>;

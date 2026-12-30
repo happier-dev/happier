@@ -43,12 +43,14 @@ const recordSchema = z.object({
     id: string, scope: scopeSchema, askedAt: z.number(), occurrences: z.array(occurrenceSchema),
     positions: z.record(string, z.number()), questionCount: z.number(), adviser: adviserSchema, route: z.nullable(routeSchema),
     share: z.boolean(), state: z.enum(['asking', 'sent', 'stopped', 'failed', 'notConfirmed']),
-    canOpenAlready: z.optional(z.boolean()), errorCode: z.optional(string), sealed: sealedSchema,
+    sourceSessionCount: z.optional(z.number()),
+    // Older boolean acknowledgments still suppress a retry, but did not record whether the grant was new.
+    completedSourceGrants: z.optional(z.record(string, z.union([z.enum(['shared', 'unchanged']), z.boolean()]))),
+    errorCode: z.optional(string), sealed: sealedSchema,
 });
 type ParsedRecord = z.infer<typeof recordSchema>;
 export type ConsultationDraft = z.infer<typeof draftSchema>;
-export type ConsultationRecord = Omit<ParsedRecord, 'adviser' | 'canOpenAlready'>
-    & { adviser: ConsultationAdviser; canOpenAlready: boolean };
+export type ConsultationRecord = Omit<ParsedRecord, 'adviser'> & { adviser: ConsultationAdviser };
 
 function parseRecords(value: unknown): readonly ConsultationRecord[] {
     if (!Array.isArray(value)) return [];
@@ -58,7 +60,6 @@ function parseRecords(value: unknown): readonly ConsultationRecord[] {
         return parsed.success && (parsed.data.adviser.kind === 'person' || !parsed.data.share) ? [{
             ...parsed.data,
             adviser: parsed.data.adviser as ConsultationAdviser,
-            canOpenAlready: parsed.data.canOpenAlready ?? false,
         }] : [];
     });
 }
@@ -174,10 +175,15 @@ export function readPersistedConsultationRecord(scope: ServerAccountScope, id: s
     catch { return null; }
 }
 
-export function saveConsultationRecord(record: ConsultationRecord): boolean {
+export function saveConsultationRecord(record: ConsultationRecord, storageReadable = true): boolean {
     const key = scopeKey(record.scope);
     const previous = state.read(key) ?? empty;
-    return state.setWithPersistenceResult(key, [record, ...previous.filter(item => item.id !== record.id)]);
+    const records = [record, ...previous.filter(item => item.id !== record.id)];
+    if (!storageReadable) {
+        state.retainWhileStorageUnavailable(key, records);
+        return false;
+    }
+    return state.setWithPersistenceResult(key, records);
 }
 
 /** Only an authoritative occurrence retirement calls this. Closing its presentation leaves history available. */
@@ -228,10 +234,18 @@ export async function openConsultationDraft(record: ConsultationRecord): Promise
     }
 }
 
+export function consultationSourceSessionIds(occurrences: readonly PendingRequestOccurrence[]): ReadonlySet<string> {
+    return new Set(occurrences.flatMap(occurrence => 'sessionId' in occurrence ? [occurrence.sessionId] : []));
+}
+
 export function projectConsultation(record: ConsultationRecord, draft?: ConsultationDraft | null, asking = false): Consultation {
-    const { id, scope, askedAt, occurrences, adviser, route, share, canOpenAlready } = record;
+    const { id, scope, askedAt, occurrences, adviser, route, share } = record;
+    const shared = Object.values(record.completedSourceGrants ?? {}).filter(outcome => outcome === 'shared').length;
+    const sourceSharing = shared > 0
+        ? { shared, total: record.sourceSessionCount ?? consultationSourceSessionIds(occurrences).size }
+        : undefined;
     const status = record.state === 'asking' && !asking ? 'notConfirmed' : record.state;
     const errorCode = record.errorCode ?? (status === 'notConfirmed' ? 'outcome_unknown' : undefined);
-    return { id, scope, askedAt, occurrences, adviser, route, share, canOpenAlready, state: status, line: draft?.line ?? '', picked: draft?.picked ?? [],
+    return { id, scope, askedAt, occurrences, adviser, route, share, sourceSharing, state: status, line: draft?.line ?? '', picked: draft?.picked ?? [],
         ...(errorCode ? { failure: { kind: 'failed', errorCode } } : {}) };
 }

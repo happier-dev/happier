@@ -627,7 +627,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         if (!primaryTeamId) return null;
         try {
             const result = await inspectSessionAccessCandidates({ scope: { serverId: input.scope.serverId, accountId: input.scope.accountId }, sessionId: input.sessionId,
-                availability, subjects, signal, isCurrent: isScopeCurrent });
+                subjects, signal, isCurrent: isScopeCurrent });
             if (!isScopeCurrent() || signal?.aborted) return null;
             if (result.context?.teamId !== primaryTeamId) throw new SessionAccessApiError('session_access_context_policy_unavailable');
             setCandidatePolicy((previous) => previous?.scopeKey === scopeKey && previous.primaryTeamId === primaryTeamId
@@ -657,7 +657,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 ? previous : { scopeKey, primaryTeamId, context: null, error: reason });
             return { result: null, reason };
         }
-    }, [availability, input.scope.serverId, input.scope.accountId, input.sessionId, isScopeCurrent, scopeKey]);
+    }, [input.scope.serverId, input.scope.accountId, input.sessionId, isScopeCurrent, scopeKey]);
     React.useEffect(() => {
         if (!detailsDemanded || projection.accessMode !== 'editable' || !current.snapshot?.primaryTeamId) return;
         const abort = new AbortController();

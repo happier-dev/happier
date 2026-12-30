@@ -155,6 +155,9 @@ export const UI_FEATURE_REGISTRY = {
     'sharing.session': {
         settingsToggle: undefined,
     },
+    'sharing.sessionMinimumView': {
+        settingsToggle: undefined,
+    },
     'sharing.public': {
         settingsToggle: undefined,
     },

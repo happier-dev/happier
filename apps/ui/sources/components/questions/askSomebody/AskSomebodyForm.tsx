@@ -55,7 +55,7 @@ export function AskSomebodyForm(props: Readonly<{
     value: AskSomebodyValue;
     /** Giving the answer away; absent where nobody but the person may answer. */
     canGive: boolean;
-    /** Only a chat a person could be let into offers it. */
+    /** The person is known not to read one of the Sessions, and could be let in. */
     canShare: boolean;
     onChange: (change: Partial<AskSomebodyValue>) => void;
     onSomebodyElse: () => void;
@@ -103,10 +103,10 @@ export function AskSomebodyForm(props: Readonly<{
                 onRemove={() => onChange({ picked: value.picked.filter((_, at) => at !== index) })} />)}
             {props.canShare ? <Gets icon={value.share ? 'check' : 'lock'} title={t('askSomebody.source', { count: props.sources })}
                 line={value.share ? t('askSomebody.sourceOpen', { name: pick.name, count: props.sources }) : t('askSomebody.sourceStays', { count: props.sources })}>
-                <Text variant="meta" style={styles.quiet}>{t('askSomebody.canOpen', { count: props.sources })}</Text>
+                <Text variant="meta" style={styles.quiet}>{t('askSomebody.shareFirst', { count: props.sources })}</Text>
                 <Switch testID="ask-somebody.can-open" value={value.share} disabled={props.disabled}
-                    accessibilityLabel={t('askSomebody.canOpenAccessibility', { name: pick.name })} onValueChange={share => onChange({ share })} />
-            </Gets> : <Gets icon="lock" title={t('askSomebody.source', { count: props.sources })} line={t('askSomebody.sourceStays', { count: props.sources })} />}
+                    accessibilityLabel={t('askSomebody.shareFirst', { count: props.sources })} onValueChange={share => onChange({ share })} />
+            </Gets> : null}
         </View> : null}
         {count > 1 && pick ? <View style={[styles.groups, phone && styles.stacked]}>
             {value.mayAnswer ? <>
@@ -153,11 +153,13 @@ function Gets(props: React.PropsWithChildren<Readonly<{ icon: IconName; title: s
     const { theme } = useUnistyles();
     return <View style={[styles.gets, !props.first && styles.ruled]}>
         <Icon name={props.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-        <View style={styles.grow}>
-            <Text variant="body">{props.title}</Text>
-            {props.line ? <Text variant="meta" style={styles.quiet}>{props.line}</Text> : null}
+        <View style={styles.getsBody}>
+            <View style={styles.getsText}>
+                <Text variant="body">{props.title}</Text>
+                {props.line ? <Text variant="meta" style={styles.quiet}>{props.line}</Text> : null}
+            </View>
+            {props.children ? <View style={styles.getsChoice}>{props.children}</View> : null}
         </View>
-        {props.children}
     </View>;
 }
 
@@ -186,7 +188,11 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: theme.borderRadius.md, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base },
     half: { flexBasis: '40%' },
     getsTitle: { marginBottom: theme.space.s4 },
-    gets: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingVertical: theme.space.s8 },
+    gets: { flexDirection: 'row', alignItems: { xs: 'flex-start', md: 'center' }, gap: theme.space.s10, paddingVertical: theme.space.s8 },
+    // A phone has no room for the sentence beside its switch.
+    getsBody: { flex: 1, minWidth: 0, flexDirection: { xs: 'column', md: 'row' }, alignItems: { xs: 'stretch', md: 'center' }, gap: theme.space.s10 },
+    getsText: { flexGrow: { xs: 0, md: 1 }, flexShrink: 1, flexBasis: { xs: 'auto', md: 0 }, minWidth: 0 },
+    getsChoice: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s10 },
     ruled: { borderTopWidth: 1, borderTopColor: theme.colors.border.default },
     lineBlock: { gap: theme.space.s8 },
 }));

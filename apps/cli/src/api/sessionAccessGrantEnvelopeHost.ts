@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { bindSessionAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import {
@@ -227,6 +228,10 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   repairActionId?: 'session.access.layout.update';
 }>> {
   const logical = SessionAccessGrantSetActionInputV1Schema.parse(params.input);
+  if (logical.atLeastView && (params.serverFeaturesSnapshot?.status !== 'ready'
+    || readServerEnabledBit(params.serverFeaturesSnapshot.features, 'sharing.sessionMinimumView') !== true)) {
+    throw new SessionAccessGrantEnvelopeHostError('session_access_sharing_unavailable');
+  }
   if (logical.subject.kind !== 'account') {
     if (params.credentials?.token === params.token) {
       await updateSessionShareStatement({

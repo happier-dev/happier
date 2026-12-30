@@ -2,7 +2,7 @@ import { createAskSomebodyTranslations } from '../askSomebodyTranslations.shared
 import { pluralPl } from '../workflowTranslations.shared';
 
 const pytania = (count: number) => count === 1 ? 'pytanie' : `${count} ${pluralPl(count, 'pytanie', 'pytania', 'pytań')}`;
-const czaty = (count: number) => `${count} ${pluralPl(count, 'czat', 'czaty', 'czatów')}`;
+const sesje = (count: number) => `${count} ${pluralPl(count, 'sesja', 'sesje', 'sesji')}`;
 
 export const askSomebody = createAskSomebodyTranslations({
     open: "Zapytaj kogoś…",
@@ -21,7 +21,7 @@ export const askSomebody = createAskSomebodyTranslations({
         agent: ({ count, folder }) => folder ? `Czyta ${pytania(count)} i twoje pliki w ${folder}` : `Czyta ${pytania(count)}`,
         session: ({ count }) => `Czyta ${pytania(count)}. Zna własny czat`,
         bot: ({ count }) => `Czyta ${pytania(count)} i to, do czego ma już dostęp`,
-        person: ({ count }) => `Widzi ${pytania(count)} i twoją notatkę, bez dostępu do ${count === 1 ? 'twojego czatu' : 'twoich czatów'}`,
+        person: ({ count }) => `Widzi ${pytania(count)} i twoją notatkę`,
     },
     otherAccount: "Należy do kogoś innego, kto też może to przeczytać",
     somebodyElse: "Ktoś inny…",
@@ -37,11 +37,9 @@ export const askSomebody = createAskSomebodyTranslations({
     gets: ({ name }) => `Co dostaje ${name}`,
     getsQuestions: ({ count }) => `${count === 1 ? 'Pytanie' : pytania(count)} z opcjami odpowiedzi`,
     getsLine: "Twoja notatka",
-    source: ({ count }) => count === 1 ? 'Czat źródłowy' : `${czaty(count)} z pytaniami`,
+    source: ({ count }) => count === 1 ? 'Sesja źródłowa' : `${sesje(count)} z pytaniami`,
     sourceStays: ({ count }) => count === 1 ? 'Zostaje u ciebie' : 'Zostają u ciebie',
-    sourceOpen: ({ name, count }) => `${name} może przeczytać ${count === 1 ? 'cały czat' : 'całe czaty'}, także wcześniejsze wiadomości`,
-    canOpen: ({ count }) => count === 1 ? 'Może otworzyć czat' : 'Może otworzyć czaty',
-    canOpenAccessibility: ({ name }) => `${name} może otworzyć czat`,
+    sourceOpen: ({ name, count }) => `${name} może przeczytać ${count === 1 ? 'całą sesję' : 'całe sesje'}, także wcześniejsze wiadomości, ale nie może w ${count === 1 ? 'niej' : 'nich'} pisać`,
     looksAt: ({ name }) => `${name} sprawdza`,
     mayAnswer: ({ name }) => `${name} może odpowiedzieć`,
     youAnswer: "Ty wysyłasz odpowiedź",
@@ -59,7 +57,7 @@ export const askSomebody = createAskSomebodyTranslations({
     noteTurn: "Zużywa jedną turę. Możesz ją zatrzymać",
     notePerson: ({ name }) => `${name} dostanie teraz wiadomość`,
     ask: ({ name }) => `Zapytaj: ${name}`,
-    shareFirst: "Najpierw udostępnij sesję",
+    shareFirst: ({ count }) => count === 1 ? "Najpierw udostępnij sesję" : "Najpierw udostępnij sesje",
     shareFirstLine: ({ name }) => `${name} nie może jeszcze otworzyć tej sesji ani w niej odpowiedzieć.`,
     failed: "Nie udało się wysłać pytania.",
     leftOutTitle: 'Już rozstrzygnięte, więc nie wysłano',
@@ -72,7 +70,9 @@ export const askSomebody = createAskSomebodyTranslations({
         hasMayAnswer: ({ name }) => `${name} ma pytanie i może odpowiedzieć. Ty też możesz`,
         waiting: ({ name }) => `${name} zacznie, gdy komputer znów będzie online`,
         untold: ({ name }) => `${name} może odpowiedzieć, ale jeszcze o tym nie wie`,
-        canOpenAlready: ({ name }) => `${name} może już otworzyć czat.`,
+        questionNotSent: "Nie wysłano pytania.",
+        sharedSession: ({ name }) => `Sesja została już udostępniona osobie ${name}.`,
+        sharedSessions: ({ name, shared, total }) => `Osobie ${name} udostępniono już ${shared} z ${total} sesji.`,
         takingBack: ({ name }) => `${name} nadal ma pytanie. Czekamy na komputer`,
         stopped: ({ name }) => `Zatrzymano działanie. Odbiorca: ${name}`,
         failed: ({ name }) => `Nie udało się wysłać pytania. Odbiorca: ${name}`,

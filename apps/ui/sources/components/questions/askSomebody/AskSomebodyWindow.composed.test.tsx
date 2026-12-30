@@ -2,6 +2,7 @@ import '@happier-dev/protocol/actions/actionApprovalPolicy';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { SetSessionAccessGrantRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { askAboutQuestions } from '@/components/inbox/questions/askAboutQuestions';
@@ -22,7 +23,9 @@ import { openAskSomebody } from './openAskSomebody';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 
+const inspectPath = '/v2/sessions/access-candidates/inspect';
 const sourceId = 'inbox-source';
+const secondSourceId = 'second-source';
 const messagePath = `/v1/sessions/${sourceId}/messages`;
 const question = 'Which town can we reach?';
 const line = 'We have to leave by noon.';
@@ -40,13 +43,15 @@ afterEach(async () => {
     boundary = undefined;
 });
 
-async function openWindow({ advisers = [], borrowed = [], people = [], holdAdvisers = false, otherHome = false, settled }: {
+async function openWindow({ advisers = [], borrowed = [], people = [], holdAdvisers = false, otherHome = false, settled, secondSource = false, minimumView = false }: {
     advisers?: string[];
     /** Advisers of somebody else, who let this person write to them. */
     borrowed?: string[];
     people?: readonly (typeof ada)[];
     holdAdvisers?: boolean;
     otherHome?: boolean;
+    minimumView?: boolean;
+    secondSource?: boolean;
     /** A second question of the window that its Session no longer waits for. */
     settled?: string;
 } = {}) {
@@ -57,36 +62,52 @@ async function openWindow({ advisers = [], borrowed = [], people = [], holdAdvis
         sessions: { enabled: true, filteredListing: { enabled: true }, conversations: { enabled: true } },
         encryption: { plaintextStorage: { enabled: true } },
     } });
+    if (minimumView) {
+        Object.assign(features.features.sharing, { session: { enabled: true }, sessionMinimumView: { enabled: true } });
+        home.http.answer(serverId, 'POST ' + inspectPath, { select: input => inspectResponse(input, false) });
+    }
     home.http.answer(serverId, '/v1/features', { body: features });
     home.http.answer(serverId, '/v1/features/authenticated', { body: features });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     home.setRows(serverId, advisers, borrowed);
     if (holdAdvisers) home.holdQueries(serverId);
     if (!otherHome) storage.getState().activateSessionLocalStateScope({ serverId, accountId });
-    for (const id of [sourceId, ...advisers]) {
+    for (const id of [sourceId, ...(secondSource ? [secondSourceId] : []), ...advisers]) {
+        const source = id === sourceId || id === secondSourceId;
         const session = createSessionFixture({ id, serverId, encryptionMode: 'plain', access: createSessionAccessFixture(borrowed.includes(id) ? 'edit' : 'owner'),
-            ...(id === sourceId ? { active: true, agentState: { requests: {
+            ...(source ? { active: true, agentState: { requests: {
                 'inbox-question': { tool: 'AskUserQuestion', arguments: { questions: [{ question, options: [] }] },
                     kind: 'user_action' as const, turnId: 'inbox-turn', createdAt: 1 },
             }, completedRequests: {} } } : {}),
             metadata: id === sourceId ? { path: '/travel', host: 'laptop' } : { path: `/${id}`, host: 'laptop', flavor: 'codex' } });
         home.http.answer(serverId, `/v2/sessions/${id}`, { body: createPlainSessionByIdResponseFixture(session) });
-        if (id === sourceId) storage.getState().applySessions([session]);
+        if (source) storage.getState().applySessions([session]);
     }
     home.http.answer(serverId, '/v1/teams/list', { body: { items: [], nextCursor: null } });
     home.http.answer(serverId, '/v1/user/search', { body: { users: people, nextCursor: null } });
 
     const screen = rendered = await renderScreen(<AppPaneProvider><ModalProvider /></AppPaneProvider>);
-    const member = (id: string, asked: string) => ({
-        key: id, address: { serverId, sessionId: sourceId }, sessionTitle: 'Travel',
+    const member = (id: string, asked: string, sessionId = sourceId) => ({
+        key: id, address: { serverId, sessionId }, sessionTitle: 'Travel',
         request: { kind: 'user_action' as const, tool: 'AskUserQuestion', id, turnId: 'inbox-turn', createdAt: 1,
             arguments: { questions: [{ question: asked, options: [] }] } },
     });
-    await act(async () => askAboutQuestions([member('inbox-question', question), ...(settled ? [member('settled-question', settled)] : [])]));
+    await act(async () => askAboutQuestions([
+        member('inbox-question', question),
+        ...(secondSource ? [member('inbox-question', 'Which train will we take?', secondSourceId)] : []),
+        ...(settled ? [member('settled-question', settled)] : []),
+    ]));
     return { screen, home, serverId, accountId };
 }
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
+
+function inspectResponse(input: unknown, canReadSession?: boolean) {
+    const { subjects } = input as { subjects: readonly { kind: 'account'; accountId: string }[] };
+    return { body: { v: 1, context: null, candidates: subjects.map(subject => ({
+        subject, reason: null, ...(canReadSession === undefined ? {} : { canReadSession }),
+    })) } };
+}
 
 const posts = (home: SessionListQuerySourceHarness) => home.http.requestsFor('/v1/discussions').filter(request => request.method === 'POST');
 const messageReads = (home: SessionListQuerySourceHarness) => home.http.requests.filter(request => request.path.split('?')[0] === messagePath);
@@ -334,4 +355,190 @@ it('sends one question when Ask is pressed twice at once', async () => {
     await act(async () => { ask.props.onPress({ stopPropagation() {}, preventDefault() {} }); ask.props.onPress({ stopPropagation() {}, preventDefault() {} }); });
     await vi.waitFor(() => expect(askButton(screen)).toBeUndefined());
     expect(posts(home)).toHaveLength(1);
+});
+
+const grantPath = '/v2/sessions/access-grants/set';
+const singleShareFailure = `${t('askSomebody.help.questionNotSent')} ${t('askSomebody.help.sharedSession', { name: 'Ada' })}`;
+const partialShareFailure = `${t('askSomebody.help.questionNotSent')} ${t('askSomebody.help.sharedSessions', { name: 'Ada', shared: 1, total: 2 })}`;
+const grantRequests = (home: SessionListQuerySourceHarness) => home.http.requestsFor(grantPath);
+
+async function chooseSourceSharing(screen: Screen) {
+    await vi.waitFor(() => expect(screen.findByTestId('ask-somebody.can-open')).not.toBeNull());
+    const toggle = screen.findByTestId('ask-somebody.can-open');
+    expect(toggle?.props.value).toBe(false);
+    await act(async () => toggle!.props.onValueChange(true));
+}
+
+it('keeps the successful source grant and question ID when the window retries a failed post', async () => {
+    const { screen, home, serverId, accountId } = await openWindow({ people: [ada], minimumView: true });
+    await chooseVisibleAda(screen);
+    await chooseSourceSharing(screen);
+    home.http.answer(serverId, 'POST ' + grantPath, { body: {
+        changed: true, grant: { subject: { kind: 'account', accountId: 'human-ada' }, accessLevel: 'view', canApprovePermissions: false }, canOpen: true,
+    } });
+    home.http.answer(serverId, 'POST /v1/discussions', { status: 403, body: { error: 'discussion_access_forbidden' } });
+    await screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(singleShareFailure));
+    const thread = answerDiscussionThreadForTests(home.http, serverId, { accountId, loseCreate: false, loseFirstRejoin: false });
+    await screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(thread.messages).toHaveLength(1));
+    expect(grantRequests(home)).toHaveLength(1);
+    expect(grantRequests(home)[0]?.input).toMatchObject({ atLeastView: true });
+    const [first, second] = posts(home);
+    expect(DiscussionCreateRequestV1Schema.parse(second?.input)).toEqual(DiscussionCreateRequestV1Schema.parse(first?.input));
+});
+
+it('shows the source grant owner’s refusal and does not post', async () => {
+    const { screen, home, serverId } = await openWindow({ people: [ada], minimumView: true });
+    await chooseVisibleAda(screen);
+    await chooseSourceSharing(screen);
+    home.http.answer(serverId, 'POST ' + grantPath, { status: 403, body: { error: 'session_access_forbidden' } });
+    await screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.access.ownerOrAdminOnly')));
+    expect(grantRequests(home)).toHaveLength(1);
+    expect(posts(home)).toHaveLength(0);
+    expect(screen.getTextContent()).not.toContain(singleShareFailure);
+});
+
+it('names the Session already shared when the next grant is refused and preserves the refusal', async () => {
+    const { screen, home, serverId } = await openWindow({ people: [ada], minimumView: true, secondSource: true });
+    await chooseVisibleAda(screen);
+    await chooseSourceSharing(screen);
+    home.http.answer(serverId, 'POST ' + grantPath, { select: input => SetSessionAccessGrantRequestV1Schema.parse(input).sessionId === secondSourceId
+        ? { status: 403, body: { error: 'session_access_forbidden' } }
+        : { body: { changed: true, grant: {
+            subject: { kind: 'account', accountId: ada.id }, accessLevel: 'view', canApprovePermissions: false,
+        }, canOpen: true } },
+    });
+    await screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.access.ownerOrAdminOnly')));
+    expect(grantRequests(home).map(request => SetSessionAccessGrantRequestV1Schema.parse(request.input).sessionId)).toEqual([sourceId, secondSourceId]);
+    expect(posts(home)).toHaveLength(0);
+    expect(screen.getTextContent()).toContain(partialShareFailure);
+});
+
+it('posts without claiming to have shared a Session the adviser could already access', async () => {
+    const { screen, home, serverId } = await openWindow({ people: [ada], minimumView: true });
+    await chooseVisibleAda(screen);
+    await chooseSourceSharing(screen);
+    home.http.answer(serverId, 'POST ' + grantPath, { body: {
+        changed: false, alreadyHadAccess: true, subject: { kind: 'account', accountId: ada.id },
+    } });
+    home.http.answer(serverId, 'POST /v1/discussions', { status: 403, body: { error: 'discussion_access_forbidden' } });
+    await screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.permissionDenied')));
+    expect(posts(home)).toHaveLength(1);
+    expect(screen.getTextContent()).not.toContain(singleShareFailure);
+});
+
+it('asks once per selected person and Session and offers sharing only for a known missing grant', async () => {
+    const sam = { ...ada, id: 'human-sam', firstName: 'Sam', username: 'sam' };
+    const { screen, home, serverId } = await openWindow({ people: [ada, sam], minimumView: true, secondSource: true });
+    const slow = createDeferred<ReturnType<typeof inspectResponse>>();
+    home.http.answer(serverId, 'POST ' + inspectPath, { select: input => {
+        const { sessionId, subjects } = input as { sessionId: string; subjects: readonly { accountId: string }[] };
+        return subjects[0]?.accountId === sam.id
+            ? inspectResponse(input, sessionId === sourceId ? true : undefined)
+            : sessionId === sourceId ? slow.promise : inspectResponse(input, true);
+    } });
+    expect(home.http.requestsFor(inspectPath)).toHaveLength(0);
+    await chooseVisibleAda(screen);
+    await vi.waitFor(() => expect(home.http.requestsFor(inspectPath)).toHaveLength(2));
+    await pressTestInstanceAsync(radio(screen, 'account:human-sam')!);
+    await vi.waitFor(() => expect(home.http.requestsFor(inspectPath)).toHaveLength(4));
+    await act(async () => screen.changeTextByTestId('ask-somebody.line', line));
+    await act(async () => slow.resolve(inspectResponse({ subjects: [{ kind: 'account', accountId: ada.id }] }, false)));
+    expect(screen.findByTestId('ask-somebody.can-open')).toBeNull();
+    // Nothing is said about Sessions that aren't known to be closed to this person.
+    expect(screen.getTextContent()).not.toContain(t('askSomebody.sourceStays', { count: 2 }));
+    await chooseVisibleAda(screen);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Share the Sessions first'));
+    expect(screen.findByTestId('ask-somebody.can-open')?.props.value).toBe(false);
+    expect(home.http.requestsFor(inspectPath).map(request => request.input)).toEqual(
+        [ada, sam].flatMap(person => [sourceId, secondSourceId].map(sessionId => ({
+            v: 1, sessionId, subjects: [{ kind: 'account', accountId: person.id }], includeRecipientReadAccess: true,
+        }))),
+    );
+});
+
+it('sends without source access when an older Home rejects inspecting recipient access', async () => {
+    const { screen, home, serverId, accountId } = await openWindow({ people: [ada] });
+    home.http.answer(serverId, 'POST ' + inspectPath, { status: 400, body: { error: 'invalid_request' } });
+    await chooseVisibleAda(screen);
+    await vi.waitFor(() => expect(home.http.requestsFor(inspectPath)).toHaveLength(1));
+    expect(screen.findByTestId('ask-somebody.can-open')).toBeNull();
+    const thread = answerDiscussionThreadForTests(home.http, serverId, { accountId, loseCreate: false, loseFirstRejoin: false });
+    await screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(thread.messages).toHaveLength(1));
+    expect(grantRequests(home)).toHaveLength(0);
+});
+
+it.each([
+    { secondSource: false, verdict: false }, { secondSource: true, verdict: false }, { secondSource: true, verdict: undefined },
+])('sends without offering a share forbidden by the Team (%j)', async ({ secondSource, verdict }) => {
+    const { screen, home, serverId, accountId } = await openWindow({ people: [ada], minimumView: true, secondSource });
+    home.http.answer(serverId, 'POST ' + inspectPath, { select: input => {
+        const { sessionId } = input as { sessionId: string };
+        if (secondSource && sessionId === sourceId) return inspectResponse(input, false);
+        const response = inspectResponse(input, verdict);
+        const reason = 'session_access_external_sharing_disabled';
+        return { body: { ...response.body, context: {
+            teamId: 'private-team', name: 'Private Team', archived: false, externalSharingReason: reason,
+        }, candidates: response.body.candidates.map(candidate => ({ ...candidate, reason })) } };
+    } });
+    await chooseVisibleAda(screen);
+    await vi.waitFor(() => expect(home.http.requestsFor(inspectPath)).toHaveLength(secondSource ? 2 : 1));
+    expect(screen.findByTestId('ask-somebody.can-open')).toBeNull();
+    const thread = answerDiscussionThreadForTests(home.http, serverId, { accountId, loseCreate: false, loseFirstRejoin: false });
+    await screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(thread.messages).toHaveLength(1));
+    expect(grantRequests(home)).toHaveLength(0);
+});
+
+it.each([
+    ['refuses it', { status: 403, body: { error: 'discussion_access_forbidden' } }, true],
+    ['leaves it unknown', { dispatchThenFail: true }, false],
+] as const)('reports the confirmed share when the last question settles while the message is under way and Home %s', async (_, answer, notSent) => {
+    const { screen, home, serverId } = await openWindow({ people: [ada], minimumView: true });
+    await chooseVisibleAda(screen);
+    await chooseSourceSharing(screen);
+    home.http.answer(serverId, 'POST ' + grantPath, { body: {
+        changed: true, grant: {
+            subject: { kind: 'account', accountId: ada.id }, accessLevel: 'view', canApprovePermissions: false,
+        }, canOpen: true,
+    } });
+    const posted = createDeferred<void>();
+    home.http.answer(serverId, 'POST /v1/discussions', { respondAfter: posted.promise, ...answer });
+    const sending = screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(posts(home)).toHaveLength(1));
+    await act(async () => storage.getState().applySessions([createSessionFixture({
+        id: sourceId, serverId, encryptionMode: 'plain', access: createSessionAccessFixture('owner'), active: true,
+        agentStateVersion: 2, agentState: { requests: {}, completedRequests: {} },
+        metadata: { path: '/travel', host: 'laptop' },
+    })]));
+    await act(async () => { posted.resolve(); await sending; });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('askSomebody.help.sharedSession', { name: 'Ada' })));
+    expect(screen.getTextContent().includes(t('askSomebody.help.questionNotSent'))).toBe(notSent);
+});
+
+it('reports the confirmed share when the last question settles while Home grants access', async () => {
+    const { screen, home, serverId } = await openWindow({ people: [ada], minimumView: true });
+    await chooseVisibleAda(screen);
+    await chooseSourceSharing(screen);
+    const granted = createDeferred<void>();
+    home.http.answer(serverId, 'POST ' + grantPath, { respondAfter: granted.promise, body: {
+        changed: true, grant: {
+            subject: { kind: 'account', accountId: ada.id }, accessLevel: 'view', canApprovePermissions: false,
+        }, canOpen: true,
+    } });
+    const sending = screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(grantRequests(home)).toHaveLength(1));
+    await act(async () => storage.getState().applySessions([createSessionFixture({
+        id: sourceId, serverId, encryptionMode: 'plain', access: createSessionAccessFixture('owner'), active: true,
+        agentStateVersion: 2, agentState: { requests: {}, completedRequests: {} },
+        metadata: { path: '/travel', host: 'laptop' },
+    })]));
+    await act(async () => { granted.resolve(); await sending; });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(singleShareFailure));
+    expect(posts(home)).toHaveLength(0);
 });

@@ -1,4 +1,5 @@
 import {
+    SESSION_TRANSCRIPT_NOT_SHAREABLE_V1,
     SessionAccessErrorCodeV1Schema,
     type SessionAccessErrorCodeV1,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
@@ -40,6 +41,8 @@ function sessionAccessFailureMessage(code: string, status?: number): string {
             return t('session.access.ownerGrantManaged');
         case 'invalid_request':
             return t('session.access.requestInvalid');
+        case SESSION_TRANSCRIPT_NOT_SHAREABLE_V1:
+            return t('externalSessions.sharingImportIncomplete');
         case 'session_access_session_not_found':
             return t('session.access.sessionNotAvailable');
         case 'session_access_permission_delegation_forbidden':

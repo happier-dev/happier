@@ -8,7 +8,8 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import type { ConsultationAdvice } from './askSomebodyTypes';
+import type { Consultation, ConsultationAdvice } from './askSomebodyTypes';
+import { consultationFailureWithSharing } from './consultationFailureLabel';
 
 /** What a question shows while somebody else looks at it, and what they said. */
 export type QuestionHelp = Readonly<{
@@ -22,8 +23,8 @@ export type QuestionHelp = Readonly<{
     takingBack?: boolean;
     /** They may answer, but the message that tells them is missing. */
     untold?: boolean;
-    /** Asking failed after the chat was opened to them, so they can already read it. */
-    canOpenAlready?: boolean;
+    /** Acknowledged shares made while asking this person. */
+    sourceSharing?: Consultation['sourceSharing'];
     /** Why it couldn't be asked, in the owner's words. */
     failure?: string;
     /** The adviser’s reply and whether it yielded a draft for this question. */
@@ -57,7 +58,7 @@ export function QuestionHelpLine({ help, questionIndex = 0, onStop, onTryAgain, 
     const busy = !help.untold && (state === 'asking' || (!person && (state === 'sent' || state === 'working')));
     const icon: IconName = help.untold || state === 'failed' || state === 'notConfirmed' ? 'warning-circle' : state === 'stopped' ? 'stop' : state === 'waitingForComputer' || help.takingBack ? 'clock' : 'user-circle';
     const reason = state === 'failed' || state === 'notConfirmed'
-        ? [help.failure, help.canOpenAlready ? t('askSomebody.help.canOpenAlready', { name }) : null].filter(Boolean).join(' ') : '';
+        ? consultationFailureWithSharing(help.failure, name, help.sourceSharing, state === 'failed') : '';
     return <View testID={`question-help.${state}`} accessibilityLiveRegion="polite" style={styles.line}>
         <View style={styles.mark}>{busy ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
             : <Icon name={icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}</View>

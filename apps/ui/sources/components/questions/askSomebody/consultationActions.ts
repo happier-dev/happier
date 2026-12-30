@@ -4,8 +4,8 @@ import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussio
 import { matchesPendingRequestOccurrence, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 
 import { randomUUID } from '@/platform/randomUUID';
-import { createSessionAccessClient, SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
 import { createDiscussionClient, type DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
+import { createSessionAccessClient, SessionAccessApiError, SessionAccessApprovalPendingError } from '@/sync/api/session/sessionAccessApi';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -15,7 +15,7 @@ import { readPendingNavigationDetailsBySessionId } from '@/sync/ops/sessionPendi
 
 import type { AskConsultationInput, ConsultationActions, ConsultationAdviser, ConsultationFailure, ConsultationRecipient, ConsultationResult, ConsultationRoute } from './askSomebodyTypes';
 import {
-    consultationOccurrenceKey, openConsultationDraft, prepareConsultationDraftSeal, projectConsultation, readConsultationRecord,
+    consultationOccurrenceKey, consultationSourceSessionIds, openConsultationDraft, prepareConsultationDraftSeal, projectConsultation, readConsultationRecord,
     readPersistedConsultationRecord, saveConsultationRecord, trackConsultationOccurrences, trackNewConsultationDraft, type ConsultationDraft, type ConsultationRecord,
 } from './consultationState';
 
@@ -97,7 +97,6 @@ async function readSessionOwner(scope: ServerAccountScope, sessionId: string): P
 async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): Promise<Dispatch> {
     const { adviser, scope, id } = record;
     const stillAsking = () => readConsultationRecord(scope, id)?.state === 'asking';
-    if (record.share) return { failure: failure('consultation_source_access_unavailable') };
     const text = questionText(draft);
     if (adviser.kind === 'asker') {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -153,6 +152,79 @@ async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): P
     return { route: { ...route, adviserSessionId: sessionId, messageId: post.value.message.id } };
 }
 
+function sameConsultationOccurrences(admitted: ConsultationRecord, current: ConsultationRecord): boolean {
+    const { scope } = admitted;
+    return current.occurrences.length === admitted.occurrences.length
+        && admitted.occurrences.every((occurrence, index) => {
+            const actual = current.occurrences[index];
+            return actual !== undefined && consultationOccurrenceKey(scope, occurrence) === consultationOccurrenceKey(scope, actual);
+        });
+}
+
+function intersectConsultationOccurrences(local: ConsultationRecord, persisted: ConsultationRecord): ConsultationRecord['occurrences'] {
+    if (sameConsultationOccurrences(local, persisted)) return local.occurrences;
+    const keys = new Set(persisted.occurrences.map(occurrence => consultationOccurrenceKey(local.scope, occurrence)));
+    return local.occurrences.filter(occurrence => keys.has(consultationOccurrenceKey(local.scope, occurrence)));
+}
+
+async function shareConsultationSources(
+    record: ConsultationRecord,
+    lifetime: ServerAccountScopeLifetime,
+    acknowledged: Map<string, 'shared' | 'unchanged'>,
+): Promise<ConsultationFailure | null> {
+    const { scope, id, adviser } = record;
+    if (!record.share || adviser.kind !== 'person') return null;
+    const sessionIds = consultationSourceSessionIds(record.occurrences);
+    const readAsking = () => {
+        if (!lifetime.isCurrent()) return undefined;
+        const current = readConsultationRecord(scope, id);
+        return current?.state === 'asking' ? current : undefined;
+    };
+    for (const sessionId of sessionIds) {
+        const active = readAsking();
+        if (!active) return failure('canceled');
+        if (!sameConsultationOccurrences(record, active)) return failure('consultation_changed');
+        if (record.completedSourceGrants && Object.hasOwn(record.completedSourceGrants, sessionId)) continue;
+        try {
+            // Let this admitted grant finish. Occurrence retirement only blocks the next grant or the post.
+            const grant = await createSessionAccessClient({
+                scope, sessionId, availability: 'available', isCurrent: lifetime.isCurrent,
+            }).set({
+                subject: { kind: 'account', accountId: adviser.accountId },
+                accessLevel: 'view', canApprovePermissions: false, atLeastView: true,
+            });
+            if ('grant' in grant && grant.canOpen === undefined) return failure('invalid_response');
+            const grantOutcome = grant.changed ? 'shared' : 'unchanged';
+            acknowledged.set(sessionId, grantOutcome);
+            const latest = readAsking();
+            if (!latest) return failure('canceled');
+            const persisted = readPersistedConsultationRecord(scope, id);
+            if (persisted === undefined) return failure('consultation_not_found');
+            if (persisted && persisted.state !== 'asking') return failure('canceled');
+            // Either view may have observed a retirement the other has yet to see.
+            const occurrences = persisted ? intersectConsultationOccurrences(latest, persisted) : latest.occurrences;
+            if (!occurrences.length) return failure('consultation_not_found');
+            const current = { ...(persisted ?? latest), occurrences };
+            const withGrant: ConsultationRecord = { ...current, completedSourceGrants: {
+                ...current.completedSourceGrants, [sessionId]: grantOutcome,
+            } };
+            // Keep the Home's result in memory when the strict read fails. Posting still waits for a durable save.
+            if (!saveConsultationRecord(withGrant, persisted !== null)) return failure('consultation_storage_unavailable');
+            if (!sameConsultationOccurrences(record, current)) return failure('consultation_changed');
+        } catch (error) {
+            if (error instanceof SessionAccessApiError) return {
+                ok: false, errorCode: error.code, error: error.code,
+                ...(error.failureCause ? { failureCause: error.failureCause } : {}),
+            };
+            if (error instanceof SessionAccessApprovalPendingError) return {
+                ok: false, errorCode: 'approval_required', error: 'approval_required', details: { artifactId: error.artifactId },
+            };
+            throw error;
+        }
+    }
+    return null;
+}
+
 async function stopRoute(scope: ServerAccountScope, route: ConsultationRoute | null): Promise<ConsultationFailure | null> {
     if (!route) return null;
     try {
@@ -180,12 +252,38 @@ export function createConsultationActions(scope: ServerAccountScope): Consultati
             if (!lifetime.isCurrent()) return refused('consultation_not_found');
             const persisted = readPersistedConsultationRecord(scope, record.id);
             if (!persisted) return refused(persisted === null ? 'consultation_storage_unavailable' : 'consultation_not_found');
-            const outcome = await dispatch(record, draft).catch(() => ({ failure: failure('outcome_unknown') }));
+            const acknowledged = new Map<string, 'shared' | 'unchanged'>();
+            const shareFailure = await shareConsultationSources(persisted, lifetime, acknowledged).catch(() => failure('outcome_unknown'));
+            const afterSharing = persisted.share && !shareFailure ? readConsultationRecord(scope, record.id) : undefined;
+            const blocked = shareFailure ?? (persisted.share && (!afterSharing || !sameConsultationOccurrences(record, afterSharing))
+                ? failure('consultation_changed') : null);
+            const outcome: Dispatch = blocked ? { failure: blocked }
+                : await dispatch(record, draft).catch(() => ({ failure: failure('outcome_unknown') }));
             if (!lifetime.isCurrent()) return refused('consultation_not_found');
+
+            const cause = 'failure' in outcome ? outcome.failure : null;
+            const uncertain = cause?.errorCode === 'outcome_unknown' || cause?.errorCode === 'invalid_response'
+                || cause?.errorCode === 'approval_required';
+            const retiredResult = (cause: ConsultationFailure): ConsultationResult => {
+                if ('failure' in outcome && acknowledged.size) {
+                    // Show what Home confirmed without saving or offering to retry the retired consultation.
+                    const consultation = projectConsultation({
+                        ...persisted, occurrences: [], state: uncertain && !blocked ? 'notConfirmed' : 'failed', completedSourceGrants: {
+                            ...persisted.completedSourceGrants, ...Object.fromEntries(acknowledged),
+                        },
+                    }, draft);
+                    if (consultation.sourceSharing) return { ok: false, failure: cause, consultation: { ...consultation, failure: cause } };
+                }
+                return { ok: false, failure: cause };
+            };
+            if (persisted.share && cause?.errorCode === 'consultation_not_found') return retiredResult(cause);
             const latest = readPersistedConsultationRecord(scope, record.id);
             const local = readConsultationRecord(scope, record.id);
-            if (latest === undefined || !local) return refused('consultation_not_found');
-            const current = local.state === 'stopped' ? local : latest ?? local;
+            if (latest === undefined || !local) return retiredResult(cause ?? failure('consultation_not_found'));
+            const projected = local.state === 'stopped' ? local : latest ?? local;
+            const occurrences = persisted.share && latest ? intersectConsultationOccurrences(local, latest) : projected.occurrences;
+            if (!occurrences.length) return retiredResult(cause ?? failure('consultation_not_found'));
+            const current = { ...projected, occurrences };
             const route = ('route' in outcome ? outcome.route : undefined) ?? current.route;
             if (current.state === 'stopped') {
                 const cause = route === current.route ? null : await stopRoute(scope, route);
@@ -194,13 +292,12 @@ export function createConsultationActions(scope: ServerAccountScope): Consultati
                     && readPersistedConsultationRecord(scope, record.id)) saveConsultationRecord(stopped);
                 return { ok: false, failure: cause ?? failure('canceled'), consultation: projectConsultation(stopped, draft) };
             }
-            const cause = 'failure' in outcome ? outcome.failure : null;
-            const uncertain = cause?.errorCode === 'outcome_unknown' || cause?.errorCode === 'invalid_response'
-                || cause?.errorCode === 'approval_required';
+            const completedSourceGrants = local.completedSourceGrants ?? current.completedSourceGrants;
             const settled: ConsultationRecord = {
                 ...current, route, state: cause ? uncertain ? 'notConfirmed' : 'failed' : 'sent', errorCode: cause?.errorCode,
+                completedSourceGrants,
             };
-            const saved = latest !== null && saveConsultationRecord(settled);
+            const saved = saveConsultationRecord(settled, latest !== null);
             const consultation = projectConsultation(settled, draft);
             if (cause) return { ok: false, failure: cause, consultation: { ...consultation, failure: cause } };
             return saved ? { ok: true, consultation } : { ok: false, failure: failure('consultation_storage_unavailable'), consultation };
@@ -248,7 +345,9 @@ export function createConsultationActions(scope: ServerAccountScope): Consultati
                 return [item.key, position];
             }));
             const posting = submit({ id, scope, askedAt: Date.now(), occurrences: waiting, positions, questionCount: offset - 1,
-                adviser: input.adviser, route: null, share: input.share, canOpenAlready: false, state: 'asking', sealed }, draft, lifetime);
+                adviser: input.adviser, route: null, share: input.share === true,
+                ...(input.share ? { sourceSessionCount: consultationSourceSessionIds(waiting).size } : {}),
+                state: 'asking', sealed }, draft, lifetime);
             trackConsultationOccurrences(lifetime);
             return { ...await posting, leftOut };
         } finally { admission.dispose(); }
@@ -287,10 +386,8 @@ export function createConsultationActions(scope: ServerAccountScope): Consultati
             if (!current) return refused('consultation_not_found');
             const keys = new Set(current.occurrences.map(item => consultationOccurrenceKey(scope, item)));
             const adviser = changes?.adviser ?? current.adviser;
-            const samePerson = current.adviser.kind === 'person' && adviser.kind === 'person'
-                && current.adviser.accountId === adviser.accountId;
             const recipient: ConsultationRecipient = adviser.kind === 'person'
-                ? { adviser, share: changes?.share ?? (samePerson && current.share) } : { adviser, share: false };
+                ? { adviser, share: changes?.share ?? false } : { adviser, share: false };
             return start(recipient, current.occurrences, {
                 title: changes?.title ?? draft.title, line: changes?.line ?? draft.line,
                 picked: [...(changes?.picked ?? draft.picked)], questions: draft.questions.filter(item => keys.has(item.key)),
@@ -311,7 +408,8 @@ export function createConsultationActions(scope: ServerAccountScope): Consultati
             if (!lifetime.isCurrent()) return refused('consultation_not_found');
             const persisted = readPersistedConsultationRecord(scope, id);
             if (!persisted) return refused(persisted === null ? 'consultation_storage_unavailable' : 'consultation_not_found');
-            if (readConsultationRecord(scope, id) !== record || draft.questions.length !== record.occurrences.length) {
+            if (readConsultationRecord(scope, id) !== record || draft.questions.length !== record.occurrences.length
+                || (record.share && !sameConsultationOccurrences(record, persisted))) {
                 return refused('consultation_changed');
             }
             return submit(record, draft, lifetime);

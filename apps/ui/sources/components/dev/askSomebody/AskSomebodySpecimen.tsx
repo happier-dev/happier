@@ -3,6 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AskSomebodyForm, type AskCard, type AskPick, type AskSomebodyValue } from '@/components/questions/askSomebody/AskSomebodyForm';
+import { consultationFailureWithSharing } from '@/components/questions/askSomebody/consultationFailureLabel';
 import { openAskSomebody } from '@/components/questions/askSomebody/openAskSomebody';
 import { showLeftOutQuestions } from '@/components/questions/askSomebody/showLeftOutQuestions';
 import { QuestionHelpLine, type QuestionHelp } from '@/components/questions/askSomebody/QuestionHelpLine';
@@ -34,11 +35,12 @@ const HELP: readonly QuestionHelp[] = [
     { id: '11', name: 'Codex', person: false, state: 'advised', said: null },
     { id: '12', name: 'Codex', person: false, state: 'stopped' },
     { id: '13', name: 'Customer help', person: false, state: 'failed', failure: 'You’re offline.' },
-    { id: '13b', name: 'Sam', person: true, state: 'failed', failure: 'You’re offline.', canOpenAlready: true },
+    { id: '13b', name: 'Sam', person: true, state: 'failed', failure: 'You’re offline.', sourceSharing: { shared: 1, total: 1 } },
+    { id: '13c', name: 'Sam', person: true, state: 'failed', failure: 'You’re offline.', sourceSharing: { shared: 1, total: 3 } },
     { id: '14', name: 'Sam', person: true, state: 'notConfirmed' },
 ];
 
-type Scene = Readonly<{ count: number; pick: string; /** With what comes after the first step: giving it away, opening the chat. */ later?: boolean; mayAnswer?: boolean; picked?: readonly string[] }>;
+type Scene = Readonly<{ count: number; pick: string; /** With what comes after the first step: giving it away. */ later?: boolean; /** Sam can’t open the Session. */ closed?: boolean; /** Sessions shared before asking failed. */ shared?: number; mayAnswer?: boolean; picked?: readonly string[] }>;
 
 function SpecimenWindow({ scene, setChrome, onClose }: Readonly<{ scene: Scene }> & CustomModalInjectedProps) {
     const { theme } = useUnistyles();
@@ -54,15 +56,17 @@ function SpecimenWindow({ scene, setChrome, onClose }: Readonly<{ scene: Scene }
         { id: 'sam', name: 'Sam', kind: 'person', tag: '@sam', mark: mark('user-circle'), line: t('askSomebody.reads.person', { count }) },
     ];
     const pick = picks.find(entry => entry.id === value.pick)!;
+    const failure = scene.shared === undefined ? null
+        : consultationFailureWithSharing('You’re offline.', pick.name, { shared: scene.shared, total: count }, true);
     const cards: AskCard[] = QUESTIONS.slice(0, count).map((question, index) => ({ key: String(index), question, ...(index === 3 ? { stays: 'Money stays with you' } : {}) }));
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'ask', title: t('askSomebody.title', { count }), subtitle: count === 1 ? QUESTIONS[0] : undefined,
-            footer: <ModalCardFooterActions cancel={{ onPress: onClose }} note={pick.kind === 'person' ? t('askSomebody.notePerson', { name: pick.name }) : t('askSomebody.noteTurn')}>
+            footer: <ModalCardFooterActions cancel={{ onPress: onClose }} status={failure} statusTestID="ask-somebody.failure" note={pick.kind === 'person' ? t('askSomebody.notePerson', { name: pick.name }) : t('askSomebody.noteTurn')}>
                 <RoundButton title={t('askSomebody.ask', { name: pick.name })} onPress={onClose} />
             </ModalCardFooterActions> });
-    }, [count, onClose, pick.kind, pick.name, setChrome]);
+    }, [count, failure, onClose, pick.kind, pick.name, setChrome]);
     return <View style={{ paddingHorizontal: gutter }}>
-        <AskSomebodyForm picks={picks} loading={false} cards={cards} sources={count} value={value} canGive={scene.later === true} canShare={scene.later === true} onAddPassage={noop}
+        <AskSomebodyForm picks={picks} loading={false} cards={cards} sources={count} value={value} canGive={scene.later === true} canShare={scene.closed === true} onAddPassage={noop}
             onChange={change => setValue(current => ({ ...current, ...change }))} onSomebodyElse={noop} />
     </View>;
 }
@@ -70,7 +74,11 @@ function SpecimenWindow({ scene, setChrome, onClose }: Readonly<{ scene: Scene }
 const SCENES: Readonly<Record<string, Scene>> = {
     one: { count: 1, pick: 'codex' },
     four: { count: 4, pick: 'codex' },
-    sam: { count: 4, pick: 'sam', mayAnswer: true, later: true },
+    sam: { count: 4, pick: 'sam', mayAnswer: true, later: true, closed: true },
+    samClosed: { count: 1, pick: 'sam', closed: true },
+    samFailed: { count: 1, pick: 'sam', closed: true, shared: 1 },
+    samFailedFour: { count: 4, pick: 'sam', closed: true, shared: 1 },
+    samClosedFour: { count: 4, pick: 'sam', closed: true },
     samOne: { count: 1, pick: 'sam', picked: ['The letter goes out to 1,240 people. The last one was opened by 38 %, most of them on a Tuesday morning.'] },
 };
 
