@@ -19,7 +19,7 @@ const encode = (value: Document) => new TextEncoder().encode(JSON.stringify(valu
 const decode = (value: Uint8Array): Document => JSON.parse(new TextDecoder().decode(value));
 const revisionOf = (value: Uint8Array) => `workspace-file:${value.length}:${computeSha256HexDigest(value)}`;
 
-async function setup(initial = blank, kept = false, canWrite?: () => boolean) {
+async function setup(initial = blank, kept = false, canWrite?: () => boolean, by?: string) {
     const original = encode(initial);
     const openedRef: OpenableContentRef = kept ? { kind: 'artifact', handle: 'kept-original' } : ref;
     const latest: OpenableContentRef = { kind: 'artifact', handle: 'kept-latest' };
@@ -55,7 +55,7 @@ async function setup(initial = blank, kept = false, canWrite?: () => boolean) {
             } else if (kept && revisionOf(saved) === revisionOf(bytes)) {
                 result = confirmed;
             } else if (request.expectedRevision !== revisionOf(bytes)) {
-                result = { status: 'changed', ...(kept ? { latest } : {}) };
+                result = { status: 'changed', ...(kept ? { latest } : {}), ...(by ? { by } : {}) };
             } else {
                 bytes = saved;
                 result = reply === 'lost' ? { status: 'unconfirmed', current: 'unknown', canApplyAgain: false }
@@ -259,13 +259,13 @@ it('opens the newest version after a cancel or a saved copy, not the one read fo
 });
 
 it('reviews and saves through the new kept-file handle while the original still reads its old edition', async () => {
-    const { typing, host, external, file, openedRef, latest, savedRef, publish } = await setup(blank, true);
+    const { typing, host, external, file, openedRef, latest, savedRef, publish } = await setup(blank, true, undefined, 'Sam');
     await typing.begin(cell('B6'));
     typing.type('19');
     const revision = external({ ...blank, cells: { B6: 9, C6: 14, B7: 25 } });
     await typing.save();
-    expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: false });
-    await vi.waitFor(() => expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true, places: [{ now: '9' }] }));
+    expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: false, by: 'Sam' });
+    await vi.waitFor(() => expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true, by: 'Sam', places: [{ now: '9' }] }));
     expect(host.statOpenableContent.mock.calls.map(([bound]) => bound)).toEqual([latest]);
     expect(host.readOpenableContent.mock.calls.map(([request]) => request.ref)).toEqual([latest]);
     await typing.useMine();

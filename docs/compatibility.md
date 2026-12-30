@@ -15009,6 +15009,8 @@ for the file bound to a viewer. The App negotiates the method on eligible
 mounts. Older hosts still serve `statOpenableContent` and `readOpenableContent`.
 The bundled Office renderer and the App use matching builds for the mount's
 composer chooser command, `mentionInComposer`.
+The same matching-build rule applies to the optional `by` field in a
+`changed` Office save response.
 
 In unreleased 0.3, the Plugin UI Host API 1.14 adds `setHead` and
 `onHeadPress` for installed hosted file viewers with a mounted file header.

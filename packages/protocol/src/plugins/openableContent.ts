@@ -236,7 +236,7 @@ export const OpenableContentSaveResultV1Schema = lazyZodSchema(() => z.discrimin
     name: z.optional(z.string()),
     latest: z.optional(OpenableContentRefV1Schema),
   }),
-  z.strictObject({ status: z.literal('changed'), latest: z.optional(OpenableContentRefV1Schema) }),
+  z.strictObject({ status: z.literal('changed'), latest: z.optional(OpenableContentRefV1Schema), by: z.optional(z.string()) }),
   z.strictObject({
     status: z.literal('unconfirmed'),
     current: z.enum(['original', 'unknown']),

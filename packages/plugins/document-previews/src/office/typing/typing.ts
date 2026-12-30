@@ -56,8 +56,8 @@ export type OfficeTypingState = Readonly<{
     phase:
         | Readonly<{ kind: 'ready' }>
         | Readonly<{ kind: 'saving' }>
-        | Readonly<{ kind: 'changed'; reviewing: false }>
-        | Readonly<{ kind: 'changed'; reviewing: true; places: readonly OfficeConflictPlace[] }>
+        | Readonly<{ kind: 'changed'; reviewing: false; by?: string }>
+        | Readonly<{ kind: 'changed'; reviewing: true; by?: string; places: readonly OfficeConflictPlace[] }>
         | Readonly<{ kind: 'unconfirmed'; as: 'replace' | 'copy'; current: UnconfirmedCurrent; canApplyAgain: boolean }>
         | Readonly<{ kind: 'refused'; result: Exclude<OpenableContentSaveResult, { status: 'saved' | 'changed' | 'unconfirmed' }> }>
         /** `copyName` after Save a copy; `broken` when words were saved where a number is counted. */

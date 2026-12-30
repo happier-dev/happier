@@ -3383,6 +3383,13 @@ describe('plugin UI domain client transport adapter', () => {
             result: unconfirmed,
         });
         await expect(save).resolves.toEqual(unconfirmed);
+
+        const saveAgainstOlderHost = api.saveOpenableContent?.(payload);
+        receive?.({
+            wireVersion: 1, kind: 'result', identity, requestId: 'openable-5', method: 'saveOpenableContent',
+            result: { status: 'changed' },
+        });
+        await expect(saveAgainstOlderHost).resolves.toEqual({ status: 'changed' });
     });
 
     it('rejects malformed resource bytes instead of silently decoding corrupted base64', async () => {

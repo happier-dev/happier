@@ -69,13 +69,12 @@ function rebaseParagraph(place: Extract<OfficePlace, { format: 'docx' }>, text: 
 }
 
 const ready = { kind: 'ready' } as const;
-const changed = { kind: 'changed', reviewing: false } as const;
 
 export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, canWrite, onOpened }: CreateOfficeTypingOptions): OfficeTyping {
     let opened = { bytes, revision, ref };
     let originalDraftBytes: Uint8Array | undefined;
     let comparison: Comparison | undefined;
-    let conflictRef: OpenableContentRef | undefined;
+    let conflict: { ref: OpenableContentRef; by?: string } | undefined;
     let pending: Attempt | undefined;
     let refused: Refusal | undefined;
     let active: { place: OfficePlace; base: Editable; label: string; applied?: Entry; latest?: Entry } | undefined;
@@ -143,7 +142,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         active = undefined;
         following = undefined;
         comparison = undefined;
-        conflictRef = undefined;
+        conflict = undefined;
         pending = undefined;
         refused = undefined;
         originalDraftBytes = undefined;
@@ -155,13 +154,13 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         onOpened?.(edition);
     }
 
-    function showConflict(latest: OpenableContentRef) {
+    function showConflict(latest: OpenableContentRef, by?: string) {
         following = undefined;
         pending = undefined;
         refused = undefined;
-        conflictRef = latest;
+        conflict = { ref: latest, by };
         // Keep the last comparison bytes until the latest file replaces them or the person leaves.
-        publish({ phase: changed, following: [] });
+        publish({ phase: { kind: 'changed', reviewing: false, ...(by ? { by } : {}) }, following: [] });
         void reviewLatest();
     }
 
@@ -173,13 +172,14 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
 
     /** The file as it is now when somebody else saved; undefined while the opened version is still the newest known. */
     async function newestEdition() {
-        return (conflictRef && await readEdition(conflictRef)) ?? comparison?.edition;
+        return (conflict && await readEdition(conflict.ref)) ?? comparison?.edition;
     }
 
     function reviewLatest() {
         return enqueue(async () => {
             if (state.phase.kind !== 'changed') return;
-            const latest = conflictRef ?? opened.ref;
+            const reviewed = conflict;
+            const latest = reviewed?.ref ?? opened.ref;
             const current = await readDocumentBytes(host, latest, signal);
             if (current.status !== 'ready') {
                 if (current.status !== 'changed') {
@@ -202,7 +202,8 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 results.push({ draft, now: editable?.ok ? editable.shown : null });
             }
             comparison = { edition: { ...current, ref: latest }, places };
-            publish({ phase: { kind: 'changed', reviewing: true, places: results }, editing: null, following: [] });
+            publish({ phase: { kind: 'changed', reviewing: true, places: results, ...(reviewed?.by ? { by: reviewed.by } : {}) },
+                editing: null, following: [] });
         });
     }
 
@@ -309,7 +310,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 await finished(attempt, result.revision, result.latest, result.name);
                 return;
             case 'changed':
-                showConflict(result.latest ?? attempt.request.ref);
+                showConflict(result.latest ?? attempt.request.ref, result.by);
                 return;
             case 'unconfirmed':
                 refused = undefined;
@@ -574,8 +575,8 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             if (nextRevision !== (comparison?.edition ?? opened).revision && !pending) {
                 clearFollowing();
                 // Nobody loses the field in the middle of a word: Save meets the newer version, Cancel opens it.
-                if (state.phase.kind === 'ready' || state.phase.kind === 'saving') conflictRef ??= opened.ref;
-                else showConflict(conflictRef ?? opened.ref);
+                if (state.phase.kind === 'ready' || state.phase.kind === 'saving') conflict ??= { ref: opened.ref };
+                else showConflict(conflict?.ref ?? opened.ref);
             }
             return true;
         },

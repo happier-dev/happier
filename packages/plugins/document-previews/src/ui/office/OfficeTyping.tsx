@@ -134,7 +134,7 @@ export function OfficeTypingNotice({ state }: Readonly<{ state: OfficeTypingStat
     if (state?.phase.kind !== 'changed') return null;
     return <p className="office-typing-notice" data-testid="office-typing-changed" role="status">
         <OfficeGlyph name="people" size={17} color="var(--o-need)" />
-        <span><b>{copy('typing.changed')}</b> {copy('typing.kept')}</span>
+        <span><b>{state.phase.by ? copy('typing.changedBy', { name: state.phase.by }) : copy('typing.changed')}</b> {copy('typing.kept')}</span>
     </p>;
 }
 
@@ -154,7 +154,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
 
     if (phase.kind === 'changed') {
         // The notice over the file already says it; the question comes with the newer file.
-        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} /> : null;
+        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} by={phase.by} /> : null;
     }
     if (phase.kind === 'unconfirmed') {
         return <Card kind="unconfirmed" line={copy(outcome[phase.current])}>
@@ -197,17 +197,17 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
 }
 
 /** What was typed beside what the latest file says. One place: press the right one. Several: one list, one answer. */
-function WhichIsRight({ typing, places }: Readonly<{ typing: OfficeTyping; places: readonly OfficeConflictPlace[] }>) {
+function WhichIsRight({ typing, places, by }: Readonly<{ typing: OfficeTyping; places: readonly OfficeConflictPlace[]; by?: string }>) {
     const copy = useDocumentPreviewCopy();
     const [busy, setBusy] = useState(false);
     const run = (work: () => Promise<void>) => () => { setBusy(true); void work().finally(() => setBusy(false)); };
     const only = places.length === 1;
     const words = (value: string, from: string) => <><b>{value}</b><small>{from}</small></>;
-    return <section className="office-card" data-typing="which" data-testid="office-typing-which" aria-label={copy('typing.changed')}>
+    return <section className="office-card" data-typing="which" data-testid="office-typing-which" aria-label={by ? copy('typing.changedBy', { name: by }) : copy('typing.changed')}>
         <p className="office-card-line"><b>{only ? copy('typing.whichOne', { name: places[0]!.draft.name ?? places[0]!.draft.label }) : copy('typing.whichMany', { count: places.length })}</b></p>
         <div className="office-which-places">{places.map(({ draft, now }) => {
             const mine = words(draft.shown, copy('typing.youTyped'));
-            const latest = words(now ?? copy('typing.gone'), copy('typing.somebodySaved'));
+            const latest = words(now ?? copy('typing.gone'), by ? copy('typing.savedBy', { name: by }) : copy('typing.somebodySaved'));
             return <div className="office-which" key={JSON.stringify(draft.place)}>
                 {only ? null : <small>{draft.name ?? draft.label}</small>}
                 <div className="office-which-two" data-long={draft.place.format !== 'xlsx' || undefined}>

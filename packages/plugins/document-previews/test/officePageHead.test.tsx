@@ -34,7 +34,9 @@ afterEach(async () => {
 type Waiting = { change: object | null; opened: Promise<void> };
 type Letter = Readonly<{ bytes: Uint8Array; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
 
-function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting) {
+function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting, kept = false) {
+    const openedFile = kept ? { ...file, source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const,
+        ref: { kind: 'artifact', handle: 'kept-file' } as const } : file;
     let revision = 'rev1';
     let bytes = letter?.bytes ?? workbook('12');
     let value = '12';
@@ -77,7 +79,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
             const root = createRoot(container);
             roots.set(root, container);
             const element = <T extends HTMLElement = HTMLElement>(id: string) => container.querySelector<T>('[data-testid="' + id + '"]');
-            await act(async () => root.render(officeSurface({ file, loadAdapter, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
+            await act(async () => root.render(officeSurface({ file: openedFile, loadAdapter, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
                 surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
                 plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
                 hostApi: { ...host, ...head, async readResource() { throw new Error('Unexpected Resource read'); } } as RenderContext['hostApi'],
@@ -104,8 +106,8 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     };
 }
 
-it('publishes the Office typing journey to the file head and reopens the saved value', async () => {
-    const file = fileFixture();
+it.each([undefined, 'Sam'])('publishes the Office typing journey and reopens the saved value (writer: %s)', async by => {
+    const file = fileFixture(undefined, undefined, undefined, !!by);
     const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
     let receive: ((press: HostedFileHeadPress) => void) | undefined;
     const host = {
@@ -135,11 +137,12 @@ it('publishes the Office typing journey to the file head and reopens the saved v
     file.saveOpenableContent.mockImplementationOnce(() => pending.promise);
     await press({ press: 'save' });
     expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'saving', unsaved: true }));
-    await act(async () => { pending.resolve({ status: 'changed' }); });
-    expect(page.element('office-typing-changed')).not.toBeNull();
+    await act(async () => { pending.resolve({ status: 'changed', ...(by ? { by } : {}) }); });
+    expect(page.element('office-typing-changed')?.textContent).toContain(`${by ?? 'Somebody'} changed this file. What you typed is kept.`);
     expect(page.element('office-typing-review')).toBeNull();
     expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'asks' }));
-    expect(page.element('office-typing-which')).not.toBeNull();
+    expect(page.element('office-typing-which')?.textContent).toContain('You typed this');
+    expect(page.element('office-typing-which')?.textContent).toContain(`${by ?? 'Somebody'} saved this`);
 
     await page.close();
     expect(setHead).toHaveBeenLastCalledWith(null);

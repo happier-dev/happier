@@ -24,6 +24,7 @@ import { ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1 } from '@ha
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { readArtifactHistoryAuthorV1, readArtifactSavedByV1, type ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -751,6 +752,7 @@ type ArtifactOpenableContentEdition = Readonly<{
     revision: ArtifactRevisionV1;
     reference: ArtifactBlobReferenceV1;
     name: string | null | undefined;
+    savedBy?: ArtifactBodySavedByV1;
 }>;
 
 export function createArtifactOpenableContentSave(input: Readonly<{
@@ -765,13 +767,14 @@ export function createArtifactOpenableContentSave(input: Readonly<{
     const { artifactId, revision: opened, reference, name } = input;
     const openedRevision = artifactOpenableContentRevision(opened.bodyVersion, reference.sha256);
     type Artifact = Awaited<ReturnType<LazyActionAccountContext['readArtifact']>>;
-    function editionFrom(artifact: Artifact): ArtifactOpenableContentEdition | undefined {
+    function editionFrom(artifact: Artifact, accountId: string): ArtifactOpenableContentEdition | undefined {
         if (!artifact || artifact.bodyVersion === undefined) return;
         const blob = ArtifactBlobReferenceV1Schema.safeParse(artifact.body);
         if (blob.success) return {
             revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
             reference: blob.data,
             name: artifact.title,
+            savedBy: artifact.bodySavedBy ?? readArtifactSavedByV1(artifact, { accountId, accountMode: undefined }),
         };
     }
     function isOpened(edition: ArtifactOpenableContentEdition): boolean {
@@ -781,13 +784,22 @@ export function createArtifactOpenableContentSave(input: Readonly<{
         return { status: 'saved', revision: artifactOpenableContentRevision(edition.revision.bodyVersion, edition.reference.sha256),
             latest: input.exposeLatest(edition) };
     }
-    function changed(edition: ArtifactOpenableContentEdition | undefined): OpenableContentSaveResultV1 {
-        return edition ? { status: 'changed', latest: input.exposeLatest(edition) } : { status: 'changed' };
-    }
 
     const saveInAccount = async (account: LazyActionAccountContext, request: OpenableContentSaveRequestV1,
         options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentSaveResultV1> => {
         const signal = options?.signal;
+        async function changed(edition: ArtifactOpenableContentEdition | undefined): Promise<OpenableContentSaveResultV1> {
+            if (!edition) return { status: 'changed' };
+            const latest = input.exposeLatest(edition);
+            if (edition.revision.bodyVersion === opened.bodyVersion || edition.savedBy?.kind !== 'person') {
+                return { status: 'changed', latest };
+            }
+            const history = await account.listArtifactRevisions({ artifactId, projection: 'headers' }, signal).catch(() => undefined);
+            const writer = history?.historyWriters?.find(row => row.bodyVersion === edition.revision.bodyVersion);
+            const author = readArtifactHistoryAuthorV1(writer, { bodySavedBy: edition.savedBy });
+            return { status: 'changed', latest, ...(author.kind === 'member' && author.name ? { by: author.name } : {}) };
+        }
+
         const read = (id: string) => account.readArtifact(id, { fresh: true, prepareRecipientKeys: false, signal });
         let artifact: Artifact;
         let execute: typeof executeDefaultActionInCapturedAccount;
@@ -805,7 +817,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
         const copy = request.as === 'copy';
         const destination = copy ? randomUUID() : artifactId;
         const copyName = copy ? appendOpenableCopySuffix(name, request.copyNameSuffix ?? ' copy') : undefined;
-        const current = editionFrom(artifact);
+        const current = editionFrom(artifact, account.accountId);
         if (!copy) {
             if (request.expectedRevision !== openedRevision) return changed(current);
             if (!current || !isOpened(current)) {
@@ -813,20 +825,20 @@ export function createArtifactOpenableContentSave(input: Readonly<{
             }
         }
 
-        const readDestinationEdition = async () => editionFrom(await read(destination));
+        const readDestinationEdition = async () => editionFrom(await read(destination), account.accountId);
         const unconfirmed = (current: 'original' | 'unknown'): OpenableContentSaveResultV1 =>
             ({ status: 'unconfirmed', current, canApplyAgain: false });
         const reconcile = async (): Promise<OpenableContentSaveResultV1> => {
             try {
                 const observed = await read(destination);
-                const edition = editionFrom(observed);
+                const edition = editionFrom(observed, account.accountId);
                 if (!edition) return unconfirmed(copy && !observed ? 'original' : 'unknown');
                 if (copy && edition.reference.sha256 === preparedHash) return {
                     status: 'saved', revision: artifactOpenableContentRevision(edition.revision.bodyVersion, preparedHash), name: copyName,
                 };
                 if (copy) return unconfirmed('unknown');
                 if (isOpened(edition)) return unconfirmed('original');
-                return edition.reference.sha256 === preparedHash ? savedEdition(edition) : changed(edition);
+                return edition.reference.sha256 === preparedHash ? savedEdition(edition) : await changed(edition);
             } catch {
                 return unconfirmed('unknown');
             }
@@ -854,7 +866,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
                 if (result.effectAttempted === false) return openableSaveRefusal(result.errorCode);
                 if (!copy && result.errorCode === 'version_mismatch') {
                     const latest = await readDestinationEdition().catch(() => undefined);
-                    return latest?.reference.sha256 === preparedHash && !isOpened(latest) ? savedEdition(latest) : changed(latest);
+                    return latest?.reference.sha256 === preparedHash && !isOpened(latest) ? savedEdition(latest) : await changed(latest);
                 }
                 return isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? await reconcile() : openableSaveRefusal(result.errorCode);
             }
