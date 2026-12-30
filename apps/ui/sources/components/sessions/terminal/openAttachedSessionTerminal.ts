@@ -6,6 +6,7 @@ import { useOpenSessionTarget } from '@/components/sessions/panes/open/useOpenSe
 import { resolveSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useSessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { getStorage, useMachine } from '@/sync/domains/state/storage';
+import { isAdoptedHerdrCoreTerminal } from '@/utils/sessions/terminalSessionDetails';
 import { openEmbeddedTerminalInDockLocation } from './embeddedTerminalDocking';
 import { setSessionTerminalMode } from './sessionTerminalMode';
 import { useSessionTerminalAvailability, type TerminalDisabledReason } from './useSessionTerminalAvailability';
@@ -13,6 +14,7 @@ import { useSessionTerminalAvailability, type TerminalDisabledReason } from './u
 export type AttachedSessionTerminalUnavailableReason =
     | 'missing_session'
     | 'session_not_attachable'
+    | 'open_in_herdr'
     | 'missing_machine'
     | TerminalDisabledReason
     | 'cli_update_required';
@@ -36,11 +38,12 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null): Readon
     // to the whole `Session` record re-rendered the header chrome on every turn-lifecycle
     // field a send touches (thinking, agentState, agentStateVersion, updatedAt, seq), none of
     // which can change attachability. Select the decision itself, not the record.
-    const sessionAttachability = getStorage()((state): 'missing_session' | 'session_not_attachable' | null => {
+    const sessionAttachability = getStorage()((state): 'missing_session' | 'session_not_attachable' | 'open_in_herdr' | null => {
         if (!normalizedSessionId) return 'missing_session';
         const session = state.sessions[normalizedSessionId];
         if (!session) return 'missing_session';
-        return isAttachedSessionTerminalAvailableForSession(session) ? null : 'session_not_attachable';
+        if (!isAttachedSessionTerminalAvailableForSession(session)) return 'session_not_attachable';
+        return isAdoptedHerdrCoreTerminal(session.metadata?.terminal) ? 'open_in_herdr' : null;
     });
     const machineTarget = useSessionMachineTarget(normalizedSessionId);
     const machine = useMachine(machineTarget?.machineId ?? '');

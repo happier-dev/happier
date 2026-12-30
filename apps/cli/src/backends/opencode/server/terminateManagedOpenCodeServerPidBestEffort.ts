@@ -22,6 +22,12 @@ function trySignalProcess(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
+function signalServer(pid: number, signal: NodeJS.Signals): void {
+  // Windows has no process groups: `kill(-pid)` reports ESRCH there while the server is still running.
+  if (process.platform !== 'win32' && trySignalProcessGroup(pid, signal)) return;
+  trySignalProcess(pid, signal);
+}
+
 async function waitForPidExit(pid: number, timeoutMs: number, pollMs: number): Promise<boolean> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
@@ -56,17 +62,13 @@ export async function terminateManagedOpenCodeServerPidBestEffortWithOptions(
     ? Math.floor(options.killWaitMs)
     : (readPositiveIntEnv('HAPPIER_OPENCODE_SERVER_STOP_KILL_WAIT_MS') ?? 500);
 
-  if (!trySignalProcessGroup(pid, 'SIGTERM')) {
-    trySignalProcess(pid, 'SIGTERM');
-  }
+  signalServer(pid, 'SIGTERM');
 
   if (await waitForPidExit(pid, graceMs, pollMs)) {
     return true;
   }
 
-  if (!trySignalProcessGroup(pid, 'SIGKILL')) {
-    trySignalProcess(pid, 'SIGKILL');
-  }
+  signalServer(pid, 'SIGKILL');
 
   return await waitForPidExit(pid, killWaitMs, pollMs);
 }

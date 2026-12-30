@@ -303,6 +303,7 @@ describe('AskUserQuestionView', () => {
 
     it.each([
         ['cli_update_required', 'deps.ui.notAvailableUpdateCli'],
+        ['open_in_herdr', 'tools.askUserQuestion.claudeDialogNotice.openInHerdr'],
         ['missing_machine', 'terminalEmbedded.errors.missingMachineTarget'],
         ['terminal_disabled_local', 'terminalEmbedded.errors.disabledLocally'],
         ['terminal_disabled_server', 'terminalEmbedded.errors.disabledOnServer'],
@@ -376,6 +377,33 @@ describe('AskUserQuestionView', () => {
         expect(screen.findAllByProps({ testID: 'ask-user-question.open-claude-terminal' })).toHaveLength(0);
         expect(screen.findByProps({ testID: 'ask-user-question.attached-terminal-unavailable' })).toBeTruthy();
         expect(screen.findByProps({ testID: 'ask-user-question.submit' })).toBeTruthy();
+    });
+
+    it.each([false, true])('shows Herdr guidance only when some choices require the terminal (%s)', async (hasTerminalOnlyOptions) => {
+        attachedSessionTerminalAvailable = false;
+        attachedSessionTerminalUnavailableReason = 'open_in_herdr';
+        const screen = await renderView(makeTool({
+            input: {
+                happierDialog: {
+                    kind: 'recognized', dialogId: 'effort_change', secondaryAction: 'open_terminal',
+                    ...(hasTerminalOnlyOptions ? { hasTerminalOnlyOptions: true } : {}),
+                },
+                questions: [{
+                    header: 'Claude effort',
+                    question: 'Change effort level?',
+                    multiSelect: false,
+                    options: [{ choice: 'cancel', label: 'Keep current effort', description: '' }],
+                }],
+            },
+        }));
+
+        expect(screen.findByProps({ testID: 'ask-user-question.option:0:0' })).toBeTruthy();
+        if (hasTerminalOnlyOptions) {
+            expect(screen.findByProps({ testID: 'ask-user-question.attached-terminal-unavailable' }).props.children)
+                .toBe('tools.askUserQuestion.claudeDialogNotice.openInHerdr');
+        } else {
+            expect(screen.findAllByProps({ testID: 'ask-user-question.attached-terminal-unavailable' })).toHaveLength(0);
+        }
     });
 
     it('keeps recognized dialog choices answerable while exposing attached-terminal navigation', async () => {

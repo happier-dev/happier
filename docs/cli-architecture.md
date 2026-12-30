@@ -1446,6 +1446,12 @@ accounts, including a pool rotation; the storage change does not relax it.
 Configuration inheritance remains a separate policy. Discovery probes and other
 temporary materializers retain disposable roots.
 
+When a provider rotates a connected-service refresh token, the daemon keeps
+the replacement in memory across failed relay writes. The daemon's refresh
+loop retries pending saves when connectivity allows, including profiles with
+no running session. Each write requires the current relay credential revision
+and refresh lease. A daemon exit before delivery can still require a new sign-in.
+
 For an interactive Gemini session using native authentication, each ACP launch
 gets private settings and its own project registry. On an orderly stop,
 Happier waits for the ACP child to close and saves the matching conversation
@@ -1884,7 +1890,9 @@ attachment, and Stop retires that process before removing the attachment. The sh
 after Claude exits. Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`.
 `happier attach` runs `hc attach` in the invoking terminal against the recorded Core socket for a
 managed session. From inside that Core or for a borrowed attachment, it names the terminal to
-switch to in Herdr.
+switch to in Herdr. The app hides its attach actions for a borrowed attachment and directs people to
+Herdr for dialog choices that require the terminal. The dialog broker keeps the choices it can apply
+in the app.
 
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
@@ -3053,6 +3061,11 @@ On restart the journal replays through the same write path. In development sourc
 observation matches the stored row's identity, provenance, and source creation time,
 the relay acknowledges an older revision as already covered by the newer row.
 The acknowledgement leaves the stored row and participant cursors as they are.
+For remote Claude child transcripts, TaskOutput and child JSONL imports fill gaps
+in the live stream. During its lifetime, the session client admits both sources
+under the same native row identity and preserves the first source creation time
+for later live updates. Once the journal holds a row, subsequent archive copies
+are skipped even while a failed journal save awaits retry.
 Retryable failures remain in the journal. If a failure persists through the existing
 attempt threshold and blocks later writes, the session client posts a delay notice.
 When a delivery pass commits quarantined authoritative mutations, the client posts

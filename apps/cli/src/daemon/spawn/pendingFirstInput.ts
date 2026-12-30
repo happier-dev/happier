@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   PendingFirstInputV1Schema,
   createFirstMessageTitleMetadataUpdater,
+  createSessionTitleMetadataUpdater,
+  hasSessionTitleInMetadata,
   readFirstMessageTitle,
   type PendingFirstInputV1,
 } from '@happier-dev/protocol';
@@ -10,6 +12,7 @@ import type { Metadata } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { readInitialSessionTitleFromEnv } from '@/agent/runtime/sessionAttach';
 import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
+import { logger } from '@/ui/logger';
 
 export const HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY = 'HAPPIER_DAEMON_PENDING_FIRST_INPUT';
 
@@ -64,12 +67,17 @@ export function clearPendingFirstInputFromEnv(env: NodeJS.ProcessEnv = process.e
 export type PendingFirstInputCommitter = Readonly<{
   hasPendingInput: boolean;
   prepareNewSessionMetadata(metadata: Metadata): Metadata;
+  seedResumedConversationTitle(session: Pick<ApiSessionClient, 'updateMetadata'>): Promise<void>;
   commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'>, signal?: AbortSignal): Promise<void>;
 }>;
 
 export async function createPendingFirstInputCommitter(
   env: NodeJS.ProcessEnv = process.env,
-  options?: Readonly<{ existingSession?: boolean }>,
+  options?: Readonly<{
+    existingSession?: boolean;
+    /** Reads the name of the provider conversation a new Session resumes. Only called when the launch does not name it. */
+    readResumedConversationTitle?: () => Promise<string | null>;
+  }>,
 ): Promise<PendingFirstInputCommitter> {
   const initialTitle = await readInitialSessionTitleFromEnv(env);
   const pendingFirstInput = readPendingFirstInputFromEnv(env);
@@ -84,6 +92,19 @@ export async function createPendingFirstInputCommitter(
       return !committed;
     },
     prepareNewSessionMetadata: (metadata) => applyInitialTitle ? applyInitialTitle(metadata) : metadata,
+    seedResumedConversationTitle: async (session) => {
+      if (options?.existingSession || title || !options?.readResumedConversationTitle) return;
+      try {
+        const resumedTitle = await options.readResumedConversationTitle();
+        if (!resumedTitle) return;
+        const writeTitle = createSessionTitleMetadataUpdater({ title: resumedTitle });
+        await session.updateMetadata(metadata =>
+          hasSessionTitleInMetadata(metadata) ? metadata : writeTitle(metadata),
+        );
+      } catch {
+        logger.infoFile('Failed to seed the resumed conversation title');
+      }
+    },
     commit: (session, signal) => {
       if (committed || pendingFirstInput === null) return Promise.resolve();
       if (inFlight) return inFlight;

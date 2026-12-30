@@ -428,6 +428,10 @@ function normalizeChoiceToken(value: string): string {
   return value.trim().toLowerCase().replace(/[\s-]+/gu, '_');
 }
 
+export function resolveClaudeUnifiedAppAnswerOptions(dialog: ClaudeUnifiedVisibleDialog): readonly ClaudeUnifiedDialogOption[] {
+  return dialog.options.filter((entryOption) => entryOption.answer.kind !== 'unavailable');
+}
+
 export function buildClaudeUnifiedDialogQuestionInput(
   dialog: ClaudeUnifiedVisibleDialog,
 ): Readonly<Record<string, unknown>> {
@@ -437,8 +441,13 @@ export function buildClaudeUnifiedDialogQuestionInput(
       questions: dialog.questions,
     };
   }
+  const answerableOptions = resolveClaudeUnifiedAppAnswerOptions(dialog);
+  if (dialog.kind === 'recognized' && answerableOptions.length === 0) {
+    return buildClaudeUnifiedDialogQuestionInput(CLAUDE_UNIFIED_UNRECOGNIZED_DIALOG_NOTICE);
+  }
   const feedback = dialog.kind === 'native' ? dialog.permissionPresentation?.feedback : undefined;
-  const options = dialog.options.filter((_, index) => index !== feedback?.optionIndex).map((entryOption) => ({
+  const feedbackOption = feedback ? dialog.options[feedback.optionIndex] : undefined;
+  const options = answerableOptions.filter((entryOption) => entryOption !== feedbackOption).map((entryOption) => ({
     choice: entryOption.choice,
     label: entryOption.label,
     description: entryOption.description,
@@ -455,7 +464,10 @@ export function buildClaudeUnifiedDialogQuestionInput(
           secondaryAction: 'open_terminal',
         }
         : { kind: 'unrecognized', mode: 'notice', dialogId: dialog.dialogId, action: 'open_terminal' }
-      : { kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal' },
+      : {
+        kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal',
+        ...(answerableOptions.length < dialog.options.length ? { hasTerminalOnlyOptions: true } : {}),
+      },
     questions: [{
       id: dialog.questionId,
       header: dialog.header,

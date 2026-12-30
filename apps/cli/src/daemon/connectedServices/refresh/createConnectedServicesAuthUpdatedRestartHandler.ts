@@ -138,6 +138,7 @@ export function createConnectedServicesAuthUpdatedRestartHandler(params: Readonl
   onRestartSignalFailure?: (error: unknown, target: ConnectedServiceSpawnTargetRef) => void;
   onRestartBlocked?: (diagnostic: ConnectedServicesAuthUpdatedRestartBlockedDiagnostic) => void;
 }>): (event: Readonly<{
+  signal?: AbortSignal;
   binding: ConnectedServiceBindingRef;
   affectedTargets: ReadonlyArray<ConnectedServiceSpawnTargetRef>;
   mutation?: 'replaced' | 'deleted';
@@ -145,6 +146,7 @@ export function createConnectedServicesAuthUpdatedRestartHandler(params: Readonl
   trigger?: Extract<ConnectedServiceDaemonRestartTrigger, 'refresh_triggered_restart' | 'reconnect_propagation'>;
 }>) => Promise<void> {
   return async (event) => {
+    event.signal?.throwIfAborted();
     const trigger = event.trigger ?? 'refresh_triggered_restart';
     const emitBlocked = (
       target: ConnectedServiceSpawnTargetRef,
@@ -166,6 +168,7 @@ export function createConnectedServicesAuthUpdatedRestartHandler(params: Readonl
     };
 
     for (const target of event.affectedTargets) {
+      event.signal?.throwIfAborted();
       const tracked = params.pidToTrackedSession.get(target.pid);
       if (event.mutation === 'deleted') {
         if (!tracked) {
@@ -194,6 +197,7 @@ export function createConnectedServicesAuthUpdatedRestartHandler(params: Readonl
       if (params.restartEnabled === false) continue;
       if (!event.adapterRestartRequiredPids?.has(target.pid)) {
         const descriptor = await params.resolveLifecycleDescriptor(target.agentId);
+        event.signal?.throwIfAborted();
         if (!(descriptor.serviceIds as readonly string[]).includes(event.binding.serviceId)) continue;
         const refreshedCredentialApplication = descriptor.refreshedCredentialApplication;
         if (refreshedCredentialApplication.mode !== 'restart_required') continue;

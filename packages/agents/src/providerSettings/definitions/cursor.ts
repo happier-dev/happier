@@ -24,11 +24,14 @@ export function resolveCursorSpawnExtrasFromSettings(settings: Readonly<Record<s
   cursorApiEndpoint?: string;
 }> {
   const cursorBinaryPath = normalizeCursorBinaryPath(settings.cursorBinaryPath);
-  const cursorAgentFallbackEnabled = normalizeCursorAgentFallbackEnabled(settings.cursorAgentFallbackEnabled);
+  const fallback = settings.cursorAgentFallbackEnabled;
+  const cursorAgentFallbackEnabled = typeof fallback === 'boolean' || (typeof fallback === 'string' && fallback.trim())
+    ? normalizeCursorAgentFallbackEnabled(fallback)
+    : undefined;
   const cursorApiEndpoint = normalizeCursorApiEndpoint(settings.cursorApiEndpoint);
   return {
     ...(cursorBinaryPath ? { cursorBinaryPath } : {}),
-    ...(cursorAgentFallbackEnabled === false ? { cursorAgentFallbackEnabled } : {}),
+    ...(cursorAgentFallbackEnabled !== undefined ? { cursorAgentFallbackEnabled } : {}),
     ...(cursorApiEndpoint ? { cursorApiEndpoint } : {}),
   };
 }

@@ -16,6 +16,8 @@ export const agent = {
     const { createCursorBackend } = await import('@/backends/cursor/acp/backend');
     return (opts) => ({ backend: createCursorBackend(opts as CursorBackendOptions) });
   },
+  getAcpRuntimeSessionModelAdapter: async () =>
+    (await import('@/backends/cursor/acp/cursorModelConfig')).cursorAcpRuntimeSessionModelAdapter,
   getPreflightSessionControlsProbeAdapter: async () =>
     (await import('@/backends/cursor/preflight/cursorPreflightSessionControlsProbeAdapter')).cursorPreflightSessionControlsProbeAdapter,
   needsAccountSettingsForProbes: true,

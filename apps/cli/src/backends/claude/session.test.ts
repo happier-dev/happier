@@ -515,6 +515,7 @@ describe('Session', () => {
       let inputReleased = false;
       try {
         await consumer.consumeUnavailable({ serviceId: 'claude-subscription', groupId: 'team',
+          executionAuthority: 'passive_projection',
           unavailableReason: 'active_profile_missing',
           sessions: [{ sessionId: session.client.sessionId, activity: 'live', applicationOwnerId: 'claude' }] });
         await pending.blockForSustainedBlocker({ localIds: ['pending-recovery'],
@@ -542,7 +543,6 @@ describe('Session', () => {
             consumer, executionAuthority: 'passive_projection',
             listCurrentGroups: async () => [{ v: 1, serviceId: 'claude-subscription', groupId: 'team',
               activeProfileId: 'backup', generation: 2 }],
-            resolveCredentialRevision: () => null,
             resolveCredentialBoundary: () => ({ status: 'present', revisionSemantics: 'legacy_unfenced', credentialRevision: null }),
           });
         }

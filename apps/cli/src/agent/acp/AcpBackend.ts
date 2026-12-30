@@ -2502,7 +2502,7 @@ export class AcpBackend implements AgentBackend {
 }
 
   /** Return a native session only after required mode and journal ownership are established; tear down partial startup on failure. */
-  async startSession(initialPrompt?: string): Promise<StartSessionResult> {
+  async startSession(initialPrompt?: string, openOptions?: Parameters<AgentBackend['startSession']>[1]): Promise<StartSessionResult> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
     }
@@ -2564,13 +2564,14 @@ export class AcpBackend implements AgentBackend {
       this.acpSessionId = sessionId;
       logger.debug(`[AcpBackend] Session created: ${sessionId}`);
 
-      await this.initializeSessionControls(sessionResponse);
+      await this.initializeSessionControls(sessionId, sessionResponse);
+      await openOptions?.beforeReady?.(sessionId);
 
       await this.startProviderTurnSource();
       this.emitIdleStatus();
 
       // Send initial prompt if provided
-      if (initialPrompt) {
+      if (initialPrompt && !openOptions?.signal?.aborted) {
         this.sendPrompt(sessionId, initialPrompt).catch((error) => {
           // Log to file only, not console
           logger.debug('[AcpBackend] Error sending initial prompt:', error);
@@ -2661,7 +2662,7 @@ export class AcpBackend implements AgentBackend {
       this.acpSessionId = normalized;
       logger.debug(`[AcpBackend] Session loaded: ${normalized}`);
 
-      await this.initializeSessionControls(sessionResponse);
+      await this.initializeSessionControls(normalized, sessionResponse);
 
       await this.startProviderTurnSource();
       if (finalizeLoad) await finalizeLoad(normalized);
@@ -2808,7 +2809,7 @@ export class AcpBackend implements AgentBackend {
       }
 
       this.acpSessionId = forkedSessionId;
-      await this.initializeSessionControls(response);
+      await this.initializeSessionControls(forkedSessionId, response);
       await this.startProviderTurnSource();
       this.emitIdleStatus();
 
@@ -3338,7 +3339,7 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  private async initializeSessionControls(sessionResponse: unknown): Promise<void> {
+  protected async initializeSessionControls(_sessionId: SessionId, sessionResponse: unknown): Promise<void> {
     await this.initializeSessionMode(sessionResponse);
     this.seedSessionModelsFromSessionResponse(sessionResponse);
     this.seedSessionConfigOptionsFromSessionResponse(sessionResponse);
@@ -4922,7 +4923,7 @@ export class AcpBackend implements AgentBackend {
         this.lastSelectedPermissionOptionIdByToolCallId.clear();
         await this.plans.reset();
         this.toolCalls.reset();
-        await this.initializeSessionControls(response);
+        await this.initializeSessionControls(sessionId, response);
         this.replayCapture = null;
         await this.startProviderTurnSource();
       } catch (error) {

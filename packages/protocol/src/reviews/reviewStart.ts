@@ -57,6 +57,8 @@ export const ReviewStartInputSchema = lazySchema(() => z
     base: ReviewBaseSchema.default({ kind: 'none' }),
     engines: ReviewEngineInputsSchema.prefault(DEFAULT_REVIEW_ENGINE_INPUTS),
     permissionMode: z.string().min(1).default('read_only'),
+    // Omit to inherit accountSettings.executionRunsNotifyParentOnCompletionDefault.
+    notifyParentOnCompletion: z.boolean().optional(),
   })
   .passthrough())
   // Intentionally no engine-specific requirements here: this is a generalized,

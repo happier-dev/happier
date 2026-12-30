@@ -420,7 +420,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         expect(writeAccountChangesCursor).toHaveBeenCalledWith('acc-1', 1);
     });
 
-    it('does not advance the cursor when connected-services reconciliation fails', async () => {
+    it('notifies independent projection listeners before retrying failed changes without advancing the cursor', async () => {
         const machine: Machine = {
             id: 'machine-1',
             encryptionKey: new Uint8Array(32).fill(7),
@@ -473,16 +473,36 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         writeAccountChangesCursor.mockClear();
         readAccountChangesCursor.mockClear();
 
-        const reconcile = vi.fn(async ({ source }: { source: string }) => {
-            if (source === 'changes') throw new Error('durable disposition unavailable');
-        });
+        let reconciliationAvailable = false;
         const client = new ApiMachineClient('token', machine);
-        client.onConnectedServicesProjectionChange(reconcile);
+        client.onConnectedServicesProjectionChange(async ({ source }) => {
+            if (source === 'changes' && !reconciliationAvailable) throw new Error('durable disposition unavailable');
+        });
+        const refreshProviderSettings = vi.fn();
+        client.onConnectedServicesProjectionChange(refreshProviderSettings);
 
-        await expect((client as any).syncChangesOnConnect({ reason: 'reconnect' }))
-            .rejects.toThrow('durable disposition unavailable');
-        expect(reconcile.mock.calls.map(([input]) => input.source)).toEqual(['reconnect', 'changes']);
-        expect(writeAccountChangesCursor).not.toHaveBeenCalled();
+        vi.useFakeTimers();
+        try {
+            (client as any).startChangesSyncWithRetry({ reason: 'reconnect' });
+            await vi.advanceTimersByTimeAsync(0);
+
+            expect(writeAccountChangesCursor).not.toHaveBeenCalled();
+            expect(refreshProviderSettings).toHaveBeenNthCalledWith(2, expect.objectContaining({
+                source: 'changes',
+                connectedServiceCredentialRevisionsV1: [{
+                    serviceId: 'anthropic',
+                    profileId: 'profile-1',
+                    credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+                }],
+            }));
+
+            reconciliationAvailable = true;
+            await vi.advanceTimersToNextTimerAsync();
+            expect(writeAccountChangesCursor).toHaveBeenCalledExactlyOnceWith('acc-1', 1);
+        } finally {
+            await client.shutdown();
+            vi.useRealTimers();
+        }
     });
 
     it('continues /v2/changes catch-up without timer retry when generation reconciliation awaits another domain event', async () => {

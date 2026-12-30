@@ -66,6 +66,21 @@ export function normalizeHerdrCoreTerminalIdentity(
   return { sessionName, socketPath, terminalId };
 }
 
+/**
+ * The session name of a person's own terminal that a terminal-started session runs in. It names the
+ * terminal's program, not just its address, so a program Core starts there later is not the session's,
+ * and the runner's process group, which owns the local foreground viewer.
+ * Happier never labels, ends or removes such a terminal.
+ */
+export function adoptedHerdrCoreSessionName(adopted: Readonly<{ address: string; pid: number; processGroup: number }>): string {
+  return `adopted-${adopted.address}-${adopted.pid}-${adopted.processGroup}`;
+}
+
+export function parseAdoptedSessionName(sessionName: string): Readonly<{ address: string; pid: number; processGroup: number }> | null {
+  const match = /^adopted-(.+)-(\d+)-(\d+)$/.exec(sessionName);
+  return match ? { address: match[1]!, pid: Number(match[2]), processGroup: Number(match[3]) } : null;
+}
+
 export function createSessionTerminalMetadataSchema(zod: typeof z) {
   const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console']);
   const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);

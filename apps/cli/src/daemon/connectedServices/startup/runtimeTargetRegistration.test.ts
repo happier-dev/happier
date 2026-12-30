@@ -250,7 +250,6 @@ describe('registerConnectedServiceRuntimeTargetForDaemon onRegisteredTarget', ()
         target,
         consumer,
         listCurrentGroups: async (serviceId) => projection.groups.filter((group) => group.serviceId === serviceId),
-        resolveCredentialRevision: projection.resolveCredentialRevision,
         resolveCredentialBoundary: projection.resolveCredentialBoundary,
         executionAuthority: 'passive_projection',
       }));

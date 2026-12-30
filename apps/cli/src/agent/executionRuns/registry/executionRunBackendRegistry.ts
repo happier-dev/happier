@@ -1,5 +1,6 @@
 import { executionRunBackendFactory as claude, resolveIsolation as claudeResolveIsolation } from '@/backends/claude/executionRuns/executionRunBackendFactory';
 import { executionRunBackendFactory as codex } from '@/backends/codex/executionRuns/executionRunBackendFactory';
+import { executionRunBackendFactory as cursor } from '@/backends/cursor/executionRuns/executionRunBackendFactory';
 import { executionRunBackendFactory as gemini } from '@/backends/gemini/executionRuns/executionRunBackendFactory';
 import { executionRunBackendFactory as opencode } from '@/backends/opencode/executionRuns/executionRunBackendFactory';
 import { executionRunBackendFactory as auggie } from '@/backends/auggie/executionRuns/executionRunBackendFactory';
@@ -25,6 +26,7 @@ export type ExecutionRunBackendDescriptor = Readonly<{
 const REGISTRY: Record<string, ExecutionRunBackendDescriptor> = {
   claude: { factory: claude, resolveIsolation: claudeResolveIsolation },
   codex: { factory: codex },
+  cursor: { factory: cursor },
   gemini: { factory: gemini },
   opencode: { factory: opencode },
   auggie: { factory: auggie },

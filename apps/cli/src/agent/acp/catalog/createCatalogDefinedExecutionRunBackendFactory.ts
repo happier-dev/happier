@@ -14,6 +14,7 @@ import { requireCatalogEntry } from '@/backends/catalog';
 import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 
 type ConfigurableCatalogBackend = AgentBackend & Partial<{
+  setSessionMode: (sessionId: SessionId, modeId: string) => Promise<void>;
   setSessionModel: (sessionId: SessionId, modelId: string) => Promise<void>;
   setSessionConfigOption: (
     sessionId: SessionId,
@@ -47,7 +48,8 @@ function createLazyCatalogExecutionRunBackend<
   resolveCatalogBackendOptions?: CatalogExecutionRunBackendOptions<TBackendOptions>['resolveCatalogBackendOptions'],
 ): ConfigurableCatalogBackend {
   const handlers = new Set<AgentMessageHandler>();
-  const registeredHandlers = new Set<AgentMessageHandler>();
+  let disposed = false;
+  let disposePromise: Promise<void> | null = null;
   let backendPromise: Promise<ConfigurableCatalogBackend> | null = null;
   let resolvedBackend: ConfigurableCatalogBackend | null = null;
   type RuntimeTurnHooks = Awaited<ReturnType<NonNullable<ReturnType<typeof requireCatalogEntry>['getAcpRuntimeTurnHooks']>>>;
@@ -73,10 +75,16 @@ function createLazyCatalogExecutionRunBackend<
   const inert = (text: string): string => makeHappierAuthoredPromptTextInert(text, agentId);
   const inertPayload = (payload: AgentPromptPayload): AgentPromptPayload => ({ ...payload, text: inert(payload.text) });
 
+  const assertActive = () => {
+    if (disposed) throw new Error(`Agent '${agentId}' execution-run backend has been disposed`);
+  };
+
   const resolveBackend = async (): Promise<ConfigurableCatalogBackend> => {
+    assertActive();
     if (!backendPromise) {
       backendPromise = (async () => {
-        const normalizedPermissionMode = permissionModeForExecutionRunPolicy(options.permissionMode);
+        const mcpServers = await options.resolveMcpServers?.() ?? {};
+        assertActive();
         const defaultCatalogOptions: CatalogExecutionRunBackendDefaults = {
           cwd: options.cwd,
           env: options.isolation?.env,
@@ -84,9 +92,9 @@ function createLazyCatalogExecutionRunBackend<
           permissionHandler: options.permissionHandler,
           cancelTurnOnPermissionDenied: options.canRequestUserInput === true,
           formElicitation: options.canRequestUserInput ? undefined : false,
-          permissionMode: normalizedPermissionMode,
+          permissionMode: permissionModeForExecutionRunPolicy(options.permissionMode),
           accountSettings: options.accountSettings,
-          mcpServers: await options.resolveMcpServers?.() ?? {},
+          mcpServers,
         };
         const catalogOptions = resolveCatalogBackendOptions
           ? resolveCatalogBackendOptions(options, defaultCatalogOptions)
@@ -96,18 +104,15 @@ function createLazyCatalogExecutionRunBackend<
           catalogOptions.env,
           catalogOptions.unsetEnv,
         );
-        return createCatalogAcpBackend(agentId, catalogOptions);
-      })().then(({ backend }) => {
-        const resolved = backend as ConfigurableCatalogBackend;
-        resolvedBackend = resolved;
-        for (const handler of handlers) {
-          resolved.onMessage(handler);
-          registeredHandlers.add(handler);
-        }
-        return resolved;
-      });
+        const { backend } = await createCatalogAcpBackend(agentId, catalogOptions);
+        resolvedBackend = backend as ConfigurableCatalogBackend;
+        for (const handler of handlers) resolvedBackend.onMessage(handler);
+        return resolvedBackend;
+      })();
     }
-    return await backendPromise;
+    const backend = await backendPromise;
+    assertActive();
+    return backend;
   };
 
   return {
@@ -140,23 +145,16 @@ function createLazyCatalogExecutionRunBackend<
     async sendSteerPromptPayload(sessionId: SessionId, payload: AgentPromptPayload) {
       await sendAgentSteerPromptPayload(await resolveBackend(), sessionId, inertPayload(payload));
     },
-    async cancel(sessionId) {
-      await (await resolveBackend()).cancel(sessionId);
+    async cancel(sessionId, cancelOptions) {
+      await (await resolveBackend()).cancel(sessionId, cancelOptions);
     },
     onMessage(handler) {
+      if (disposed || handlers.has(handler)) return;
       handlers.add(handler);
-      void backendPromise?.then((backend) => {
-        if (registeredHandlers.has(handler)) return;
-        backend.onMessage(handler);
-        registeredHandlers.add(handler);
-      }).catch(() => {});
+      resolvedBackend?.onMessage(handler);
     },
     offMessage(handler) {
-      handlers.delete(handler);
-      void backendPromise?.then((backend) => {
-        if (!registeredHandlers.delete(handler)) return;
-        backend.offMessage?.(handler);
-      }).catch(() => {});
+      if (handlers.delete(handler)) resolvedBackend?.offMessage?.(handler);
     },
     async respondToPermission(requestId, approved) {
       await (await resolveBackend()).respondToPermission?.(requestId, approved);
@@ -179,18 +177,29 @@ function createLazyCatalogExecutionRunBackend<
     async probeTurnLiveness(sessionId) {
       return await (await resolveBackend()).probeTurnLiveness?.(sessionId) ?? { active: false };
     },
+    async setSessionMode(sessionId, modeId) {
+      await (await resolveBackend()).setSessionMode?.(sessionId, modeId);
+    },
     async setSessionModel(sessionId, modelId) {
       await (await resolveBackend()).setSessionModel?.(sessionId, modelId);
     },
     async setSessionConfigOption(sessionId, configId, value) {
       await (await resolveBackend()).setSessionConfigOption?.(sessionId, configId, value);
     },
-    // Model options apply after the session opened, so the backend has resolved by then.
     getSessionConfigOptionsState() {
       return resolvedBackend?.getSessionConfigOptionsState?.() ?? null;
     },
     async dispose() {
-      await (await backendPromise?.catch(() => null))?.dispose();
+      if (!disposePromise) {
+        disposed = true;
+        handlers.clear();
+        disposePromise = (async () => {
+          const backend = await backendPromise?.catch(() => null);
+          resolvedBackend = null;
+          await backend?.dispose();
+        })();
+      }
+      await disposePromise;
     },
   };
 }
@@ -209,6 +218,7 @@ export function createCatalogDefinedExecutionRunBackendFactory<
   return (options) => withExecutionRunBackendModelOptions(
     createLazyCatalogExecutionRunBackend(agentId, options, resolveCatalogBackendOptions),
     {
+      configureBeforeReady: true,
       ...(options.modelId ? { modelId: options.modelId } : {}),
       modelApply: {
         method: modelConfig.acpModelSetMethod ?? 'set_model',

@@ -868,7 +868,8 @@ afterEach(() => {
     }));
   });
 
-  it('rematerializes affected local targets when an external credential update is observed', async () => {
+  it.each(['direct-only', 'pool-unavailable', 'pool-missing', 'pool-unselected', 'unrelated-pool-missing', 'recipient-reregistered'] as const)(
+    'rematerializes available targets on credential replacement (%s)', async (groupState) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-external-update-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-external-update-'));
 
@@ -879,6 +880,8 @@ afterEach(() => {
     if (credentials.encryption.type !== 'legacy') throw new Error('fixture');
 
     const now = 1_000_000;
+    const update = revisionedExternalCredentialUpdate('openai-codex', 'work');
+    const applicationFailure = new Error('Second Session runtime unavailable');
     const record = buildConnectedServiceCredentialRecord({
       now,
       serviceId: 'openai-codex',
@@ -903,7 +906,12 @@ afterEach(() => {
       randomBytes: (length) => randomBytes(length),
     });
     const api = {
+      getConnectedServiceAuthGroup: vi.fn(async () => {
+        if (groupState === 'pool-unavailable') throw new Error('Pool read unavailable');
+        return groupState === 'pool-unselected' ? { activeProfileId: null, generation: 1 } : null;
+      }),
       getConnectedServiceCredentialSealed: vi.fn(async () => ({
+        credentialRevision: `csr_${'a'.repeat(22)}`,
         sealed: { format: 'account_scoped_v1' as const, ciphertext: sealedCiphertext },
         metadata: {
           kind: 'oauth',
@@ -915,56 +923,166 @@ afterEach(() => {
     } as unknown as ApiClient;
     completeCredentialAuthorityBoundaryFixture(api);
 
-    const onAuthUpdated = vi.fn();
+    const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
+    const previousRevision = `csr_${'b'.repeat(22)}`;
+    type OnAuthUpdated = NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated']>;
+    const onAuthUpdated = vi.fn<OnAuthUpdated>(({ affectedTargets }) => {
+      if (groupState === 'recipient-reregistered') {
+        // A live apply can publish a replacement registration before handing back its report.
+        runtimeRegistry.registerTarget({ pid: 123, sessionDirectory: '/new-workspace' });
+        return {
+          appliedRuntimeIdentityKeys: new Set(affectedTargets.map(target => target.runtimeIdentityKey)),
+          applicationFailure: { cause: applicationFailure },
+        };
+      }
+      const partialApplication = affectedTargets.some((target) => target.pid === 123)
+        && affectedTargets.some((target) => target.pid === 125);
+      return {
+        appliedRuntimeIdentityKeys: new Set(affectedTargets
+          .filter((target) => !partialApplication || target.pid !== 125)
+          .map((target) => target.runtimeIdentityKey)),
+        ...(partialApplication ? { applicationFailure: { cause: applicationFailure } } : {}),
+      };
+    });
     const coordinator = new ConnectedServiceRefreshCoordinator({
       api,
       credentials,
       machineIdProvider: () => 'machine-1',
       activeServerDir,
       baseDir,
+      runtimeRegistry,
       refreshWindowMs: 60_000,
       refreshLeaseMs: 30_000,
       now: () => now,
       onAuthUpdated,
     });
 
-    coordinator.registerSpawnTarget({
-      pid: 123,
+    const registerDirectTarget = (pid: number) => coordinator.registerSpawnTarget({
+      pid,
       agentId: 'codex',
+      sessionId: `session-openai-${pid}`,
       connectedServicesBindingsRaw: {
         v: 1,
         bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } },
       },
-      materializationKey: 'session-openai',
+      connectedServiceSelectionsEnv: {
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+          kind: 'profile', serviceId: 'openai-codex', profileId: 'work', credentialRevision: previousRevision,
+        }]),
+      },
+      materializationKey: `session-openai-${pid}`,
     });
+    registerDirectTarget(123);
+    if (groupState === 'pool-unavailable') registerDirectTarget(125);
 
-    const externalUpdate = coordinator as unknown as {
-      handleExternalCredentialUpdate?: (input: Readonly<{ serviceId: 'openai-codex'; profileId: string }>) => Promise<void>;
-    };
-    expect(externalUpdate.handleExternalCredentialUpdate).toBeTypeOf('function');
+    if (groupState === 'unrelated-pool-missing') {
+      coordinator.registerSpawnTarget({
+        pid: 124,
+        agentId: 'opencode',
+        sessionId: 'session-mixed',
+        connectedServicesBindingsRaw: {
+          v: 1,
+          bindingsByServiceId: {
+            'openai-codex': { source: 'connected', profileId: 'work' },
+            'claude-subscription': { source: 'connected', selection: 'group', groupId: 'claude-pool', profileId: 'work' },
+          },
+        },
+        connectedServiceSelectionsEnv: {
+          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+            kind: 'profile',
+            serviceId: 'openai-codex',
+            profileId: 'work',
+            credentialRevision: `csr_${'b'.repeat(22)}`,
+          }, {
+            kind: 'group',
+            serviceId: 'claude-subscription',
+            groupId: 'claude-pool',
+            activeProfileId: 'work',
+            fallbackProfileId: 'work',
+            generation: 1,
+          }]),
+        },
+        materializationKey: 'session-mixed',
+      });
+    } else if (groupState !== 'direct-only' && groupState !== 'recipient-reregistered') {
+      coordinator.registerSpawnTarget({
+        pid: 124,
+        agentId: 'codex',
+        sessionId: 'session-openai-pool',
+        connectedServicesBindingsRaw: {
+          v: 1,
+          bindingsByServiceId: {
+            'openai-codex': { source: 'connected', selection: 'group', groupId: 'pool-a', profileId: 'work' },
+          },
+        },
+        connectedServiceSelectionsEnv: {
+          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+            kind: 'group',
+            serviceId: 'openai-codex',
+            groupId: 'pool-a',
+            activeProfileId: 'work',
+            fallbackProfileId: 'work',
+            generation: 1,
+          }]),
+        },
+        materializationKey: 'session-openai-pool',
+      });
+    }
 
-    await externalUpdate.handleExternalCredentialUpdate!(
-      revisionedExternalCredentialUpdate('openai-codex', 'work'),
-    );
+    const [registration] = runtimeRegistry.listTargetRegistrations();
+    const delivery = coordinator.handleExternalCredentialUpdate({
+      ...update,
+      ...(groupState === 'recipient-reregistered' && registration
+        ? { isCurrent: () => runtimeRegistry.isCurrentTargetRegistration(registration) }
+        : {}),
+    });
+    if (groupState === 'pool-unavailable') {
+      await expect(delivery).rejects.toBe(applicationFailure);
+      await expect(coordinator.handleExternalCredentialUpdate(update)).rejects.toMatchObject({
+        diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
+      });
+    } else if (groupState === 'recipient-reregistered') {
+      await expect(delivery).rejects.toBe(applicationFailure);
+      expect(runtimeRegistry.getByPid(123)?.activeBindings[0]?.credentialRevision).toBe(previousRevision);
+    } else if (groupState === 'unrelated-pool-missing') {
+      await expect(delivery).rejects.toMatchObject({
+        diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
+      });
+    } else {
+      await delivery;
+    }
 
     const codexHome = resolveCodexHomeForMaterialization(activeServerDir);
     const auth = JSON.parse(await readFile(join(codexHome, 'auth.json'), 'utf8'));
     expect(auth.access_token).toBe('reconnected-access');
-    expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
+    expect(onAuthUpdated).toHaveBeenNthCalledWith(1, expect.objectContaining({
       binding: { serviceId: 'openai-codex', profileId: 'work' },
-      affectedTargets: [expect.objectContaining({ pid: 123, agentId: 'codex' })],
       mutation: 'replaced',
     }));
+    expect(onAuthUpdated.mock.calls.map(([event]) => event.affectedTargets.map((target) => target.pid)))
+      .toEqual(groupState === 'pool-unavailable' ? [[123, 125], [125]] : [[123]]);
+    expect(api.getConnectedServiceCredentialSealed).toHaveBeenCalledTimes(groupState === 'pool-unavailable' ? 3 : 1);
   });
 
-  it('routes credential deletion directly to lifecycle invalidation without resolving the deleted credential', async () => {
+  it.each(['missing', 'present', 'unavailable', 'new-recipient'] as const)('checks current profile presence before applying projected deletion (%s)', async (profilePresence) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-external-delete-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-external-delete-'));
     const credentials = {
       token: 'happy-token',
       encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
     } satisfies Credentials;
+    const listConnectedServiceProfiles = vi.fn(async () => {
+      if (profilePresence === 'unavailable') throw new Error('profile list temporarily unavailable');
+      if (profilePresence === 'new-recipient') registerTarget(457);
+      return {
+        serviceId: 'openai-codex' as const,
+        profiles: profilePresence === 'present'
+          ? [{ profileId: 'work', status: 'needs_reauth' as const }]
+          : [],
+      };
+    });
     const api = {
+      listConnectedServiceProfiles,
       getConnectedServiceCredentialSealed: vi.fn(async () => {
         throw new Error('deleted credential must not be resolved');
       }),
@@ -982,24 +1100,37 @@ afterEach(() => {
       now: () => 1_000_000,
       onAuthUpdated,
     });
-    coordinator.registerSpawnTarget({
-      pid: 456,
+    const registerTarget = (pid: number) => coordinator.registerSpawnTarget({
+      pid,
       agentId: 'codex',
       connectedServicesBindingsRaw: {
         v: 1,
         bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } },
       },
-      materializationKey: 'session-openai',
+      materializationKey: `session-openai-${pid}`,
     });
+    registerTarget(456);
 
-    await coordinator.handleExternalCredentialUpdate({
+    const delivery = coordinator.handleExternalCredentialUpdate({
       serviceId: 'openai-codex',
       profileId: 'work',
       credentialBoundary: { status: 'absent' },
       executionAuthority: 'passive_projection',
     });
+    if (profilePresence === 'unavailable') {
+      await expect(delivery).rejects.toMatchObject({
+        diagnostic: { providerErrorCode: 'credential_deletion_unconfirmed' },
+      });
+    } else {
+      await delivery;
+    }
 
+    expect(listConnectedServiceProfiles).toHaveBeenCalledWith({ serviceId: 'openai-codex', forceRefresh: true });
     expect(api.getConnectedServiceCredentialSealed).not.toHaveBeenCalled();
+    if (profilePresence === 'present' || profilePresence === 'unavailable') {
+      expect(onAuthUpdated).not.toHaveBeenCalled();
+      return;
+    }
     expect(onAuthUpdated).toHaveBeenCalledWith({
       binding: { serviceId: 'openai-codex', profileId: 'work' },
       affectedTargets: [expect.objectContaining({ pid: 456, agentId: 'codex' })],
@@ -7996,7 +8127,7 @@ afterEach(() => {
         providerEmail: 'codex@example.com',
       },
     });
-    const getConnectedServiceAuthGroup = vi.fn(async () => null);
+    const getConnectedServiceAuthGroup = vi.fn(async () => { throw new Error('Pool read unavailable'); });
     const updateConnectedServiceCredentialHealth = vi.fn(async () => {});
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),

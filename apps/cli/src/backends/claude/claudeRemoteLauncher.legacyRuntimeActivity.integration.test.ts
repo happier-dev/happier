@@ -34,6 +34,7 @@ import { waitForProcessExit } from '@/testkit/process/spawn';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { buildClaudeJsonlMessageKey } from './utils/claudeJsonlMessageKey';
 import { createSessionScanner } from './utils/sessionScanner';
+import type { ClaudeTranscriptObservation } from '@/api/session/sessionClientPort';
 import { readClaudeUserMessageText } from './utils/readClaudeUserMessageText';
 
 const mockQuery = vi.hoisted(() => vi.fn());
@@ -314,7 +315,27 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
-  it('keeps SDK presentation-only model annotations out of Running metadata', async () => {
+  it.each([
+    ['keeps SDK presentation-only model annotations out of Running metadata', [], undefined],
+    [
+      'saves the context window a finished turn reports for the replying model',
+      [{ type: 'assistant', message: { role: 'assistant', model: 'claude-next-1', content: [{ type: 'text', text: 'Hi' }] } }],
+      500_000,
+    ],
+    [
+      'keeps the streamed model window when a reconstructed tool message gets a requested alias',
+      [
+        { type: 'stream_event', session_id: 'model-proof-session', parent_tool_use_id: null,
+          event: { type: 'message_start', message: { model: 'claude-next-1', usage: { input_tokens: 123 } } } },
+        { type: 'stream_event', session_id: 'model-proof-session', parent_tool_use_id: null,
+          event: { type: 'content_block_start', index: 0,
+            content_block: { type: 'tool_use', id: 'toolu_model-proof', name: 'Bash', input: { command: 'echo hi' } } } },
+        { type: 'stream_event', session_id: 'model-proof-session', parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 0 } },
+      ],
+      500_000,
+    ],
+  ])('%s', async (_name, reply, savedWindow) => {
     const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
@@ -327,7 +348,11 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       // effective-model owner and Session metadata remain real.
       async *[Symbol.asyncIterator]() {
         yield { type: 'system', subtype: 'init', model: 'claude-requested', session_id: 'model-proof-session' };
-        yield { type: 'result', subtype: 'success', is_error: false, result: 'Result-only response' };
+        yield* reply;
+        yield {
+          type: 'result', subtype: 'success', is_error: false, result: 'Response',
+          modelUsage: { 'claude-next-1': { contextWindow: 500_000 } },
+        };
         queryIdle = true;
         await finishQuery.promise;
       },
@@ -346,7 +371,10 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     const switchHandler = await switchHandlerReady;
     try {
       await vi.waitFor(() => expect(queryIdle).toBe(true));
-      expect(session.client.getMetadataSnapshot()?.sessionAppliedModelV1).toBeUndefined();
+      const metadata = session.client.getMetadataSnapshot();
+      expect(metadata?.sessionAppliedModelV1?.modelId).toBe(savedWindow ? 'claude-next-1' : undefined);
+      expect(metadata?.sessionModelsV1?.availableModels.find((model) => model.id === 'claude-next-1')?.contextWindowTokens)
+        .toBe(savedWindow);
     } finally {
       finishQuery.resolve(undefined);
       await Promise.all([Promise.resolve(switchHandler({ to: 'local' })), session.cleanup(), launcher]);
@@ -1034,6 +1062,55 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       finishQuery.resolve(undefined);
       termination.abort('test-finished');
       await launcher;
+    }
+  });
+
+  it('routes live and imported sub-agent rows to the same transcript admission', async () => {
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    const root = await mkdtemp(join(tmpdir(), 'happier-claude-subagent-rows-'));
+    const subagentFile = join(root, 'agent-a1.jsonl');
+    const subagentRow = (uuid: string, text: string) => ({
+      type: 'assistant', uuid, message: { role: 'assistant', content: [{ type: 'text', text }] },
+    });
+    await writeFile(subagentFile, [subagentRow('streamed-row', 'Reading'), subagentRow('file-only-row', 'Done')]
+      .map((row) => `${JSON.stringify({ ...row, isSidechain: true, agentId: 'a1', sessionId: 'claude-current' })}\n`).join(''));
+    const observations: ClaudeTranscriptObservation[] = [];
+    Object.assign(session.client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+      enqueueClaudeTranscriptMessages: async (batch: readonly ClaudeTranscriptObservation[]) => {
+        observations.push(...batch);
+      },
+    });
+    const finishQuery = createDeferred<void>();
+    useLegacyClaudeQuery(async function* () {
+      yield {
+        type: 'assistant', uuid: 'launch', session_id: 'claude-current', parent_tool_use_id: null,
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: { prompt: 'Look around' } }] },
+      };
+      yield { ...subagentRow('streamed-row', 'Reading'), session_id: 'claude-current', parent_tool_use_id: 'toolu_agent' };
+      yield {
+        type: 'user', uuid: 'launch-result', session_id: 'claude-current', parent_tool_use_id: null,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_agent', content: 'Done' }] },
+        tool_use_result: { status: 'completed', agentId: 'a1', outputFile: subagentFile },
+      };
+      await finishQuery.promise;
+    });
+    session.queue.push('hello', { permissionMode: 'default', claudeRemoteAgentSdkEnabled: false, claudeUnifiedTerminalEnabled: false },
+      { userMessageLocalId: 'subagent-rows' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await vi.waitFor(() => expect(observations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ message: expect.objectContaining({ uuid: 'file-only-row', sidechainId: 'toolu_agent' }), sidechainSource: 'archive' }),
+        expect.objectContaining({ message: expect.objectContaining({ uuid: 'streamed-row', sidechainId: 'toolu_agent' }), sidechainSource: 'archive' }),
+        expect.objectContaining({ message: expect.objectContaining({ uuid: 'streamed-row', sidechainId: 'toolu_agent' }), sidechainSource: 'live' }),
+      ])), { timeout: 30_000 });
+    } finally {
+      finishQuery.resolve(undefined);
+      termination.abort('test-finished');
+      await launcher;
+      await rm(root, { recursive: true, force: true });
     }
   });
 
