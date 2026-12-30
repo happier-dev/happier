@@ -1,6 +1,8 @@
 import {
     buildAgentActivityEntryId,
     findWorkflowPhaseForAgent,
+    fromWorkflowAgentStatus,
+    isInProgressAgentActivityStatus,
     SessionWorkflowActivityHeadlineV1Schema,
 } from '@happier-dev/protocol';
 
@@ -118,12 +120,22 @@ export function computeWorkflowPhaseRollup(agents: readonly WorkflowAgentRowView
 export function groupWorkflowAgentsByPhase(snapshot: SessionWorkflowRunSnapshotV1): WorkflowPhaseViewModel[] {
     if (snapshot.phases.length === 0) return [];
 
+    const agentsByPhase = new Map<string, WorkflowAgentRowViewModel[]>();
+    for (const agent of snapshot.agents) {
+        const phase = findWorkflowPhaseForAgent(snapshot.phases, agent);
+        if (!phase) continue;
+        let agents = agentsByPhase.get(phase.id);
+        if (!agents) {
+            agents = [];
+            agentsByPhase.set(phase.id, agents);
+        }
+        agents.push(buildAgentRow(snapshot, agent, phase));
+    }
+
     return [...snapshot.phases]
         .sort(comparePhases)
         .map((phase) => {
-            const agents = snapshot.agents
-                .filter((agent) => findWorkflowPhaseForAgent([phase], agent) !== undefined)
-                .map((agent) => buildAgentRow(snapshot, agent, phase));
+            const agents = agentsByPhase.get(phase.id) ?? [];
             return {
                 id: phase.id,
                 runId: snapshot.runId,
@@ -227,15 +239,13 @@ export function buildWorkflowActivityRows(snapshot: SessionWorkflowRunSnapshotV1
     return rows;
 }
 
-const WORK_RANK: Readonly<Record<SessionWorkflowAgentStatusV1, number>> = {
-    active: 0,
-    blocked: 0,
-    pending: 1,
-    complete: 2,
-    failed: 2,
-    cancelled: 2,
-    unknown: 2,
-};
+const INACTIVE_WORK_PRIORITY = 2;
+
+function liveWorkflowAgentPriority(workflowStatus: SessionWorkflowAgentStatusV1): number {
+    const status = fromWorkflowAgentStatus(workflowStatus);
+    if (status === 'queued') return 1;
+    return isInProgressAgentActivityStatus(status) ? 0 : INACTIVE_WORK_PRIORITY;
+}
 
 /**
  * Work in flight first, for a live panel that shows only the first rows of a long run.
@@ -253,11 +263,11 @@ export function orderWorkflowRowsByWork(
     }> = [];
     for (const row of rows) {
         if (row.kind === 'phaseHeader' || groups.length === 0) {
-            groups.push({ rank: WORK_RANK.complete, header: row.kind === 'phaseHeader' ? [row] : [], agents: [] });
+            groups.push({ rank: INACTIVE_WORK_PRIORITY, header: row.kind === 'phaseHeader' ? [row] : [], agents: [] });
         }
         if (row.kind !== 'agent') continue;
         const group = groups[groups.length - 1];
-        const rank = WORK_RANK[row.agent.status];
+        const rank = liveWorkflowAgentPriority(row.agent.status);
         group.rank = Math.min(group.rank, rank);
         group.agents.push({ rank, row });
     }
@@ -266,6 +276,47 @@ export function orderWorkflowRowsByWork(
         ...group.header,
         ...group.agents.sort(byRank).map(({ row }) => row),
     ]);
+}
+
+/** Select the most relevant agents across the whole run, then render them in phase order. */
+export function selectWorkflowActivityRows(
+    rows: readonly WorkflowActivityRowViewModel[],
+    budget: Readonly<{ rows: number } | { agents: number }>,
+    priority: (status: SessionWorkflowAgentStatusV1) => number,
+): Readonly<{ rows: readonly WorkflowActivityRowViewModel[]; hiddenCount: number }> {
+    const agents = rows.filter((row) => row.kind === 'agent');
+    const limit = 'rows' in budget ? budget.rows : budget.agents;
+    const total = 'rows' in budget ? rows.length : agents.length;
+    if (total <= limit) return { rows, hiddenCount: 0 };
+
+    const selectedAgents = new Set<(typeof agents)[number]>();
+    const selectedPhases = new Set<string>();
+    let used = 0;
+    for (const row of agents.sort((a, b) => priority(a.agent.status) - priority(b.agent.status))) {
+        const needsHeader = row.phaseId !== undefined && !selectedPhases.has(row.phaseId);
+        const cost = 'rows' in budget && needsHeader ? 2 : 1;
+        if (used + cost > limit) break;
+        selectedAgents.add(row);
+        if (row.phaseId !== undefined) selectedPhases.add(row.phaseId);
+        used += cost;
+    }
+
+    // The live view pages through declared empty phases once every agent fits. The transcript
+    // already hides empty headers while only a selection of its agents is visible.
+    const canShowEmptyPhases = 'rows' in budget && selectedAgents.size === agents.length;
+    const visibleRows = rows.filter((row) => {
+        if (row.kind === 'agent') return selectedAgents.has(row);
+        if (selectedPhases.has(row.phaseId)) return true;
+        if (!canShowEmptyPhases || used === limit) return false;
+        used += 1;
+        return true;
+    });
+
+    return { rows: visibleRows, hiddenCount: total - used };
+}
+
+export function selectLiveWorkflowActivityRows(rows: readonly WorkflowActivityRowViewModel[], rowLimit: number) {
+    return selectWorkflowActivityRows(rows, { rows: rowLimit }, liveWorkflowAgentPriority);
 }
 
 /**

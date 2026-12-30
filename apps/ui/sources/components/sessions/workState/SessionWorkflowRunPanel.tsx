@@ -23,6 +23,7 @@ import {
     computeWorkflowRunRollup,
     orderWorkflowRowsByWork,
     resolveActiveWorkflowPhasePosition,
+    selectLiveWorkflowActivityRows,
 } from './sessionWorkflowActivityPresentation';
 import type { WorkflowActivityRowViewModel, WorkflowPhaseRollup } from './sessionWorkflowActivityTypes';
 
@@ -175,8 +176,10 @@ export const SessionWorkflowRunPanel = React.memo<SessionWorkflowRunPanelProps>(
         () => (props.snapshot ? orderWorkflowRowsByWork(buildWorkflowActivityRows(props.snapshot)) : []),
         [props.snapshot],
     );
-    const visibleRows = allRows.slice(0, visibleRowCount);
-    const hiddenCount = allRows.length - visibleRows.length;
+    const { rows: visibleRows, hiddenCount } = React.useMemo(
+        () => selectLiveWorkflowActivityRows(allRows, visibleRowCount),
+        [allRows, visibleRowCount],
+    );
 
     // Producer-supplied, in strict order of authority: the durable record, then the headline, then
     // nothing at all. Never a sum over the rows beneath (N-USAGE).

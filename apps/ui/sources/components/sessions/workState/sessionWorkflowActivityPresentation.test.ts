@@ -96,6 +96,20 @@ describe('groupWorkflowAgentsByPhase', () => {
         const snap = snapshot({ agents: [{ id: 'x', title: 'X', status: 'active', updatedAt: 1 }] });
         expect(groupWorkflowAgentsByPhase(snap)).toEqual([]);
     });
+
+    it('puts each agent in its explicit phase even if its phase index points elsewhere', () => {
+        const snap = snapshot({
+            phases: [
+                { id: 'early', order: 0, agentIds: [] },
+                { id: 'late', order: 1, agentIds: ['working'] },
+            ],
+            agents: [{ id: 'working', title: 'Working agent', status: 'active', phaseIndex: 0, updatedAt: 1 }],
+        });
+
+        const groups = groupWorkflowAgentsByPhase(snap);
+        expect(groups.map((group) => group.agents.map((agent) => agent.agentId))).toEqual([[], ['working']]);
+        expect(groups.map((group) => group.rollup.active)).toEqual([0, 1]);
+    });
 });
 
 describe('orderWorkflowRowsByWork', () => {
