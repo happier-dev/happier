@@ -1401,11 +1401,14 @@ describe('ordinary managed creation continuation', () => {
                 { kind: 'direct', setup: { scripts: [{ body: '\r\necho direct\r\n' }] } },
             ] }] }]);
         expect(boundary.actions.filter(value => value.actionId === 'machines.setup.plan').map(value => value.input))
-            .toEqual([{ homeId: 'home', machineId: 'guest' }, { homeId: 'home', machineId: 'guest', mode: 'effects', sources: [
-                { kind: 'accountPresetOpaque', presetId: 'other', presetRevision: 1, contentEncryptionMode: 'plain' },
-                { kind: 'accountPresetOpaque', presetId: 'preset', presetRevision: 4, contentEncryptionMode: 'plain' },
-                { kind: 'direct', setup: { scripts: [{ body: '\r\necho direct\r\n' }] } },
-            ] }]);
+            .toEqual([
+                { homeId: 'home', machineId: 'guest' },
+                { homeId: 'home', machineId: 'guest', mode: 'effects', preset: { id: 'preset', revision: 4 }, sources: [
+                    { kind: 'accountPresetOpaque', presetId: 'other', presetRevision: 1, contentEncryptionMode: 'plain' },
+                    { kind: 'accountPresetOpaque', presetId: 'preset', presetRevision: 4, contentEncryptionMode: 'plain' },
+                    { kind: 'direct', setup: { scripts: [{ body: '\r\necho direct\r\n' }] } },
+                ] },
+            ]);
         expect(boundary.actions.find(value => value.actionId === 'action.operations.get')?.input)
             .toMatchObject({ machineId: 'guest', operationId: 'setup', waitForTerminal: true });
         expect(boundary.actions.some(value => value.actionId === 'machines.managed.acquire' || value.actionId === 'machines.managed.bootstrap.retry')).toBe(false);
