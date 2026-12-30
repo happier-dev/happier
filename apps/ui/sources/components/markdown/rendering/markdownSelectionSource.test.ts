@@ -184,9 +184,12 @@ describe('locatePublicReviewPinInMarkdown', () => {
         expect(range && source.slice(range.start, range.end)).toBe('every day\n- Closed');
     });
 
+    const flatListSource = '- now\n- here\n\nWalk to nowhere.';
+    const nestedListSource = '- Alpha\n  - Beta\n\nGamma.';
     it.each([
         {
             label: 'across adjacent list items',
+            source: flatListSource,
             from: 'firstItem', start: 0,
             to: 'secondItem', end: 'here'.length,
             exact: 'nowhere',
@@ -194,6 +197,7 @@ describe('locatePublicReviewPinInMarkdown', () => {
         },
         {
             label: 'within the later paragraph',
+            source: flatListSource,
             from: 'paragraph', start: 'Walk to '.length,
             to: 'paragraph', end: 'Walk to nowhere'.length,
             exact: 'nowhere',
@@ -201,16 +205,41 @@ describe('locatePublicReviewPinInMarkdown', () => {
         },
         {
             label: 'across adjacent list items and into the following paragraph',
+            source: flatListSource,
             from: 'firstItem', start: 0,
             to: 'paragraph', end: 'Walk to nowhere.'.length,
             exact: 'nowhere\nWalk to nowhere.',
             sourceQuote: 'now\n- here\n\nWalk to nowhere.',
         },
-    ] as const)('places a public selection $label', ({ from, start, to, end, exact, sourceQuote }) => {
-        const source = '- now\n- here\n\nWalk to nowhere.';
+        {
+            label: 'across a list item and its nested item',
+            source: nestedListSource,
+            from: 'firstItem', start: 0,
+            to: 'secondItem', end: 'Beta'.length,
+            exact: 'AlphaBeta',
+            sourceQuote: 'Alpha\n  - Beta',
+        },
+        {
+            label: 'from a nested list item into the following paragraph',
+            source: nestedListSource,
+            from: 'secondItem', start: 0,
+            to: 'paragraph', end: 'Gamma.'.length,
+            exact: 'Beta\nGamma.',
+            sourceQuote: 'Beta\n\nGamma.',
+        },
+        {
+            label: 'across a list item, its nested item, and the following paragraph',
+            source: nestedListSource,
+            from: 'firstItem', start: 0,
+            to: 'paragraph', end: 'Gamma.'.length,
+            exact: 'AlphaBeta\nGamma.',
+            sourceQuote: 'Alpha\n  - Beta\n\nGamma.',
+        },
+    ] as const)('places a public selection $label', ({ source, from, start, to, end, exact, sourceQuote }) => {
         const container = document.createElement('article');
         container.innerHTML = renderPublicTextHtml(source);
         const items = container.querySelectorAll('li');
+        expect(items[0]!.contains(items[1]!)).toBe(source === nestedListSource);
         const nodes = {
             firstItem: items[0]!.firstChild!,
             secondItem: items[1]!.firstChild!,

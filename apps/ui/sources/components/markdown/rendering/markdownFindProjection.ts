@@ -195,7 +195,7 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
         if ((node.name === 'Blockquote' || node.name === 'ListItem') && node.getChild('Paragraph')) {
             for (let child = node.firstChild; child; child = child.nextSibling) {
                 if (hiddenMarks.has(child.name)) continue;
-                separator(base + child.from);
+                separator(base + child.from, node.name === 'ListItem' && isListNode(child));
                 visit(child, source, base, styles, url);
             }
             return;
