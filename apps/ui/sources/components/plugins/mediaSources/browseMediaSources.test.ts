@@ -164,10 +164,13 @@ it('browses Store art before installing anything and places one credited member 
         expect(await browse({ op: 'search', ...art, query: 'tulip' })).toMatchObject({
             kind: 'refused', code: 'unreachable', message: expect.stringContaining(t('settingsPlugins.surfaces.storeTitle')),
         });
+        expect(await browse({ op: 'search', ...art, query: 'Humaaans' })).toMatchObject({
+            kind: 'results', collections: expect.arrayContaining([expect.objectContaining({ title: 'Humaaans' })]),
+        });
         unavailable = false;
         const page = await browse({ op: 'search', ...art, query: 'tulip' });
         expect(page).toMatchObject({ kind: 'results', items: [{ label: 'Red tulip', previewUrl: 'data:image/png;base64,Z2lm' }],
-            collections: [{ title: 'flora', rights: { label: 'CC BY' } }] });
+            collections: expect.arrayContaining([expect.objectContaining({ title: 'flora', rights: { label: 'CC BY' } })]) });
         if (page.kind !== 'results') throw new Error('Expected Store art');
         expect(reads).toEqual(['/v1/community-index/listings/flora/versions/2']);
         const itemRef = page.items[0]!.itemRef;
