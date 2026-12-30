@@ -68,7 +68,7 @@ it.each(engines.flatMap(engine => [
 
 it.each([
     'write selection', 'read caret', 'explain in Write', 'partial selection',
-    'swap statements', 'insert a statement', 'edit in place', 'finish an open quote',
+    'swap statements', 'swap statements and spacing', 'insert a statement', 'edit in place', 'finish an open quote',
 ] as const)(
     'keeps values attached to draft statements for %s', async journey => {
     const descriptor = { ...createDatabaseDescriptorV1Fixture(), engine: 'postgresql', access: { canRead: true, canWrite: true } };
@@ -105,7 +105,8 @@ it.each([
         const writes = journey !== 'read caret' && journey !== 'explain in Write' && journey !== 'partial selection';
         const first = writes ? 'update items set note = $1 where id = 1' : 'select $1 as first';
         const second = writes ? 'update items set note = $1 where id = 2' : 'select $1 as second';
-        const sql = `${first};
+        const spacing = journey === 'swap statements and spacing' ? ' ' : '';
+        const sql = `${first}${spacing};
 ${second};`;
         const secondStart = first.length + 2;
         const fields = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of $1"]')];
@@ -146,12 +147,13 @@ ${second};`;
             expect(action.mock.lastCall?.[0].input).toMatchObject({ statement: operand(second, 'beta') });
             return;
         }
-        if (journey === 'swap statements' || journey === 'insert a statement'
+        const swaps = journey === 'swap statements' || journey === 'swap statements and spacing';
+        if (swaps || journey === 'insert a statement'
             || journey === 'edit in place' || journey === 'finish an open quote') {
             const edit = (value: string) => act(async () => console.setEditorText(value));
             const changed = first.replace('id = 1', 'id = 3');
             const inserted = first.replace('id = 1', 'id = 4');
-            const ordered = journey === 'swap statements' ? [second, first]
+            const ordered = swaps ? [`${second}${spacing}`, first]
                 : journey === 'edit in place' ? [changed, second]
                     : journey === 'insert a statement' ? [inserted, first, second] : [first, second];
             const next = ordered.join(';\n') + ';';
@@ -164,7 +166,7 @@ ${second};`;
                 await select(inserted.length + 2, next.length);
             }
             await act(async () => control.press('Run'));
-            const expected = journey === 'swap statements' ? [operand(second, 'beta'), operand(first, 'alpha')]
+            const expected = swaps ? [operand(`${second}${spacing}`, 'beta'), operand(first, 'alpha')]
                 : [operand(ordered.at(-2)!, 'alpha'), operand(second, 'beta')];
             expect(action.mock.lastCall?.[0].input).toMatchObject({ statements: expected });
             return;

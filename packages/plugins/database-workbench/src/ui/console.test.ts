@@ -97,6 +97,31 @@ it('runs the highlighted SQL fragment instead of the full saved revision', async
     });
 });
 
+const setNote = (id: number) => `update items set note = $1 where id = ${id}`;
+it.each([
+    { edit: 'swaps two statements and their spacing', from: [`${setNote(1)} `, setNote(2)], to: [`${setNote(2)} `, setNote(1)], sent: ['beta', 'alpha'] },
+    { edit: 'swaps them back to the first order', from: [setNote(2), `${setNote(1)} `], to: [setNote(1), `\n${setNote(2)} `], sent: ['beta', 'alpha'] },
+    { edit: 'swaps two statements and changes both', from: [setNote(1), setNote(2)], to: [`${setNote(2)} and true`, `${setNote(1)} and true`], sent: [null, null] },
+    { edit: 'swaps two statements and changes one', from: [setNote(1), setNote(2)], to: [`${setNote(2)} and true`, setNote(1)], sent: [null, 'alpha'] },
+    { edit: 'changes one statement in place', from: [setNote(1), setNote(2)], to: [setNote(3), setNote(2)], sent: ['alpha', 'beta'] },
+    { edit: 'changes the first of two equal statements', from: [setNote(1), setNote(1)], to: [setNote(3), setNote(1)], sent: ['alpha', 'beta'] },
+    { edit: 'removes one of two equal statements', from: [setNote(1), setNote(1)], to: [setNote(1)], sent: [null] },
+    { edit: 'adds a third equal statement', from: [setNote(1), setNote(1)], to: [setNote(1), setNote(1), setNote(1)], sent: [null, null, null] },
+    { edit: 'adds a statement before the others', from: [setNote(1), setNote(2)], to: [setNote(4), ` ${setNote(1)}`, setNote(2)], sent: [null, 'alpha', 'beta'] },
+    { edit: 'removes a statement and changes the other', from: [setNote(1), setNote(2)], to: [`${setNote(2)} and true`], sent: [null] },
+])('sends a typed value only with the statement it was typed for when one edit $edit', async ({ from, to, sent }) => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, engine: 'postgresql' }), statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
+    await console.setText(from.map(sql => `${sql};`).join('\n'));
+    console.setMode('write');
+    console.setParameters([[{ type: 'text', value: 'alpha' }], [{ type: 'text', value: 'beta' }]]);
+    console.setEditorText(to.map(sql => `${sql};`).join('\n'));
+    const typed = console.selectedStatements('write').map((statement, index) => console.readStatementInputs(index, statement.slots)[0]);
+    expect(typed).toMatchObject(sent.map(value => value === null ? undefined : { text: value }));
+});
+
 it('binds only the parameters used by the current Console statement', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,

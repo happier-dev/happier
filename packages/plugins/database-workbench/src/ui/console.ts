@@ -80,6 +80,31 @@ export type WorkbenchConsoleHost = Readonly<{
     statementRanges: WorkbenchOptions['statementRanges'];
     client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId' | 'writeDemandSubscriptionId' | 'retryReadDemand'>;
 }>;
+/**
+ * For each statement of an edited draft, the earlier statement it certainly is. Its typed values may go to a write, so
+ * a statement that can't be told apart stays unmatched and is asked again.
+ */
+function matchConsoleStatements(before: readonly string[], after: readonly string[]): readonly (number | undefined)[] {
+    // One statement edited where it stands, or none: every statement keeps its place.
+    if (before.length === after.length && after.filter((sql, index) => sql !== before[index]).length <= 1) {
+        return after.map((_sql, index) => index);
+    }
+    const indicesOf = (statements: readonly string[]) => {
+        const indices = new Map<string, number[]>();
+        statements.forEach((sql, index) => { indices.set(sql, [...indices.get(sql) ?? [], index]); });
+        return indices;
+    };
+    const earlier = indicesOf(before);
+    const matched: (number | undefined)[] = after.map(() => undefined);
+    for (const [sql, indices] of indicesOf(after)) {
+        const sources = earlier.get(sql) ?? [];
+        // Equal statements keep their order. When one of several was added or removed, nothing tells which.
+        if (sources.length !== 1 && sources.length !== indices.length) continue;
+        sources.forEach((source, position) => { matched[indices[position]!] = source; });
+    }
+    return matched;
+}
+
 export function createConsole(instance: WorkbenchConsoleHost, targetKey: string, pageRows?: number) {
     const text = instance.consoleState(targetKey);
     const selection = createKeyedState<ConsoleSelection>(() => ({ start: 0, end: 0 }));
@@ -139,21 +164,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         const current = statementLayout(sql).lastReadable;
         if (!previous || !current || current === previous) return edit(sql);
 
-        const bySql = new Map<string, number[]>();
-        for (let index = previous.layout.length - 1; index >= 0; index--) {
-            const { start, end } = previous.layout[index]!;
-            const statement = previous.sql.slice(start, end);
-            const indices = bySql.get(statement) ?? [];
-            indices.push(index);
-            bySql.set(statement, indices);
-        }
-        // Give every unchanged statement its values before considering any positional fallback.
-        const matched = current.layout.map(({ start, end }) => bySql.get(sql.slice(start, end))?.pop());
-        const claimed = new Set(matched);
+        // Blanks around a statement don't make it another one; the SQL itself is never changed.
+        const before = previous.layout.map(({ start, end }) => previous.sql.slice(start, end).trim());
+        const after = current.layout.map(({ start, end }) => sql.slice(start, end).trim());
+        const matched = matchConsoleStatements(before, after);
         const next: (typeof inputs)[number][] = [];
         matched.forEach((previousIndex, index) => {
-            const source = previousIndex ?? (claimed.has(index) ? undefined : index);
-            const values = source === undefined ? undefined : inputs[source];
+            const values = previousIndex === undefined ? undefined : inputs[previousIndex];
             if (values?.size) next[index] = values;
         });
         const result = edit(sql);
