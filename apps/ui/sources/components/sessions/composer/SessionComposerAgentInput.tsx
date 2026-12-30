@@ -34,7 +34,7 @@ export function SessionComposerAgentInput({
         const intent = reference && readSessionComposerMessageIntent({ text, references: [reference] });
         return intent?.kind === 'ask' && typeof intent.target === 'string' && intent.target !== props.sessionId ? intent.target : null;
     }, [props.sessionId, reference]));
-    const peerWake = useSessionPeerWake(mentionedSessionScope, target);
+    const peerWake = useSessionPeerWake(mentionedSessionScope ?? null, target);
     const name = target && reference ? resolveComposerReferenceChipLabel(reference) : undefined;
     const statusCard = React.useMemo(() => peerWake
         ? <SessionPeerWakeLine wake={peerWake} name={name} composerInset testID="session-composer-peer-wake" /> : undefined, [name, peerWake]);
