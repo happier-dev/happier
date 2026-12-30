@@ -1,6 +1,16 @@
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_COMPUTE_EXEC_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { callSocketRpc, raceSocketIoAckTimeout, type SocketRpcContent } from '@happier-dev/sync-client';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1, SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+    type PendingNativeAnswerReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
+import { encryptWithDataKey, decryptWithDataKey } from '../../../../../cli/src/api/encryption';
+import { ProviderEnforcedPermissionHandler } from '../../../../../cli/src/agent/permissions/providerEnforced/handler';
+import type { AgentStateRequestStore } from '../../../../../cli/src/agent/permissions/agentStateRequestStore';
+import type { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
+import { createMutableApiSessionClientFixture } from '../../../../../cli/src/testkit/backends/sessionFixtures';
 import { Prisma } from '@prisma/client';
 import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -63,7 +73,7 @@ import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/act
 import { MANAGED_FINITE_WAKE_RPC_METHOD, ManagedFiniteWakeRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
@@ -123,6 +133,47 @@ import { preparePlainAccountApiTokenLabel, prepareCurrentE2eeAccountApiTokenLabe
 import { resolveMachinePool } from '@/app/machines/pools/machinePoolService';
 import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+
+async function createPermissionAnswerAgent(
+    sessionId: string,
+    occurrence: Readonly<{ id: string; turnId: string; requestCreatedAt: number }>,
+    mode: 'plain' | 'e2ee',
+    sessionKey: Uint8Array,
+) {
+    const bindings: {
+        store?: AgentStateRequestStore;
+        receiveRetained?: Parameters<ApiSessionClient['bindPendingNativeAnswerHandler']>[0];
+    } = {};
+    // The Session testkit supplies the in-memory transport and persistence boundary.
+    const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
+        bindAgentStateRequestStore: store => { bindings.store = store; },
+        bindPendingNativeAnswerHandler: receive => { bindings.receiveRetained = receive; },
+    } });
+    session.rpcHandlerManager.adoptEncryptionContext({ encryptionMode: mode, encryptionVariant: 'dataKey', encryptionKey: sessionKey });
+    new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Permission answer test]' });
+    const { store, receiveRetained } = bindings;
+    if (!store || !receiveRetained) throw new Error('Permission handler did not bind the Session answer routes');
+
+    const providerAnswer = vi.fn(async () => true);
+    store.registerResponseTargetHandler('execution_run_host_bridge', providerAnswer, { application: 'beforeCompletion' });
+    await store.publishRequestAndWait({
+        requestId: occurrence.id, turnId: occurrence.turnId, createdAt: occurrence.requestCreatedAt,
+        toolName: 'Bash', toolInput: { command: 'echo harmless' },
+        responseTarget: { kind: 'execution_run_host_bridge' },
+    });
+    return {
+        providerAnswer,
+        receiveRetained: async (answer: Parameters<typeof receiveRetained>[0]) => {
+            const opened = await session.rpcHandlerManager.decodePendingNativeAnswerParams(answer);
+            if (!opened) throw new Error('Agent could not open the retained answer');
+            return receiveRetained(answer, opened.params);
+        },
+        receiveDirect: (packet: Parameters<typeof session.rpcHandlerManager.handleRequest>[0]) =>
+            session.rpcHandlerManager.handleRequest(packet, undefined, 'authenticated_home_socket'),
+        readCompletedRequest: () => session.getAgentStateSnapshot()?.completedRequests?.[occurrence.id],
+        dispose: () => store.dispose(),
+    };
+}
 
 describe('finite managed wake original Action authority (real storage)', () => {
     let harness: LightSqliteHarness | undefined;
@@ -274,6 +325,148 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 expect(rows).toEqual([]);
             }
         } finally { restoreEnv(envBefore); }
+    });
+
+    it.each([
+        { scenario: 'App closes before the computer receives the answer', mode: 'plain' },
+        { scenario: 'the encrypted direct answer is applied before its late acknowledgement', mode: 'e2ee' },
+        { scenario: 'the person cancels before the App closes', mode: 'plain', cancel: true },
+        { scenario: 'another Account attempts a plaintext answer', mode: 'plain', otherAccount: true },
+        { scenario: 'another Account attempts an encrypted answer', mode: 'e2ee', otherAccount: true },
+    ] as const)('handles an issued native answer when $scenario', async scenario => {
+        const { mode } = scenario;
+        const test = await setup(mode);
+        const accountId = test.account.id;
+        const machineId = test.guest.id;
+        const sessionKey = tweetnacl.randomBytes(32);
+        const content: SocketRpcContent = mode === 'plain' ? { mode } : {
+            mode, cipher: {
+                encryptRaw: async value => encodeBase64(encryptWithDataKey(value, sessionKey), 'base64'),
+                decryptRaw: async ciphertext => decryptWithDataKey(decodeBase64(ciphertext, 'base64'), sessionKey),
+            },
+        };
+        const callerAccount = 'otherAccount' in scenario ? await db.account.create({ data: mode === 'plain' ? { encryptionMode: mode }
+            : { encryptionMode: mode, ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey) } }) : test.account;
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: mode,
+            metadata: mode === 'plain' ? '{}' : encodeBase64(encryptWithDataKey({}, sessionKey), 'base64') } });
+        await db.machine.update({ where: { id: machineId }, data: { active: true,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+            accountId, sessionId: session.id, machineId, data: 'fixture-session-key',
+        }))).toMatchObject({ ok: true });
+        const presence = createSessionPublisherPresence();
+        const binding = { accountId, machineId, sessionId: session.id };
+        const registerPublisher = (socket: object) => presence.registerPublisher({
+            socket, binding, completeActivitySnapshot: { state: 'active', activeCount: 1 },
+        });
+        const originalPublisher = { data: {} };
+        expect(await registerPublisher(originalPublisher)).toMatchObject({ status: 'registered' });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { observation: runningAnswerHost.observation } });
+
+        const sent = createDeferred<Parameters<Awaited<ReturnType<typeof createPermissionAnswerAgent>>['receiveDirect']>[0]>();
+        const targetAck = createDeferred<unknown>();
+        const target = createFakeSocket({ id: 'answer-target', data: { clientType: 'machine-scoped', userId: accountId,
+            machineId, verifiedMachineInstallationId: test.guest.installationId },
+            timeout: (ms?: number, options?: { signal?: AbortSignal }) => ({
+                emitWithAck: (_event, packet) => {
+                    sent.resolve(packet);
+                    return raceSocketIoAckTimeout(targetAck.promise, ms, options?.signal);
+                },
+            }),
+        });
+        qualifyCurrentAccountStoredContentSocket(target);
+        const method = RPC_METHODS.SESSION_PERMISSION_RESPOND;
+        const room = buildRpcMethodRoom({ userId: accountId, method: `${session.id}:${method}` });
+        const caller = createFakeSocket({ id: 'answer-app', data: { clientType: 'user-scoped', authAuthority: 'present_user' } });
+        qualifyCurrentAccountStoredContentSocket(caller);
+        registerSocketRpcHandlers({ userId: callerAccount.id, socket: caller as unknown as Socket, sessionPublisherPresence: presence,
+            io: createSocketRoomDiscoveryHarness(async name => name === room || name === target.id ? [target] : []) });
+
+        const params = { id: 'native-request', turnId: 'native-turn', requestCreatedAt: Date.now(), approved: true, decision: 'approved' };
+        const abort = new AbortController();
+        const appAck = createDeferred<unknown>();
+        const relayAck = createDeferred<unknown>();
+        let request: SocketRpcRequestPayload | undefined;
+        const call = callSocketRpc({ socket: {
+            emit: (event, payload) => { void getSocketHandler(caller, event)(payload); },
+            emitWithAck: (event, payload) => {
+                request = payload as SocketRpcRequestPayload;
+                void Promise.resolve(getSocketHandler(caller, event)(payload, (value: unknown) => {
+                    relayAck.resolve(value);
+                    appAck.resolve(value);
+                })).catch(error => relayAck.reject(error));
+                return appAck.promise;
+            },
+        }, target: { kind: 'session', id: session.id }, method, content, params,
+        signal: abort.signal, timeoutMs: null, retainNativeAnswer: true }).catch((error: unknown) => error);
+
+        const rows = () => db.sessionPendingMessage.findMany({ where: { sessionId: session.id } });
+        if ('otherAccount' in scenario) {
+            const result = await Promise.race([relayAck.promise, sent.promise.then(() => {
+                throw new Error('RPC reached another Account’s Agent');
+            })]);
+            expect(result).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(await rows()).toEqual([]);
+            await call;
+            return;
+        }
+
+        const packet = await Promise.race([sent.promise, call.then(result => {
+            throw new Error(`Target not reached: ${JSON.stringify(result)}`);
+        })]);
+        expect(request?.requestId).toMatch(/^rpc_/);
+        if ('cancel' in scenario) abort.abort();
+
+        const agent = 'cancel' in scenario ? undefined : await createPermissionAnswerAgent(session.id, params, mode, sessionKey);
+        try {
+            // In the encrypted case the Agent applies the directly forwarded answer, but its ACK is still in flight.
+            const lateAck = agent && mode === 'e2ee' ? await agent.receiveDirect(packet) : undefined;
+            if (agent) expect(agent.providerAnswer).toHaveBeenCalledTimes(mode === 'e2ee' ? 1 : 0);
+
+            caller.connected = false;
+            await getSocketHandler(caller, 'disconnect')();
+            appAck.reject(new Error('socket has been disconnected'));
+            await call;
+            if (!agent) {
+                expect(await relayAck.promise).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+                expect(await rows()).toEqual([]);
+                return;
+            }
+
+            expect.soft(await relayAck.promise).toEqual({ ok: true, pendingAnswerLocalId: request?.pendingAnswerLocalId });
+            expect(await rows()).toMatchObject([{ localId: request?.pendingAnswerLocalId,
+                content: mode === 'plain' ? { t: 'plain', v: params } : { t: 'encrypted', c: request?.params } }]);
+            if (mode === 'e2ee') targetAck.resolve(lateAck);
+
+            await presence.forgetDisconnectedPublisher({ socket: originalPublisher });
+            const publisher = createFakeSocket({ id: 'answer-publisher' });
+            const socket = publisher as unknown as Socket;
+            expect(await registerPublisher(socket)).toMatchObject({ status: 'registered' });
+            sessionUpdateHandler(accountId, socket, { connectionType: 'session-scoped', socket, userId: accountId,
+                sessionId: session.id }, { presence, binding });
+            const read = async () => {
+                const ack = vi.fn<(response: PendingNativeAnswerReadResultV1) => void>();
+                await getSocketHandler(publisher, SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1)({ v: 1 }, ack);
+                return ack.mock.lastCall?.[0];
+            };
+            const next = await read();
+            if (!next?.ok || !next.answer) throw new Error('Reconnected Agent did not receive the answer');
+            expect(next.answer.localId).toBe(request?.pendingAnswerLocalId);
+            const outcome = await agent.receiveRetained(next.answer);
+            expect(outcome).toBe('applied');
+            const settleAck = vi.fn();
+            await getSocketHandler(publisher, SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1)({
+                v: 1, localId: next.answer.localId, outcome,
+            }, settleAck);
+            expect(settleAck).toHaveBeenCalledWith({ ok: true });
+            expect(await read()).toEqual({ ok: true, answer: null });
+            expect(await rows()).toMatchObject([{ localId: next.answer.localId, status: 'discarded',
+                discardedReason: 'native_answer_applied' }]);
+            expect(agent.providerAnswer).toHaveBeenCalledTimes(1);
+            expect(agent.readCompletedRequest()).toMatchObject({ status: 'approved' });
+        } finally {
+            agent?.dispose();
+        }
     });
 
     it.each(['Stop', 'placement replacement'] as const)('wakes accepted native answers without arming Session activation, and withdraws wake after %s', async retirement => {

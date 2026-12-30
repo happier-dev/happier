@@ -199,6 +199,8 @@ type MachineScopedRpcMethod = Readonly<{
     rpcMethod: string;
 }>;
 
+const SOCKET_RPC_CALLER_DISCONNECTED = new DOMException('This operation was aborted', 'AbortError');
+
 type ActiveSocketRpcCancellation = {
     controller: AbortController;
     /** Cooperative work cancellation must not retire a still-connected caller's result. */
@@ -206,7 +208,6 @@ type ActiveSocketRpcCancellation = {
     targetRequestId: string;
     targetSocketId: string | null;
     collectionContinuation?: 'cancel' | 'retain_approval';
-    cancelled: boolean;
 };
 
 function readOptionalSocketRpcRequestId(data: unknown): string | null | undefined {
@@ -221,12 +222,12 @@ function cancelActiveSocketRpcCall(params: Readonly<{
     io: Server;
     active: ActiveSocketRpcCancellation;
     retireAck?: boolean;
+    reason?: typeof SOCKET_RPC_CALLER_DISCONNECTED;
 }>): void {
     // A disconnect still retires custody after an earlier cooperative cancel.
     if (params.retireAck) params.active.ackController?.abort();
-    if (params.active.cancelled) return;
-    params.active.cancelled = true;
-    params.active.controller.abort();
+    if (params.active.controller.signal.aborted) return;
+    params.active.controller.abort(params.reason);
     if (!params.active.targetSocketId) return;
     cancelRpcTarget({ io: params.io, targetSocketId: params.active.targetSocketId, targetRequestId: params.active.targetRequestId });
 }
@@ -1413,7 +1414,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     ...(waitForResultOnCancel === true ? { ackController: new AbortController() } : {}),
                     targetRequestId: `rpc_${randomUUID()}`,
                     targetSocketId: null,
-                    cancelled: false,
                 };
                 activeCancellations.set(cancellationKey, cancellation);
             }
@@ -2922,12 +2922,17 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const homeStopSessionId = sessionAuthorization?.method === 'abort' && authorization?.kind === 'session.write'
                 ? authorization.sessionId : null;
             let sessionRunnerAbsent = false;
+            const callerSignal = cancellation?.controller.signal;
             let targetAckLostAfterSubmission = false;
             const forwarded = await forwardRpcCall({
                 io: params.io,
                 targetUserId,
-                ...(authorization?.kind === 'session.permission.respond'
-                    ? { onTargetAckLostAfterSubmission: () => { targetAckLostAfterSubmission = true; } } : {}),
+                ...(authorization?.kind === 'session.permission.respond' ? {
+                    onTargetAckLostAfterSubmission: () => { targetAckLostAfterSubmission = true; },
+                    onSubmittedUnknown: () => {
+                        if (callerSignal?.reason === SOCKET_RPC_CALLER_DISCONNECTED) targetAckLostAfterSubmission = true;
+                    },
+                } : {}),
                 ...(homeStopSessionId ? { onSessionRunnerAbsent: () => { sessionRunnerAbsent = true; } } : {}),
                 scope,
                 method,
@@ -3075,10 +3080,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     return;
                 }
             }
-            const targetAckLost = targetAckLostAfterSubmission && !cancellation?.controller.signal.aborted;
             if (!forwarded.ok && 'errorCode' in forwarded && authorization?.kind === 'session.permission.respond'
+                && (!callerSignal?.aborted || callerSignal.reason === SOCKET_RPC_CALLER_DISCONNECTED)
                 && ((forwarded.errorCode === 'target_unavailable' && forwarded.effectAttempted === false)
-                    || (targetAckLost && (forwarded.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN
+                    || (targetAckLostAfterSubmission && (forwarded.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN
                         || forwarded.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE)))
                 && requestAuthentication.authority === 'present_user' && !viewer && !sessionActionOrigin
                 && !params.ephemeralRunnerAdmission && !requestAuthentication.sentByEmbedVisitor
@@ -3094,7 +3099,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ? retainPendingNativeAnswer({ localId: localId.data, method: nativeMethod.data,
                             authorization, callParams, observedAgentStateVersion, readAdmittedWakeInTx: readAdmittedNativeAnswerWakeInTx })
                         : Promise.resolve({ ok: false as const, error: 'invalid_request', errorCode: 'invalid_request', effectAttempted: false as const });
-                    if (targetAckLost) {
+                    if (targetAckLostAfterSubmission) {
                         const kept = await keep().catch(() => forwarded);
                         callback?.(kept.ok ? kept : forwarded);
                     } else {
@@ -3233,7 +3238,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 // The approval belongs to the accepted press and publishes independently of its App observer.
                 if (active.collectionContinuation === 'retain_approval') continue;
             }
-            cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true });
+            cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true, reason: SOCKET_RPC_CALLER_DISCONNECTED });
         }
         activeCancellations.clear();
         const presentationBindings = [...activePresentationBindings.entries()];
