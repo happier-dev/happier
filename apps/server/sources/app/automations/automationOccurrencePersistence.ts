@@ -1,8 +1,8 @@
 import {
-    AutomationOccurrenceEvidenceV1Schema,
     projectImmutableAutomationOccurrenceEvidenceV1,
     type AutomationOccurrenceEvidenceV1,
 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationStoredRunOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { Prisma } from "@prisma/client";
@@ -47,7 +47,7 @@ export function classifyPlainAutomationOccurrenceEvidence(params: Readonly<{
     });
     if (outer.kind !== "available" || outer.envelope.t !== "plain") return "unavailable";
 
-    const retained = AutomationOccurrenceEvidenceV1Schema.safeParse(outer.envelope.v);
+    const retained = AutomationStoredRunOccurrenceEvidenceV1Schema.safeParse(outer.envelope.v);
     if (!retained.success) return "unavailable";
 
     return createCanonicalJsonSigningInput(projectImmutableAutomationOccurrenceEvidenceV1(retained.data))

@@ -30,6 +30,9 @@ export default defineConfig({
     test: {
         ...uiConfig.test,
         setupFiles: [...uiConfig.test.setupFiles, './sources/testkit/sqliteMacos13Setup.ts'],
+        // Composed Event admission reaches CLI modules through Node's source resolver.
+        execArgv: ['--conditions=happier-source', '--import',
+            new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href],
         fileParallelism: false,
         include: appHarnessSpecs,
         exclude: [],

@@ -1,3 +1,21 @@
+import { encodeHex } from "privacy-kit";
+import { AccountEncryptionMigrateAutomationsInventoryResponseSchema, buildAccountStoredContentCompatibilityHttpHeadersV1,
+    SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1, type AccountEncryptionMigrateUnsignedRequest } from "@happier-dev/protocol";
+import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { openXWingBoxV1 } from "@happier-dev/protocol/crypto/xWingBoxV1";
+import { PluginWebhookDeliveryContentV1Schema } from "@happier-dev/protocol/plugins/webhooks/deliveryV1";
+import { GITHUB_PLUGIN_ID } from "../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts";
+import { buildAccountEncryptionMigrationAutomations } from "../../../../ui/sources/sync/ops/account/buildAccountEncryptionMigrationAutomations";
+import { registerAccountEncryptionMigrateRoutes } from "@/app/api/routes/account/registerAccountEncryptionMigrateRoutes";
+import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
+import { serializeMachineKeyBasis } from "@/app/machines/machineSerialization";
+import { createPluginWebhookEndpointActionsV1 } from "@/app/plugins/webhooks/endpointActions";
+import { claimPluginWebhookDeliveryV1, renewPluginWebhookDeliveryV1, completePluginWebhookDeliveryV1 } from "@/app/plugins/webhooks/claimStore";
+import { signAccountPqModeConversion } from "@/testkit/accountEncryption";
+
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import {
@@ -88,7 +106,7 @@ import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev
 import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { AutomationObservationOnlyDefinitionV1Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from "@happier-dev/protocol/deployments/healthCheckV1";
 import {
@@ -1057,7 +1075,7 @@ async function configureE2eeAccount(recoverySecret?: Uint8Array) {
         where: { id: ACCOUNT_ID },
         data: {
             encryptionMode: "e2ee",
-            publicKey: Buffer.from(signing.publicKey).toString("hex"),
+            publicKey: encodeHex(signing.publicKey),
             contentPublicKey: new Uint8Array(content.publicKey),
             contentPublicKeySig: new Uint8Array(
                 signAccountContentKeyBindingV1({
@@ -1067,7 +1085,7 @@ async function configureE2eeAccount(recoverySecret?: Uint8Array) {
             ),
         },
     });
-    if (recoverySecret) await enrollE2eeFixtureAccount(ACCOUNT_ID, recoverySecret);
+    const enrollment = recoverySecret ? await enrollE2eeFixtureAccount(ACCOUNT_ID, recoverySecret) : undefined;
     const account = await db.account.findUniqueOrThrow({
         where: { id: ACCOUNT_ID },
         select: { seq: true, accountScopedWriteV2At: true },
@@ -1080,6 +1098,7 @@ async function configureE2eeAccount(recoverySecret?: Uint8Array) {
     });
     return {
         snapshot,
+        enrollment,
         accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null,
         accountCurrentness: {
             mode: "e2ee" as const,
@@ -4086,6 +4105,295 @@ describe("Automation Event admission", () => {
         }))).resolves.toMatchObject({ mode: "plain" });
         await expect(db.automationTriggerDisposition.findUniqueOrThrow({ where: { id: miss.id } }))
             .resolves.toMatchObject({ reasonCode: "noEnabledAssignment", missedIssueEvidenceEnvelope: null });
+    });
+
+    it("switches Account encryption both ways with queued and finished signed GitHub assignment Runs", async () => {
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.happier.example");
+        vi.stubEnv("HAPPIER_FEATURE_AUTOMATIONS__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT", "1");
+        const eventRef = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueAssigned };
+        const catalog = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.localId === eventRef.localId)!;
+        const sourceInstanceId = GITHUB_SOURCE_INSTANCE_ID;
+        await seed({ eventRef, payloadSchema: catalog.payloadSchema, sourceInstanceId, supportedObservationTransports: ["durablePush"] });
+        const recoverySecret = new Uint8Array(32).fill(54);
+        const { e2ee } = await configureE2eeEventAutomation({ eventRef, sourceInstanceId, recoverySecret });
+        const { enrollment } = e2ee;
+        if (!enrollment) throw new Error("Missing Account recipient enrollment");
+        const material = e2ee.snapshot.material;
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: e2ee.accountScopedWriteV2At });
+        const recipient = projectVerifiedOtherResourceRecipientV1(enrollment.binding);
+        const machineDataKey = tweetnacl.randomBytes(32);
+        const machineKey = await sealAccountRecipientDataKey({
+            purpose: "machine", recipient: { kind: "other", recipient }, dataKey: machineDataKey, randomBytes: tweetnacl.randomBytes,
+        });
+        const machineMetadata = { host: "webhook-worker", platform: "linux", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" };
+        const encryptedMetadata = encodeBase64(await sealSessionDataKeyBundleV0(machineMetadata, machineDataKey));
+        const activeMachine = { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } };
+        await db.machine.update({ where: activeMachine, data: {
+            active: true, metadata: encryptedMetadata, dataEncryptionKey: decodeBase64(machineKey.encryptedDataKey),
+            contentPublicKeyFingerprint: machineKey.recipientContentPublicKeyFingerprint,
+            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const materialization = { pluginId: eventRef.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
+        const endpoint = await createPluginWebhookEndpointActionsV1().ensure({
+            accountId: ACCOUNT_ID,
+            input: { webhookContribution: { pluginId: eventRef.pluginId, localId: "repository-events" },
+                targetMaterialization: materialization, sourceInstanceId,
+                setup: { kind: "accountEndpointV1", credential: "serverGenerated" }, idempotencyKey: "github-switch" },
+        });
+        const signingSecret = endpoint.oneTimeGeneratedSecret;
+        if (!signingSecret) throw new Error("Missing GitHub endpoint signing secret");
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            observationTransport: "durablePush", webhookEndpointId: endpoint.webhookEndpointId,
+            observationStartsAt: new Date(Date.now() - 1_000),
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: "e2ee", material, writePolicy, randomBytes: tweetnacl.randomBytes,
+                binding: { v: 1, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: 1,
+                    triggerKind: "pluginEvent", eventRef, sourceSelectorId: SOURCE_SELECTOR_ID },
+                definition: { v: 1, sourceInstanceId, webhookRoutingSourceInstanceId: sourceInstanceId,
+                    sourceConfig: {}, displayLabel: "Repository acme/widgets", filter: null, maximumObservationAgeMs: null },
+            })),
+            watcherMachineId: null, watcherMachineInstallationId: null, watcherPluginId: null, watcherMaterializationId: null,
+        } });
+        const workflow = createAutomationWorkflowRecipeFixture({
+            templateVersion: 1, directory: "/repo", prompt: "Handle the assignment",
+        });
+        if (workflow.workflow.t !== "plain") throw new Error("Missing Workflow definition");
+        const workflowDefinition = workflow.workflow.v;
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            ...workflow, workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                kind: "automation_template_payload", material, writePolicy,
+                payload: workflowDefinition, randomBytes: tweetnacl.randomBytes,
+            }) },
+        });
+        if (recipe.kind !== "available") throw new Error("Missing encrypted Workflow definition");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
+
+        const app = createAuthenticatedTestApp({ bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
+        registerAccountEncryptionMigrateRoutes(app);
+        registerPluginWebhookIngressRoute(app, { env: {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_SERVER_FLAVOR: "light",
+        }, distributedAdmission: null });
+        const sources = await loadCurrentAutomationAdmissionSources();
+        const invocationSources: typeof import("../../../../cli/src/plugins/runtime/webhooks/pluginWebhookInvocationReference") =
+            await import(/* @vite-ignore */ new URL(
+                "../../../../cli/src/plugins/runtime/webhooks/pluginWebhookInvocationReference.ts", import.meta.url,
+            ).href);
+        const eventCaller = { ...caller, pluginId: eventRef.pluginId };
+        const pqRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+        const admitAssignment = async (issueNumber: number) => {
+            const deliveryId = randomUUID();
+            const title = `Private assignment ${issueNumber}`;
+            const payload = JSON.stringify({
+                action: "assigned", repository: { id: 77, full_name: "acme/widgets" },
+                issue: { id: 100 + issueNumber, number: issueNumber, title, updated_at: new Date().toISOString(),
+                    assignees: [{ login: "octocat" }] },
+                assignee: { login: "octocat" },
+            });
+            const posted = await app.inject({ method: "POST", url: new URL(endpoint.publicUrl).pathname, payload, headers: {
+                "content-type": "application/json", "x-github-event": "issues", "x-github-delivery": deliveryId,
+                "x-hub-signature-256": `sha256=${createHmac("sha256", signingSecret).update(payload).digest("hex")}`,
+            } });
+            expect(posted.statusCode, posted.body).toBe(202);
+            const claim = await claimPluginWebhookDeliveryV1({ accountId: ACCOUNT_ID,
+                machine: { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID } });
+            if (claim.kind !== "delivery" || claim.envelope.t !== "encrypted-other") throw new Error("Missing signed encrypted delivery");
+            const opened = openXWingBoxV1({
+                envelope: decodeBase64(claim.envelope.c), recipient: pqRecipient, purpose: "webhook-delivery",
+                context: new Uint8Array(0), kem: await loadXWingDraft11(),
+            });
+            if (!opened) throw new Error("The Machine could not read the delivery");
+            const content = PluginWebhookDeliveryContentV1Schema.parse(JSON.parse(new TextDecoder().decode(opened)));
+            const { automationEvent } = normalizeGithubWebhookDelivery({
+                rawBody: decodeBase64(content.rawBodyBase64), eventType: "issues", providerDeliveryId: deliveryId,
+                receivedAtMs: claim.receivedAtMs,
+            });
+            if (!automationEvent) throw new Error("Missing normalized assignment");
+            const attempt = { accountId: ACCOUNT_ID, deliveryId: claim.deliveryId, target: claim.target, lease: claim.lease };
+            const started = await renewPluginWebhookDeliveryV1({ ...attempt, transition: "executionStarted" });
+            if (started.kind !== "renewed") throw new Error("The Machine could not start the delivery");
+            const lease = { leaseId: claim.lease.leaseId, revision: started.revision };
+            const referenceWithoutLease = { v: 1 as const, deliveryId: claim.deliveryId, endpoint: claim.endpoint, target: claim.target };
+            const webhookInvocationReference = { ...referenceWithoutLease, lease };
+            const signal = new AbortController().signal;
+            const runId = await invocationSources.runWithPluginWebhookInvocationReferenceV1({
+                referenceWithoutLease, readLease: () => lease, signal,
+            }, async () => {
+                const adopted = sources.createAdoptedDefinitionSet({
+                    credentials: { token: "test-token", encryption: material }, caller: materialization,
+                    occurrenceId: eventCaller.occurrenceId, sourceCustody: eventCaller.sourceCustody, transport: { kind: "durablePush" },
+                    occurrenceSignal: signal, isOccurrenceCurrent: () => true,
+                    revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+                    readStoredDefinitions: async ({ input }: DynamicRecord) => await readAutomationEventStoredDefinitionsV1({
+                        accountId: ACCOUNT_ID, caller: eventCaller, input, webhookInvocationReference,
+                    }),
+                    resolveAccountEncryptionCurrentness: async () => {
+                        const account = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID } });
+                        return { ...e2ee.accountCurrentness, version: account.seq, updatedAt: account.updatedAt.getTime(),
+                            accountScopedWriteV2At: e2ee.accountScopedWriteV2At, signingKeyFingerprint: null,
+                            recipientEnvelopeReadiness: { status: "available" } };
+                    },
+                    resolveAccountEncryptionMaterial: async () => e2ee.snapshot,
+                });
+                await expect(adopted.refresh()).resolves.toMatchObject({ kind: "adopted" });
+                const requests = await adopted.prepareAdmission({
+                    accountId: ACCOUNT_ID, caller: { pluginId: eventCaller.pluginId, occurrenceId: eventCaller.occurrenceId,
+                        sourceCustody: eventCaller.sourceCustody, materialization },
+                    input: { ...input({ payload: automationEvent.payload, occurrenceId: automationEvent.occurrenceId,
+                        occurredAt: automationEvent.occurredAtMs }), eventRef, observationReceivedAt: claim.receivedAtMs },
+                    randomBytes: tweetnacl.randomBytes,
+                });
+                if (!requests) throw new Error("Missing Machine admission request");
+                const results = [];
+                for await (const raw of requests) {
+                    const request = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse(raw);
+                    results.push(...(await admitAutomationEventV1Impl({ accountId: ACCOUNT_ID, caller: eventCaller, request })).results);
+                }
+                expect(results).toMatchObject([{ kind: "admitted", runId: expect.any(String) }]);
+                const admitted = results[0];
+                if (admitted?.kind !== "admitted") throw new Error("The Home did not admit the Run");
+                return admitted.runId;
+            });
+            await expect(completePluginWebhookDeliveryV1({ ...attempt, lease, disposition: "accepted" }))
+                .resolves.toMatchObject({ kind: "settled" });
+            return { runId, title };
+        };
+
+        const claimRun = () => claimAutomationRun({
+            accountId: ACCOUNT_ID, machineId: MACHINE_ID, leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent",
+        });
+        const acceptRun = async (runId: string, title: string) => {
+            const { run, accountCurrentness } = await claimRun();
+            expect(run).toMatchObject({ id: runId, attempt: 1, state: "claimed" });
+            if (!run?.executionInputEnvelope || !run.triggerEvidenceEnvelope || !accountCurrentness) {
+                throw new Error("Missing claimed Workflow Run");
+            }
+            const envelope = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(run.triggerEvidenceEnvelope));
+            if (envelope.t !== "encrypted") throw new Error("Missing encrypted Run evidence");
+            expect(openAccountScopedBlobCiphertext({
+                kind: "automation_trigger_evidence", material, ciphertext: envelope.c,
+            })?.value).toMatchObject({ payload: { issue: { title } } });
+            const runIdentity = { accountId: ACCOUNT_ID, runId };
+            const runDataKey = tweetnacl.randomBytes(32);
+            const seal = { mode: "e2ee" as const, runDataKey, randomBytes: tweetnacl.randomBytes };
+            const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: workflowDefinition.inlineDefinition,
+                context: {
+                    source: { kind: "automation", automationId: AUTOMATION_ID }, inputs: {},
+                    machineId: MACHINE_ID, executionTarget: { kind: "session" },
+                    workspaceTarget: { project: { machineId: MACHINE_ID, directory: "/repo", checkoutRootPath: "/repo" } },
+                    authorization: { principal: { kind: "host" } },
+                },
+            });
+            const accepted = await resolveAutomationWorkflowAcceptedSnapshot({
+                ...runIdentity, automationId: AUTOMATION_ID, machineId: MACHINE_ID,
+                expectedAttempt: run.attempt, expectedRevision: run.revision, accountCurrentness,
+                definitionEnvelope: run.executionInputEnvelope,
+                ...sealWorkflowRunAcceptedEnvelopesV1({ ...seal, ...runIdentity, acceptedSnapshot }),
+                recipientKeyEnvelopes: [await sealResourceRecipientEnvelopeFixture(ACCOUNT_ID, "workflow-run", runDataKey)],
+            });
+            return { accepted, accountCurrentness, runIdentity, seal, attempt: run.attempt };
+        };
+
+        try {
+            const finished = await admitAssignment(12);
+            await acceptRun(finished.runId, finished.title);
+            await expect(inTx(tx => failAutomationRunWithoutContentInTx({
+                tx, accountId: ACCOUNT_ID, runId: finished.runId, previousState: "claimed",
+                where: {}, settleWorkflowCustody: true, errorCode: "fixture_run_failed", now: new Date(),
+            }))).resolves.toMatchObject({ changed: true });
+            const waiting = await admitAssignment(13);
+            await db.machine.update({ where: activeMachine, data: { active: false } });
+            const original = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID } });
+            if (!original.contentPublicKey || !original.contentPublicKeySig || material.type !== "dataKey") throw new Error("Missing Account keys");
+            const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+            const owner = { id: ACCOUNT_ID, enrollment, recoverySecret, randomBytes: tweetnacl.randomBytes, signing,
+                identity: { contentPublicKey: original.contentPublicKey, contentPublicKeySig: original.contentPublicKeySig } };
+            const targetCredentials = { token: "test-token", encryption: { machineKey: encodeBase64(material.machineKey),
+                publicKey: encodeBase64(original.contentPublicKey), contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret)) } };
+            const headers = { "x-test-user-id": ACCOUNT_ID, ...buildAccountStoredContentCompatibilityHttpHeadersV1({ v: 1, protocolVersion: 4 }) };
+            for (const toMode of ["plain", "e2ee"] as const) {
+                const fromMode = toMode === "plain" ? "e2ee" : "plain";
+                const response = await app.inject({ method: "GET", headers,
+                    url: `/v1/account/encryption/migrate/automations/inventory?toMode=${toMode}` });
+                expect(response.statusCode, response.body).toBe(200);
+                const inventory = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(response.json());
+                expect(inventory.runs.map(run => run.runId)).toEqual([waiting.runId]);
+                expect(inventory.finishedRuns?.items.map(run => run.runId)).toEqual([finished.runId]);
+                const converted = await buildAccountEncryptionMigrationAutomations({
+                    accountId: ACCOUNT_ID, fromMode, toMode,
+                    sourceStorage: fromMode === "e2ee" ? { mode: "e2ee", material, writePolicy }
+                        : { mode: "plain", material: null, writePolicy: admitAccountWritePolicy({ mode: "plain" }) },
+                    sourceCredentials: targetCredentials,
+                    targetCredentials: toMode === "e2ee" ? targetCredentials : null,
+                    targetWritePolicy: writePolicy, targetAccountRecipient: toMode === "e2ee" ? recipient : undefined,
+                    targetRecipientHomeId: enrollment.binding.homeId,
+                    inventory: { ...inventory, runs: [...inventory.runs, ...inventory.finishedRuns!.items] },
+                });
+                if (converted.action !== "migrate") throw new Error("Missing App migration directive");
+                const source = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID } });
+                const basis = serializeMachineKeyBasis(await db.machine.findUniqueOrThrow({ where: activeMachine }));
+                const { signingKeyFingerprint, contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(source);
+                const empty = { action: "assert_empty" } as const;
+                const unsigned = {
+                    toMode, expectedAccountVersion: source.seq, expectedSettingsVersion: source.settingsVersion,
+                    expectedSigningKeyFingerprint: signingKeyFingerprint, expectedContentKeyFingerprint: contentKeyFingerprint,
+                    settingsContent: null, artifacts: empty, sessions: empty, connectedServices: empty, todos: empty,
+                    reviewComments: empty, sessionOrganization: empty, pets: empty,
+                    automations: { ...converted, retainedFinishedRuns: { afterRunId: finished.runId, count: 0 } },
+                    machines: { action: "migrate", items: [{
+                        machineId: MACHINE_ID, expectedDataEncryptionKey: basis.dataEncryptionKey, expectedMetadataVersion: basis.metadataVersion,
+                        expectedDaemonStateVersion: basis.daemonStateVersion, daemonState: null,
+                        metadata: toMode === "plain" ? encodePlainMachineStoredContent(machineMetadata) : encryptedMetadata,
+                        dataEncryptionKey: toMode === "plain" ? MACHINE_PLAIN_DATA_KEY_MARKER : machineKey.encryptedDataKey,
+                        contentPublicKeyFingerprint: toMode === "plain" ? null : machineKey.recipientContentPublicKeyFingerprint,
+                    }] },
+                } satisfies AccountEncryptionMigrateUnsignedRequest;
+                const payload = toMode === "e2ee" ? await signAccountPqModeConversion(unsigned, owner) : unsigned;
+                const migrated = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload });
+                expect(migrated.statusCode, migrated.body).toBe(200);
+                await expect(db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID } })).resolves.toMatchObject({ encryptionMode: toMode });
+                for (const expected of [waiting, finished]) {
+                    const row = await db.automationRun.findUniqueOrThrow({ where: { id: expected.runId } });
+                    expect(row.state).toBe(expected === waiting ? "queued" : "failed");
+                    const envelope = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(row.triggerEvidenceEnvelope!));
+                    const evidence = envelope.t === "plain" ? envelope.v
+                        : openAccountScopedBlobCiphertext({ kind: "automation_trigger_evidence", material, ciphertext: envelope.c })?.value;
+                    expect(evidence).toMatchObject({ sourceInstanceId, payload: { issue: { title: expected.title } } });
+                }
+            }
+            await db.machine.update({ where: activeMachine, data: { active: true } });
+            const { accepted, accountCurrentness, runIdentity, seal, attempt } = await acceptRun(waiting.runId, waiting.title);
+            const rootId = randomUUID();
+            await expect(initializeWorkflowRunExecution({
+                ...runIdentity, machineId: MACHINE_ID, parentAttempt: attempt,
+                expectedRevision: accepted.run.revision, accountCurrentness, rootLifecycle: "running",
+                checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                    ...seal, binding: { v: 1, purpose: "checkpoint", ...runIdentity },
+                    checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "1",
+                        frontier: { nextBlockOrdinal: 0, paused: false } },
+                })),
+                rootInvocation: { id: rootId,
+                    contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                        ...seal, binding: { v: 1, purpose: "invocation_progress", ...runIdentity,
+                            recordId: rootId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" },
+                        progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "$root", scope: [] },
+                            blockKind: "root", attempt: "0", logicalInvocationRecordId: rootId },
+                    })),
+                },
+            })).resolves.toMatchObject({ run: { id: waiting.runId, state: "running" }, initialization: "created" });
+            await expect(claimRun()).resolves.toMatchObject({ run: null });
+        } finally {
+            vi.unstubAllEnvs();
+            pqRecipient.secretKey.fill(0);
+            await app.close();
+        }
     });
 
     it.each(["poll", "webhook"] as const)("GitHub assignment via %s queues distinct issues and keeps the reassignment disposition", async transport => {

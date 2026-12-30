@@ -1,7 +1,6 @@
 import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readRetainedAccountSelectionIssue } from "@happier-dev/protocol/plugins/actions/v2";
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -71,8 +70,8 @@ import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from 
 import { readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { projectAutomationSubjectStructuralV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { AutomationOccurrenceEvidenceEqualityTagV1Schema, AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredActionDefinitionRecipeV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationOccurrenceEvidenceEqualityTagV1Schema, AutomationOccurrenceEvidenceV1ReadSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationStoredRunOccurrenceEvidenceV1Schema, readPublicHomeMonitorOccurrenceEvidenceV1, automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredActionDefinitionRecipeV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationTemplatePayloadV1Schema } from '@happier-dev/protocol/automations/automationTemplatePayloadV1';
 import { AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2, type AutomationManagedTargetV1, type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -2504,33 +2503,6 @@ function assertAutomationRunLegacySummarySource(
     }
 }
 
-const VerifiedWebhookDeliveryEvidencePayloadV1Schema = z.strictObject({
-    kind: z.literal("verified_webhook_delivery_v1"),
-    deliveryId: z.string().min(1),
-    endpointId: z.string().min(1),
-    routeId: z.string().min(1),
-    pluginId: z.string().min(1),
-    verifierKind: z.string().min(1),
-    webhookContributionId: z.string().min(1),
-    handlerActionId: z.string().min(1),
-    sourceInstanceId: z.string().min(1),
-    providerDeliveryId: z.string().min(1),
-    deliveryIdentityDigest: z.string().min(1),
-    payloadKind: z.string().min(1),
-    receivedAtMs: z.number().int().nonnegative(),
-    providerInstallationId: z.string().min(1).optional(),
-});
-
-function isVerifiedWebhookDeliveryEvidenceEnvelope(raw: string | null): boolean {
-    if (raw === null) return false;
-    const outer = validateAutomationStoredContentEnvelopeOuterForMode({ raw, mode: "plain" });
-    if (outer.kind !== "available" || outer.envelope.t !== "plain") return false;
-    const evidence = AutomationOccurrenceEvidenceV1ReadSchema.safeParse(outer.envelope.v);
-    return evidence.success
-        && evidence.data.kind === "pluginEvent"
-        && VerifiedWebhookDeliveryEvidencePayloadV1Schema.safeParse(evidence.data.payload).success;
-}
-
 function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     row: AutomationAccountEncryptionMigrationRunRow;
     mode: "plain" | "e2ee";
@@ -2621,14 +2593,6 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
             : { ...trigger, triggerKind: cause.triggerKind };
     }
     if (causeCarriesOccurrenceEvidence(cause)) {
-        const isExemptVerifiedWebhookDelivery = cause.kind === "trigger"
-            && params.row.triggerEvidenceEnvelope !== null
-            && params.content.triggerEvidenceEnvelope === params.row.triggerEvidenceEnvelope
-            && isVerifiedWebhookDeliveryEvidenceEnvelope(params.row.triggerEvidenceEnvelope)
-            && isVerifiedWebhookDeliveryEvidenceEnvelope(params.content.triggerEvidenceEnvelope);
-        const evidenceMode = (cause.kind === 'trigger' && isHomeMonitorTransitionEventV1(cause.evidence.eventRef))
-            || isExemptVerifiedWebhookDelivery
-            ? 'plain' : params.mode;
         if (
             params.row.occurrenceKey === null
             || params.content.triggerEvidenceEnvelope === null
@@ -2636,6 +2600,20 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
             throw new AutomationValidationError(
                 "Event and Conversation Run evidence must be retained during Account migration",
             );
+        }
+        let evidenceMode = params.mode;
+        if (cause.kind === "trigger" && isHomeMonitorTransitionEventV1(cause.evidence.eventRef)
+            && params.row.triggerEvidenceEnvelope !== null) {
+            const retained = validateAutomationStoredContentEnvelopeOuterForMode({
+                raw: params.row.triggerEvidenceEnvelope,
+                mode: "plain",
+            });
+            if (retained.kind === "available" && readPublicHomeMonitorOccurrenceEvidenceV1(retained.envelope)) {
+                if (params.content.triggerEvidenceEnvelope !== params.row.triggerEvidenceEnvelope) {
+                    throw new AutomationValidationError("Public Home monitor evidence must retain its stored bytes");
+                }
+                evidenceMode = "plain";
+            }
         }
         const outer = validateAutomationStoredContentEnvelopeOuterForMode({
             raw: params.content.triggerEvidenceEnvelope,
@@ -2671,7 +2649,7 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         } else {
             const evidence = (params.allowLegacyResultSource === true
                 ? AutomationOccurrenceEvidenceV1ReadSchema
-                : AutomationOccurrenceEvidenceV1Schema).safeParse(
+                : AutomationStoredRunOccurrenceEvidenceV1Schema).safeParse(
                 outer.envelope.v,
             );
             if (!evidence.success) {
