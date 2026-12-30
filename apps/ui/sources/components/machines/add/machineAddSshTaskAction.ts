@@ -6,7 +6,6 @@ import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorFor
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
 import { createDefaultSshCredentialsDraft } from '@/components/ssh/sshCredentialsDraft';
 import { buildSshCredentialsDraftFromRemoteHostConfig, resolveRemoteHostBootstrapRelayUrls } from '@/components/settings/remoteHosts/remoteHostOutcomeActions';
@@ -28,7 +27,7 @@ import { resolveRemoteSshBootstrapPrompt, type RemoteSshBootstrapFormState } fro
 import { startRemoteSshBootstrapTask, continueRemoteSshBootstrapTask } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
 import { readMachineAddFlowDraft, updateMachineAddFlowDraft, type MachineAddTaskHandle, type MachineAddSshDraft } from './machineAddFlowStore';
 import { beginMachineAddWatch, startMachineAddTask } from './machineAddTaskLifetime';
-import { getMachineAddSshSupportedAuthModes, readMachineAddSshResultMachineId } from './machineAddSshTask';
+import { getMachineAddSshSupportedAuthModes, readMachineAddSshRefusal, readMachineAddSshResultMachineId } from './machineAddSshTask';
 import { answerManagedCreationEstablish } from '@/components/settings/machines/managed/managedCreationPrompt';
 
 const ResolutionSchema = z.object({
@@ -51,8 +50,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
         if (!profile) return fail('target_unavailable');
         const retained = readMachineAddFlowDraft();
         const runner = runnerOverride ?? retained.sshTask?.runner ?? getSystemTasksRunner();
-        if (!resolveSetupSurfacePolicy().machine.allowRemoteSshMachineSetup || runner.mode === 'unavailable'
-            || (runner.mode === 'native' && runner.capabilities?.nativeSsh?.available === false)) return fail('machine_enroll_unavailable');
+        if (readMachineAddSshRefusal(runner) !== null) return fail('machine_enroll_unavailable');
         const target = () => {
             const relay = resolveRemoteHostBootstrapRelayUrls(active);
             const descriptor = buildHomeConnectionDescriptorForProfile(profile);

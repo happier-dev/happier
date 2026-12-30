@@ -3412,6 +3412,7 @@ export const es: TranslationStructure = {
     approveUnavailableHint: "La aprobación no está disponible mientras estos detalles no se puedan mostrar de forma segura.",
     cannotRun: "Esta solicitud ya no puede ejecutarse tal como se envió, así que no se puede aprobar. Recházala o pídela de nuevo.",
     cannotRunLegacy: "Esta solicitud se guardó con una versión anterior de Happier, así que no se puede aprobar. Recházala o vuelve a pedirla.",
+    cannotRunSshInBrowser: "Apruébalo en la app de escritorio o del móvil. Un navegador no puede conectarse por SSH.",
     cannotRunTitle: "No se puede aprobar",
     cannotRunNoMachine: "Esta solicitud no tiene ninguna máquina registrada para ejecutarla, así que no se puede aprobar. Recházala o pídela de nuevo desde la sesión que la necesita.",
     irreversibleNote: "Esto no se puede deshacer.",

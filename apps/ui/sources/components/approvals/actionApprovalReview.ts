@@ -8,6 +8,9 @@ import { isProjectSetupTrustRequestV1, PROJECT_ACTION_INPUT_SCHEMAS_V1, readProj
 import { isSessionStartApprovalAfterPersonMessage, readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveApprovalRequestApproveAdmission, resolveApprovalVisualPreview } from './approvalFieldValues';
 import { resolveApprovalExecutor, type ApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { MACHINE_ADD_SSH_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { readMachineAddSshRefusal } from '@/components/machines/add/machineAddSshTask';
+import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -34,6 +37,9 @@ export type ActionApprovalReviewAdmission = ReturnType<typeof resolveApprovalReq
     /** The request buys a seat whose price this app may not show. */
     | Readonly<{ status: 'unavailable'; reason: 'price_not_shown'; message: string;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
+    /** The request connects over SSH, which this App can't do; another App may still approve it. */
+    | Readonly<{ status: 'unavailable'; reason: 'ssh_unavailable'; message: string;
+        presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
     /** The request acts on something this review can't name (a device the person's own list can't confirm). */
     /** The App is still reading what the request acts on. The read settles, named or not, and Approve comes back. */
     | Readonly<{ status: 'unavailable'; reason: 'subject_resolving';
@@ -54,7 +60,8 @@ export function readApprovalCannotRunReason(admission: ActionApprovalReviewAdmis
     if (admission?.status === 'unavailable' && admission.reason === 'legacy_request' && !admission.presentation.unrepresentable) {
         return t('approvals.cannotRunLegacy');
     }
-    if (admission?.status === 'unavailable' && (admission.reason === 'subject_unnamed' || admission.reason === 'price_not_shown')) return admission.message;
+    if (admission?.status === 'unavailable' && (admission.reason === 'subject_unnamed' || admission.reason === 'price_not_shown'
+        || admission.reason === 'ssh_unavailable')) return admission.message;
     if (admission?.status !== 'unavailable' || admission.reason !== 'cannot_run') return null;
     if (admission.cause === 'project_setup_effect_changed') return t('projects.authoring.effectChanged');
     return admission.cause === 'missing_machine' ? t('approvals.cannotRunNoMachine') : t('approvals.cannotRun');
@@ -101,6 +108,9 @@ function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperati
     if (unnamedSubject !== null) return { status: 'unavailable', reason: 'subject_unnamed', message: unnamedSubject, presentation: admission.presentation };
     const seatWithheld = readTeamSeatApprovalWithheld(request);
     if (seatWithheld !== null) return { status: 'unavailable', reason: 'price_not_shown', message: seatWithheld, presentation: admission.presentation };
+    const sshRefusal = MACHINE_ADD_SSH_ACTION_IDS.some(id => id === request.actionId) ? readMachineAddSshRefusal(getSystemTasksRunner()) : null;
+    if (sshRefusal !== null) return { status: 'unavailable', reason: 'ssh_unavailable', presentation: admission.presentation,
+        message: t(sshRefusal === 'browser' ? 'approvals.cannotRunSshInBrowser' : 'approvals.cannotRun') };
     const executor = resolveApprovalExecutor(request);
     if (executor.kind === 'unavailable') return { status: 'unavailable', reason: 'cannot_run', cause: executor.reason, presentation: admission.presentation };
     const setup = readRetainedSetupRequest(request);

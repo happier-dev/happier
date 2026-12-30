@@ -3248,6 +3248,7 @@ export const ca: TranslationStructure = {
         approveUnavailableHint: 'L\'aprovació no està disponible mentre aquests detalls no es puguin mostrar amb seguretat.',
         cannotRun: "Aquesta sol·licitud ja no es pot executar tal com es va enviar, així que no es pot aprovar. Denega-la o torna-la a demanar.",
         cannotRunLegacy: "Aquesta sol·licitud es va desar amb una versió anterior de Happier, així que no es pot aprovar. Denega-la o torna-la a demanar.",
+        cannotRunSshInBrowser: "Aprova-ho a l’aplicació d’escriptori o del mòbil. Un navegador no es pot connectar per SSH.",
         cannotRunTitle: "No es pot aprovar",
         cannotRunNoMachine: "Aquesta sol·licitud no té cap màquina registrada per executar-la, així que no es pot aprovar. Denega-la o torna-la a demanar des de la sessió que la necessita.",
         irreversibleNote: 'Això no es pot desfer.',
