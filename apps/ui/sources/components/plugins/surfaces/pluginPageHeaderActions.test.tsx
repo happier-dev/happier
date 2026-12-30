@@ -6,6 +6,8 @@ import { renderScreen } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
+import { createHostApiStub } from '../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport';
+
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,9 +110,9 @@ describe('plugin page header actions', () => {
     const { HeaderActionsScope, useStackHeaderActionsPublisher } = await import('@/components/navigation/stackHeaderActions');
     const renderChip = () => <button data-testid="run-on-chip">Run on</button>;
     const chrome = { showsTitle: false, renderNavigationActions: renderPluginNavigationActions };
-    // The page's transport to the host; this layout case never calls it.
+    // The layout case reads the host version without issuing transport requests.
     const unused = () => { throw new Error('Unexpected Host API call'); };
-    const hostApi = { readResource: unused, writeClipboard: unused } as unknown as React.ComponentProps<typeof PluginHostApiProvider>['hostApi'];
+    const hostApi = createHostApiStub(undefined, { readResource: unused, writeClipboard: unused });
     function ListPage(props: Readonly<{ toolbar: string | null }>) {
       useStackHeaderActionsPublisher('first-run-list', renderChip);
       const model = useHappierCollection<{ id: string }>({ items: [], keyOf: row => row.id, openKey: null, onOpenChange: () => {} });
