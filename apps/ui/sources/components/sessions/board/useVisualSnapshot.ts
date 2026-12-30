@@ -72,7 +72,8 @@ export function useVisualSnapshot(input: Readonly<{
             setView({ owner, pending: false, failure: result });
         }
     };
-    const post = async () => {
+    // Held steady: a window draws it in its footer, outside what this hook redraws.
+    const post = React.useCallback(async () => {
         const attempt = current.current;
         if (attempt?.owner !== owner || !attempt.opened) return;
         const { opened } = attempt;
@@ -82,7 +83,7 @@ export function useVisualSnapshot(input: Readonly<{
             setView({ owner, opened, pending: false, outcome, ...('failure' in outcome ? { failure: outcome.failure } : {}) });
         }
         return outcome;
-    };
+    }, [owner]);
 
     const visible = view?.owner === owner ? view : null;
     return {

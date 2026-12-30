@@ -1,0 +1,198 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { VisualSnapshotWords } from '@/components/artifacts/VisualSnapshotWords';
+import type { HostedHtmlVisualSnapshotReader } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+import { shadowLevelStyle } from '@/shadowElevation';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+import type { VisualSnapshotCapture, VisualSnapshotPreview } from './visualSnapshot';
+import { useVisualSnapshot } from './useVisualSnapshot';
+
+type Form = 'page' | 'words';
+/** Both forms take the same room, so switching never moves the window; a longer one scrolls inside it. */
+const PREVIEW_HEIGHT_PX = 420;
+const PAGE_HEIGHT_PX = 320;
+
+export type SessionPageSnapshotInput = Readonly<{
+    account: ServerAccountScope;
+    sessionId: string;
+    itemId: string;
+    revision: string;
+    item: SessionSurfaceItemV1;
+    readPage: HostedHtmlVisualSnapshotReader;
+}>;
+
+/** Opens the window from the page's own card. */
+export function useSessionPageSnapshotWindow(): (input: SessionPageSnapshotInput) => void {
+    const router = useRouter();
+    return React.useCallback(input => {
+        Modal.show({
+            component: SessionPageSnapshotWindow,
+            webPlacement: 'top',
+            chrome: { kind: 'card', header: 'question', title: t('keptPages.snapshotTitle'), subtitle: t('keptPages.snapshotHint'), phonePresentation: 'sheet',
+                scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md', width: 560 }, testID: 'page-snapshot' },
+            props: { ...input, onOpen: (artifactId: string) => router.push(artifactViewRoute(artifactId, { serverId: input.account.serverId }) as never) },
+        });
+    }, [router]);
+}
+
+/**
+ * Post a snapshot of a live page: the copy is taken once when this opens, and both of its forms are seen before it is
+ * kept: the page as it looks now, and the same facts as words and links. What is kept is exactly what was shown here.
+ */
+export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & CustomModalInjectedProps & Readonly<{
+    onOpen: (artifactId: string) => void;
+}>): React.ReactElement {
+    const { item, itemId, onClose, onOpen, readPage, revision, sessionId, setChrome } = props;
+    const gutter = useFlowSheetGutterPx();
+    const title = item.title ?? t('sessionBoard.item.untitled');
+    // The page shown when this opened; a newer version of it must not move the copy under the person.
+    const [capture] = React.useState<VisualSnapshotCapture>(() => {
+        const { source } = item;
+        if (source.kind !== 'declarative') return { kind: 'hostedHtml', read: readPage };
+        return { kind: 'declarative', read: () => ({
+            document: source.document, frozenByPath: new Map(), digests: [], readIdentity: revision,
+            readAuthorized: true, current: true, refresh: () => Promise.resolve(),
+        }) };
+    });
+    const [source] = React.useState(() => ({ sessionId, itemId, revision }));
+    const snapshot = useVisualSnapshot({ home: props.account, source, title, capture });
+    const take = React.useRef(snapshot.capture);
+    React.useEffect(() => { void take.current(); }, []);
+    const { outcome, preview } = snapshot;
+    const [form, setForm] = React.useState<Form>('page');
+    // A device that can't draw the page shows what such a reader gets.
+    const [undrawable, setUndrawable] = React.useState(false);
+    const awaitsApproval = outcome !== null && 'approvalId' in outcome;
+    const captureFailure = snapshot.failure?.code;
+    const captureFailureTitle = captureFailure === 'home_unreachable' ? t('sidebarFooter.homeStartupUnreachableTitle')
+        : captureFailure === 'account_mode_pending' ? t('sessionBoard.item.loading.title') : t('keptPages.snapshotFailed');
+
+    const { post } = snapshot;
+    const keep = React.useCallback(async () => {
+        const result = await post();
+        if (!result || 'approvalId' in result || !result.ok) return;
+        const { artifactId } = result.value;
+        publishPresentationNotice({
+            key: `${sessionId}:${itemId}:snapshot`, severity: 'info', message: t('keptPages.snapshotKept'),
+            action: { label: t('common.open'), run: () => onOpen(artifactId) },
+        });
+        onClose();
+    }, [itemId, onClose, onOpen, post, sessionId]);
+    const ready = preview !== null;
+    const posting = ready && snapshot.pending;
+    const problem = snapshot.failure && ready ? t('keptPages.failed') : null;
+    const missing = ready && preview.unavailablePlaces > 0;
+    const footer = React.useMemo(() => awaitsApproval ? (
+        <ModalCardFooterActions note={t('widgetAdd.areaApprovalPending')}>
+            <RoundButton title={t('common.done')} onPress={onClose} />
+        </ModalCardFooterActions>
+    ) : (
+        <ModalCardFooterActions cancel={{ onPress: onClose }} phoneCancel status={problem} statusTone="danger"
+            lead={problem ? undefined : <PrivateNote />}>
+            <RoundButton testID="page-snapshot.post" title={t('keptPages.snapshotPost')} disabled={!ready || posting} loading={posting} onPress={() => { void keep(); }} />
+        </ModalCardFooterActions>
+    ), [awaitsApproval, keep, onClose, posting, problem, ready]);
+    useModalCardChrome(setChrome, React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]));
+
+    return (
+        <View style={[styles.root, { paddingHorizontal: gutter }]}>
+            <View style={styles.choice}>
+                <SegmentedTabBar<Form>
+                    role="radiogroup"
+                    segmentSizing="content"
+                    tabs={[{ id: 'page', label: t('keptPages.snapshotPage') }, { id: 'words', label: t('keptPages.snapshotWords') }]}
+                    activeTabId={form}
+                    onSelectTab={setForm}
+                    testIDPrefix="page-snapshot.form"
+                    accessibilityLabel={t('keptPages.snapshotTitle')}
+                />
+            </View>
+            <View style={styles.well}>
+                {!preview ? snapshot.failure
+                    ? <SurfaceStateCard testID="page-snapshot.failed" kind="error" title={captureFailureTitle}
+                        action={{ label: t('common.retry'), onPress: () => { void snapshot.capture(); } }} />
+                    : <SurfaceStateCard testID="page-snapshot.loading" kind="loading" title={t('common.loading')} />
+                    : form === 'page' && !undrawable ? <ScopedTheme name="light"><SnapshotPrint preview={preview} title={title} onError={() => setUndrawable(true)} /></ScopedTheme>
+                        : <SnapshotAsWords preview={preview} title={title} />}
+            </View>
+            {missing ? <Text testID="page-snapshot.note" variant="meta" style={styles.missing}>{t('keptPages.snapshotMissing')}</Text> : null}
+        </View>
+    );
+}
+
+/** Who sees what is posted. */
+function PrivateNote() {
+    const { theme } = useUnistyles();
+    return <View style={styles.reach}>
+        <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+        <Text variant="body" style={styles.reachWords}>{t('memoryContext.memory.accessPrivate')}</Text>
+    </View>;
+}
+
+/** The day it says, on the print and over its words. */
+const printedDay = (asOf: string) => formatWithCachedDateTimeFormatter(Date.parse(asOf), undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+
+/** The page as a print with its date on it, lying in its well a little askew: this one stays as it is. White paper in every theme. */
+function SnapshotPrint({ preview, title, onError }: Readonly<{ preview: VisualSnapshotPreview; title: string; onError: () => void }>) {
+    const phone = useIsBottomSheet();
+    return <View style={[styles.print, phone ? styles.printPhone : styles.printWide]}>
+        <View style={styles.heading}>
+            <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={1}>{title}</Text>
+            <Text variant="meta" emphasis="semiBold" style={styles.day}>{printedDay(preview.asOf)}</Text>
+        </View>
+        <HtmlDocumentFrame
+            testID="page-snapshot.frameHost" frameTestID="page-snapshot.frame" frameKey={preview.asOf} title={title} height={PAGE_HEIGHT_PX}
+            state={{ phase: 'ready', bundle: preview.bundle }}
+            onError={onError} failure={null} loading={null} />
+    </View>;
+}
+
+function SnapshotAsWords({ preview, title }: Readonly<{ preview: VisualSnapshotPreview; title: string }>) {
+    return <View style={styles.words}>
+        <Text variant="body" style={styles.quiet}>{t('keptPages.snapshotWordsHint')}</Text>
+        <Text variant="heading">{`${title}, ${printedDay(preview.asOf)}`}</Text>
+        <View style={styles.wordsBody}><VisualSnapshotWords words={preview.words} testID="page-snapshot.words" /></View>
+    </View>;
+}
+
+const styles = StyleSheet.create(theme => ({
+    root: { gap: theme.space.s16 },
+    choice: { alignItems: 'center' },
+    well: { height: PREVIEW_HEIGHT_PX, justifyContent: 'center', overflow: 'hidden', borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.inset },
+    print: {
+        position: 'absolute', gap: theme.space.s12, padding: theme.space.s16, borderRadius: theme.borderRadius.sm,
+        backgroundColor: theme.colors.surface.base, ...shadowLevelStyle(theme.colors.shadowLevels[3]), transform: [{ rotate: '-1.2deg' }],
+    },
+    printWide: { top: theme.space.s16, left: '14%', right: '14%' },
+    printPhone: { top: theme.space.s16, left: theme.space.s12, right: theme.space.s12 },
+    heading: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: theme.space.s12 },
+    title: { flex: 1, minWidth: 0, color: theme.colors.text.primary },
+    day: { color: theme.colors.text.primary },
+    words: { flex: 1, minHeight: 0, gap: theme.space.s12, padding: theme.space.s16 },
+    wordsBody: { flex: 1, minHeight: 0 },
+    quiet: { color: theme.colors.text.secondary },
+    missing: { color: theme.colors.text.secondary, textAlign: 'center' },
+    reach: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+    reachWords: { flexShrink: 1, color: theme.colors.text.secondary },
+}));

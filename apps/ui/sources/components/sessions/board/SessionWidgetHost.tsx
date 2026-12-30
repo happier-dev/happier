@@ -47,7 +47,7 @@ import { HostedHtmlVisualSnapshotCaptureContext, type HostedHtmlVisualSnapshotRe
 import { isLivePage, useKeepPageMenu } from './kept/useKeepPageMenu';
 import { usePageParts } from './kept/usePageParts';
 import { ArrangePagePanel } from './ArrangePagePanel';
-import { SessionPageSnapshotPanel } from './SessionPageSnapshotPanel';
+import { useSessionPageSnapshotWindow } from './SessionPageSnapshotWindow';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
@@ -524,10 +524,11 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         if (unavailable) return Promise.resolve({ ok: false, code: unavailable });
         return pageReader.current?.(revision, signal) ?? Promise.resolve({ ok: false, code: 'frame_missing' });
     }, []);
-    const [snapshotOpen, setSnapshotOpen] = React.useState(false);
-    const closeSnapshot = React.useCallback(() => setSnapshotOpen(false), []);
-    const pageSnapshot = React.useMemo(() => copyAccount && props.item.revision !== null && isLivePage(readyItem)
-        ? () => { card.reveal(); setSnapshotOpen(true); } : undefined, [card, copyAccount, props.item.revision, readyItem]);
+    const openPageSnapshot = useSessionPageSnapshotWindow();
+    const { revision: pageRevision, itemId: pageItemId } = props.item;
+    const pageSnapshot = React.useMemo(() => copyAccount && pageRevision !== null && readyItem && isLivePage(readyItem)
+        ? () => openPageSnapshot({ account: copyAccount, sessionId: props.sessionId, itemId: pageItemId, revision: pageRevision, item: readyItem, readPage })
+        : undefined, [copyAccount, openPageSnapshot, pageItemId, pageRevision, props.sessionId, readPage, readyItem]);
     const copyable = Boolean(readyItem && canPromoteSessionWidgetDefinitionSourceV1(readyItem.source) && copyAccount);
     const saveHtml = React.useMemo(() => copyable && readyItem?.source.kind === 'hostedHtml' ? () => { card.reveal(); setCopyFlow('save'); } : undefined, [card, copyable, readyItem?.source.kind]);
     const shareVisual = React.useMemo(() => copyable ? () => { card.reveal(); setCopyFlow('share'); } : undefined, [card, copyable]);
@@ -1071,11 +1072,6 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
             {arrangeOpen && readyItem ? <WidgetFlowShell anchorRef={card.anchorRef}
                 title={t('keptPages.arrangeTitle')} pageInView onRequestClose={closeArrange} testID={`${testID}.arrangeShell`}>
                 <ArrangePagePanel page={pageParts} onClose={closeArrange} testID={`${testID}.arrange`} />
-            </WidgetFlowShell> : null}
-            {snapshotOpen && readyItem && copyAccount && props.item.revision !== null ? <WidgetFlowShell anchorRef={card.anchorRef}
-                title={t('keptPages.snapshotTitle')} onRequestClose={closeSnapshot} testID={`${testID}.snapshotShell`}>
-                <SessionPageSnapshotPanel account={copyAccount} sessionId={props.sessionId} itemId={props.item.itemId}
-                    revision={props.item.revision} item={readyItem} readPage={readPage} onClose={closeSnapshot} testID={`${testID}.pageSnapshot`} />
             </WidgetFlowShell> : null}
             {copyFlow && readyItem && copyAccount ? <WidgetFlowShell anchorRef={card.anchorRef}
                 title={t('widgetDefinition.visualSaveTitle')}

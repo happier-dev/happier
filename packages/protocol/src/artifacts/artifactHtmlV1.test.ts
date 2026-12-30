@@ -378,7 +378,7 @@ describe('Artifact HTML bundle V1', () => {
       + '<p><span role="img" aria-label="External chart">External chart</span>'
       + '<span role="img" aria-label="Unreadable canvas"></span></p>'
       + '<img src="data:image/png;base64,AA==" alt="Inline picture">'
-      + '<svg><image href="data:image/png;base64,AA=="></image><text>Graph label</text></svg>'
+      + '<svg><image href="data:image/png;base64,AA=="></image><text>Graph label</text><text>May</text></svg>'
       + '<p><input value="Approved"><textarea>Original note</textarea></p>'
       + '<p><a href="https://example.test/report">Read <strong>report</strong></a> and '
       + '<a href="http://example.test/calendar">calendar</a></p><a href="javascript:void(0)">Bad link</a>'
@@ -392,7 +392,7 @@ describe('Artifact HTML bundle V1', () => {
     expect(savedHtml).not.toMatch(/<script|javascript:|<a href=/u);
     expect(projectArtifactVisualSnapshotWordsV1(reopened)).toEqual({
       text: 'Frozen report\nTotal 42\nReviewed\nReady\nMonth\tTotal\nJune\t42\nExternal chart Unreadable canvas'
-        + '\nInline picture Graph label\nApproved Original note\nRead report and calendar\nBad link',
+        + '\nInline picture\nGraph label\nMay\nApproved Original note\nRead report and calendar\nBad link',
       links: [
         { label: 'Read report', href: 'https://example.test/report' },
         { label: 'calendar', href: 'http://example.test/calendar' },

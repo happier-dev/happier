@@ -12,7 +12,16 @@ import { getStorage } from '@/sync/domains/state/storage';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
-import { SessionPageSnapshotPanel } from './SessionPageSnapshotPanel';
+import type { CustomModalChromeConfig } from '@/modal/types';
+import { SessionPageSnapshotWindow, type SessionPageSnapshotInput } from './SessionPageSnapshotWindow';
+
+const ignore = () => {};
+
+/** The card frame draws the footer the window publishes. */
+function SnapshotWindow(props: SessionPageSnapshotInput & Readonly<{ onClose: () => void }>) {
+    const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
+    return <><SessionPageSnapshotWindow {...props} setChrome={setChrome} onOpen={ignore} />{chrome?.kind === 'card' ? chrome.footer : null}</>;
+}
 
 afterEach(() => { vi.unstubAllGlobals(); return standardCleanup(); });
 
@@ -22,29 +31,29 @@ const item = SessionSurfaceItemV1Schema.parse({
     frame: 'card', height: { mode: 'auto', fallback: 'regular' },
 });
 
-it('shows both forms of the page as it was when the panel opened, then keeps exactly that copy', async () => {
+it('shows both forms of the page as it was when the window opened, then keeps exactly that copy', async () => {
     const sandbox = installHostedHtmlSandbox();
     const home = await createPlainArtifactHomeFixture('https://page-snapshot.test', { accountId: 'keeper', currentAccount: true });
     try {
         getStorage().setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: home.home.id }) } });
         let left = 2;
         const onClose = vi.fn();
-        const panel = (revision: string) => <SessionPageSnapshotPanel account={{ serverId: home.home.id, accountId: 'keeper' }}
-            sessionId="lead" itemId="stock" revision={revision} item={item} onClose={onClose} testID="snapshot"
+        const panel = (revision: string) => <SnapshotWindow account={{ serverId: home.home.id, accountId: 'keeper' }}
+            sessionId="lead" itemId="stock" revision={revision} item={item} onClose={onClose}
             readPage={async () => ({ ok: true, unavailablePlaces: 0,
                 html: `<h1>Stock</h1><p>${left} bags left</p><a href="https://shop.example.test/clay">Clay shop</a>` })} />;
         const screen = await renderScreen(panel('r1'), sandbox.renderOptions);
         await flushHookEffects({ cycles: 4 });
-        expect((await sandbox.open(screen.root, 'snapshot.frame')).received.html).toContain('2 bags left');
+        expect((await sandbox.open(screen.root, 'page-snapshot.frame')).received.html).toContain('2 bags left');
 
         // The page goes on while the person looks: the copy must not move under them.
         left = 1;
         await screen.update(panel('r2'));
-        await screen.pressByTestIdAsync('snapshot.form:words');
+        await screen.pressByTestIdAsync('page-snapshot.form:words');
         expect(screen.getTextContent()).toContain('2 bags left');
         expect(screen.getTextContent()).toContain('https://shop.example.test/clay');
 
-        await screen.pressByTestIdAsync('snapshot.post');
+        await screen.pressByTestIdAsync('page-snapshot.post');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
         const [row] = home.boundary.list();
         expect(decodePlainArtifactStoredContent(row!.header)).toMatchObject({ title: 'Stock list',
@@ -58,12 +67,12 @@ it('shows both forms of the page as it was when the panel opened, then keeps exa
 it('shows the Home refusal when a live page is waiting for its Home', async () => {
     const home = await createPlainArtifactHomeFixture('https://page-snapshot-awaits-home.test', { accountId: 'keeper', currentAccount: true });
     try {
-        const screen = await renderScreen(<SessionPageSnapshotPanel account={{ serverId: home.home.id, accountId: 'keeper' }}
-            sessionId="lead" itemId="stock" revision="r1" item={item} onClose={() => {}} testID="snapshot"
+        const screen = await renderScreen(<SnapshotWindow account={{ serverId: home.home.id, accountId: 'keeper' }}
+            sessionId="lead" itemId="stock" revision="r1" item={item} onClose={() => {}}
             readPage={async () => ({ ok: false, code: 'home_unreachable' })} />);
         await flushHookEffects({ cycles: 4 });
         expect(screen.getTextContent()).toContain("Can't reach this Home");
-        expect(screen.findByTestId('snapshot.post')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(true);
         expect(home.boundary.list()).toEqual([]);
     } finally { await home.dispose(); }
 });

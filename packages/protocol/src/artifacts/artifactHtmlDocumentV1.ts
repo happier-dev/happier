@@ -564,7 +564,7 @@ const ACTIVE_ATTRIBUTES = new Set([
 ]);
 const WORD_BREAK_ELEMENTS = new Set([
   'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure',
-  'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'p', 'pre', 'section', 'summary', 'tr',
+  'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'p', 'pre', 'section', 'summary', 'text', 'tr',
 ]);
 const NON_WORD_ELEMENTS = new Set(['datalist', 'desc', 'head', 'noscript', 'rt', 'rp', 'style', 'title']);
 const READONLY_INPUT_TYPES = new Set([

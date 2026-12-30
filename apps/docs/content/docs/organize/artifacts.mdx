@@ -147,10 +147,20 @@ Results appear in two places:
 
 A result opens in the version the agent gave back, also after somebody has saved
 a newer one. All results then says **Latest:** with the newest version number, and
-the open result offers **Compare with latest** and **View latest**. When an agent
+the open result leads to it, for example with **Go to version 3**, and offers
+**Compare with latest** in its **⋯** menu. When an agent
 reports the same document again and names a newer version, that version becomes
 the one that opens. The Home's history limit applies to results as well: if the
 version is no longer kept, Happier says so and offers **View latest**.
+
+In a chat, a result opens beside the conversation. On a phone it opens as a page,
+and Back returns you to where you were. The actions stand under the work:
+**Download** or **Share**, and for a web page **Open the page**, which shows it
+alone on the whole screen. The version number opens the list of versions.
+
+**Ask for a change** takes you to the chat of the agent that made it, with the result
+and its version already in your message. Write what should be different and send it.
+When you can't write in that chat any more, the button isn't shown.
 
 A file that couldn't be kept stays in the report with the reason, such as a file
 outside the agent's folder or one that wasn't there. Ask the agent to send it
@@ -206,9 +216,9 @@ retention limit. History keeps the newest versions and spaces out older saves.
 Pinned Design versions can stay beyond the limit.
 
 In 0.3 development, **Open this version** in the history opens a document's or
-file's earlier version on a page of its own, marked **An earlier version**. You can
-download or share exactly that version there, choose **Compare with latest**, or
-return with **View latest**.
+file's earlier version on a page of its own, under the line **This is an earlier
+version.** You can download or share exactly that version there, choose
+**Compare with latest** in the **⋯** menu, or go to the newest version.
 
 A Home's operator can set the limit with `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT`.
 A failed history read offers **Retry**.
