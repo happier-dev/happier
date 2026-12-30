@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import {
   buildAgentActivityEntryId,
   buildSessionAgentActivityHeadline,
+  buildWorkflowRunSystemRecordLocalId,
+  SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE,
   SessionWorkflowRunSnapshotV1Schema,
 } from '@happier-dev/protocol';
 
@@ -649,7 +651,8 @@ test.describe('ui e2e: session list attention', () => {
       ...account, title: snapshot.title, metadata: { sessionAgentActivityHeadlineV1 },
     });
     await upsertSessionSystemRecord({
-      ...account, sessionId, namespace: 'activity', kind: 'workflow_run.v1', localId: runId,
+      ...account, sessionId, namespace: SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE, kind: 'workflow_run.v1',
+      localId: buildWorkflowRunSystemRecordLocalId({ runId }),
       content: { t: 'plain', v: snapshot },
     });
     const publisher = await connectAuthenticatedMachinePublisher({ ...account, sessionId, thinking: true });
