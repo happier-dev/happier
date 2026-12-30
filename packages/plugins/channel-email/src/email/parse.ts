@@ -14,6 +14,7 @@ export interface ParsedEmail {
   references: string[];
   inReplyTo: string | null;
   from: string | null;
+  fromName?: string;
   sender: string | null;
   subject: string;
   text: string;
@@ -28,9 +29,11 @@ export function emailThreadKey(identity: EmailThreadIdentity): string | null {
   return identity.references[0] ?? identity.inReplyTo ?? identity.messageId;
 }
 
-function singleAddress(value: HeaderValue | undefined) {
+function singleMailbox(value: HeaderValue | undefined) {
   if (!value || typeof value !== 'object' || !('value' in value) || !Array.isArray(value.value) || value.value.length !== 1) return null;
-  return value.value[0]?.address ?? null;
+  const mailbox: unknown = value.value[0];
+  if (!mailbox || typeof mailbox !== 'object' || !('address' in mailbox) || typeof mailbox.address !== 'string') return null;
+  return { address: mailbox.address, name: 'name' in mailbox && typeof mailbox.name === 'string' ? mailbox.name : '' };
 }
 
 export async function parseEmail(raw: Uint8Array, options: EmailContentOptions = {}): Promise<ParsedEmail> {
@@ -193,11 +196,14 @@ async function shapeEmailParts(parsed: Awaited<ReturnType<typeof readEmailParts>
       attachments.push(...nested.attachments);
     }
   }
+  const from = headers.get('from')?.length === 1 ? singleMailbox(mail.from) : null;
+  const sender = headers.get('sender')?.length === 1 ? singleMailbox(mail.headers.get('sender')) : null;
   return {
     headers,
     ...identity,
-    from: headers.get('from')?.length === 1 ? singleAddress(mail.from) : null,
-    sender: headers.get('sender')?.length === 1 ? singleAddress(mail.headers.get('sender')) : null,
+    from: from?.address ?? null,
+    ...(from?.name ? { fromName: from.name } : {}),
+    sender: sender?.address ?? null,
     subject: mail.subject ?? '',
     text,
     forwarded,

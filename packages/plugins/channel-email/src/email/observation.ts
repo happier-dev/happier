@@ -18,7 +18,11 @@ export function projectEmailObservation(input: {
   transport: { kind: 'poll' } | { kind: 'webhook'; providerDeliveryId: string };
 }) {
   const { mail, mailbox, receivedAtMs } = input;
-  const actor = classifyEmailActor({ ...mail, mailbox, trust: input.trust });
+  const identityActor = classifyEmailActor({ ...mail, mailbox, trust: input.trust });
+  const fromName = identityActor.kind === 'human' && mail.fromName
+    ? Array.from(mail.fromName.replace(/\s+/g, ' ').trim()).slice(0, MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS).join('')
+    : '';
+  const actor = fromName ? { ...identityActor, label: fromName } : identityActor;
   const identity = mail.messageId ?? input.fallbackMessageId;
   const idHash = createHash('sha256').update(identity).digest('hex');
   const providerTimestamp = mail.authoredAtMs !== null && mail.authoredAtMs >= 0 ? mail.authoredAtMs : receivedAtMs;

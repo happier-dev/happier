@@ -231,7 +231,7 @@ describe('Resend inbound webhook', () => {
           entry: { eventCandidate: null, observation: { kind: 'fullText', observation: expect.objectContaining({
             occurredAt: requestPayload.delivery.receivedAtMs, transport: { kind: 'webhook', providerDeliveryId: 'signed-message-id-digest' },
             actor: admitted
-              ? { kind: 'human', principalId: 'alice@example.com', isIntegrationSelf: false }
+              ? { kind: 'human', principalId: 'alice@example.com', isIntegrationSelf: false, label: 'Alice' }
               : { kind: 'unknown', principalId: null, isIntegrationSelf: false },
             message: expect.objectContaining({
               id: messageId,

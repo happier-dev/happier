@@ -6,6 +6,7 @@ import { readConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v
 
 import { projectEmailObservation } from './observation.js';
 import { emailThreadKey, parseEmail } from './parse.js';
+import { evaluateEmailTrust } from './trust.js';
 
 function message(body: string, headers = 'Content-Type: text/plain; charset=utf-8', subject = 'Question') {
   return Buffer.from(`From: Sales <sales@example.test>\r\nSender: sales@example.test\r\nSubject: ${subject}\r\nMessage-ID: <current@example.test>\r\n${headers}\r\n\r\n${body}`);
@@ -20,6 +21,30 @@ const clientMarkers = [
 ] as const;
 
 describe('parseEmail content at the raw MIME boundary', () => {
+  it.each([
+    ['Presets Alice <alice@example.test>', 'mx.example.test', 'Presets Alice', 'alice@example.test'],
+    ['Presets Bob <bob@example.test>', 'mx.example.test', 'Presets Bob', 'bob@example.test'],
+    ['bob@example.test', 'mx.example.test', undefined, 'bob@example.test'],
+    ['Presets Bob <bob@example.test>', 'unrecognized.example.test', undefined, null],
+  ])('projects the sender of incoming mail from %s through %s', async (from, authservId, label, principalId) => {
+    const raw = Buffer.from([
+      `From: ${from}`,
+      'Subject: Presets Discussion',
+      'Message-ID: <incoming@example.test>',
+      `Authentication-Results: ${authservId}; dmarc=pass header.from=example.test`,
+      '',
+      'An incoming message.',
+    ].join('\r\n'));
+    const mail = await parseEmail(raw);
+    const trust = evaluateEmailTrust({ ...mail, strategy: { kind: 'authenticationResults', authservId: 'mx.example.test' } });
+    const { entry } = projectEmailObservation({
+      mail, mailbox: 'team@example.test', trust, receivedAtMs: 1, fallbackMessageId: 'unused', transport: { kind: 'poll' },
+    });
+    if (entry.observation.kind !== 'fullText') throw new Error('Expected an incoming message');
+    expect(entry.observation.observation.actor.principalId).toBe(principalId);
+    expect(entry.observation.observation.actor.label).toBe(label);
+  });
+
   it.each([
     ['apple_mail.eml', 'Hello'],
     ['gmail.eml', 'Hello'],
