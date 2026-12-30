@@ -1482,9 +1482,10 @@ it.each(['delete', 'move'] as const)("runs the schedule of a bundled Bot templat
       { headers: { Authorization: `Bearer ${guest.credentials.token}` } })).data).runs;
     /** The first task is the first; each start adds one message and one answer to the same Session. */
     let starts = 0;
-    const answersOnce = async () => {
+    const answersOnce = async (afterDue?: () => Promise<void>) => {
       starts += 1;
       await makeDue(triggerId);
+      await afterDue?.();
       let state: unknown;
       await waitFor(async () => {
         const rows = await runs();
@@ -1511,10 +1512,19 @@ it.each(['delete', 'move'] as const)("runs the schedule of a bundled Bot templat
     };
 
     await answersOnce();
-    // The Session has stopped: the schedule wakes it.
+    // The owner's Stop holds the scheduled input until they resume their Session.
     await byApp(async execute => { await act(execute, 'session.stop', { sessionId }); });
     await waitFor(async () => !(await isActive()), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session stopped' });
-    await answersOnce();
+    await answersOnce(async () => {
+      await expect.poll(async () => {
+        const session = await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId);
+        return { active: session.active, failure: session.pendingActivationFailureDetails };
+      }, { timeout: 90_000, interval: 1_000 }).toMatchObject({
+        active: false, failure: { runtimeReason: 'held_by_person' },
+      });
+      expect(await askedFor(task)).toHaveLength(2);
+      await byApp(async execute => { await act(execute, 'session.open', { sessionId, intent: 'resume' }); });
+    });
     await machine.restart();
     await answersOnce();
 
