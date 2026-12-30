@@ -115,7 +115,10 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const delivered = QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1 + 'arrived';
         const failed = QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1 + 'failed';
         const waiting = QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1 + 'waiting';
-        const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Stored input' } } };
+        const content = {
+            t: 'plain',
+            v: { role: 'user', content: { type: 'text', text: 'Stored input' } },
+        } satisfies Prisma.SessionMessageCreateManyInput['content'];
         await db.sessionMessage.createMany({
             data: [
                 { seq: 1, localId: 'unrelated', turnStartWitnessId: 'turn' },
