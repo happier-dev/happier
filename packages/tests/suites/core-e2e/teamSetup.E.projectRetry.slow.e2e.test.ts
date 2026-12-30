@@ -9,6 +9,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ClientActionFailureDetailsV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
@@ -72,14 +73,14 @@ function personContext(serverId: string) {
 }
 
 async function prepareForSetupReview(workspace: WorkspaceAddressV2) {
-  const person = ui;
-  if (!person) throw new Error('UI Action client not started');
-  // An own-UI confirmation approves the current invocation. The CLI's request
-  // lets us exercise the separate Remember choice on a held setup operation.
-  const result = await account.executeWithApproval('projects.prepare', { workspace, phase: 'setup' }, artifactId =>
-    person.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' }, personContext(person.serverId)));
-  if (!result.ok) throw new Error(`Project setup request refused: ${result.errorCode}`);
-  const { operation } = ProjectCommandActionOutputV1Schema.parse(result.result);
+  const { setupReview } = ProjectDefinitionInspectOutputSchema.parse(await action('projects.inspect', {
+    workspace, read: { kind: 'setup' },
+  }));
+  if (!setupReview) throw new Error('Project inspection omitted the setup review');
+  // The App's Remember flow sends the reviewed digest before choosing the consent scope.
+  const { operation } = ProjectCommandActionOutputV1Schema.parse(await action('projects.prepare', {
+    workspace, phase: 'setup', expectedEffectDigest: setupReview.reviewedEffectDigest,
+  }, true));
   let observed: ActionOperationSnapshotV1 | undefined;
   await waitFor(async () => {
     observed = await observe(operation.operationId);
