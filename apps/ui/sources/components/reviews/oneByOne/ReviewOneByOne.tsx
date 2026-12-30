@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
@@ -13,8 +13,6 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { ReviewFindingParts, ReviewFindingReviewer } from '@/components/reviews/finding/ReviewFindingBody';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckKeyboardShortcuts';
 import { OneByOneArrivals } from '@/components/ui/oneByOne/OneByOne';
 import { Text } from '@/components/ui/text/Text';
@@ -22,7 +20,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 
-import { ReviewWalkSendCard, ReviewWalkStopCard } from './ReviewWalkCards';
+import { ReviewWalkSendCard, ReviewWalkSmallCard, ReviewWalkStopCard } from './ReviewWalkCards';
 import type { ReviewWalkWay } from './ReviewWalkDeck';
 import { ReviewWalkFindingCard, ReviewWalkFrame, type ReviewWalkAnswer, type ReviewWalkBar } from './ReviewWalkFrame';
 import { groupReviewWalk, isUndecidedReviewFinding, reviewWalkRowIds, reviewWalkSteps, type ReviewWalkFinding } from './reviewWalk';
@@ -79,7 +77,7 @@ type Props = Readonly<{
 }>;
 
 /**
- * A Review's findings one at a time: every blocker on a card, a stop that says what is left, the rest to fix, the small
+ * A Review's findings one at a time: every blocker on a card, a stop that says what is left, the rest to fix, several small
  * remarks together, and at the end the one message that has the chosen ones fixed. A choice is stored when it is made,
  * so leaving in the middle loses nothing and the next walk starts at the first undecided one.
  */
@@ -92,7 +90,6 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
     const [history, setHistory] = React.useState<readonly string[]>([]);
     const groups = React.useMemo(() => groupReviewWalk(rows, walk), [rows, walk]);
     const steps = React.useMemo(() => reviewWalkSteps(groups), [groups]);
-    const cards = React.useMemo(() => [...groups.blockers, ...groups.should], [groups]);
     const byId = React.useMemo(() => new Map(rows.map(row => [row.rowId, row])), [rows]);
     const open = (row: ReviewWalkRow | undefined, except?: string) => row !== undefined && row.rowId !== except
         && (isUndecidedReviewFinding(row) || (row.decision === 'defer' && !row.fixed && !answered.has(row.rowId)));
@@ -106,6 +103,8 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
     const setStepKey = (key: string, went: ReviewWalkWay | null = null) => { setPlace({ stepKey: key, wentBy: went }); setAsking(null); };
     const at = Math.max(0, steps.findIndex(step => step.key === stepKey));
     const step = steps[at]!;
+    /** The card a finding stands on by itself. */
+    const cardOf = (rowId: string) => steps.find(item => item.kind === 'finding' && item.rowId === rowId)?.key;
     const shown = step.kind === 'finding' ? byId.get(step.rowId) : undefined;
 
     const [asking, setAsking] = React.useState<string | null>(null);
@@ -142,7 +141,7 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
         if (!undone) return;
         setHistory(current => current.filter(id => id !== last));
         setAnswered(current => new Set([...current].filter(id => id !== last)));
-        setStepKey(steps.some(item => item.key === `finding:${last}`) ? `finding:${last}` : groups.small.some(row => row.rowId === last) ? 'small' : stepKey);
+        setStepKey(cardOf(last) ?? (groups.small.some(row => row.rowId === last) ? 'small' : stepKey));
     };
 
     const arrivals = rows.filter(row => !walk.has(row.rowId) && isUndecidedReviewFinding(row));
@@ -156,14 +155,13 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
     };
 
     const firstOpen = steps.find(item => item.kind !== 'stop' && item.kind !== 'send' && waiting(item));
-    const cardAt = shown ? cards.findIndex(row => row.rowId === shown.rowId) : -1;
     // One bar for every finding, as the line beside them counts: the stop and the message are no findings of their own.
-    const findings = [...cards, ...groups.small];
+    const findings = [...groups.blockers, ...groups.should, ...groups.small];
     const stillOpen = findings.filter(row => open(row));
     const bars = findings.map((row): ReviewWalkBar => ({ key: row.rowId, label: joinHappierFacts(row.finding.title, row.decision === null || row.decision === 'undecided' ? null : reviewFindingDecisionLabel(row.decision)),
-        ...(row !== shown && !open(row) ? { onPress: () => setStepKey(cards.includes(row) ? `finding:${row.rowId}` : 'small') } : {}),
+        ...(row !== shown && !open(row) ? { onPress: () => setStepKey(cardOf(row.rowId) ?? 'small') } : {}),
         state: row === shown || (step.kind === 'small' && groups.small.includes(row) && open(row)) ? 'current' : open(row) ? 'open' : row.decision === 'accept' || row.fixed ? 'decided' : 'aside' }));
-    const line = shown ? joinHappierFacts(t('reviewOneByOne.position', { current: cardAt + 1, total: findings.length }), props.round,
+    const line = shown ? joinHappierFacts(t('reviewOneByOne.position', { current: findings.indexOf(shown) + 1, total: findings.length }), props.round,
         shown.reviewers.length > 0 ? t('reviewOneByOne.foundBy', { reviewers: shown.reviewers.map(reviewer => reviewer.label).join(', ') }) : null)
         : step.kind === 'stop' ? t('reviewOneByOne.blockersDone')
             : stillOpen.length > 0 ? t('reviewOneByOne.stillOpen', { count: stillOpen.length }) : t('reviewOneByOne.allDecided');
@@ -235,16 +233,11 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
                     code={parts.code} why={parts.why} beside={parts.verified || parts.fix || parts.notice || parts.more ? <FindingBeside parts={parts} /> : null} />
             )) : step.kind === 'stop' ? <ReviewWalkStopCard blockers={groups.blockers.length} stillOpen={groups.blockers.filter(row => open(row)).length}
                 should={groups.should.filter(row => open(row))} small={groups.small.filter(row => open(row)).length} onGo={setStepKey} />
-                : step.kind === 'small' ? <ScrollView contentContainerStyle={styles.small}>
-                    <ItemGroup testID="review-one:small" title={t('reviewOneByOne.smallTitle', { count: groups.small.length })} description={groups.small.length > 1 ? t('reviewOneByOne.smallHint') : undefined}>
-                        {groups.small.map(row => <Item key={row.rowId} testID={`review-one:small:${row.rowId}`} title={row.finding.title} titleLines={2}
-                            detail={open(row) || row.decision === null ? undefined : reviewFindingDecisionLabel(row.decision)}
-                            onPress={() => props.onOpenFinding(row.rowId)} />)}
-                    </ItemGroup>
-                </ScrollView> : <ReviewWalkSendCard rows={sendRows} message={message} left={rows.filter(row => walk.has(row.rowId) && row.decision === 'reject')}
+                : step.kind === 'small' ? <ReviewWalkSmallCard rows={groups.small} onOpen={props.onOpenFinding}
+                    answerOf={row => open(row) || row.decision === null ? null : reviewFindingDecisionLabel(row.decision)} /> : <ReviewWalkSendCard rows={sendRows} message={message} left={rows.filter(row => walk.has(row.rowId) && row.decision === 'reject')}
                     later={rows.filter(row => walk.has(row.rowId) && row.decision === 'defer' && !open(row))} stillOpen={stillOpen.length} renderSmall={props.renderSmall}
                     onGoThrough={firstOpen ? () => setStepKey(firstOpen.key) : undefined}
-                    onOpen={rowId => cards.some(row => row.rowId === rowId) ? setStepKey(`finding:${rowId}`) : props.onOpenFinding(rowId)} />}
+                    onOpen={rowId => { const card = cardOf(rowId); if (card) setStepKey(card); else props.onOpenFinding(rowId); }} />}
         </ReviewWalkFrame>
     );
 }
@@ -279,7 +272,6 @@ const LETTERS = { reject: 'i', defer: 'd', ask: 'a', accept: 'f' } as const;
 const DECISIONS_BEFORE_ASK = REVIEW_FINDING_DECISIONS.filter(decision => decision !== 'accept');
 
 const styles = StyleSheet.create((theme) => ({
-    small: { flexGrow: 1, justifyContent: 'center', padding: theme.space.s20 },
     how: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     howWords: { flex: 1, minWidth: 0 },
     // The answers' place becomes one field, its way back inside it.

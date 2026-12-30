@@ -15,7 +15,7 @@ export type ReviewWalkFinding = Readonly<{
     undoDecisionRevision: number | null;
 }>;
 
-/** `stop` stands after the blockers, `small` holds every nit, `send` is the message at the end. */
+/** `stop` stands after the blockers, `small` holds the nits once there are two, `send` is the message at the end. */
 export type ReviewWalkStep = Readonly<{ key: string }> & (
     | Readonly<{ kind: 'finding'; rowId: string }>
     | Readonly<{ kind: 'stop' | 'small' | 'send' }>);
@@ -45,7 +45,8 @@ export function reviewWalkSteps(groups: Readonly<Record<'blockers' | 'should' | 
         ...groups.blockers.map(card),
         ...(groups.blockers.length > 0 && groups.should.length + groups.small.length > 0 ? [{ key: 'stop', kind: 'stop' as const }] : []),
         ...groups.should.map(card),
-        ...(groups.small.length > 0 ? [{ key: 'small', kind: 'small' as const }] : []),
+        // One small remark is a card like any other. It keeps the group's key, so its place holds when a second one joins.
+        ...(groups.small.length === 1 ? [{ ...card(groups.small[0]!), key: 'small' }] : groups.small.length > 1 ? [{ key: 'small', kind: 'small' as const }] : []),
         { key: 'send', kind: 'send' },
     ];
 }

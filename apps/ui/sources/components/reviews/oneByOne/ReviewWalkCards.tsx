@@ -44,6 +44,23 @@ export function ReviewWalkStopCard(props: Readonly<{ blockers: number; stillOpen
     </ScrollView>;
 }
 
+/** The small remarks as one list with one answer; each opens to be read. */
+export function ReviewWalkSmallCard(props: Readonly<{ rows: readonly ReviewWalkRow[]; answerOf: (row: ReviewWalkRow) => string | null; onOpen: (rowId: string) => void }>) {
+    const { theme } = useUnistyles();
+    const narrow = React.useContext(ReviewWalkNarrowContext);
+    return <ScrollView testID="review-one:small" style={styles.scroll} contentContainerStyle={narrow ? styles.sendNarrow : styles.remarks}>
+        <CardWords title={t('reviewOneByOne.smallTitle', { count: props.rows.length })} line={t('reviewOneByOne.smallHint')} />
+        <View style={styles.remarkList}>{props.rows.map(row => {
+            const answer = props.answerOf(row);
+            return <HappierPressable key={row.rowId} testID={`review-one:small:${row.rowId}`} accessibilityRole="button" onPress={() => props.onOpen(row.rowId)} style={styles.remark}>
+                <FindingLine row={row} titleLines={2} />
+                {answer ? <Text variant="meta" style={styles.quiet}>{answer}</Text> : null}
+                <Icon name="caret-right" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
+            </HappierPressable>;
+        })}</View>
+    </ScrollView>;
+}
+
 /** The chosen findings as a small pile, and beside it the one message that asks for them. */
 export function ReviewWalkSendCard(props: Readonly<{
     rows: readonly ReviewWalkRow[]; message: ReturnType<typeof useWalkMessage>;
@@ -91,10 +108,7 @@ export function ReviewWalkSendCard(props: Readonly<{
                 <View style={styles.list}>
                     {listed.map((row, index) => <View key={row.rowId} style={styles.listed}>
                         <Text variant="reading" style={[styles.number, styles.quiet]}>{`${index + 1}.`}</Text>
-                        <View style={styles.toWords}>
-                            <Text variant="reading">{row.finding.title}</Text>
-                            {row.finding.filePath ? <Text variant="meta" numberOfLines={1} style={styles.place}>{fileAndLine(row)}</Text> : null}
-                        </View>
+                        <FindingLine row={row} />
                     </View>)}
                     {rows.length > listed.length ? <Text variant="body" style={styles.quiet}>{t('reviewOneByOne.andMore', { count: rows.length - listed.length })}</Text> : null}
                 </View>
@@ -108,6 +122,14 @@ export function ReviewWalkSendCard(props: Readonly<{
             {restLine}
         </View>
     </ScrollView>;
+}
+
+/** A finding's name, and under it where it is. */
+function FindingLine({ row, titleLines }: Readonly<{ row: ReviewWalkRow; titleLines?: number }>) {
+    return <View style={styles.toWords}>
+        <Text variant="reading" numberOfLines={titleLines}>{row.finding.title}</Text>
+        {row.finding.filePath ? <Text variant="meta" numberOfLines={1} style={styles.place}>{fileAndLine(row)}</Text> : null}
+    </View>;
 }
 
 /** The place as an editor writes it: `postcode.js:9`. */
@@ -134,6 +156,9 @@ const styles = StyleSheet.create((theme) => ({
     send: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', gap: 36, paddingVertical: 26, paddingLeft: theme.space.s32, paddingRight: 40 },
     sendNarrow: { flexGrow: 1, paddingHorizontal: 18, paddingTop: 22, paddingBottom: theme.space.s16 },
     side: { flex: 1, minWidth: 0 },
+    remarks: { flexGrow: 1, width: '100%', maxWidth: 660, alignSelf: 'center', paddingVertical: theme.space.s32, paddingHorizontal: theme.space.s20 },
+    remarkList: { marginTop: theme.space.s20 },
+    remark: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingVertical: theme.space.s8 },
     fan: { flexDirection: 'row', justifyContent: 'center', alignItems: 'flex-start', marginTop: theme.space.s20, marginBottom: 18 },
     small: { width: '46%', maxWidth: 210, borderRadius: theme.borderRadius.lg, ...shadowLevelStyle(theme.colors.shadowLevels[3]) },
     smallOfThree: { width: '34%' },

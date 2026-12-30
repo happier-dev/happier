@@ -744,18 +744,20 @@ function ReviewSummaryScene({ state }: Readonly<{ state: 'summary' | 'summary-cl
   );
 }
 
+const SMALL_REMARKS: ReadonlySet<string> = new Set(['f4', 'f5', 'f6']);
 const walkMessage = (count: number) => `Fix the ${count} review findings attached here. Check first that each one is still there, and leave everything else as it is.`;
-/** `one`: the walk from its first card. `one-send`: everything decided. `one-arrived`: a finding came while it was open.
+/** `one`: the walk from its first card. `one-small`: only small remarks are left. `one-send`: everything decided. `one-arrived`: a finding came while it was open.
  * `one-offline`: its Home stopped answering on a finding whose body only repeats its title. */
 function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
   const [decisions, setDecisions] = React.useState<Readonly<Record<string, ReviewFindingDecision | 'undecided'>>>(() => Object.fromEntries(
     FIXTURES.map(({ finding, decision }) => [finding.id, scene === 'one-send' ? decision === 'undecided' ? finding.id === 'f4' ? 'reject' : 'accept' : decision
-      : 'undecided'])));
+      : scene === 'one-small' && !SMALL_REMARKS.has(finding.id) ? 'accept' : 'undecided'])));
   const [arrived, setArrived] = React.useState(false);
   React.useEffect(() => { if (scene === 'one-arrived') setArrived(true); }, [scene]);
   const offline = scene === 'one-offline';
   const fixtures = scene === 'one-arrived' && !arrived ? FIXTURES.filter(({ finding }) => finding.id !== 'f2')
-    : offline ? FIXTURES.slice(1).map(fixture => ({ ...fixture, finding: { ...fixture.finding, summary: `${fixture.finding.title}.` } })) : FIXTURES;
+    : offline ? FIXTURES.slice(1).map(fixture => ({ ...fixture, finding: { ...fixture.finding, summary: `${fixture.finding.title}.` } }))
+    : scene === 'one-small' ? FIXTURES.map(fixture => SMALL_REMARKS.has(fixture.finding.id) ? { ...fixture, finding: { ...fixture.finding, severity: 'nit' as const } } : fixture) : FIXTURES;
   const rows = fixtures.map(({ finding, reviewers }) => ({ rowId: finding.id, finding, reviewers, decision: decisions[finding.id] ?? 'undecided' as const,
     decisionEditable: true, decidable: true, fixed: false, undoDecisionRevision: 1 }));
   const decide = (ids: readonly string[], decision: ReviewFindingDecision | 'undecided') =>

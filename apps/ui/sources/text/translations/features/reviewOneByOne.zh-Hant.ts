@@ -8,7 +8,7 @@ export const reviewOneByOne = createReviewOneByOneTranslations({
     allDecided: '全部已決定',
     stillOpen: ({ count }) => count === 1 ? '還有 1 項未決定' : `還有 ${count} 項未決定`,
     smallTitle: ({ count }) => count === 1 ? '1 則小意見' : `${count} 則小意見`,
-    smallHint: '一個答案套用到全部。點按其中一則即可閱讀。',
+    smallHint: '它們沒有其他意見重要，所以一個答案適用於全部。',
     ask: '提問',
     goOn: '繼續',
     undo: '收回我的上一個選擇',

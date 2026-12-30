@@ -202,12 +202,31 @@ it('walks the undecided findings, stops after the blockers and goes on there whe
   await vi.waitFor(() => expect(screen.findHostByTestId('review-one:small')).not.toBeNull());
   expect(screen.findHostByTestId('review-one:small:small-two')).not.toBeNull();
   expect(screen.findHostByTestId('review-one:card:small-one')).toBeNull();
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.smallHint'));
+  expect(screen.getTextContent()).toContain('shop.ts:9');
   await screen.pressByTestIdAsync('review-one:reject');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-one:last')).not.toBeNull());
   expect(['blocker-two', 'should-one', 'small-one', 'small-two'].map(review.decision)).toEqual(['reject', 'defer', 'reject', 'reject']);
   // Only the finding chosen for a fix goes into the message.
   expect(screen.findHostByTestId('review-one:chosen:blocker-one')).not.toBeNull();
   expect(screen.findHostByTestId('review-one:chosen:blocker-two')).toBeNull();
+  await screen.unmount();
+});
+
+it('shows one small remark as a card of its own and takes it into the message', async () => {
+  const review = await openReview('walk-one-small', false, FINDINGS.filter(([id]) => id === 'should-one' || id === 'small-one'));
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:should-one')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:reject');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:small-one')).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.position', { current: 2, total: 2 }));
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('const small_one = Number(code)'));
+  expect(screen.findHostByTestId('review-one:ask')).not.toBeNull();
+  await screen.pressByTestIdAsync('review-one:accept');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:chosen:small-one')).not.toBeNull());
+  // Pressing it there opens its card again.
+  await screen.pressByTestIdAsync('review-one:chosen:small-one');
+  expect(screen.findHostByTestId('review-one:card:small-one')).not.toBeNull();
   await screen.unmount();
 });
 

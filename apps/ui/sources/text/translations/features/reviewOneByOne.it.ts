@@ -8,7 +8,7 @@ export const reviewOneByOne = createReviewOneByOneTranslations({
     allDecided: 'Tutto deciso',
     stillOpen: ({ count }) => count === 1 ? '1 ancora da decidere' : `${count} ancora da decidere`,
     smallTitle: ({ count }) => count === 1 ? '1 piccola nota' : `${count} piccole note`,
-    smallHint: 'Una risposta per tutte. Premi una nota per leggerla.',
+    smallHint: 'Contano meno delle altre, quindi una risposta vale per tutte.',
     ask: 'Chiedi',
     goOn: 'Continua',
     undo: 'Annulla la mia ultima scelta',
