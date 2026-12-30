@@ -603,10 +603,18 @@ async function runSdkStreamUntilEof() {
   }
 
   const offerReports = new Set();
+  let winterPageRunId;
   async function answerOfferPrompt(prompt) {
-    const request = /Prepare the (spring|autumn) offer\./u.exec(prompt);
+    const request = /Prepare the (spring|autumn|winter) offer\./u.exec(prompt);
     const retry = prompt.includes('Retry only the autumn pictures.');
-    const reports = [...prompt.matchAll(/(SPRING|AUTUMN)_(SALE_PAGE|PICTURES)_REPORT/gu)];
+    const winterQuiet = winterPageRunId && Array.from(
+      prompt.matchAll(/<worker_update>\r?\n([\s\S]*?)\r?\n<\/worker_update>/gu), ([, update]) => update,
+    ).some(update => {
+      const lines = update.split(/\r?\n/u);
+      return lines.includes('worker_kind="execution_run"')
+        && lines.includes(`worker_id=${JSON.stringify(winterPageRunId)}`) && lines.includes('wake="quiet"');
+    });
+    const reports = [...prompt.matchAll(/(SPRING|AUTUMN|WINTER)_(SALE_PAGE|PICTURES)_REPORT/gu)];
     let reply;
     if (reports.length) {
       for (const [report] of reports) offerReports.add(report);
@@ -615,21 +623,29 @@ async function runSdkStreamUntilEof() {
       reply = offerReports.has(`${key}_SALE_PAGE_REPORT`) && offerReports.has(`${key}_PICTURES_REPORT`)
         ? `Combined ${season} answer: sale page verified; pictures ready for existing customers.`
         : `The ${season} sale page report is in. The pictures are still in progress.`;
-    } else if (request || retry) {
-      const season = retry ? 'autumn' : request[1];
-      if (!retry) {
-        await executeRecordedSessionAction({
+    } else if (request || retry || winterQuiet) {
+      const season = retry ? 'autumn' : request?.[1] ?? 'winter';
+      if (request && !retry) {
+        const page = await executeRecordedSessionAction({
           requestId: `${season}-sale-page`, actionId: 'subagents.delegate.start',
           input: { backendTargetKeys: ['agent:claude'], instructions: `Check the ${season} offer sale page.`,
             permissionMode: 'default', retentionPolicy: 'resumable', notifyParentOnCompletion: true },
         }, { native: true });
+        if (season === 'winter') {
+          winterPageRunId = page.ok ? page.result?.results?.[0]?.result?.runId : undefined;
+          emitSdk(createResultSuccess());
+          return true;
+        }
       }
+      if (winterQuiet) winterPageRunId = undefined;
       const target = season === 'autumn' && !retry
         ? { kind: 'agent', identity: { pluginId: 'local.offer-illustrator', localId: 'illustrator' } }
         : { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+      const instructions = `Recommend the ${season} offer pictures.`
+        + (winterQuiet ? ' Return winter-pictures.md.' : '');
       const pictures = await executeRecordedSessionAction({
         requestId: retry ? 'autumn-pictures-retry' : `${season}-pictures`, actionId: 'execution.run.start',
-        input: { backendTarget: target, intent: 'delegate', instructions: `Recommend the ${season} offer pictures.`,
+        input: { backendTarget: target, intent: 'delegate', instructions,
           permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
           notifyParentOnCompletion: true },
       }, { native: true });
@@ -1180,32 +1196,46 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
-    const offerPage = scenario === 'organise-offer' && /Check the (spring|autumn) offer sale page\./u.exec(submittedPrompt);
-    const offerPictures = scenario === 'organise-offer' && /Recommend the (spring|autumn) offer pictures\./u.exec(submittedPrompt);
+    const offerPage = scenario === 'organise-offer' && /Check the (spring|autumn|winter) offer sale page\./u.exec(submittedPrompt);
+    const offerPictures = scenario === 'organise-offer' && /Recommend the (spring|autumn|winter) offer pictures\./u.exec(submittedPrompt);
     if (scenario === 'organise-offer' && !offerPage && !offerPictures && await answerOfferPrompt(submittedPrompt)) continue;
-    if (offerPictures) await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.${offerPictures[1]}`);
+    const winterWorker = offerPage?.[1] === 'winter' ? 'sale-page' : offerPictures?.[1] === 'winter' ? 'pictures' : null;
+    if (offerPictures && !winterWorker) await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.${offerPictures[1]}`);
     const reportDelegateEvidence = scenario === 'delegate-evidence-json'
       && sessionActionIndex < 0 && submittedPrompt.includes('Work Loop delegate:');
     const reviewQuestion = scenario === 'review-json' && submittedPrompt.includes('Review fixture question:');
-    const continueAfterQuestion = reportDelegateEvidence || reviewQuestion;
+    const continueAfterQuestion = reportDelegateEvidence || reviewQuestion || Boolean(winterWorker);
     if ((scenario === 'work-loop-question' && submittedPrompt.includes('Work Loop Run question:')) || continueAfterQuestion) {
-      const toolUseId = `tool_question_${turn}`;
+      if (winterWorker === 'sale-page') await waitForRuntimeContinuityReleaseFile();
+      if (winterWorker === 'pictures') await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.winter-pictures`);
+      if (winterWorker === 'sale-page') {
+        // Material provider progress re-arms quiet before the outstanding question pauses it.
+        emitSdk(createAssistantMessage([{ type: 'text', text: 'WINTER_SALE_PAGE_PROGRESS' }]));
+      }
+      const toolUseId = winterWorker ? `tool_question_${winterWorker}_${turn}` : `tool_question_${turn}`;
       const input = { questions: [{
-        question: 'Which path should the worker take?', header: 'Path', multiSelect: false,
+        question: winterWorker ? `Which path should the ${winterWorker} helper take?` : 'Which path should the worker take?',
+        header: 'Path', multiSelect: false,
         options: [{ label: 'Direct', description: 'Use the direct path' }, { label: 'Scenic', description: 'Use the scenic path' }],
       }] };
       const request = createCanUseToolControlRequest('AskUserQuestion', input);
+      if (winterWorker) request.request.tool_use_id = toolUseId;
       const answer = stdinReader.awaitControlResponse(request.request_id);
       emitSdk(createRuntimeDescriptorMessage());
       emitSdk(createRuntimeCapabilitiesMessage());
       emitSdk(createAssistantMessage([{ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input }]));
       emitSdk(request);
       const response = await answer;
+      const selectedPath = response?.response?.updatedInput?.answers?.[input.questions[0].question];
       const accepted = response?.response?.behavior === 'allow'
-        && response.response.updatedInput?.answers?.[input.questions[0].question] === 'Direct';
+        && selectedPath === (winterWorker === 'pictures' ? 'Scenic' : 'Direct');
       safeAppendJsonl(logPath, { type: 'work_loop_question_answer', invocationId,
         outcome: response?.response?.behavior ?? response?.subtype ?? 'closed',
-        accepted });
+        accepted, ...(winterWorker ? { winterWorker } : {}) });
+      if (winterWorker) {
+        emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+          content: accepted ? `Selected path: ${selectedPath}` : 'Question declined', is_error: !accepted }]));
+      }
       if (!continueAfterQuestion || !accepted) {
         emitSdk(createAssistantMessage([{ type: 'text', text: 'The Run question settled.' }]));
         emitSdk(createResultSuccess());
@@ -1670,13 +1700,21 @@ async function runSdkStreamUntilEof() {
 
     if (scenario === 'delegate-json' || reportDelegateEvidence || offerPage || offerPictures) {
       const offer = offerPage || offerPictures;
+      const winterPicturesPath = winterWorker === 'pictures' && submittedPrompt.includes('Return winter-pictures.md.')
+        ? 'winter-pictures.md'
+        : undefined;
+      if (winterPicturesPath) fs.writeFileSync(winterPicturesPath, 'Winter pictures\nCafé window and wool coat\n');
       const assistant = createAssistantMessage([
         {
           type: 'text',
           text: JSON.stringify({
             summary: offer ? `${offer[1].toUpperCase()}_${offerPage ? 'SALE_PAGE' : 'PICTURES'}_REPORT` : `FAKE_DELEGATE_SUMMARY_${turn}`,
-            deliverables: [{ id: `d_${turn}_1`, title: 'Fake deliverable', details: 'Fake details' }],
-            ...(offerPage ? { evidence: [{ kind: 'workspace_file', path: 'offer-evidence.md' }] } : {}),
+            deliverables: winterPicturesPath
+              ? [{ id: 'winter-pictures', title: 'Winter offer pictures' }]
+              : [{ id: `d_${turn}_1`, title: 'Fake deliverable', details: 'Fake details' }],
+            ...(winterPicturesPath
+              ? { evidence: [{ kind: 'workspace_file', path: winterPicturesPath, title: 'Winter offer pictures' }] }
+              : offerPage && !winterWorker ? { evidence: [{ kind: 'workspace_file', path: 'offer-evidence.md' }] } : {}),
             ...(reportDelegateEvidence ? {
               evidence: [
                 { kind: 'check_outcome', name: 'worker verification', outcome: 'passed' },

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFailed } from 'vitest';
 
@@ -7,8 +7,11 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -17,22 +20,34 @@ import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structure
 import { SessionFollowActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TEAM_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startActivityWebhookCaptureServer } from '../../src/testkit/activityWebhookCapture';
 import { saveActivityWebhook } from '../../src/testkit/activityWebhookSettings';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { waitFor } from '../../src/testkit/timing';
+import { execGit } from '../../src/testkit/uiE2e/gitRepoFixtures';
+import { sleep, waitFor } from '../../src/testkit/timing';
+import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../plugins/scm-github/src/adapter';
 
 const run = createRunDirs({ runLabel: 'core' });
 const nativeTurnWaitMs = 60_000;
 const journeyTimeoutMs = 480_000;
+const quietIntervalMinutes = 1;
+const quietIntervalMs = quietIntervalMinutes * 60_000;
 
-it('organises two helpers from ordinary Send and reopens their combined answer', { timeout: journeyTimeoutMs }, async () => {
+it('organises two helpers from ordinary Send and reopens their combined answer', {
+  timeout: journeyTimeoutMs + 2 * quietIntervalMs,
+}, async () => {
   let checkpoint = 'start the disposable SQLite Home';
   onTestFailed(() => { console.info(`Ordinary Send checkpoint: ${checkpoint}`); });
   const testDir = run.testDir('work-loop-ordinary-send');
@@ -47,9 +62,65 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
       runtimeContinuityReleaseFile: releaseQuestions,
     });
     const machine = await home.enrollDaemon(account, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
-    const { sessionId, metadata } = await home.assertKnownGoodSessionControl(account, machine, {
-      surface: 'person', permissionMode: 'default',
+    const executeAction = async (execute: Parameters<Parameters<typeof account.withPersonActionClient>[0]>[0],
+      id: ActionId, input: unknown, sessionId?: string) => {
+      const response = await execute(id, input, sessionId ? { defaultSessionId: sessionId } : undefined);
+      if (!response.ok) throw new Error(`${id} failed: ${response.errorCode}`);
+      return response.result;
+    };
+    checkpoint = 'open a shared Project folder and start its roleless lead Session';
+    const accountId = readAccountIdFromToken(account.credentials.token);
+    if (!accountId) throw new Error('The offer lead Account has no identity');
+    expect((await home.claimHomeOwner(account)).result.status).toBe('claimed');
+    const cloneUrl = 'https://github.com/example/campaign-offer.git';
+    const repository = {
+      provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'example/campaign-offer', cloneUrl }, protocol: 'https',
+    };
+    const source = await account.withPersonActionClient(async execute => {
+      const { id: teamId } = TeamSummaryV1Schema.parse(await executeAction(execute, TEAM_CREATE_ACTION_ID_V1, {
+        v: 1, name: 'Campaign shop', requestKey: randomUUID(), initialOwnerAccountId: accountId,
+      }));
+      const project = ProjectSourcesReadOutputV1Schema.parse(await executeAction(execute, 'projects.sources.create', {
+        serverId: home.serverId, name: 'Campaign offer', requestKey: randomUUID(), owner: { kind: 'team', teamId }, repository,
+      }));
+      if (!project.ok) throw new Error(`The shared Project could not be created: ${project.error}`);
+      return project.source;
     });
+    execGit(machine.workspaceDir, ['init', '--quiet']);
+    execGit(machine.workspaceDir, ['remote', 'add', 'origin', cloneUrl]);
+    const openedProject = await account.executeReviewed('projects.open', {
+      ...machine.target,
+      source: { kind: 'source', id: source.id, revision: source.revision, selector: repository, checkoutPath: machine.workspaceDir },
+      materialization: { kind: 'attach' },
+    }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
+      presentUserConfirmation: { actionId: 'projects.open' } }, account.executeAsPerson);
+    if (!openedProject.ok) throw new Error(`The shared Project folder could not be opened: ${openedProject.errorCode}`);
+    const opened = OpenProjectResultV1Schema.parse(openedProject.result);
+    if (opened.kind !== 'opened') throw new Error(`Project open: ${JSON.stringify(opened)}`);
+    const { source: linkedSource, projectKey } = opened.facts ?? {};
+    if (!linkedSource || !projectKey) throw new Error('Project Open did not return the accepted source and Project key');
+    expect(linkedSource).toMatchObject({ sourceId: source.id });
+    const { serverId } = opened.workspace;
+    const projectContext = {
+      sourceRef: { serverId, sourceId: linkedSource.sourceId },
+      projectRef: { serverId, projectKey },
+    };
+    const sessionId = await account.withPersonActionClient(async execute => {
+      const started = await execute('session.spawn_new', {
+        executionTarget: machine.target,
+        directory: { kind: 'path', path: opened.directory },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        projectContext, permissionMode: 'default', approvalProfileId: null, terminal: { mode: 'plain' },
+      });
+      const joined = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, started);
+      if (!joined.ok) throw new Error(`The roleless lead could not start: ${joined.errorCode}`);
+      const result = SessionSpawnNewActionResultV1Schema.parse(joined.result);
+      if (result.type !== 'success') throw new Error(`Lead Session start: ${result.type}`);
+      return result.sessionId;
+    });
+    const metadata = await account.readSessionMetadata(sessionId);
+    expect(metadata.machineId).toBe(machine.target.machineId);
     expect(readSessionRoleIdV1(metadata)).toBeNull();
     const offerEvidence = 'Evidence returned from the attached Organise sale-page helper';
     await writeFile(join(machine.workspaceDir, 'offer-evidence.md'), offerEvidence);
@@ -170,6 +241,247 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
       }
     }
 
+    const winterRequest = 'Prepare the winter offer. Check the sale page and return the pictures recommendation as a file I can open again.';
+    const returnedPath = 'winter-pictures.md';
+    const original = 'Winter pictures\nCafé window and wool coat\n';
+    const combinedWinter = 'Combined winter answer: sale page verified; pictures ready for existing customers.';
+    const quietNotices = async (execute: Parameters<Parameters<typeof account.withPersonActionClient>[0]>[0]) => {
+      const { items } = SessionTranscriptGetSemanticSuccessSchema.parse(await executeAction(execute, 'session.transcript.get', {
+        sessionId, scope: 'main', includeEvents: true, includeRaw: true,
+      }, sessionId));
+      return items.flatMap(item => {
+        const row = TranscriptRawRecordV1Schema.safeParse(item.raw);
+        if (!row.success || row.data.role !== 'agent') return [];
+        const { content } = row.data;
+        const event = content.type === 'event' ? content.data
+          : content.type === 'acp' && content.data.type === 'event' ? content.data.data : undefined;
+        if (!event || typeof event !== 'object' || !('type' in event) || event.type !== 'worker-update' || !('update' in event)) return [];
+        const update = WorkerUpdateV1Schema.safeParse(event.update);
+        if (!update.success || update.data.workerKind !== 'execution_run' || update.data.wake !== 'quiet') return [];
+        return [{ id: item.id, ...update.data }];
+      });
+    };
+
+    const leadUpdates = async (leadInvocationId: string, runId: string, wake: 'quiet' | 'finished') =>
+      (await readLog()).flatMap(event => {
+        if (event.invocationId !== leadInvocationId || event.type !== 'sdk_stdin' || typeof event.userText !== 'string') return [];
+        return Array.from(event.userText.matchAll(/<worker_update>\r?\n([\s\S]*?)\r?\n<\/worker_update>/gu), ([, update]) => update)
+          .filter(update => {
+            const lines = update?.split(/\r?\n/u) ?? [];
+            return lines.includes('worker_kind="execution_run"')
+              && lines.includes(`worker_id=${JSON.stringify(runId)}`) && lines.includes(`wake=${JSON.stringify(wake)}`);
+          });
+      });
+
+    checkpoint = 'set personal Never and a shared Project quiet interval before the winter Send';
+    const winterRuns = await account.withPersonActionClient(async (execute, compose, openSession) => {
+      const anchor = 'coordination.helperQuietReport';
+      expect(await executeAction(execute, 'settings.set', { anchor, value: { afterMinutes: null } }))
+        .toMatchObject({ value: { afterMinutes: null }, effective: { source: 'member' } });
+      const projectSetting = { anchor, target: { kind: 'project', scope: 'shared',
+        ...projectContext.sourceRef, ...projectContext.projectRef } };
+      const interval = { afterMinutes: quietIntervalMinutes };
+      expect(await executeAction(execute, 'settings.set', { ...projectSetting, value: interval }))
+        .toMatchObject({ effective: { source: 'project', value: interval } });
+      const runs = async () => ExecutionRunListResponseSchema.parse(
+        await executeAction(execute, 'execution.run.list', { sessionId }, sessionId)).runs;
+      const earlier = new Set((await runs()).map(row => row.runId));
+      expect(await compose(sessionId, winterRequest)).toMatchObject({ type: 'success' });
+      const winter = async () => (await runs()).filter(row => !earlier.has(row.runId));
+      const startResult = async (label: string) => {
+        const reply = async () => (await readLog()).find(event =>
+          event.type === 'session_mcp_action_result' && event.requestId === `winter-${label}`);
+        await waitFor(async () => Boolean(await reply()), { context: `${label} Action result`, timeoutMs: nativeTurnWaitMs });
+        const event = await reply();
+        const result = ActionExecuteResultSchema.parse(event?.result);
+        if (!result.ok) throw new Error(`The winter ${label} start failed: ${result.errorCode}`);
+        if (typeof event?.invocationId !== 'string') throw new Error('The winter start has no lead invocation');
+        return { result, invocationId: event.invocationId };
+      };
+      const { result: pageStart, invocationId: leadInvocationId } = await startResult('sale-page');
+      const completion = prepareActionCompletionV1(getActionSpec('subagents.delegate.start').completion, pageStart);
+      const page = completion.kind === 'awaiting' ? completion.state.awaitedRuns?.[0]?.runId : undefined;
+      if (!page) throw new Error('The winter Send did not admit its sale-page helper');
+      expect((await winter()).find(row => row.runId === page))
+        .toMatchObject({ status: 'running', launchOrigin: { kind: 'session', sessionId } });
+      await waitForFakeClaudeUserText(native.logPath, text => text.includes('Check the winter offer sale page.'), {
+        timeoutMs: nativeTurnWaitMs,
+      });
+
+      checkpoint = 'observe the Project quiet notice on the attached Run before either question';
+      const opened = await openSession(sessionId);
+      let quietId: string;
+      try {
+        await waitFor(async () => (await quietNotices(execute)).length >= 1, {
+          context: 'the lead receives a quiet notice despite personal Never',
+          intervalMs: 1_000, timeoutMs: quietIntervalMs + nativeTurnWaitMs, failFast: true,
+        });
+        const notices = await quietNotices(execute);
+        expect(notices).toMatchObject([{ workerId: page, ownerState: 'running',
+          transcriptPointer: { kind: 'execution_run', sessionId, runId: page } }]);
+        const [notice] = notices;
+        if (!notice) throw new Error('The lead has no quiet notice');
+        expect(notice.quietV1?.elapsedMs).toBeGreaterThanOrEqual(quietIntervalMs);
+        expect(notice.quietV1?.elapsedMs).toBeLessThan(2 * quietIntervalMs);
+        await waitFor(async () => (await leadUpdates(leadInvocationId, page, 'quiet')).length > 0, {
+          context: 'the quiet update reaches the lead provider before either helper asks', timeoutMs: nativeTurnWaitMs,
+        });
+        expect(await leadUpdates(leadInvocationId, page, 'quiet')).toHaveLength(1);
+        expect(await opened.questions()).toEqual([]);
+        quietId = notice.id;
+      } finally {
+        opened.close();
+      }
+
+      const { result: picturesStart, invocationId } = await startResult('pictures');
+      expect(invocationId).toBe(leadInvocationId);
+      const { runId: pictures } = ExecutionRunStartResponseSchema.parse(picturesStart.result);
+      expect(pictures).not.toBe(page);
+      expect((await winter()).map(row => row.runId).sort()).toEqual([page, pictures].sort());
+      expect((await winter()).find(row => row.runId === pictures))
+        .toMatchObject({ status: 'running', launchOrigin: { kind: 'session', sessionId } });
+      await waitForFakeClaudeUserText(native.logPath, text => text.includes('Recommend the winter offer pictures.'), {
+        timeoutMs: nativeTurnWaitMs,
+      });
+      await writeFile(releaseQuestions, '');
+      return { page, pictures, quietId, leadInvocationId };
+    });
+
+    checkpoint = 'answer one of two waiting helpers from a second client, then replay the same answer';
+    const winterResult = await account.withPersonActionClient(async (execute, _compose, openSession) => {
+      const pendingRuns = async () => ExecutionRunListResponseSchema.parse(
+        await executeAction(execute, 'execution.run.list', { sessionId }, sessionId)).runs;
+      const workers = async () => {
+        const rows = await pendingRuns();
+        return { page: rows.find(row => row.runId === winterRuns.page), pictures: rows.find(row => row.runId === winterRuns.pictures) };
+      };
+      const opened = await openSession(sessionId);
+      try {
+        await waitFor(async () => {
+          const { page } = await workers();
+          const [question, ...others] = await opened.questions();
+          return page?.attention?.kind === 'user_action_required'
+            && Boolean(question && page.attention.requestIds.includes(question.id)) && others.length === 0;
+        }, { context: 'the sale-page helper asks first', timeoutMs: nativeTurnWaitMs });
+        await writeFile(`${releaseQuestions}.winter-pictures`, '');
+        await waitFor(async () => {
+          const { page, pictures } = await workers();
+          return page?.attention?.kind === 'user_action_required' && pictures?.attention?.kind === 'user_action_required'
+            && (await opened.questions()).length === 2;
+        }, { context: 'each helper exposes an original pending question', timeoutMs: nativeTurnWaitMs });
+        const { page: waitingPage, pictures: waitingPictures } = await workers();
+        const questions = await opened.questions();
+        const chosen = questions.find(row => waitingPage?.attention?.requestIds.includes(row.id));
+        const other = questions.find(row => waitingPictures?.attention?.requestIds.includes(row.id));
+        if (!chosen || !other || chosen.id === other.id) throw new Error('The App did not expose a distinct question for each helper');
+        checkpoint = 'wait one Project interval with both questions open and keep exactly the one prior quiet notice';
+        await sleep(quietIntervalMs);
+        expect((await opened.questions()).map(question => question.id).sort()).toEqual([chosen.id, other.id].sort());
+        expect((await quietNotices(execute)).map(notice => notice.id)).toEqual([winterRuns.quietId]);
+        checkpoint = 'answer one question and replay the same answer while the other waits';
+        const answerInput = (question: typeof chosen, label: string) => {
+          const { questions: [prompt] } = buildAgentRequestSemanticSummary({
+            kind: 'user_action', toolName: question.tool, toolInput: question.arguments,
+          });
+          const choice = prompt?.choices.find(choice => choice.label === label);
+          if (!prompt || !choice) throw new Error(`The original Run question did not offer ${label}`);
+          return { sessionId, requestId: question.id, requestCreatedAt: question.createdAt,
+            ...(question.turnId ? { turnId: question.turnId } : {}), answers: [{ question: prompt.answerKey, values: [choice.value] }] };
+        };
+        const answer = answerInput(chosen, 'Direct');
+        expect(await execute('session.user_action.answer', answer, context)).toMatchObject({ ok: true, result: { ok: true } });
+        const answersReceived = async () => (await readLog())
+          .filter(event => event.type === 'work_loop_question_answer' && event.winterWorker)
+          .map(({ winterWorker, accepted }) => ({ winterWorker, accepted }));
+        const pageAnswer = { winterWorker: 'sale-page', accepted: true };
+        await waitFor(async () => (await workers()).page?.status === 'succeeded' && (await answersReceived()).length >= 1,
+          { context: 'only the answered sale-page helper completes', timeoutMs: nativeTurnWaitMs });
+        const messages = transcript(execute);
+        const progress = 'The winter sale page report is in. The pictures are still in progress.';
+        await waitFor(async () => (await messages()).some(item => item.role === 'assistant' && item.text === progress),
+          { context: progress, timeoutMs: nativeTurnWaitMs });
+        const assertOnlyPageContinued = async () => {
+          expect(await answersReceived()).toEqual([pageAnswer]);
+          expect((await workers()).pictures?.attention?.requestIds).toEqual([other.id]);
+          expect((await opened.questions()).map(({ id, createdAt }) => ({ id, createdAt })))
+            .toEqual([{ id: other.id, createdAt: other.createdAt }]);
+          expect((await messages()).filter(item => item.role === 'assistant' && item.text === combinedWinter)).toEqual([]);
+        };
+        await waitFor(async () => (await opened.questions()).length === 1,
+          { context: 'the App removes only the answered occurrence', timeoutMs: nativeTurnWaitMs });
+        await assertOnlyPageContinued();
+        expect(await execute('session.user_action.answer', answer, context))
+          .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+        await assertOnlyPageContinued();
+        expect(await execute('session.user_action.answer', answerInput(other, 'Scenic'), context))
+          .toMatchObject({ ok: true, result: { ok: true } });
+
+        await waitFor(async () => (await messages()).some(item => item.role === 'assistant' && item.text === combinedWinter),
+          { context: 'one combined answer after both reports', timeoutMs: nativeTurnWaitMs });
+        const combined = (await messages()).filter(item => item.role === 'assistant' && item.text === combinedWinter);
+        const [answerItem] = combined;
+        if (!answerItem || combined.length !== 1) throw new Error('Expected one combined winter answer');
+        const { page: pageRun, pictures: picturesRun } = await workers();
+        expect([pageRun?.status, picturesRun?.status]).toEqual(['succeeded', 'succeeded']);
+        const { leadInvocationId, page, pictures } = winterRuns;
+        expect(await leadUpdates(leadInvocationId, page, 'finished')).toEqual([expect.stringContaining('WINTER_SALE_PAGE_REPORT')]);
+        checkpoint = 'keep the file in the finishing report of the same attached Run that asked';
+        const finished = ExecutionRunGetResponseSchema.parse(await executeAction(execute, 'execution.run.get', {
+          sessionId, runId: pictures, includeStructured: true,
+        }));
+        const report = DelegateOutputV1Schema.parse(finished.structuredMeta?.payload);
+        const [file] = report.workerReport?.deliverables ?? [];
+        if (file?.kind !== 'artifact' || file.bodyVersion === undefined) {
+          throw new Error(`The pictures Run did not return a kept file: ${JSON.stringify(file)}`);
+        }
+        expect(file).toMatchObject({ title: 'Winter offer pictures', sourcePath: returnedPath });
+        const picturesUpdates = await leadUpdates(leadInvocationId, pictures, 'finished');
+        expect(picturesUpdates).toEqual([expect.stringContaining('WINTER_PICTURES_REPORT')]);
+        const [picturesUpdate] = picturesUpdates;
+        expect(picturesUpdate).toContain(file.artifactId);
+        expect(await leadUpdates(leadInvocationId, page, 'quiet')).toHaveLength(1);
+        expect(await leadUpdates(leadInvocationId, pictures, 'quiet')).toEqual([]);
+        expect(await answersReceived()).toEqual([pageAnswer, { winterWorker: 'pictures', accepted: true }]);
+        expect((await quietNotices(execute)).map(notice => notice.id)).toEqual([winterRuns.quietId]);
+        return { answer: answerItem, artifactId: file.artifactId, bodyVersion: file.bodyVersion };
+      } finally {
+        opened.close();
+      }
+    });
+
+    const assertWinterTranscript = async (execute: Parameters<Parameters<typeof account.withPersonActionClient>[0]>[0]) => {
+      const answer = (await transcript(execute)()).filter(item => item.role === 'assistant' && item.text === combinedWinter);
+      expect(answer).toEqual([winterResult.answer]);
+      expect((await quietNotices(execute)).map(notice => notice.id)).toEqual([winterRuns.quietId]);
+    };
+    checkpoint = 'change the source file and stop the computer that ran the helpers';
+    const sourcePath = join(machine.workspaceDir, returnedPath);
+    expect(await readFile(sourcePath, 'utf8')).toBe(original);
+    await writeFile(sourcePath, 'Replacement pictures\n');
+    await machine.daemon.stop();
+
+    const openKeptEdition = () => account.withPersonActionClient(async execute => {
+      const { artifactId, bodyVersion } = winterResult;
+      const { artifact } = ArtifactActionOutputSchemasV1['artifact.get'].parse(
+        await executeAction(execute, 'artifact.get', { artifactId, revision: { bodyVersion } }));
+      expect(artifact).toMatchObject({ body: original, revision: { bodyVersion } });
+      const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(
+        await executeAction(execute, 'artifact.list', {}));
+      expect(inventory.nextCursor).toBeUndefined();
+      const outputs = inventory.items.filter(item => {
+        const by = readArtifactReturnedV1(item.header)?.by;
+        return by?.kind === 'execution_run' && by.id === winterRuns.pictures;
+      });
+      expect(outputs.map(item => item.artifactId)).toEqual([artifactId]);
+      await assertWinterTranscript(execute);
+    });
+    checkpoint = 'open the kept edition with the computer off';
+    await openKeptEdition();
+    checkpoint = 'reopen the same kept edition with another fresh client';
+    await openKeptEdition();
+    checkpoint = 'restart the daemon and reopen the same winter reply';
+    await machine.restart();
+    await account.withPersonActionClient(assertWinterTranscript);
   } finally {
     await home.stop();
   }
