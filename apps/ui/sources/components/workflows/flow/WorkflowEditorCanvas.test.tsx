@@ -225,8 +225,8 @@ describe('workflow canvas authoring', () => {
     const fitted = readZoom();
     expect(readPercent()).toBeLessThan(100);
     expect(1300 * readPercent() / 100).toBeLessThanOrEqual(900);
-    // As large as the whole map allows: one more percent wouldn't fit beside the page's own padding.
-    expect(1300 * readPercent() / 100).toBeGreaterThan(800);
+    // As large as the whole map allows: one more percent wouldn't fit between the page's 40 above and the zoom's 80 below.
+    expect(1300 * (readPercent() + 1) / 100).toBeGreaterThan(900 - 40 - 80);
     await press('canvas-zoom-fit');
     expect(readZoom()).toEqual(fitted);
     await press('canvas-zoom-in');

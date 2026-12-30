@@ -221,7 +221,7 @@ export function useWorkflowStepEngineSummary(params: Readonly<{
 export function WorkflowRetryPill(props: Readonly<{ block: WorkflowBlock; testID: string }>): React.ReactElement | null {
   const attempts = 'retry' in props.block ? props.block.retry?.maxAttempts : undefined;
   return attempts === undefined || attempts <= 1 ? null : (
-    <StatusPill testID={props.testID} variant="neutral" hideDot size="compact"
+    <StatusPill testID={props.testID} variant="neutral" hideDot size="compact" style={workflowEditorStyles.retryPill}
       label={t('workflows.canvas.retryCount', { count: attempts - 1 })} />
   );
 }

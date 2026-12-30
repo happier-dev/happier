@@ -27,15 +27,26 @@ export const WORK_MAP_SPINE = Object.freeze({
   frameLead: 30,
   /** After a list's last item: the connection that holds the slot to add at its end. */
   trail: 34,
+  /** The same inside a frame, whose own padding follows, and where its slot sits: the line stops there. */
+  frameTrail: 24,
+  frameTrailSlot: 20,
   /** After the map's last step, down to what ends it (lab `tail + 52`). */
   rootTrail: 52,
   /** From a step's right edge to its own handler, and that handler's padding (lab `EG`, `EPAD`). */
   besideGap: 44,
   besidePadding: 14,
+  /** A handler's heading, on the line from the step's middle, and the rest under its last item (lab `.eh`). */
+  besideHead: 40,
+  besideTrail: 25,
   /** An empty list's one place to add (lab `SLOT_H`). */
   emptyHeight: 46,
   /** Where a connector turns a corner (lab `R`). */
   elbow: 10,
+  /** From a line to the words beside it (lab `.wc-lbl`). */
+  labelGap: 16,
+  /** Around the rule that says what runs after the run. */
+  afterRunLead: 27,
+  afterRunGap: 26,
   /** A frame that runs after the run, at least the Starts card's width (lab `.wc-end`, `SW`). */
   runFrame: 360,
 });

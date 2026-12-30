@@ -4,6 +4,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { resolveAgentInputPanelLayoutStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
+import { shadowLevelStyle } from '@/shadowElevation';
+import { parseThemeColor } from '@/theme/parseThemeColor';
 import { MULTI_TEXT_INPUT_BASE_FONT_SIZE, MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
 import { HAPPIER_FILTER_CHIP_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
@@ -630,14 +632,20 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
      * always shown while authoring, centred on the point the map gives it.
      */
     connectionAdd: {
-        width: theme.space.s20,
-        height: theme.space.s20,
-        borderRadius: theme.space.s20,
+        width: theme.space.s24,
+        height: theme.space.s24,
+        borderRadius: theme.space.s24,
         alignItems: 'center',
         justifyContent: 'center',
         borderWidth: 1,
-        borderColor: theme.colors.border.default,
+        // Stands on the line it belongs to, so its edge is as strong as the line (lab `.wc-plus`).
+        borderColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.2).rgb().string() ?? theme.colors.border.strong,
         backgroundColor: theme.colors.surface.base,
+        ...shadowLevelStyle(theme.colors.shadowLevels[1]),
+    },
+    /** The same inside a failure path: its rose, as its lines (lab `.wc-plus.err`). */
+    connectionAddFailure: {
+        borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.35).rgb().string() ?? theme.colors.state.danger.border,
     },
     /** A connection that takes the block being moved: the same disc, in the ink of a choice. */
     connectionTarget: {
@@ -652,6 +660,8 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s6,
         borderRadius: theme.borderRadius.md,
     },
+    /** The retry count on a step: outlined, so it reads as a setting and never as a state (lab `.wc-rt`). */
+    retryPill: { borderWidth: 1, borderColor: theme.colors.border.divider, backgroundColor: 'transparent' },
     placeAddLabel: {
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,

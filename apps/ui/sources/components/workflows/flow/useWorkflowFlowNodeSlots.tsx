@@ -154,6 +154,7 @@ const CANVAS_CONTAINER_GLYPH: Readonly<Partial<Record<WorkflowFlowNode['kind'], 
     if: WORKFLOW_BLOCK_KIND_GLYPH.if,
     loop: WORKFLOW_BLOCK_KIND_GLYPH.loop,
     group: WORKFLOW_BLOCK_KIND_GLYPH.group,
+    parallel: WORKFLOW_BLOCK_KIND_GLYPH.parallel,
     stepFailure: 'warning-circle',
     onRunFailure: 'warning-circle',
     alwaysAtEnd: 'checks',
@@ -263,7 +264,7 @@ function createNodeSlots(props: FlowNodeInputs) {
             const containerGlyph = props.hasSlots === undefined ? undefined : CANVAS_CONTAINER_GLYPH[node.kind];
             if (containerGlyph !== undefined) {
                 const failurePath = node.kind === 'stepFailure' || node.kind === 'onRunFailure';
-                leading = <Icon name={containerGlyph} size={ICON_SIZE.sm}
+                leading = <Icon name={containerGlyph} size={node.kind === 'parallel' ? ICON_SIZE.xxs : node.kind === 'stepFailure' ? ICON_SIZE.xs : ICON_SIZE.sm}
                     color={failurePath ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />;
             }
             return props.bindLeading === undefined ? leading : props.bindLeading(node, leading, props.block);

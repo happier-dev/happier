@@ -161,7 +161,11 @@ export type HappierWorkTextRole =
   | 'mapHeadingCompact'
   | 'mapDetail'
   | 'mapDetailCompact'
-  | 'mapLane';
+  | 'mapLane'
+  | 'mapOrdinal'
+  | 'mapSpineLane'
+  | 'mapSpineAlternative'
+  | 'mapSpineCaption';
 
 export type HappierWorkTextStep = HappierPageTextStep & Readonly<{ tabular?: boolean }>;
 
@@ -207,6 +211,13 @@ export const HAPPIER_WORK_TEXT: Readonly<Record<HappierWorkTextRole, HappierWork
   mapDetail: { weight: 'regular', fontSize: 13, lineHeight: 18 },
   mapDetailCompact: { weight: 'regular', fontSize: 12, lineHeight: 16 },
   mapLane: { weight: 'regular', fontSize: 12, lineHeight: 16 },
+  // A step's number before its name.
+  mapOrdinal: { ...HAPPIER_TYPE_SCALE.body, weight: 'medium', tabular: true },
+  // The editable Canvas's words beside its lines (lab `.wc-lbl`, `.wc-after`): a side-by-side lane's name, a
+  // condition's alternative and "Side by side", and what runs after the run.
+  mapSpineLane: { ...HAPPIER_TYPE_SCALE.micro, weight: 'semiBold' },
+  mapSpineAlternative: { ...HAPPIER_TYPE_SCALE.micro, weight: 'medium' },
+  mapSpineCaption: { ...HAPPIER_TYPE_SCALE.micro, weight: 'semiBold', lineHeight: 18 },
 });
 
 export type HappierWorkTextProps = Readonly<{

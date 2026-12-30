@@ -14,6 +14,7 @@ import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_CARRIED_SOURCE_OPACITY,
+  useHappierMaterialColorResolver,
   type HappierWorkMapSlot,
 } from '@happier-dev/plugin-ui/presentation';
 import { applyWorkflowDefinitionEditsV1, canMoveWorkflowBlockToSlot, getWorkflowDraftBlockIndex, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -62,6 +63,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
+import { parseThemeColor } from '@/theme/parseThemeColor';
 
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
@@ -101,6 +103,8 @@ import {
 
 /** Zoom moves in tenths between half and one and a half times the canvas's reading size. */
 const ZOOM_STEP = 0.1;
+/** The Starts card (360) centred, with the zoom pill and its margin free on either side of it, and room below it. */
+const ZOOM_FLOATS_FROM = { width: 780, height: 360 } as const;
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 1.5;
 // The mark is where a step is held to drag it.
@@ -387,15 +391,18 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
           <StatusPill
             testID={`${testIDPrefix}-node-${node.nodeId}-then`}
             variant={then === 'stop' ? 'danger' : 'neutral'}
-            hideDot
             size="compact"
+            shape="capsule"
+            leading={<Icon name={then === 'stop' ? 'stop' : 'arrow-right'} size={ICON_SIZE.xxs}
+              color={then === 'stop' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />}
+            style={[styles.thenPill, then === 'stop' ? styles.thenPillStop : null]}
             label={then === 'stop' ? t('workflows.sentence.thenStopRun') : t('workflows.sentence.thenContinue')}
           />
         );
       }
       return block === undefined || !isOwnNode(node) ? null : <WorkflowRetryPill block={block} testID={`${testIDPrefix}-node-${node.nodeId}-retry`} />;
     },
-    [isOwnNode, testIDPrefix],
+    [isOwnNode, testIDPrefix, theme.colors.state.danger.textForeground, theme.colors.text.secondary],
   );
   // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
   const authoringFacts = props.authoringFacts;
@@ -541,17 +548,26 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     ],
   );
 
+  // The drawing's own ground, a half step from the page to the navigation plane, so white cards stand on it (lab `--wc-cv`).
+  const materialColor = useHappierMaterialColorResolver();
+  const { base } = theme.colors.surface;
+  const { canvas: plane } = theme.colors.background;
+  const ground = React.useMemo(() => {
+    const [page, navigation] = [parseThemeColor(base), parseThemeColor(plane)];
+    return materialColor(page === null || navigation === null ? base : page.mix(navigation, 0.55).rgb().string(), 'transparent');
+  }, [base, materialColor, plane]);
   const dotGridWebStyle = React.useMemo<ViewStyle | null>(() => {
     if (Platform.OS !== 'web') return null;
     const dotColor = theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.09)';
     return {
+      cursor: 'grab',
       backgroundImage: `radial-gradient(circle, ${dotColor} 1.1px, transparent 1.4px)`,
       backgroundSize: '20px 20px',
     } as unknown as ViewStyle;
   }, [theme.dark]);
   const viewportProps = {
     content: flowMap,
-    style: [styles.canvas, dotGridWebStyle],
+    style: [styles.canvas, { backgroundColor: ground }, dotGridWebStyle],
     testIDPrefix,
     runContinuation: props.runContinuation,
     runTitle: editable && (runStates?.size ?? 0) > 0 ? props.runTitle : undefined,
@@ -581,10 +597,18 @@ function WorkflowCanvasScrollViewport({
   const [viewportHeight, setViewportHeight] = React.useState<number | null>(null);
   const [width, setWidth] = React.useState<number | null>(null);
   const [mapHeight, setMapHeight] = React.useState<number | null>(null);
+  const [floats, setFloats] = React.useState(false);
   const onViewportLayout = React.useCallback(
-    (event: LayoutChangeEvent) => setViewportHeight(event.nativeEvent.layout.height),
+    (event: LayoutChangeEvent) => {
+      setViewportHeight(event.nativeEvent.layout.height);
+      setFloats(event.nativeEvent.layout.width >= ZOOM_FLOATS_FROM.width && event.nativeEvent.layout.height >= ZOOM_FLOATS_FROM.height);
+    },
     [],
   );
+  // The zoom floats over the drawing (lab `.wc-zoom`) while it stays clear of the card that heads it; a narrower pane, or
+  // a Run's own words beside it, gives it a row of its own.
+  const zoomFloats = floats && runTitle === undefined && !runContinuation;
+  const { paddingTop, paddingBottom } = zoomFloats ? styles.canvasUnderZoom : styles.canvasScrollContent;
   const onFrameLayout = React.useCallback(
     (event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width),
     [],
@@ -601,7 +625,7 @@ function WorkflowCanvasScrollViewport({
     if (viewportHeight === null || mapHeight === null || mapHeight === 0) {
       setZoom(1);
     } else {
-      const availableHeight = viewportHeight - styles.canvasScrollContent.paddingTop - styles.canvasScrollContent.paddingBottom;
+      const availableHeight = viewportHeight - paddingTop - paddingBottom;
       setZoom(fitZoom(availableHeight, mapHeight));
     }
     scrollRef.current?.scrollTo({ y: 0, animated: false });
@@ -639,12 +663,14 @@ function WorkflowCanvasScrollViewport({
         testID={`${testIDPrefix}-viewport`}
         style={styles.canvasScroll}
         onLayout={onViewportLayout}
-        contentContainerStyle={styles.canvasScrollContent}
+        // Dragging the ground and the wheel move it, as any canvas; a scrollbar would say it is a page.
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[styles.canvasScrollContent, zoomFloats ? styles.canvasUnderZoom : null]}
         keyboardShouldPersistTaps="handled"
       >
         {cancelNativePresses ? <GestureDetector gesture={cancelNativePresses}>{frame}</GestureDetector> : frame}
       </ScrollView>
-      <View style={styles.scrollToolbar} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
+      <View style={zoomFloats ? styles.floatingToolbar : styles.scrollToolbar} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
         <WorkflowCanvasZoomControls testIDPrefix={testIDPrefix} zoom={zoom} fit={fit} runTitle={runTitle}
           zoomOut={() => setZoom(value => clampZoom(value - ZOOM_STEP))}
           zoomIn={() => setZoom(value => clampZoom(value + ZOOM_STEP))}
@@ -916,6 +942,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
       <WorkflowAddBlockMenu
         // An empty list's one place to add says so in words (lab `.wc-slot`); between steps the + is enough.
         variant={count === 0 ? 'place' : 'connection'}
+        onFailurePath={parentNodeId !== null && projection.nodesById.get(parentNodeId)?.kind === 'stepFailure'}
         testID={testID}
         scopeLabel={t('workflows.editor.addAccessibility')}
         {...(props.composerScope === undefined
@@ -1193,7 +1220,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s24,
     paddingBottom: theme.space.s24,
   },
-  // Give the zoom controls their own row. Fit measures only the scroll area above it.
+  // With room for the zoom to float, the drawing stands apart from the header and its last step scrolls clear of the zoom.
+  canvasUnderZoom: { paddingTop: theme.space.s40, paddingBottom: 80 },
+  floatingToolbar: { position: 'absolute', left: theme.space.s16, bottom: theme.space.s16 },
+  // How an error branch ends (lab `.wc-grp.err .then`).
+  thenPill: { minHeight: 22, borderWidth: 1, borderColor: theme.colors.border.divider, backgroundColor: theme.colors.surface.base },
+  thenPillStop: {
+    borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.25).rgb().string() ?? theme.colors.state.danger.border,
+  },
+  // The zoom controls' own row. Fit measures only the scroll area above it.
   scrollToolbar: {
     flexShrink: 0,
     paddingHorizontal: theme.space.s16,

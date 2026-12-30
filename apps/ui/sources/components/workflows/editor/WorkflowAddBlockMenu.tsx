@@ -70,6 +70,8 @@ export function WorkflowAddBlockMenu(props: Readonly<{
      * place to add is drawn by the map, so this is its "+ Add" in words alone.
      */
     variant?: 'row' | 'inserter' | 'connection' | 'place';
+    /** `connection` only: it stands on a failure path's rose line. */
+    onFailurePath?: boolean;
     revealed?: boolean;
     /** `row` only: the host's own bar holds Add (a phone), so this row offers only Start from an example. */
     examplesOnly?: boolean;
@@ -129,12 +131,14 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                     expanded={open}
                     hasPopup="menu"
                     style={(state) => [place ? workflowEditorStyles.placeAdd : workflowEditorStyles.connectionAdd,
+                        !place && props.onFailurePath ? workflowEditorStyles.connectionAddFailure : null,
                         !place && (open || state.hovered) ? workflowEditorStyles.connectionTarget : null,
                         state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
                 >
-                    <Icon name="plus" size={place ? ICON_SIZE.xs : ICON_SIZE.xxs} color={theme.colors.text.secondary} />
-                    {place ? <Text style={workflowEditorStyles.placeAddLabel}>{t('workflows.editor.add')}</Text> : null}
+                    <Icon name="plus" size={place ? ICON_SIZE.xs : ICON_SIZE.xxs}
+                        color={!place && props.onFailurePath ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />
+                    {place ? <Text style={workflowEditorStyles.placeAddLabel}>{t('workflows.page.blocks.paletteTitle')}</Text> : null}
                 </HappierPressable>
                 {open ? (
                     <WorkflowAddBlockMenuPopover
