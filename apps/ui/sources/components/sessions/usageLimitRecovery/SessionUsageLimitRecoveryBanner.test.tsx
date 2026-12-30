@@ -371,6 +371,18 @@ describe('overload recovery countdown', () => {
         expect(screen.getTextContent()).not.toContain('retrying in');
     });
 
+    it('keeps its sentence and offers nothing while the window above it asks', async () => {
+        const card = (deciding: boolean) => <SessionUsageLimitRecoveryBanner testID="recovery" title="Usage limit reached" body="Waiting" deciding={deciding}
+            actionLabel="Check now" actionTestID="recovery-check" onActionPress={() => undefined} onUseAnotherAccount={() => undefined}
+            secondaryActions={[{ key: 'cancel', label: 'Cancel wait', accessibilityLabel: 'Cancel wait', testID: 'recovery-cancel', onPress: () => undefined }]} />;
+        const screen = await renderScreen(card(false));
+        expect(screen.findByTestId('recovery-check')).toBeTruthy();
+        await screen.update(card(true));
+        expect(screen.getTextContent()).toContain('Usage limit reached');
+        expect(screen.findByTestId('recovery-check')).toBeNull();
+        expect(screen.findByTestId('recovery-cancel')).toBeNull();
+    });
+
     it('updates only the banner leaf and removes its timer when no scheduled retry remains', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(Math.max(Date.now(), sessionListRuntimeClock.getNowMs()));

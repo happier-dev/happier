@@ -734,7 +734,7 @@ interface AgentInputProps {
     onAgentPickerSelect?: (id: string) => void;
     agentPickerApplyLabel?: string;
     /** One line across the foot of the agent window. */
-    agentPickerFooter?: React.ReactNode;
+    agentPickerFooter?: (closePicker: () => void) => React.ReactNode;
     agentPickerProbe?: OptionPickerProbeState;
     machineName?: string | null;
     onMachineClick?: () => void;

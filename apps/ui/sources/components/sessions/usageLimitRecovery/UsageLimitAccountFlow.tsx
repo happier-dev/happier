@@ -28,8 +28,8 @@ type Props = Readonly<{
     onWait?: () => void;
     /** Today's account chooser of this chat; absent where the person can't change its account. */
     onChooseOther?: () => void;
-    /** The limit card, or null while this chat has none. */
-    children: (onUseAnotherAccount: (() => void) | undefined) => React.ReactNode;
+    /** The limit card, or null while this chat has none. While `deciding`, the window asks and the card only says why. */
+    children: (onUseAnotherAccount: (() => void) | undefined, deciding: boolean) => React.ReactNode;
 }>;
 
 /**
@@ -38,7 +38,7 @@ type Props = Readonly<{
  */
 export function UsageLimitAccountFlow(props: Props) {
     const projection = useSessionWorkSources()?.projection;
-    return projection && projection.sessions.length > 0 ? <CrewAccountFlow {...props} projection={projection} /> : inComposerColumn(props.children(props.onChooseOther));
+    return projection && projection.sessions.length > 0 ? <CrewAccountFlow {...props} projection={projection} /> : inComposerColumn(props.children(props.onChooseOther, false));
 }
 
 function inComposerColumn(card: React.ReactNode) {
@@ -65,7 +65,7 @@ function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, childr
         return <ComposerAuxiliaryFrame><UsageLimitWentOn rows={observed} account={account} onTryAgain={again} onClose={close} /></ComposerAuxiliaryFrame>;
     }
     const hasHeldHelpers = readUsageLimitCrew(projection, lead.agentId).held.length > 0;
-    const card = children(hasHeldHelpers && onChooseOther ? () => setOpen(true) : onChooseOther);
+    const card = children(hasHeldHelpers && onChooseOther ? () => setOpen(true) : onChooseOther, open);
     // The window takes the width of the card it belongs to.
     return inComposerColumn(card && <View ref={anchorRef} collapsable={false}>
         {card}

@@ -2120,7 +2120,8 @@ export function useSessionComposerController({
     });
     const agentPickerFooter = React.useMemo(
         () => !embedded && agentSwitchingDecision?.state === 'enabled' && helperSessionCount > 0
-            ? <AgentPickerHelpersNote count={helperSessionCount} onHandOver={canHandOver ? openHandOver : undefined} /> : undefined,
+            ? (closePicker: () => void) => <AgentPickerHelpersNote count={helperSessionCount}
+                onHandOver={canHandOver ? () => { closePicker(); openHandOver(); } : undefined} /> : undefined,
         [agentSwitchingDecision, canHandOver, embedded, helperSessionCount, openHandOver]);
     // The popover names the workers as Work groups them.
     const workWorkers = React.useMemo(() => {
@@ -7972,7 +7973,7 @@ export function useSessionComposerController({
                 onWait={visibleUsageLimitRecoveryPresentation?.waiting ? KEEP_WAITING : visibleUsageLimitRecoveryPresentation && [visibleUsageLimitRecoveryPresentation.banner.mode,
                     ...visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map(action => action.kind)].includes('enable')
                     ? () => { void handleUsageLimitRecoveryAction('enable'); } : undefined}
-            >{onUseAnotherAccount => visibleUsageLimitRecoveryPresentation ? (
+            >{(onUseAnotherAccount, deciding) => visibleUsageLimitRecoveryPresentation ? (
                     <SessionUsageLimitRecoveryCard
                         serverId={sessionRouteServerId}
                         viewerOwnsSession={ownsSession}
@@ -7986,6 +7987,7 @@ export function useSessionComposerController({
                                     router.push(buildMultiProviderPoolSettingsRoute(visibleUsageLimitRecoveryPresentation.banner.multiProviderPoolId) as never);
                                 }
                             } : undefined}
+                        deciding={deciding}
                         onUseAnotherAccount={onUseAnotherAccount}
                         onSwitchAccountNow={usageLimitRecoveryGuest ? undefined
                             : () => { void handleUsageLimitRecoveryAction('switch_account_now'); }}
