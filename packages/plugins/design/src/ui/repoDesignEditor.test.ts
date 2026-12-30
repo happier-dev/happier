@@ -31,6 +31,28 @@ describe('mergeCheckoutDraft', () => {
     expect(mergeCheckoutDraft(previous, previous, refreshed).parameters).toEqual(refreshed.parameters);
     expect(() => mergeCheckoutDraft(previous, draft, refreshed)).toThrow(expect.objectContaining({ code: 'design_invalid_edit' }));
   });
+
+  it('refuses to delete a group whose text a colleague changed, and keeps their change beside it', () => {
+    const work = createPricingWork();
+    const [frameId, frame] = Object.entries(work.frames)[0]!;
+    const text = (words: string) => ({ kind: 'text' as const, text: words });
+    const element = (children: string[]) => ({ kind: 'element' as const, namespace: 'html' as const, tag: 'div', attributes: {}, styles: {}, children });
+    const withTree = (roots: string[], nodes: Record<string, ReturnType<typeof text> | ReturnType<typeof element>>) => ({
+      ...work, frames: { ...work.frames, [frameId]: { ...frame, layerTree: { roots, nodes } } },
+    }) as typeof work;
+    const beside = { beside: element(['beside-text']), 'beside-text': text('Beside') };
+    const group = { group: element(['inside']), inside: text('Inside') };
+    const previous = withTree(['group', 'beside'], { ...group, ...beside });
+    const draft = withTree(['beside'], beside);
+
+    const inside = withTree(['group', 'beside'], { ...group, inside: text('Written by a colleague'), ...beside });
+    expect(() => mergeCheckoutDraft(previous, draft, inside)).toThrow(expect.objectContaining({ code: 'design_invalid_edit' }));
+
+    const outside = withTree(['group', 'beside'], { ...group, ...beside, 'beside-text': text('Written by a colleague') });
+    const merged = mergeCheckoutDraft(previous, draft, outside).frames[frameId]!.layerTree;
+    expect(merged.roots).toEqual(['beside']);
+    expect(merged.nodes['beside-text']).toEqual(text('Written by a colleague'));
+  });
 });
 
 describe('readRepoDesignEditor', () => {

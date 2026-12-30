@@ -116,6 +116,8 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
     return changed ? Object.fromEntries(merged) : refreshed;
   }
   if (pluginJsonValuesEqual(previous, draft)) return refreshed;
+  // A removal takes everything inside with it, so it may only remove what the draft had seen.
+  if (draft === undefined && isRecord(previous) && refreshed !== undefined && !pluginJsonValuesEqual(previous, refreshed)) checkoutDraftOverlap();
   if ((Array.isArray(previous) || Array.isArray(draft) || Array.isArray(refreshed))
     && !pluginJsonValuesEqual(previous, refreshed) && !pluginJsonValuesEqual(draft, refreshed)) checkoutDraftOverlap();
   return draft;
