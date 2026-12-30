@@ -61,14 +61,14 @@ async function fixture(options: Readonly<{ sidechainId?: string; rowCount?: numb
         }
         const selected = messageId ? scoped.filter(row => row.id === messageId)
             : scoped.filter(row => !url.searchParams.has('beforeSeq') || row.seq < Number(url.searchParams.get('beforeSeq')))
-                .slice(-limit);
+                .slice(-limit).reverse(); // Home answers a backward read newest first.
         const messages = responseMode === 'encrypted-mismatch' ? [{ ...source, content: { t: 'encrypted', c: 'opaque-ciphertext' } }]
             : responseMode === 'missing' ? [] : responseMode === 'wrong-id' ? [rows[0]!]
             : responseMode === 'multiple' ? [source, rows[0]!] : selected;
         acquiredRows += messages.length;
         entered.resolve();
-        return { body: { messages, hasMore: responseMode === 'more' || (!messageId && (messages[0]?.seq ?? 1) > 1),
-            nextBeforeSeq: responseMode === 'before-cursor' ? 10 : messageId ? null : messages[0]?.seq ?? null,
+        return { body: { messages, hasMore: responseMode === 'more' || (!messageId && (messages.at(-1)?.seq ?? 1) > 1),
+            nextBeforeSeq: responseMode === 'before-cursor' ? 10 : messageId ? null : messages.at(-1)?.seq ?? null,
             nextAfterSeq: responseMode === 'after-cursor' ? 10 : null }, ...(held ? { respondAfter: held } : {}) };
     } });
     return { scope: { serverId, accountId: 'alice' }, session, source, messageRequests,

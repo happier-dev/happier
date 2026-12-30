@@ -139,12 +139,14 @@ export async function readSessionTranscriptForAction(
             // a paginated response, even when a server ignored the selector.
             if (input.messageId !== undefined && (page.messages.length > 1 || page.messages.some(row => row.id !== input.messageId)
                 || page.hasMore !== false || page.nextBeforeSeq != null || page.nextAfterSeq != null)) return failure('session_transcript_unavailable');
-            const openedRows = await openNamedSessionMessages(contentContext, page.messages, guard.signal);
+            // Home answers a backward read newest first; every page of this Action reads oldest first.
+            const rows = [...page.messages].sort((left, right) => left.seq - right.seq);
+            const openedRows = await openNamedSessionMessages(contentContext, rows, guard.signal);
             check();
             const items: AppTranscriptItem[] = [];
             let payloadTruncations = 0;
-            for (let index = 0; index < page.messages.length; index += 1) {
-                const row = page.messages[index]!;
+            for (let index = 0; index < rows.length; index += 1) {
+                const row = rows[index]!;
                 const opened = openedRows[index]!;
                 if (opened.status !== 'ready') return failure('session_transcript_content_unavailable');
                 const body = projectTranscriptBodySemanticContent(opened.value);
