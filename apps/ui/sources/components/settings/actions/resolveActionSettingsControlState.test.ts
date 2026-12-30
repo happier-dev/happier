@@ -281,7 +281,7 @@ describe('resolveActionSettingsTargetControlState', () => {
             .toMatchObject({ value: 'default', approvalRequiredByPolicy: approvalRequired });
     });
 
-    it('resolves approval-capable targets to the inherited default', () => {
+    it('reports the inherited approval for input that opens a saved sign-in', () => {
 
         expect(resolveControlState({
             settings: DEFAULT_ACTIONS_SETTINGS_V1,
@@ -294,6 +294,7 @@ describe('resolveActionSettingsTargetControlState', () => {
             approvalRequiredByPolicy: false,
             approvalWaivable: true,
             approvalAskedBySourceControl: false,
+            approvalAskedForInput: true,
         });
     });
 
@@ -574,7 +575,7 @@ describe('resolveActionSettingsTargetControlState', () => {
         });
     });
 
-    it('applies allowed by enabling the target and clearing matching approval state', () => {
+    it('applies Allowed by enabling the target and waiving input-dependent approval', () => {
         const settings = actionSettingsTargets.setActionTargetSelected({
             settings: actionSettingsTargets.setActionTargetApprovalRequired({
                 settings: DEFAULT_ACTIONS_SETTINGS_V1,
@@ -595,7 +596,8 @@ describe('resolveActionSettingsTargetControlState', () => {
         });
 
         expect(next.actions['review.start']?.approvalRequiredSurfaces ?? []).toEqual([]);
-        expect(next.approvalWaivedSurfaces?.['review.start']).toBeUndefined();
+        expect(resolveControlState({ settings: next, actionId: 'review.start', targetId: 'mcp' }))
+            .toMatchObject({ kind: 'approval', value: 'allowed' });
     });
 
     it('applies simple off without clearing unrelated approval surfaces', () => {
