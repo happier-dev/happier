@@ -45,7 +45,7 @@ const actionId = buildQualifiedPluginContributionKey(action);
 const review = { title: 'Board notes.docx', destination: 'https://office.example' };
 const recordedReview = { ...review, destination: new URL(review.destination).href };
 const connection = { ...review, selection: { service: { pluginId: action.pluginId, localId: 'collabora' }, accountId: 'work-editor' } };
-const launch = { editorUrl: 'https://office.example/editor', form: { access_token: 'private-frame-token', access_token_ttl: '300' } };
+const launch = { editorUrl: 'https://office.example/editor', form: { access_token: 'private-frame-token', access_token_ttl: '300', ui_defaults: 'TextSidebar=false' } };
 const openedEdition = { revision: 'file-original', sha256: 'a'.repeat(64) };
 const savedEdition = { revision: 'file-saved', sha256: 'b'.repeat(64) };
 const serverIdentityId = 'srv_office_editor';
@@ -161,7 +161,7 @@ async function arrange(value: unknown, guest?: GuestOperation) {
     });
     const withdraw = publishCommittedAppShellPluginUiProjection(() => EMPTY_PLUGIN_UI_PROJECTION);
     const input = {
-        serverId, accountId, machineId, parentOrigin: 'https://app.example', edition: openedEdition,
+        serverId, accountId, machineId, parentOrigin: 'https://app.example', edition: openedEdition, authorName: 'Alice Kiln',
         source: { kind: 'workspaceFile', workspaceId: 'workspace', machineId, path: 'Board notes.docx' } as const,
     };
     const publish = (requestId: string, operationId: string, observedAccountId = accountId,
@@ -182,7 +182,7 @@ it('keeps acceptance in the opening view and follows only its original requester
         expect(secondView.getCurrent().state).toEqual({ kind: 'idle' });
         const requestId = await fixture.admitted.promise;
         expect(fixture.requests).toMatchObject([{ action, input: { ...connection, source: fixture.input.source,
-            edition: openedEdition, parentOrigin: fixture.input.parentOrigin } }]);
+            edition: openedEdition, parentOrigin: fixture.input.parentOrigin, authorName: 'Alice Kiln' } }]);
 
         await act(async () => { caller.getCurrent().reportFrameEvent({ kind: 'failed', origin: 'https://other.example' }); });
         expect(caller.getCurrent().state).toEqual({ kind: 'open', launch });

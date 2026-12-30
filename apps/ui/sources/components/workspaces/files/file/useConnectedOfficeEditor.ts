@@ -40,7 +40,7 @@ export type ConnectedOfficeEditorInput = Readonly<{
     serverId: string;
     accountId: string;
     machineId: string;
-}> & Pick<OfficeEditorOpenInput, 'parentOrigin' | 'source' | 'edition'>;
+}> & Pick<OfficeEditorOpenInput, 'parentOrigin' | 'source' | 'edition' | 'authorName'>;
 
 export type ConnectedOfficeEditorSelection = Pick<OfficeEditorOpenInput, 'selection' | 'destination' | 'title'>;
 type Review = OfficeEditorOutcome['review'];
@@ -170,7 +170,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         publish(current, current.state);
 
         const { serverId, accountId } = mount.lifetime.scope;
-        const { machineId, source, edition, parentOrigin } = input;
+        const { machineId, source, edition, parentOrigin, authorName } = input;
         const signal = current.controller.signal;
         // Only an admitted opening is observed; every refusal before that is a document that never opened.
         let observed = false;
@@ -239,7 +239,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         };
 
         const result = await execute.confirmed(ACTION_INVOKE_ACTION_ID_V1, {
-            action: OFFICE_EDITOR_OPEN, input: { source, edition, parentOrigin, selection, ...review },
+            action: OFFICE_EDITOR_OPEN, input: { source, edition, parentOrigin, selection, ...review, ...(authorName ? { authorName } : {}) },
         }, {
             serverId, expectedAccountId: accountId, actionRequestId: requestId, actionCaller: { kind: 'host' },
             externalActionTarget: { kind: 'machine', machineId }, surface: 'ui', authority: 'present_user', signal,

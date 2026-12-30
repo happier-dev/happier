@@ -12,6 +12,8 @@ export type ConnectedEditorPresenterProps = Readonly<{
     state: ConnectedEditorState;
     /** What the person reviewed on this page; a page opened later takes it from the state. */
     selected: ConnectedEditorIdentity | null;
+    /** The page still shows the file from before the editor's save; what came back is said once it is there. */
+    readingSaved?: boolean;
     onClose: () => void;
     onLeave: () => void;
     onFrameEvent: ConnectedEditorFrameProps['onEvent'];
@@ -31,17 +33,15 @@ export function ConnectedEditorPresenter(props: ConnectedEditorPresenterProps) {
         return <>{props.twoVersions({ recoveryId: view.recovery.id, changed: view.changed, stopped: view.stopped })}</>;
     }
     const stage = view.kind === 'stage' ? view.stage : null;
-    const news = view.kind === 'viewer' ? view.news : null;
+    const news = view.kind === 'viewer' && !props.readingSaved ? view.news : null;
     const editor = ('review' in state ? state.review : null) ?? props.selected ?? { title: '', destination: '' };
-    // Until the editor has the file its page stays under the stage, out of reach: a refusal shows it at once, not read anew.
+    // The file's page stays under the stage, out of reach: a refusal or Close shows it at once, not read anew.
     return (
         <View style={styles.root}>
-            {!stage || stage.kind === 'opening' ? (
-                <View key="file" style={styles.root} pointerEvents={stage ? 'none' : 'auto'} accessibilityElementsHidden={stage !== null}
-                    importantForAccessibility={stage ? 'no-hide-descendants' : 'auto'} {...(Platform.OS === 'web' ? { inert: stage !== null } : {})}>
-                    {props.viewer(news && <ConnectedEditorNewsLine key={news.kind} news={news} onTryAgain={props.onTryAgain} onDownload={props.onDownload} />)}
-                </View>
-            ) : null}
+            <View key="file" style={styles.root} pointerEvents={stage ? 'none' : 'auto'} accessibilityElementsHidden={stage !== null}
+                importantForAccessibility={stage ? 'no-hide-descendants' : 'auto'} {...(Platform.OS === 'web' ? { inert: stage !== null } : {})}>
+                {props.viewer(news && <ConnectedEditorNewsLine key={news.kind} news={news} onTryAgain={props.onTryAgain} onDownload={props.onDownload} />)}
+            </View>
             {stage ? (
                 <View key="stage" style={styles.stage}>
                     <ConnectedEditorStageView fileName={props.fileName} editor={editor} stage={stage}

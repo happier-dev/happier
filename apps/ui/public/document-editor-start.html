@@ -18,7 +18,7 @@
     }
     window.addEventListener('pageshow', event => { if (event.persisted) reportReturn(); });
 
-    const fields = ['access_token', 'access_token_ttl'];
+    const fields = ['access_token', 'access_token_ttl', 'ui_defaults'];
     function receive({ source, origin, data }) {
         if (source !== host || origin !== hostOrigin || data === null || typeof data !== 'object'
             || Object.keys(data).length !== 2 || data.type !== 'happier.document-editor.launch') return;

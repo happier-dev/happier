@@ -15,7 +15,7 @@ const FILE = 'Riverbank prices 2026.xlsx';
 
 const STAGES: Readonly<Record<string, ConnectedEditorStage>> = {
     opening: { kind: 'opening' },
-    open: { kind: 'open', launch: { editorUrl: 'https://office.littlekiln.example/edit', form: { access_token: 'specimen', access_token_ttl: '0' } } },
+    open: { kind: 'open', launch: { editorUrl: 'https://office.littlekiln.example/edit', form: { access_token: 'specimen', access_token_ttl: '0', ui_defaults: 'TextSidebar=false' } } },
     closing: { kind: 'closing' },
 };
 const NEWS: Readonly<Record<string, ConnectedEditorNews>> = {

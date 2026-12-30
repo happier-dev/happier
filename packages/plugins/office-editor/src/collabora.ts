@@ -4,6 +4,9 @@ import { hasCollaboraEditorOrigin, type CollaboraProof } from './discovery.js';
 import type { TerminalDocument } from './documentHolder.js';
 import { verifyWopiProof } from './wopiProof.js';
 
+// https://www.collaboraoffice.com/docs/sdk/docs/theming.html: how a document starts; what the person chose there before wins.
+const UI_DEFAULTS = 'TextSidebar=false;SpreadsheetSidebar=false;PresentationSidebar=false';
+
 export type CollaboraOptions = Readonly<{
     document: EditorDocument;
     wopiSource: string;
@@ -33,7 +36,7 @@ export function collaboraLaunch(input: Pick<CollaboraOptions, 'wopiSource' | 'ac
     url.searchParams.set('WOPISrc', input.wopiSource);
     return {
         editorUrl: url.href,
-        form: { access_token: input.accessToken, access_token_ttl: String(input.expiresAt) },
+        form: { access_token: input.accessToken, access_token_ttl: String(input.expiresAt), ui_defaults: UI_DEFAULTS },
     };
 }
 

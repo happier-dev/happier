@@ -3,7 +3,7 @@ import { OFFICE_EDITOR_HOLDER_UNREACHABLE } from '@happier-dev/plugins-office-ed
 /** What the connected editor's page is showing now; the hook's state is mapped onto it by the page that mounts it. */
 export type ConnectedEditorLaunch = Readonly<{
     editorUrl: string;
-    form: Readonly<{ access_token: string; access_token_ttl: string }>;
+    form: Readonly<{ access_token: string; access_token_ttl: string; ui_defaults: string }>;
 }>;
 
 /** The connection as the person reviewed it: the name they gave it, and its server. */

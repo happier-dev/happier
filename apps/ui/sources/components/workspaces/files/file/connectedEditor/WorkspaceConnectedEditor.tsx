@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol';
+import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { revisionFromWorkspaceStat } from '@happier-dev/protocol/plugins/openableContent';
 import { OFFICE_EDITOR_FORMATS } from '@happier-dev/plugins-office-editor';
 import { randomUUID } from '@/platform/randomUUID';
@@ -11,6 +12,7 @@ import {
     readMountedWorkspaceFileViewerLaunch,
     type PluginSurfaceOpenableContentBinding,
 } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { PluginSurfaceCompanionContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { resolvePluginSurfaceTarget, usePluginSurfaceProjectContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import type { WorkspaceFileOpenableContentViewerHost } from '@/components/workspaces/files/details/WorkspaceFileDetailsView';
@@ -83,8 +85,10 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const edition = opened && { revision: revisionFromWorkspaceStat(opened.bytes.byteLength, opened.sha256), sha256: opened.sha256 };
     const reachability = useCheckoutReachability(scope);
     const choices = useConnectedOfficeEditorConnections(source && requester ? requester.scope : null);
+    const author = useShareViewerProfile(choices.length && requester ? requester.scope : null);
+    const authorName = author ? resolveAccountDisplayLabelV1(author) ?? undefined : undefined;
     const editor = useConnectedOfficeEditor(requester && edition && origin && source ? {
-        ...requester.scope, machineId: source.machineId, source, edition, parentOrigin: origin,
+        ...requester.scope, machineId: source.machineId, source, edition, parentOrigin: origin, authorName,
     } : null);
     const [reviewed, setReviewed] = React.useState<{
         requester: typeof requester;
@@ -146,7 +150,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const state = recovered ?? (pointer && pointer.id === recover.resolvedRecoveryId ? { kind: 'idle' as const } : editor.state);
 
     return <ConnectedEditorPresenter
-        fileName={fileName} state={state} selected={currentReview?.connection ?? null}
+        fileName={fileName} state={state} selected={currentReview?.connection ?? null} readingSaved={waitingForEdition}
         onClose={editor.close} onLeave={props.onLeave ?? editor.close} onFrameEvent={editor.reportFrameEvent}
         onTryAgain={() => {
             const review = reviews.find(row => row.editor === currentReview?.connection.title && row.server === currentReview?.connection.destination);

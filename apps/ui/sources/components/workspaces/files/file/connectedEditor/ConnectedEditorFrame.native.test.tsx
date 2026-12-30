@@ -28,7 +28,7 @@ describe('connected editor on a phone', () => {
     it.each(['android', 'ios'] as const)('uses the cookie policy for %s and reports only failures', async os => {
         device.os = os;
         const origin = 'https://office.example.test';
-        const launch = { editorUrl: `${origin}/edit`, form: { access_token: 'fixture', access_token_ttl: '0' } };
+        const launch = { editorUrl: `${origin}/edit`, form: { access_token: 'fixture', access_token_ttl: '0', ui_defaults: 'TextSidebar=false' } };
         const onEvent = vi.fn();
         const screen = await renderScreen(<ConnectedEditorFrame testID="connected-editor-frame" launch={launch} title="Editor" onClose={() => {}} onEvent={onEvent} />);
         try {

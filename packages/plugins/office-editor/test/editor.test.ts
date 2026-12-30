@@ -1,7 +1,8 @@
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { bindAdmittedDocument } from '../src/admittedDocument';
 import { collaboraLaunch, createCollaboraAdapter } from '../src/collabora';
+import { signWopiRequest } from './signWopiRequest';
 import { readCollaboraDiscovery } from '../src/discovery';
 
 const encode = (value: string) => new TextEncoder().encode(value);
@@ -34,19 +35,7 @@ describe('connected editor save', () => {
     });
 });
 
-function codecProof(accessToken: string, requestUrl: string, millis = Date.now()) {
-    const ticks = BigInt(millis) * 10_000n + 621355968000000000n;
-    const token = Buffer.from(accessToken);
-    const url = Buffer.from(requestUrl.toUpperCase());
-    const framed = Buffer.alloc(20 + token.length + url.length);
-    framed.writeUInt32BE(token.length);
-    token.copy(framed, 4);
-    framed.writeUInt32BE(url.length, 4 + token.length);
-    url.copy(framed, 8 + token.length);
-    framed.writeUInt32BE(8, 8 + token.length + url.length);
-    framed.writeBigInt64BE(ticks, 12 + token.length + url.length);
-    return { 'x-wopi-timestamp': String(ticks), 'x-wopi-proof': sign('sha256', framed, collaboraKey.privateKey).toString('base64') };
-}
+const codecProof = (accessToken: string, requestUrl: string, millis?: number) => signWopiRequest(collaboraKey.privateKey, accessToken, requestUrl, millis);
 
 const collaboraKey = generateKeyPairSync('rsa', { modulusLength: 2048 });
 
@@ -59,7 +48,8 @@ describe('Collabora boundary', () => {
         expect(collaboraLaunch({ ...options, editorUrl: 'https://other.example/cool.html' })).toBeUndefined();
         const launch = collaboraLaunch(options)!;
         expect(Object.fromEntries(new URL(launch.editorUrl).searchParams)).toEqual({ WOPISrc: options.wopiSource });
-        expect(launch.form).toEqual({ access_token: options.accessToken, access_token_ttl: '12345' });
+        expect(launch.form).toEqual({ access_token: options.accessToken, access_token_ttl: '12345',
+            ui_defaults: 'TextSidebar=false;SpreadsheetSidebar=false;PresentationSidebar=false' });
     });
 
     it('serves CheckFileInfo and GetFile, commits PutFile once and returns the conflict result', async () => {

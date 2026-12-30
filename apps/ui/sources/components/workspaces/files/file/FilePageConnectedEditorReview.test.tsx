@@ -51,6 +51,17 @@ it('shows the file and the server it goes to, and waits for Send it and open bef
     expect(launch).toHaveBeenCalledOnce();
 });
 
+it('opens the file there only while nothing typed here waits for Save, Cancel or an answer', () => {
+    const connectedEditors = [{
+        id: 'editor-connection', editor: 'Office on our LAN', server: 'https://office.example.test', onOpen: () => {},
+        file: { name: 'Prices.xlsx', format: 'xlsx' as const, bytes: new Uint8Array() },
+    }];
+    const offered = (mode: 'view' | 'editing' | 'saving' | 'asks') => buildFilePageMenuActions(fileMenu, 'page', { connectedEditors, hostedHead: { head: { mode }, press: () => {} } })
+        .some(row => row.category === 'editor');
+    expect(offered('view')).toBe(true);
+    for (const mode of ['editing', 'saving', 'asks'] as const) expect(offered(mode), mode).toBe(false);
+});
+
 it('names the connections only when there are several, above what takes the file away', () => {
     const connection = (editor: string) => ({
         id: editor, editor, server: 'https://office.example.test', onOpen: () => {},

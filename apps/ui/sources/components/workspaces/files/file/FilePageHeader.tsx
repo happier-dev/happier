@@ -110,7 +110,9 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
             onSelect: (intent) => item.run(intent),
         }];
     });
-    const editors = extras.connectedEditors ?? [];
+    const hosted = extras.hostedHead;
+    // The saved file goes there: what is typed here is saved or cancelled first.
+    const editors = hosted && hosted.head.mode !== 'view' ? [] : extras.connectedEditors ?? [];
     const editorRows = editors.map((review): PageHeaderMenuAction => ({
         id: `connected-editor-${review.id}`,
         testID: `file-menu-connected-editor-${review.id}`,
@@ -119,7 +121,6 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
         category: 'editor',
         onSelect: () => showFilePageConnectedEditorReview(review),
     }));
-    const hosted = extras.hostedHead;
     const hostedRows = hosted?.head.menu?.map((row): PageHeaderMenuAction => ({
         id: `hosted-file-${row.id}`,
         title: row.label,

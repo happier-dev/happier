@@ -24,12 +24,14 @@ export const officeEditorOpenInput = object({
     title: text,
     destination: text,
     parentOrigin: text,
+    /** The name under what this person writes there; absent when they have none. */
+    authorName: text.optional(),
     selection: ConnectedAccountActionFormSelectionV1Schema,
 }, closed);
 
 export const officeEditorLaunch = object({
     editorUrl: text,
-    form: object({ access_token: text, access_token_ttl: text }, closed),
+    form: object({ access_token: text, access_token_ttl: text, ui_defaults: text }, closed),
 }, closed);
 export const officeEditorOutcome = union([
     object({ kind: union([literal('saved'), literal('unchanged')]), edition: officeEditorEditionSchema, review: officeEditorReviewSchema }, closed),

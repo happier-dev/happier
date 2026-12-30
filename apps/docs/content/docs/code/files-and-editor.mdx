@@ -400,7 +400,8 @@ you already run. Happier doesn't include or host an editor server.
 
 Your browser needs to open Collabora over HTTPS. Collabora needs to reach the
 computer holding the file over HTTPS on your private network (Tailscale). The editor server
-can read the file while it is open. Files with macros can't be opened in the
+can read the file while it is open. It also gets your display name, which it puts
+on your comments and tracked changes. Files with macros can't be opened in the
 connected editor.
 
 If you run Collabora in Docker, [give it a proof key](#add-a-proof-key) and set

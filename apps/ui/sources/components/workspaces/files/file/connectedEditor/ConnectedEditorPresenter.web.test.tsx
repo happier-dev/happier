@@ -28,7 +28,7 @@ import type { ConnectedEditorState } from './connectedEditorView';
 
 const review = { title: 'Little Kiln Office', destination: 'https://office.example.test' };
 const edition = { revision: 'r1', sha256: 'a' };
-const launch = { editorUrl: 'https://office.example.test/edit?file=1', form: { access_token: 'secret-token', access_token_ttl: '0' } };
+const launch = { editorUrl: 'https://office.example.test/edit?file=1', form: { access_token: 'secret-token', access_token_ttl: '0', ui_defaults: 'TextSidebar=false' } };
 const editorOrigin = 'https://office.example.test';
 
 let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
@@ -47,8 +47,8 @@ const onDownload = vi.fn();
 const onSaveCopy = vi.fn(async () => {});
 const onUseNewest = vi.fn(async () => {});
 
-async function show(state: ConnectedEditorState) {
-    const element = <ConnectedEditorPresenter fileName="prices.xlsx" state={state} selected={review} onClose={onClose} onLeave={() => {}}
+async function show(state: ConnectedEditorState, readingSaved = false) {
+    const element = <ConnectedEditorPresenter fileName="prices.xlsx" state={state} readingSaved={readingSaved} selected={review} onClose={onClose} onLeave={() => {}}
         onFrameEvent={onFrameEvent} onTryAgain={onTryAgain} onDownload={onDownload}
         viewer={(notice) => <>{notice}<FileOnPage /></>}
         twoVersions={(refused) => <ConnectedEditorTwoVersions changed={refused.changed} stopped={refused.stopped}
@@ -79,7 +79,7 @@ afterEach(async () => {
 });
 
 describe('a document in the person’s own editor', () => {
-    it('keeps the file on its page, out of reach, until the editor has it, so a refusal shows it at once', async () => {
+    it('keeps the file on its page, out of reach, while the editor has it, so a refusal or Close shows it at once', async () => {
         const reach = () => readHostAccessibility(screen!.findByTestId('the-file')!);
         const free = { inert: false, hidden: false, pointerBlocked: false };
         await show({ kind: 'idle' });
@@ -90,13 +90,18 @@ describe('a document in the person’s own editor', () => {
         await show({ kind: 'ended', review, neverOpened: true, outcome: { kind: 'refused', code: 'office_editor_discovery_unreachable' } });
         expect(screen!.findByTestId('connected-editor-try-again')).not.toBeNull();
         expect(reach()).toEqual(free);
+        for (const state of [{ kind: 'opening' }, { kind: 'open', launch }, { kind: 'closing', review }] as const) {
+            await show(state);
+            expect(reach()).toEqual({ inert: true, hidden: true, pointerBlocked: true });
+        }
+        await show(ended({ kind: 'saved', edition }));
+        expect(reach()).toEqual(free);
         expect(mountedFile).toHaveBeenCalledOnce();
     });
 
-    it('gives the file its page back in every state except open and closing', async () => {
+    it('shows the editor only while it is open', async () => {
         for (const state of [{ kind: 'open', launch }, { kind: 'closing', review }] as const) {
             await show(state);
-            expect(text()).not.toContain('the file');
             expect(text()).toContain('prices.xlsx');
             expect(Boolean(frame())).toBe(state.kind === 'open');
         }
@@ -108,8 +113,11 @@ describe('a document in the person’s own editor', () => {
         }
     });
 
-    it('says the file is back only when it was saved', async () => {
+    it('says the file is back only when it was saved and the page shows it', async () => {
         const back = t('files.pane.page.connectedEditorSaved');
+        await show(ended({ kind: 'saved', edition }), true);
+        expect(text()).toContain('the file');
+        expect(text()).not.toContain(back);
         await show(ended({ kind: 'saved', edition }));
         expect(text()).toContain(back);
         for (const outcome of [{ kind: 'unchanged', edition }, { kind: 'stopped', edition, lastSave: 'none' }, { kind: 'stopped', edition, lastSave: 'refused' },

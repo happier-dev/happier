@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { strToU8, zipSync } from 'fflate';
@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { OFFICE_EDITOR_PLUGIN_ID } from '../src/connection.js';
 import { openOfficeDocument } from '../src/openAction.js';
 import { officeEditorLaunch, officeEditorOutcome, type OfficeEditorOpenInput } from '../src/openContract.js';
+import { signWopiRequest } from './signWopiRequest.js';
 
 const destination = 'https://code.test/';
 const title = 'Team Collabora';
@@ -68,6 +69,31 @@ it('accepts a mounted Workspace edition and strips the launch from its route-sto
     expect(result).toEqual({ kind: 'stopped', edition: input.edition, lastSave: 'none', review: { title, destination } });
     expect(JSON.stringify({ result, updates: update.mock.calls })).not.toContain('private-route.test');
     expect(replaceFile).not.toHaveBeenCalled();
+});
+
+it.each([['Alice Kiln', 'Alice Kiln'], [undefined, 'Happier']])('signs what the person %s writes there as %s, never as their Account', async (authorName, shown) => {
+    const { input, context, accept, publish } = admitted();
+    const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const { n, e } = key.publicKey.export({ format: 'jwk' });
+    const [modulus, exponent] = [n!, e!].map(value => Buffer.from(value, 'base64url').toString('base64'));
+    const request = globalThis.fetch;
+    vi.stubGlobal('fetch', async () => new Response(discovery({
+        proof: `<proof-key modulus="${modulus}" exponent="${exponent}" oldmodulus="${modulus}" oldexponent="${exponent}"/>`,
+    })));
+    const asked = new Promise<unknown>((resolve, reject) => {
+        const stopRoute = accept.getMockImplementation()!;
+        accept.mockImplementation(result => {
+            const { editorUrl, form } = officeEditorLaunch.parse(result);
+            const url = new URL(new URL(editorUrl).searchParams.get('WOPISrc')!);
+            url.searchParams.set('access_token', form.access_token);
+            const [{ port }] = publish.mock.calls[0] as unknown as [{ port: number }];
+            void request('http://127.0.0.1:' + port + url.pathname + url.search, {
+                headers: { 'x-forwarded-host': url.host, ...signWopiRequest(key.privateKey, form.access_token, url.href) },
+            }).then(response => response.json()).then(resolve, reject).finally(() => stopRoute(result));
+        });
+    });
+    await openOfficeDocument({ ...input, ...(authorName ? { authorName } : {}) }, context);
+    expect(await asked).toMatchObject({ UserId: 'guest', UserFriendlyName: shown });
 });
 
 it('refuses a failed connection with the unchanged edition before publishing a route', async () => {
