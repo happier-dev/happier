@@ -42,6 +42,7 @@ export type SessionAgentTransitionActionResultById = {
                     type: 'accepted';
                     localId: string;
                 } | ActionDtoShape_1fd2f16f5b8e3648 | ActionDtoShape_462be5b9bd70f9ca | ActionDtoShape_3422672aacc45ef6 | ActionDtoShape_a68bd1cd8d19d2d2;
+                allowedInSession?: true | undefined;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };

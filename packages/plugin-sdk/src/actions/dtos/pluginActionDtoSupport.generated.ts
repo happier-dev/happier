@@ -704,6 +704,7 @@ export type ActionExecuteResult = Readonly<{
 }> & (Readonly<ActionDtoShape_dd51827c53def6f9> | Readonly<{
     ok: true;
     result: unknown;
+    allowedInSession?: true | undefined;
 }>);
 export type ExecutionRunChildChoiceV1 = {
     v: 1;
