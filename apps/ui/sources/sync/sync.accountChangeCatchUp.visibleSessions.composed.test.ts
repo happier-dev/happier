@@ -1,5 +1,5 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
-import { account, accountChangeWake, changesResponse, domainHttp, jsonResponse, prepareAccountChangeWakeSchedulingHarness, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
+import { type SyncAccountChangeWakeSchedulingHarness, account, accountChangeWake, changesResponse, domainHttp, jsonResponse, prepareAccountChangeWakeSchedulingHarness, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it } from 'vitest';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -88,6 +88,128 @@ describe('sync AccountChange catch-up projection · visible Sessions', () => {
             expect(requests).toContain('/v2/sessions/read-batch');
             expect(requests).not.toContain('/v2/sessions');
             expect(requests).not.toContain('/v2/changes');
+        } finally { release(); }
+    });
+
+    it.each([
+        { held: true, document: 'omitted' },
+        { held: false, document: 'omitted' },
+        { held: true, document: 'inline' },
+        { held: false, document: 'inline' },
+    ] as const)('opens the $document encrypted title for a visible row (held: $held)', async ({ held, document }) => {
+        const { ACCOUNT_TOKEN } = await import('./accountChangeCatchUpTestFixture');
+        const { SecretBoxEncryption } = await import('./encryption/encryptor');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
+        const { storage } = await import('./domains/state/storage');
+        const { getSessionName } = await import('@/utils/sessions/sessionUtils');
+        const secret = new Uint8Array(32).fill(23);
+        const ciphertexts = await new SecretBoxEncryption(secret).encrypt(['Before', 'Renamed'].map(name =>
+            ({ name, path: '/work', host: 'home' })));
+        const sessionId = 'visible-encrypted-title';
+        const { ownerMetadata: _ownerMetadata, ...base } = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId });
+        const record = (version: 1 | 2) => ({
+            ...base, seq: version, metadataVersion: version, updatedAt: version,
+            encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0 as const,
+            metadata: encodeBase64(ciphertexts[version - 1]!, 'base64'),
+        });
+        let row = record(1);
+        const batches: string[][] = [];
+        await restoreTestAccount({
+            accountMode: 'e2ee', credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
+            physicalRequest: (url, init) => {
+                if (new URL(url).pathname === '/v2/sessions/read-batch') {
+                    batches.push([...SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body))).sessionIds]);
+                }
+                return undefined;
+            },
+            runtimeRequest: (path, init) => path === `/v2/sessions/${sessionId}` && init?.method !== 'PATCH'
+                ? jsonResponse({ session: row }) : undefined,
+        });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const { serverId, credentials } = account;
+        const address = { serverId, sessionId };
+        const release = retainVisibleSessionListSurfaces([address], 'list-display');
+        const readRow = () => storage.getState().sessionListRowsByServerId[serverId]?.[sessionId];
+        try {
+            if (held) {
+                await syncRuntime.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId, hydrateMessages: false, includeTurnsProjection: false,
+                });
+            } else {
+                await syncRuntime.hydrateSessionListRows([address], { contentDemand: 'list-display' });
+            }
+            expect(storage.getState().sessions[sessionId] !== undefined).toBe(held);
+            expect(getSessionName(readRow()!)).toBe('Before');
+            batches.length = 0;
+            row = record(2);
+            await syncRuntime.consumeSessionRealtimeUpdateForHome({ serverId, credentials, encryption: syncRuntime.encryption, isCurrent: () => true,
+                update: { id: 'visible-encrypted-rename', seq: 2, createdAt: 2, body: {
+                    t: 'update-session', id: sessionId, metadataLayoutVersion: 0,
+                    ...(document === 'omitted' ? { metadataDocument: 'omitted' as const, metadataVersion: 2 }
+                        : { metadata: { version: 2, value: row.metadata } }),
+                } },
+            });
+            await waitForHomeGovernance(() => {
+                expect(getSessionName(readRow()!)).toBe('Renamed');
+                if (held) expect(storage.getState().sessions[sessionId]?.metadata?.name).toBe('Renamed');
+            });
+            expect(storage.getState().sessions[sessionId] !== undefined).toBe(held);
+            expect(batches).toEqual(document === 'omitted' ? [[sessionId]] : []);
+        } finally { release(); }
+    });
+
+    it.each([true, false])('publishes the new manager of a displayed child from the Account change (held: %s)', async held => {
+        const { storage } = await import('./domains/state/storage');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
+        const childId = 'displayed-child';
+        const leadId = 'displayed-lead';
+        const record = createPlainSessionCurrentProjectionRecordFixture({ id: childId });
+        let child = { ...record, manager: undefined as typeof record.manager };
+        const batches: string[][] = [];
+        await restoreTestAccount({
+            physicalRequest: (url, init) => {
+                if (new URL(url).pathname === '/v2/sessions/read-batch') {
+                    batches.push([...SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body))).sessionIds]);
+                }
+                return undefined;
+            },
+            runtimeRequest: path => path.startsWith(`/v2/sessions/${childId}`) ? jsonResponse({ session: child }) : undefined,
+        });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const sync = syncRuntime;
+        const { serverId } = account;
+        const address = { serverId, sessionId: childId };
+        const release = retainVisibleSessionListSurfaces([address], 'list-display');
+        const readRow = () => storage.getState().sessionListRowsByServerId[serverId]?.[childId];
+        const readRelation = () => storage.getState().sessionRelationsByServerId[serverId]?.[childId]?.managerSessionId;
+        try {
+            if (held) {
+                await sync.ensureSessionVisibleForMessageRoute(childId, {
+                    serverId, hydrateMessages: false, includeTurnsProjection: false,
+                });
+            } else {
+                await sync.hydrateSessionListRows([address], { contentDemand: 'list-display' });
+            }
+            expect(storage.getState().sessions[childId] !== undefined).toBe(held);
+            expect(readRow()?.manager).toBeNull();
+            expect(readRelation()).toBeNull();
+            batches.length = 0;
+            // Attachment changes the relation only. The Session document and row timestamps can match.
+            child = { ...child, manager: { sessionId: leadId } };
+            changesResponse.mockResolvedValueOnce({
+                changes: [{ cursor: 1, changedAt: 2, kind: 'session', entityId: childId, hint: null }],
+                nextCursor: 1,
+            });
+            const runtime = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
+            await runtime.handleUpdate({ ...accountChangeWake('child-manager-wake'), seq: 1, body: {
+                t: 'account-change', changeKinds: ['session'], entityIds: [childId], sessionSystemRecords: [],
+            } });
+            await waitForHomeGovernance(() => expect(runtime.changesCursor).toBe('1'));
+            expect(readRow()?.manager?.sessionId).toBe(leadId);
+            expect(readRelation()).toBe(leadId);
+            expect(storage.getState().sessions[childId] !== undefined).toBe(held);
+            expect(batches).toEqual([[childId]]);
         } finally { release(); }
     });
 

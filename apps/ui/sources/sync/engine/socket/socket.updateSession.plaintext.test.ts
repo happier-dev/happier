@@ -124,6 +124,29 @@ function buildBaseParams(overrides: Partial<HandleUpdateContainerBaseParams> = {
 }
 
 describe('socket update handling: plaintext update-session', () => {
+    it('updates a held Session and its row from inline metadata with list-display demand', async () => {
+        const sessionId = 'held-list-display-rename';
+        const serverId = String(getActiveServerSnapshot().serverId);
+        const session = { ...buildSession(sessionId), metadata: { path: '/tmp', host: 'localhost', name: 'Before' } };
+        storage.getState().applySessions([session]);
+        const release = retainVisibleSessionListSurfaces([{ serverId, sessionId }], 'list-display');
+        try {
+            const params = buildBaseParams({ applySessions: storage.getState().applySessions });
+            await handleUpdateContainer({ ...params, sourceServerId: serverId, updateData: {
+                id: 'list-display-rename', seq: 2, createdAt: 2, body: {
+                    t: 'update-session', id: sessionId,
+                    metadata: { version: 2, value: JSON.stringify({ ...session.metadata, name: 'Renamed' }) },
+                },
+            } });
+            socketApplyFrame.flushNow();
+            expect(storage.getState().sessions[sessionId]?.metadata?.name).toBe('Renamed');
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[sessionId]?.metadata?.name).toBe('Renamed');
+            expect(params.hydrateSessionById).not.toHaveBeenCalled();
+            expect(params.fetchSessions).not.toHaveBeenCalled();
+            expect(params.invalidateSessions).not.toHaveBeenCalled();
+        } finally { release(); }
+    });
+
     it.each(['single Home', 'two Homes'] as const)('publishes the omitted-metadata update only on its Home (%s)', async (homes) => {
         vi.useFakeTimers();
         const activeServerId = String(getActiveServerSnapshot().serverId);

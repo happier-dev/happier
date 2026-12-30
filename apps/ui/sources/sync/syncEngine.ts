@@ -17194,12 +17194,17 @@ class Sync {
         const body = input.update.body;
         if (body.t === 'update-session' && (body.metadata != null || body.ownerMetadata != null || body.metadataDocument === 'omitted')) {
             const sessionId = body.id;
-            if (body.metadataDocument === 'omitted') await this.applySocketUpdateForScope(input.update, {
-                serverId: input.serverId, encryption: input.encryption, credentials: input.credentials,
-                sessionId, parsedUpdate: input.update, shouldContinue: input.isCurrent,
-            });
-            if (body.metadataDocument === 'omitted') return;
-            await this.hydrateSessionMetadataUpdateForHome(input);
+            const displayOnlyInlineMetadata = body.metadata != null && body.ownerMetadata == null
+                && isSessionListRowVisible(sessionId, input.serverId)
+                && !this.isSessionHydrationDemanded(sessionId, input.serverId);
+            if (body.metadataDocument === 'omitted' || displayOnlyInlineMetadata) {
+                await this.applySocketUpdateForScope(input.update, {
+                    serverId: input.serverId, encryption: input.encryption, credentials: input.credentials,
+                    sessionId, parsedUpdate: input.update, shouldContinue: input.isCurrent,
+                });
+            } else {
+                await this.hydrateSessionMetadataUpdateForHome(input);
+            }
             return;
         }
         if (body.t !== 'new-message' && body.t !== 'message-updated' && body.t !== 'update-session') return;

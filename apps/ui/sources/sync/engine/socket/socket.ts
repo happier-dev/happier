@@ -1783,6 +1783,9 @@ export async function handleUpdateContainer(params: {
         const state = storage.getState();
         const session = getSessionApplyBaseForSource(updateData.body.id);
         const metadataOmitted = updateData.body.metadataDocument === 'omitted';
+        const hasInlineMetadata = updateData.body.metadata != null;
+        const metadataRowVisible = (metadataOmitted || hasInlineMetadata)
+            && isSessionListRowVisible(updateData.body.id, sourceServerId);
         const projectionAddress = getProjectionAddress(updateData.body.id);
         const projection = session ?? (projectionAddress ? readSessionListRenderable(projectionAddress) : undefined);
         const observed = projection?.[SESSION_LIST_DOCUMENT_ADMISSION];
@@ -1794,7 +1797,7 @@ export async function handleUpdateContainer(params: {
         }) > 0;
         if (metadataObservationAdvances) {
             markSessionStateHydrationDeferred?.(updateData.body.id);
-            if (projection && (isSessionListRowVisible(updateData.body.id, sourceServerId)
+            if (projection && (metadataRowVisible
                 || isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId))) {
                 hydrateSessionById?.(updateData.body.id, 'socket-update-owner-metadata');
             }
@@ -1864,6 +1867,8 @@ export async function handleUpdateContainer(params: {
             const hasStatePayload = Boolean(updateData.body.metadata || updateData.body.agentState);
             const contentDemanded = isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId);
             const sessionEncryption = sessionContentReader?.getSessionEncryption(updateData.body.id) ?? null;
+            const shouldHydrateMetadata = hasInlineMetadata && (contentDemanded || (metadataRowVisible
+                && (cachedRenderable.encryptionMode === 'plain' || sessionEncryption !== null)));
             if (!metadataOmitted && contentDemanded && hasStatePayload && sessionEncryption && updateData.body.metadata == null) {
                 if (!shouldContinue()) return;
                 requestTargetedSessionHydration({
@@ -1893,7 +1898,7 @@ export async function handleUpdateContainer(params: {
                     onRuntimeActivityResyncRequired,
                     onResponsibilityResyncRequired,
                     hydrateState: {
-                        metadata: contentDemanded && updateData.body.metadata != null,
+                        metadata: shouldHydrateMetadata,
                         agentState: false,
                     },
                 });
@@ -1913,11 +1918,11 @@ export async function handleUpdateContainer(params: {
                 shouldContinue,
             });
             if (requests) announceAgentRequests(address, describeAgentRequests(requests, updateData.body.newAgentRequestCreatedAtById));
-            if ((!contentDemanded && hasStatePayload) || updateData.body.agentState != null) {
+            if ((hasInlineMetadata && !shouldHydrateMetadata) || updateData.body.agentState != null) {
                 markSessionStateHydrationDeferred?.(updateData.body.id);
             }
             // Undemanded encrypted metadata is re-read for this row alone by the row owner.
-            if (!contentDemanded && updateData.body.metadata != null) requestTargetedSessionHydration({
+            if (hasInlineMetadata && !shouldHydrateMetadata) requestTargetedSessionHydration({
                 sessionId: updateData.body.id,
                 sourceServerId,
                 reason: 'socket-update-missing-session',
@@ -1954,8 +1959,8 @@ export async function handleUpdateContainer(params: {
             : sessionContentReader?.getSessionEncryption(updateData.body.id) ?? null;
         const shouldHydrateMetadata =
             clientAllowsSessionContent
-            && isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId)
-            && updateData.body.metadata != null
+            && hasInlineMetadata
+            && (metadataRowVisible || isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId))
             && (
                 sessionEncryptionMode === 'plain'
                 || sessionEncryption != null
