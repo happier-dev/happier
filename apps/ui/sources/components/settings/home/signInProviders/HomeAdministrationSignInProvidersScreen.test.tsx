@@ -1463,7 +1463,7 @@ describe('Certificate on Sign-in platforms', () => {
         await screen.pressByTestIdAsync(`${ROW}.header`);
         await screen.pressByTestIdAsync(`${ROW}.section:gateway.header`);
         const trust = () => screen.findByTestId(`${ROW}.section:gateway.body.forwarded-trust`)?.props;
-        expect(trust()?.value).toBe(false);
+        await waitForHomeGovernance(() => expect(trust()?.value).toBe(false));
 
         await screen.pressByTestIdAsync(`${PROXIES}.remove.0`);
         await screen.pressByTestIdAsync(`${PROXIES}.add`);
