@@ -228,7 +228,10 @@ function resolveSessionStartupFailureCause(
         return t('teams.credentials.limits.reached');
     }
     const reconnect = teamCredentialReconnectPresentation(code);
-    if (reconnect) return reconnect.message;
+    // Only a shared account has somebody else to ask; every other one is the person's own.
+    if (reconnect) return issue?.source === 'team_credential' || issue?.teamCredential
+        || failureCause?.actionCause?.phase?.startsWith('providers.team_credential.')
+        ? reconnect.message : t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required');
     const shareRefusal = teamCredentialShareRefusalForMember(
         issue?.teamCredential?.reasonCode ?? code, undefined, failureCause?.actionCause);
     if (shareRefusal) return shareRefusal;
@@ -340,6 +343,7 @@ function resolveSessionStartupFailureCause(
 export function presentSessionTeamCredentialBindingRejection(reason: SessionTeamCredentialBindingRejectionV1): string {
     switch (reason) {
         case 'connected_service_credential_reconnect_required':
+            return teamCredentialReconnectPresentation(reason)?.message ?? t('session.startFailure.cause.teamCredential');
         case 'broker_unavailable':
         case 'resource_corrupt':
         case 'update_required':

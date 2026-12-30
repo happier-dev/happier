@@ -939,12 +939,26 @@ describe('closed startup-failure recovery copy', () => {
         const code = 'connected_service_credential_reconnect_required';
         const outcome = resolveSessionSpawnNewResultFailureMessage({
             type: 'error', code: 'spawn_failed', retryable: false,
-            launchError: { kind: 'launch_error', code, message: 'private source diagnostic' },
+            launchError: { kind: 'launch_error', code, message: 'private source diagnostic',
+                failureCause: { code, phase: 'authentication', failureReason: 'unknown',
+                    actionCause: { phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: code, httpStatus: null } } },
         });
         expect(outcome).toContain(t('teams.credentials.recovery.ownerHandoff'));
         expect(outcome).toContain(code);
         expect(outcome).not.toContain('private source diagnostic');
-        expect(presentSessionRuntimeIssue(issue({ code })).message).toContain(t('teams.credentials.recovery.ownerHandoff'));
+        expect(presentSessionRuntimeIssue(issue({ code, source: 'team_credential' })).message).toContain(t('teams.credentials.recovery.ownerHandoff'));
+        expect(presentSessionRuntimeIssue(issue({ code, teamCredential: { v: 1, resourceId: 'resource-1', reasonCode: code } })).message)
+            .toContain(t('teams.credentials.recovery.ownerHandoff'));
+    });
+    it('asks the person to reconnect their own signed-out account, not somebody who shared one', async () => {
+        await useLanguage('en');
+        const code = 'connected_service_credential_reconnect_required';
+        const { message } = presentSessionRuntimeIssue(issue({ code }));
+        expect(message).toContain(t(`connectedServices.diagnostics.body.${code}`));
+        expect(message).not.toContain(t('teams.credentials.recovery.ownerHandoff'));
+        // A waiting message carries only the code; a shared account's code names the Team.
+        expect(presentSessionStartupFailureCause(code)).toBe(t(`connectedServices.diagnostics.body.${code}`));
+        expect(presentSessionStartupFailureCause(`team_credential_${code}`)).toContain(t('teams.credentials.recovery.ownerHandoff'));
     });
     it.each(['provider_catalog_unavailable', 'provider_secret_unavailable', 'provider_rpc_response_invalid', 'provider_model_not_found'])(
         'keeps the canonical %s reason and guidance in the Action outcome', async code => {
