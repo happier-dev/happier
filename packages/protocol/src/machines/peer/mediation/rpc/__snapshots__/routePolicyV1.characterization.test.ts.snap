@@ -6176,6 +6176,21 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "actionSpecId": "session.goal.set",
+    "method": "daemon.sessionGoal.setConditions",
+    "ownerPacket": "PMS-5",
+    "rationale": "Update Session Goal conditions under the current Session owner’s authorization.",
+    "routeClass": "server_required",
+    "rpcClassification": "action_spec_bound",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "durable_session_write",
+    "sharedMachineAccess": "use",
+  },
+  {
     "agentMachineReach": "drive",
     "method": "daemon.sessionGoal.clear",
     "ownerPacket": "PMS-5",
