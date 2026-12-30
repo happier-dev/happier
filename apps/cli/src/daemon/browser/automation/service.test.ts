@@ -85,8 +85,8 @@ describe('browser automation daemon service', () => {
       const [printable, navigation, shortcut] = service.readReviewActions(view);
       expect.soft(printable).toMatchObject({ withheldOperand: { protection: 'unobserved' } });
       expect.soft(printable?.input).toBeUndefined();
-      expect(navigation?.input).toMatchObject({ key: 'Tab' });
-      expect(shortcut?.input).toMatchObject({ key: 'a', modifiers: ['control'] });
+      expect(navigation?.input).toMatchObject({ payload: { key: 'Tab' } });
+      expect(shortcut?.input).toMatchObject({ payload: { key: 'a', modifiers: ['control'] } });
       const entry = service.getTimeline(view).entries.find(entry => entry.automationRequestId === 'printable');
       expect(entry).toBeDefined();
       expect(entry?.targetSummary).not.toHaveProperty('key');

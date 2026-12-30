@@ -8,6 +8,7 @@ import { WorkflowRunGetResultV1Schema } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readDiscussionAttachmentPayloadsV1 } from '../../discussions/content.js';
 import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
+import { maybeParseJson } from '../../activity/parseJson.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../actionApprovalRequestCreatedResultV1.js';
@@ -68,7 +69,7 @@ async function readReviewOperands(request: WorkflowReviewCaptureRequestV1, repor
       }
       for (const call of message?.toolCalls ?? []) {
         const tool = readRecord(readHappierActionToolPayload(call.input));
-        const input = readRecord(tool.input);
+        const input = readRecord(maybeParseJson(tool.input));
         if (input.browserSessionId !== sessionId || typeof input.viewId !== 'string' || typeof input.automationRequestId !== 'string') continue;
         const address = key(input.viewId, input.automationRequestId);
         const wanted = pending.get(address);

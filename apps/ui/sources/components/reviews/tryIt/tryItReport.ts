@@ -184,17 +184,23 @@ export function findTryItFinding(findings: readonly TryItFinding[], selection: T
     && ref.targetId === address.targetId && ref.row === address.row)) ?? null;
 }
 
+/** The address a recorded Action opened: in its payload, its target, or alone where the rest was kept back. */
+export function readTryItActionUrl({ input }: ReviewTryItStepResultV1['actions'][number]): URL | null {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return null;
+  const holder = 'payload' in input && input.payload !== null && typeof input.payload === 'object' ? input.payload
+    : 'target' in input && input.target !== null && typeof input.target === 'object' ? input.target : input;
+  const url = 'url' in holder && typeof holder.url === 'string' ? URL.parse(holder.url) : null;
+  // The tester's own words are not an address.
+  return url?.host ? url : null;
+}
+
 /** The app's address the tester opened, without the path it may have left since. */
 export function readTryItAddress(report: ReviewTryItReportV1, targetId: string): string | null {
   for (const step of report.steps) {
     if (step.targetId !== targetId) continue;
-    for (const { input } of step.actions) {
-      const url = input !== null && typeof input === 'object' && 'url' in input ? input.url : null;
-      if (typeof url !== 'string') continue;
-      try {
-        const { host } = new URL(url);
-        if (host) return host;
-      } catch { /* The tester's own words, not an address. */ }
+    for (const action of step.actions) {
+      const url = readTryItActionUrl(action);
+      if (url) return url.host;
     }
   }
   return null;

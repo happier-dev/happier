@@ -20,6 +20,7 @@ import type { BrowserDaemonControlAdapter } from '../../control/types';
 import { BrowserSidecarCdpTransportError, isBrowserSidecarCdpCommandNotDispatched } from '../../sidecar/cdpTransport';
 import { browserCdpOperationFailure } from '../cdpOperationFailure';
 import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
+import { readBrowserNamedKeyCode } from './namedKeys';
 import type { BrowserAutomationAdapterExecuteResult, BrowserAutomationAdapterExecutionContext } from './types';
 import { readBrowserPrintablePressKey, BrowserInteractionResultV1Schema, BrowserReviewedFormV1Schema, type BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserAutomationViewRef } from '../owners';
@@ -37,10 +38,6 @@ import type {
   BrowserAutomationCdpPageQueryResult,
   BrowserAutomationCdpTransport,
 } from './cdp';
-
-const CDP_NAMED_KEY_CODES: Readonly<Record<string, number>> = { Backspace: 8, Tab: 9, Enter: 13, Shift: 16,
-  Control: 17, Alt: 18, Escape: 27, ' ': 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
-  ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46, Meta: 91 };
 
 function cdpModifiers(value: unknown): number | null {
   if (!Array.isArray(value)) return 0;
@@ -1166,7 +1163,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const modifiers = Array.isArray(command.payload.modifiers) ? { modifiers: mask } : {};
           // Chromium's editor/accelerator path uses the virtual code, not only DOM `key`.
           const virtualCode = /^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0)
-            : /^F(?:[1-9]|1[0-9]|2[0-4])$/.test(key) ? 111 + Number(key.slice(1)) : CDP_NAMED_KEY_CODES[key];
+            : readBrowserNamedKeyCode(key);
           const keyParams = { key, ...modifiers, ...(virtualCode === undefined ? {} : { windowsVirtualKeyCode: virtualCode }) };
           // CDP needs the character on keyDown to run the keypress/default-action
           // path (Enter activation/submission and Space activation/editing).

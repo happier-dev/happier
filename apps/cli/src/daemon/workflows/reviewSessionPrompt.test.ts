@@ -54,7 +54,9 @@ it.each([['with a sign-in', { signIn: { profileId: 'work' } }], ['without one', 
       ...(actionKind === 'navigate' ? { payload: { url } } : {}) }), actionKind).toMatchObject({ success: true });
   }
   const act: { payload: Record<string, unknown> } = JSON.parse(prompt.match(/never beside it: (\{.*\}) for tap/)![1]!);
-  for (const [actionKind, payload] of [['tap', act.payload], ['select', { ...act.payload, value: 'paid' }]] as const) {
+  const check: Record<string, unknown> = JSON.parse(prompt.match(/browser\.automation\.check payload looks like (\{.*\})\. To/)![1]!);
+  const reload: Record<string, unknown> = JSON.parse(prompt.match(/browser\.automation\.reload with the payload (\{\})/)![1]!);
+  for (const [actionKind, payload] of [['check', check], ['reload', reload], ['tap', act.payload], ['select', { ...act.payload, value: 'paid' }]] as const) {
     const spec = getActionSpec(`browser.automation.${actionKind}`);
     expect(spec.inputSchema.safeParse({ ...step as object, actionKind, payload }), actionKind).toMatchObject({ success: true });
   }

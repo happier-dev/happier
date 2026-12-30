@@ -7,6 +7,7 @@ import type { WorkflowReviewCaptureResultV1 } from '@happier-dev/protocol/workfl
 import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowInputDefinition, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AgentId } from '@/agents/catalog/catalog';
+import { readTryItActionUrl } from '@/components/reviews/tryIt/tryItReport';
 
 type Captured = WorkflowReviewCaptureResultV1['drafts'][number];
 
@@ -150,15 +151,9 @@ export function canKeepReviewTest(captured: Captured): boolean {
 }
 
 const recordedUrl = (step: ReviewTryItStepResultV1, index?: number): URL | null => {
-  for (const { input } of index === undefined ? step.actions : step.actions.slice(index, index + 1)) {
-    if (input === null || typeof input !== 'object' || Array.isArray(input)) continue;
-    const holder = 'payload' in input && input.payload !== null && typeof input.payload === 'object' ? input.payload
-      : 'target' in input && input.target !== null && typeof input.target === 'object' ? input.target : input;
-    if (!('url' in holder) || typeof holder.url !== 'string') continue;
-    try {
-      const url = new URL(holder.url);
-      if (url.host) return url;
-    } catch { /* The tester's own words, not an address. */ }
+  for (const action of index === undefined ? step.actions : step.actions.slice(index, index + 1)) {
+    const url = readTryItActionUrl(action);
+    if (url) return url;
   }
   return null;
 };

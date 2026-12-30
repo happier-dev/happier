@@ -1,4 +1,4 @@
-import { BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserCheckPayloadV1Schema, isBrowserAutomationMutatingActionKind, readBrowserPrintablePressKey } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserCheckPayloadV1Schema, isBrowserAutomationMutatingActionKind, readBrowserPrintablePressKey, voiceBrowserAutomationOperandsV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { redactBrowserAutomationActionResultDetails, redactBrowserAutomationTimelineDetails } from '@happier-dev/protocol/browser/automation/redaction';
 import type { BrowserAutomationActionResultV1, BrowserAutomationActionStatusV1, BrowserAutomationTimelineEntryV1 } from '@happier-dev/protocol';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -6,6 +6,7 @@ import type { ReviewTryItActionV1 } from '@happier-dev/protocol/reviews/reviewTr
 import type { BrowserCheckExpectationV1, BrowserCheckOutcomeV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
+import { readBrowserNamedKeyCode } from './adapters/namedKeys';
 import type { BrowserAutomationAdapter, BrowserAutomationAdapterExecutionContext, BrowserAutomationAdapterExecuteResult, BrowserAutomationExecutionRequest } from './adapters/types';
 
 export type BrowserAutomationReviewCheck = Pick<BrowserCheckOutcomeV1, 'met'>
@@ -55,7 +56,8 @@ export function readBrowserAutomationReviewEvidence(
   if (request.actionKind === 'type' || request.actionKind === 'setValue') {
     return { withheldOperand: withhold(request.actionKind === 'type' ? request.payload.text : request.payload.value) };
   }
-  const { targetLabel: _label, url, ...parameters } = request.payload;
+  // The host adds the label and the form review to its own call; a repeated step gets its own.
+  const { targetLabel: _label, reviewForm: _reviewForm, url, ...parameters } = request.payload;
   if (request.actionKind === 'press') {
     const key = readBrowserPrintablePressKey(parameters);
     if (key !== undefined) return { withheldOperand: withhold(key) };
@@ -69,26 +71,38 @@ export function readBrowserAutomationReviewEvidence(
     if (expect?.kind === 'value' || expect?.kind === 'url') {
       return { withheldOperand: withhold(expect.value) };
     }
-    // Text shown by the page stays as page evidence, including in checks and locators, while entered operands are withheld.
-    const payload = redactTranscriptSecrets(redactBrowserAutomationActionResultDetails(parameters));
-    if (JSON.stringify(payload) !== JSON.stringify(parameters)) return {};
-    const parsed = StrictJsonValueSchema.safeParse({ ...request, payload });
-    return parsed.success ? { input: parsed.data } : {};
+    return readReplayableRequest(request, parameters);
   }
   if (request.actionKind === 'navigate') {
     // Even an ordinary word in a reset URL path can be a credential.
     const destination = typeof url === 'string' ? URL.parse(url) : null;
     if (!destination || (destination.protocol !== 'https:' && destination.protocol !== 'http:')) return {};
-    return { input: { url: destination.origin },
-      ...(destination.href === `${destination.origin}/` ? {} : { withheldOperand: withhold(url) }) };
+    return destination.href === `${destination.origin}/` ? readReplayableRequest(request, { url: destination.href })
+      : { input: { url: destination.origin }, withheldOperand: withhold(url) };
   }
-  const parsed = StrictJsonValueSchema.safeParse(redactTranscriptSecrets(
-    redactBrowserAutomationTimelineDetails(parameters),
-  ));
-  return {
-    ...(parsed.success ? { input: parsed.data } : {}),
-    ...(request.actionKind === 'select' ? { withheldOperand: withhold(request.payload.value) } : {}),
-  };
+  if (request.actionKind === 'select') return { withheldOperand: withhold(request.payload.value) };
+  return isPlainStep(request.actionKind, parameters) ? readReplayableRequest(request, parameters) : {};
+}
+
+/** Whether a step holds only what its kind reads. Any other field, such as a reviewed form, may hold what was entered. */
+function isPlainStep(actionKind: BrowserAutomationExecutionRequest['actionKind'], payload: Readonly<Record<string, unknown>>): boolean {
+  if (typeof payload.key === 'string' && [...payload.key].length > 1 && readBrowserNamedKeyCode(payload.key) === undefined) return false;
+  switch (actionKind) {
+    case 'reload': case 'goBack': case 'goForward': return Object.keys(payload).length === 0;
+    case 'click': return voiceBrowserAutomationOperandsV1Schema('tap').safeParse({ payload }).success;
+    case 'snapshot': case 'semanticSnapshot': case 'queryElements': case 'waitFor': case 'tap': case 'hover': case 'focus':
+    case 'press': case 'scroll': case 'drag': return voiceBrowserAutomationOperandsV1Schema(actionKind).safeParse({ payload }).success;
+    default: return false;
+  }
+}
+
+/** A saved test repeats the whole call. Page text, including in locators, is evidence; a call that may hold a secret is left out. */
+function readReplayableRequest(request: BrowserAutomationExecutionRequest,
+  parameters: Readonly<Record<string, unknown>>): Pick<ReviewTryItActionV1, 'input'> {
+  const payload = redactTranscriptSecrets(redactBrowserAutomationActionResultDetails(parameters));
+  if (JSON.stringify(payload) !== JSON.stringify(parameters)) return {};
+  const parsed = StrictJsonValueSchema.safeParse({ ...request, payload });
+  return parsed.success ? { input: parsed.data } : {};
 }
 
 function targetSummaryFor(request: BrowserAutomationExecutionRequest): Record<string, unknown> {

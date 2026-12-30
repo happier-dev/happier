@@ -48,6 +48,38 @@ describe('browser automation action runtime', () => {
     expect(passwordInput).toBeUndefined();
   });
 
+  it('keeps what a saved test repeats and leaves out a choice or a locator with a private address', () => {
+    const tap = request({ actionKind: 'tap', payload: { locator: '#save-filter' } });
+    expect(readBrowserAutomationReviewInput(tap)).toEqual(tap);
+    expect(readBrowserAutomationReviewInput(request({ actionKind: 'navigate',
+      payload: { kind: 'url', url: 'http://127.0.0.1:39430/' } }))).toMatchObject({ actionKind: 'navigate', payload: { url: 'http://127.0.0.1:39430/' } });
+    expect(readBrowserAutomationReviewInput(request({ actionKind: 'select', payload: { locator: '#status', value: 'paid' } }))).toBeUndefined();
+    expect(readBrowserAutomationReviewInput(request({ actionKind: 'tap',
+      payload: { locator: 'a[href="https://example.test/reset?token=redkite"]' } }))).toBeUndefined();
+    expect(readBrowserAutomationReviewInput(request({ actionKind: 'tap', payload: { locator: '#send', reviewForm: true } })))
+      .toMatchObject({ payload: { locator: '#send' } });
+  });
+
+  it.each([
+    ['click', { reviewedClick: { locator: 'text=Send', field: { locator: '#name', value: 'bluebird' } } }],
+    ['click', { reviewedClick: { locator: 'text=Send', form: { destination: 'https://app.test/login', control: 'Send',
+      fields: [{ label: 'Name', value: 'bluebird' }] }, formReviewId: 'form' } }],
+    ['tap', { locator: '#a', value: 'bluebird' }],
+    ['waitFor', { locator: '#a', text: 'bluebird' }],
+    ['tap', { locator: { selector: '#a', value: 'bluebird' } }],
+    ['tap', { locator: '#a', expect: { kind: 'value', value: 'bluebird' } }],
+    ['scroll', { deltaY: 'bluebird' }],
+    ['press', { key: 'bluebird' }],
+  ] as const)('keeps what was entered out of Review evidence, wherever a %s carries it', (actionKind, payload) => {
+    expect(JSON.stringify(readBrowserAutomationReviewInput(request({ actionKind, payload })) ?? null)).not.toContain('bluebird');
+  });
+
+  it('keeps no digit pressed with a modifier the page driver does not know', () => {
+    for (const modifiers of ['shift', null, ['Shift']]) {
+      expect(readBrowserAutomationReviewInput(request({ actionKind: 'press', payload: { key: '7', modifiers } }))).toBeUndefined();
+    }
+  });
+
   it('returns complete page results and keeps executable selectors out of the timeline', async () => {
     const visibleText = 'Readable page content '.repeat(100);
     const selector = `[data-testid="${'long-id'.repeat(100)}"]`;

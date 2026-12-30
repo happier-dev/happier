@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { ReviewTryItReportV1Schema } from '@happier-dev/protocol/reviews/reviewTryItV1';
+
+import { createBrowserAutomationDaemonService } from '@/daemon/browser/automation/service';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import { captureWorkflowDefinitionV1 } from '@happier-dev/protocol/actions/executor/workflowDefinitionCapture';
+import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
 
 import { collectReviewTryItViews, joinReviewTryItReport, type ReviewTryItViewFacts } from './reviewTryItReport';
 import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
@@ -31,6 +37,58 @@ it('reads the view named in the current invocation’s prompt and never reuses t
   const retryFacts = await collectReviewTryItViews(request);
   expect(retryView).not.toBe(priorView);
   expect(retryFacts.get('desktop')?.actions).toEqual([]);
+});
+
+// The calls and the answer of a real tester (Muse Spark), which sends an Action's input as JSON text.
+it('turns the recorded steps of a real tester into a test that needs no decision', async () => {
+  const sessionId = 'tester-session';
+  const invocationRecordId = 'invocation';
+  const records = createInMemoryReviewRecordPortV1();
+  const { reviewRound } = await records.start({ reviewId: round.reviewId, title: 'Review', subjectKind: 'repository',
+    sourceKind: 'workflow', reviewerIds: [reviewerId], startedAt: 1 });
+  const viewId = reviewTryItViewIdV1(reviewRound, reviewerId, 'desktop', invocationRecordId);
+  const calls = ([
+    ['sel-paid', 'select', { locator: '#invoice-status', value: 'paid' }],
+    ['tap-save', 'tap', { locator: '#save-filter' }],
+    ['snap3', 'snapshot', undefined],
+    ['nav-reload', 'navigate', { kind: 'url', url: 'http://127.0.0.1:39430/' }],
+    ['check-filter', 'check', { locator: '#summary', expect: { kind: 'text', match: 'contains', value: 'paid' } }],
+  ] as const).map(([automationRequestId, actionKind, payload]) => ({ v: 1, automationRequestId, browserSessionId: sessionId, viewId,
+    navigationGeneration: 0, requestedBy: 'agent', requesterRef: { kind: 'session', id: sessionId }, actionKind, timeoutMs: 30_000,
+    ...(payload ? { payload } : {}) }));
+  const service = createBrowserAutomationDaemonService({ adapter: { adapterKind: 'chromiumSidecar',
+    execute: async call => ({ status: 'succeeded', fidelity: 'cdp', trustedInput: true, resultSummary: call.actionKind === 'check'
+      ? { check: { met: false, expected: 'paid', observed: 'All invoice statuses' } } : {} }) } });
+  onTestFinished(() => service.dispose());
+  for (const call of calls) {
+    expect(await service.execute(BrowserAutomationActionRequestV1Schema.parse(call), { callerSessionId: sessionId },
+      `browser.automation.${call.actionKind}`)).toMatchObject({ status: 'succeeded' });
+  }
+  const { tryIt: report } = joinReviewTryItReport({ round: reviewRound, reviewerId, machineId: 'machine', tryIt,
+    answer: { findings: [], tryIt: { notCovered: [], scenarios: [{ scenarioId: 'filter', title: 'Saved filter survives a reload', steps: [
+      { stepId: 'select-paid', targetId: 'desktop', title: 'Select Paid', verdict: 'passed', requestIds: ['sel-paid'] },
+      { stepId: 'save-filter', targetId: 'desktop', title: 'Click Save filter', verdict: 'passed', requestIds: ['tap-save', 'snap3'] },
+      { stepId: 'reload', targetId: 'desktop', title: 'Reload', verdict: 'failed', requestIds: ['nav-reload', 'check-filter'] },
+    ] }] } },
+    views: new Map([['desktop', { actions: service.readReviewActions({ browserSessionId: sessionId, viewId }), recordings: [] }]]) });
+  expect(JSON.stringify(report.steps[0])).not.toContain('"paid"');
+
+  await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [], reviewerOutcomes: [{ key: reviewerId,
+    outcome: 'completed', materialization: { kind: 'complete' },
+    tryIt: { ...report, sourceTurn: { sessionId, invocationRecordId, startSeqInclusive: 1, endSeqInclusive: calls.length } } }] });
+  const captured = await captureWorkflowDefinitionV1({ kind: 'review', ...reviewRound,
+    reviewerId, scenarios: [{ scenarioId: 'filter', targetId: 'desktop', attempt: 1 }] },
+  { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' }, { reviewRecords: () => records },
+  async () => { throw new Error('Unexpected borrowed Review read'); },
+  async actionId => ({ ok: true, result: actionId === 'session.status.get' ? { session: { id: sessionId, archivedAt: null } } : {
+    ok: true, sessionId, hasMore: false, nextCursor: null,
+    diagnostics: { rawRowsScanned: calls.length, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
+    items: calls.map((call, index) => ({ id: String(index), seq: index + 1, createdAt: index, semanticRole: 'tool', role: 'tool', kind: 'tool_call',
+      raw: { role: 'agent', content: { type: 'acp', data: { type: 'tool-call', callId: call.automationRequestId, name: 'mcp__happier__action_execute',
+        input: { actionId: `browser.automation.${call.actionKind}`, input: JSON.stringify(call) } } } } })),
+  } }));
+  expect(captured).toMatchObject({ drafts: [{ unresolved: [],
+    proposedOperands: [{ stepId: 'select-paid', requestId: 'sel-paid', value: 'paid' }] }] });
 });
 
 describe('Try it report', () => {
