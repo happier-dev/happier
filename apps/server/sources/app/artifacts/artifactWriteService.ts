@@ -65,6 +65,7 @@ import {
     openArtifactStoredContentBytes,
     openArtifactProvenanceBytes,
     openArtifactStoredContentPair,
+    replacePlainArtifactVersionChecks,
     storePlainArtifactDbBytes,
 } from "./artifactStoredContent";
 import {
@@ -94,6 +95,7 @@ import {
     applyArtifactRecipientKeyEnvelopesInTx,
     applyInitialTeamArtifactRecipientEnvelopesInTx,
     projectArtifactPublicAudience,
+    projectArtifactRevisionMetadata,
     isArtifactAudienceContainedInTx,
     type ArtifactMutationAdmission,
     type ArtifactMutationTransactionGuard,
@@ -1259,45 +1261,41 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
         if (!opened) {
             return { ok: false, error: "internal" };
         }
-        const openedProvenance = existing.provenance ? openArtifactProvenanceBytes({ owner,
-            artifactId: existing.id, bodyVersion: existing.bodyVersion, mode: currentness.currentness.encryptionMode,
-            dataEncryptionKey: existing.dataEncryptionKey, provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
-            content: existing.provenance }) : null;
-        if (existing.provenance && !openedProvenance) return { ok: false, error: 'internal' };
         if (!artifactStoredProvenanceMatchesAccountMode({ mode, artifactId: existing.id, bodyVersion: existing.bodyVersion,
             provenance: null, provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey })) {
             return { ok: false, error: 'internal' };
         }
         const kind = decodeArtifactKindV1(existing.kind);
+        const metadata = projectArtifactRevisionMetadata({
+            id: existing.id,
+            kind: kind.kind,
+            ...(kind.classified ? { kindHint: kind.kindHint } : {}),
+            ownerAccountId: params.actorUserId,
+            owner,
+            ownerDisplayName,
+            access: 'owner',
+            canManageGrants: true,
+            canDelete: true,
+            encryptionMode: mode,
+            sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantFacts(existing), params.actorUserId),
+            header: opened.header,
+            headerVersion: existing.headerVersion,
+            dataEncryptionKey: existing.dataEncryptionKey,
+            provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
+            ...projectArtifactBodyWriter(existing, params.actorUserId),
+            seq: existing.seq,
+            createdAt: existing.createdAt,
+            updatedAt: existing.updatedAt,
+        }, existing);
+        if (!metadata.ok) return { ok: false, error: 'internal' };
         return {
             ok: true,
             didWrite: false,
             legacySocketPublication: false,
             artifact: {
-                id: existing.id,
-                kind: kind.kind,
-                ...(kind.classified ? { kindHint: kind.kindHint } : {}),
-                ownerAccountId: params.actorUserId,
-                owner,
-                ownerDisplayName,
-                access: 'owner',
-                canManageGrants: true,
-                canDelete: true,
-                encryptionMode: mode,
-                sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(
-                    artifactGrantFacts(existing), params.actorUserId),
+                ...metadata.artifact,
                 publicAudience: projectArtifactPublicAudience(existing.publicShare, existing.signedInLink !== null),
-                header: opened.header,
-                headerVersion: existing.headerVersion,
                 body: opened.body,
-                bodyVersion: existing.bodyVersion,
-                dataEncryptionKey: existing.dataEncryptionKey,
-                provenance: openedProvenance,
-                provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
-                ...projectArtifactBodyWriter(existing, params.actorUserId),
-                seq: existing.seq,
-                createdAt: existing.createdAt,
-                updatedAt: existing.updatedAt,
             },
         };
     }
@@ -2192,9 +2190,14 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             ownerAccountId, expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
         }))) return { ok: false, error: 'invalid-params' };
-    if (!artifactProvenanceMatchesAccountMode({ mode,
+    let provenance = params.provenance ?? null;
+    if (mode === 'plain' && !params.body && provenance) {
+        const updated = replacePlainArtifactVersionChecks(owner, current, provenance);
+        if (!updated.ok) return updated;
+        provenance = updated.provenance;
+    } else if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: current.id, bodyVersion: params.body ? params.body.expectedVersion + 1 : current.bodyVersion,
-        provenance: params.provenance ?? null, provenanceDataEncryptionKey,
+        provenance, provenanceDataEncryptionKey,
         accountRecipientAdmitted: initializesProtectedProvenance || current.provenanceDataEncryptionKey !== null,
     })) return { ok: false, error: "invalid-params" };
 
@@ -2249,10 +2252,10 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         headerUpdate = { bytes: params.header.bytes, version: params.header.expectedVersion + 1 };
     }
     if (params.body || params.provenance) {
-        const storedProvenance = params.provenance == null ? null : mode === "plain"
-            ? storePlainArtifactDbBytes({ owner, artifactId: current.id, field: "provenance", content: params.provenance })
-            : params.provenance;
-        if (params.provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
+        const storedProvenance = provenance == null ? null : mode === "plain"
+            ? storePlainArtifactDbBytes({ owner, artifactId: current.id, field: "provenance", content: provenance })
+            : provenance;
+        if (provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
         updateData.provenance = storedProvenance ? Buffer.from(storedProvenance) : null;
     }
     if (params.body) {

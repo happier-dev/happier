@@ -1,7 +1,7 @@
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, type ArtifactPrivateRevisionMetadataV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
@@ -66,13 +66,21 @@ function provenanceMatchesAccountMode(params: ArtifactProvenanceModeParams,
     if (params.mode === "plain") {
         if (params.provenanceDataEncryptionKey != null) return false;
         if (params.provenance == null) return true;
-        const parsed = schema.safeParse(
-            decodePlainArtifactStoredContent(privacyKit.encodeBase64(copyBytes(params.provenance))));
-        return parsed.success && parsed.data.artifactId === params.artifactId && parsed.data.bodyVersion === params.bodyVersion;
+        return readBoundPlainArtifactProvenance(params, decodePlainArtifactStoredContent(params.provenance), schema) !== null;
     }
     if (params.provenanceDataEncryptionKey != null && !isAdmittedEnvelope(params.provenanceDataEncryptionKey)) return false;
     return params.provenance == null || (params.provenanceDataEncryptionKey != null
         && readSessionDataKeyBundleV0(params.provenance).status === "ready");
+}
+
+function readBoundPlainArtifactProvenance(
+    params: Pick<ArtifactProvenanceModeParams, 'artifactId' | 'bodyVersion'>,
+    value: unknown,
+    schema: typeof ArtifactPrivateRevisionMetadataV1Schema,
+): ArtifactPrivateRevisionMetadataV1 | null {
+    const parsed = schema.safeParse(value);
+    return parsed.success && parsed.data.artifactId === params.artifactId && parsed.data.bodyVersion === params.bodyVersion
+        ? parsed.data : null;
 }
 
 function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -296,6 +304,42 @@ export function openArtifactStoredContentPair(params: ArtifactStorageOwner & Rea
         content: params.body,
     });
     return body ? { header, body } : null;
+}
+
+/** Open and parse the stored plain envelope once for metadata that will be projected. */
+export function openPlainArtifactProvenance(params: ArtifactStorageOwner & Readonly<{
+    artifactId: string; bodyVersion: number; dataEncryptionKey: Uint8Array;
+    provenanceDataEncryptionKey: Uint8Array | null; content: Uint8Array;
+}>) {
+    if (params.provenanceDataEncryptionKey !== null) return null;
+    const opened = openArtifactStoredContentBytes({ ...params, mode: 'plain', field: 'provenance' });
+    if (!opened) return null;
+    const raw = decodePlainArtifactStoredContent(opened);
+    const metadata = readBoundPlainArtifactProvenance(params, raw, ArtifactPrivateRevisionMetadataV1StoredSchema);
+    // Keep the validated envelope's original fields for same-version writes.
+    return metadata ? { metadata, raw: raw as { provenance: Record<string, unknown> } } : null;
+}
+
+export function replacePlainArtifactVersionChecks(
+    owner: ArtifactOwnerV1,
+    row: Readonly<{ id: string; bodyVersion: number; dataEncryptionKey: Uint8Array;
+        provenance: Uint8Array | null; provenanceDataEncryptionKey: Uint8Array | null }>,
+    submitted: Uint8Array,
+) {
+    if (!row.provenance || row.provenanceDataEncryptionKey !== null) return { ok: false, error: 'invalid-params' } as const;
+    const binding = { artifactId: row.id, bodyVersion: row.bodyVersion };
+    const update = readBoundPlainArtifactProvenance(binding, decodePlainArtifactStoredContent(submitted), ArtifactPrivateRevisionMetadataV1Schema);
+    if (!update) return { ok: false, error: 'invalid-params' } as const;
+    const current = openPlainArtifactProvenance({
+        ...binding, owner, dataEncryptionKey: row.dataEncryptionKey,
+        provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: row.provenance,
+    });
+    if (!current) return { ok: false, error: 'internal' } as const;
+    const { checks: _previousChecks, ...unchanged } = current.raw.provenance;
+    const { checks } = update.provenance;
+    return { ok: true, provenance: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
+        ...current.raw, provenance: { ...unchanged, ...(checks === undefined ? {} : { checks }) },
+    })) } as const;
 }
 
 /** Open server at-rest private metadata and validate its Account mode and revision binding. */

@@ -21,7 +21,7 @@ import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwne
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere } from "./artifactClassification";
 import { homeMaySetArtifactAccountLimit, readArtifactStoredSizesInTx, storageSql } from "./artifactStorageService";
-import { artifactRecipientEnvelopeSuite, readArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from "./artifactStoredContent";
+import { artifactRecipientEnvelopeSuite, readArtifactStoredContentBytes, openArtifactProvenanceBytes, openPlainArtifactProvenance, artifactStoredProvenanceMatchesAccountMode } from "./artifactStoredContent";
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { resolveResourceGrantAudienceFromFacts, resolveResourceGrantTeamIdsFromFacts,
@@ -36,7 +36,7 @@ import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicatio
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1StoredSchema, projectArtifactReaderProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, artifactKindRequiresSharedAudienceV1, getArtifactGrantInspectionPolicyV1,
     projectArtifactReadAudienceV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
@@ -44,7 +44,7 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, artifactKindHasIndexedChildrenV1, Ar
     type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { mergeResourceGrantArmPages, resourceGrantArmWheres, resourceGrantPageAccessArms,
     resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { artifactEnvelopeUsesAccountRecipient, resolveArtifactSignInTeamIdFromFacts, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, readArtifactHintSharedFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts, qualifyArtifactTeamOwnerRowsInTx,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, readArtifactAudiencesForPublicationInTx, withArtifactFoldersInTx, resolveArtifactMemberTeamIdsFromFacts, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
     resolveArtifactAudienceFromFacts as resolveArtifactOwnerAudienceFromFacts, resolveArtifactProvenanceRecipientAccountIdsFromFacts,
@@ -754,16 +754,29 @@ function projectArtifactHeader(row: StoredArtifactHeader, access: ArtifactAccess
         seq: row.seq, createdAt: row.createdAt, updatedAt: row.updatedAt } };
 }
 
+function hidesArtifactRevisionSource(facts: Pick<ArtifactHeaderForCaller, 'owner' | 'encryptionMode' | 'canManageGrants'>): boolean {
+    return facts.owner.kind === 'account' && facts.encryptionMode === 'plain' && !facts.canManageGrants;
+}
+
 /** Revision-bound private metadata is available in header inventories without loading document bodies. */
 export function projectArtifactRevisionMetadata(header: ArtifactHeaderForCaller,
     row: Readonly<{ bodyVersion: number; dataEncryptionKey: Uint8Array; provenance: Uint8Array | null }>):
     Readonly<{ ok: true; artifact: Omit<ArtifactListItemForCaller, "publicAudience"> }> | ArtifactReadFailure {
     const mayReadPrivate = header.owner.kind !== 'team' || header.canManageGrants;
     const mayOpenProvenance = mayReadPrivate && (header.encryptionMode === 'plain' || header.provenanceDataEncryptionKey !== null);
-    const provenance = row.provenance && mayOpenProvenance
-        ? openArtifactProvenanceBytes({ owner: header.owner, artifactId: header.id, mode: header.encryptionMode,
-            dataEncryptionKey: row.dataEncryptionKey, content: row.provenance, bodyVersion: row.bodyVersion,
-            provenanceDataEncryptionKey: header.provenanceDataEncryptionKey }) : null;
+    let provenance: Uint8Array<ArrayBuffer> | null = null;
+    if (row.provenance && mayOpenProvenance) {
+        const input = { owner: header.owner, artifactId: header.id, dataEncryptionKey: row.dataEncryptionKey,
+            content: row.provenance, bodyVersion: row.bodyVersion, provenanceDataEncryptionKey: header.provenanceDataEncryptionKey };
+        if (hidesArtifactRevisionSource(header)) {
+            const opened = openPlainArtifactProvenance(input);
+            if (opened) provenance = privacyKit.decodeBase64(encodePlainArtifactStoredContent({
+                ...opened.metadata, provenance: projectArtifactReaderProvenanceV1(opened.metadata.provenance),
+            }));
+        } else {
+            provenance = openArtifactProvenanceBytes({ ...input, mode: header.encryptionMode });
+        }
+    }
     if (row.provenance && mayOpenProvenance && !provenance) {
         return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: header.ownerAccountId };
     }

@@ -462,8 +462,15 @@ The unreleased File-page copy flow uses the same `artifact.publish_from_file`
 Action. Its optional `workspace: {machineId, rootPath}` explicitly selects the
 source instead of an ambient Session; omitting it retains the admitted Session
 source. The UI reads through the existing confined workspace transfer under
-the captured Home/Account. Source paths, Machine and workspace identity stay
-in private revision provenance, not the public header or shared content.
+the captured Home/Account. When published as a returned result, the stored
+header carries its Session or Run ID and the Project ID when available.
+Everyone who can open the document or its link receives the IDs in the header.
+The source path, computer, and file hash are recorded in the version details.
+For a plain personal document, only people who can manage its sharing receive
+the source details. Readers who have the key for an encrypted personal
+document's version details still receive its source.
+A new version saved by someone who can’t read the source has a source only if
+the save supplies one, and the earlier version keeps its source in History.
 CLI hosts route an explicit workspace to that exact Machine through the same
 publication Action. The receiving host proves its local Machine identity and
 uses the existing confined workspace transfer and Artifact publication owners;

@@ -13,6 +13,7 @@ import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js'
 import { ArtifactStoredKindV1Schema } from './artifactKindV1.js';
 import { ArtifactOwnerV1Schema, type ArtifactOwnerV1 } from './artifactOwnerV1.js';
 import { BinaryBlobAccountEncryptionStageV1Schema, BinaryBlobContentKindV1Schema, BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema } from '../storage/binaryBlobV1.js';
+import type { ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
 import { CanvasEditAcceptTransportInputV1Schema, CanvasEditPreparationV1Schema } from './artifactCollaborationV1.js';
 
 export {
@@ -69,6 +70,18 @@ export const ArtifactPrivateRevisionMetadataV1Schema = lazyZodSchema(() => z.str
 }));
 export type ArtifactPrivateRevisionMetadataV1 = z.infer<typeof ArtifactPrivateRevisionMetadataV1Schema>;
 export const ArtifactPrivateRevisionMetadataV1StoredSchema = createStoredReadSchema(ArtifactPrivateRevisionMetadataV1Schema);
+
+/** Allowlist the version details visible to a reader who cannot manage a plain personal document. */
+export function projectArtifactReaderProvenanceV1(provenance: ArtifactRevisionProvenanceV1): ArtifactRevisionProvenanceV1 {
+  const author = ({ kind, accountId }: ArtifactSavedByV1): ArtifactBodySavedByV1 => ({ kind, accountId });
+  return {
+    savedBy: author(provenance.savedBy),
+    ...(provenance.skillCreator ? { skillCreator: author(provenance.skillCreator) } : {}),
+    ...(provenance.restoredFromBodyVersion === undefined ? {} : { restoredFromBodyVersion: provenance.restoredFromBodyVersion }),
+    ...(provenance.checks ? { checks: { by: author(provenance.checks.by), at: provenance.checks.at, items: provenance.checks.items } } : {}),
+  };
+}
+
 export const ArtifactBodyEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   body: z.nullable(ArtifactBodyV1Schema),
   savedBy: z.optional(ArtifactBodySavedByV1Schema),

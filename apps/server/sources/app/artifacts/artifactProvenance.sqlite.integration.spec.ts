@@ -1,4 +1,5 @@
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { ArtifactPrivateRevisionMetadataV1Schema, recordArtifactVersionChecksV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -259,6 +260,258 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect(await readKey(accountId, retiredContent)).toEqual(contentKey);
             const refused = await create(accountId, crypto.randomUUID(), { dataEncryptionKey: sealLegacyArtifactKey(contentKey, content.publicKey) });
             expect(refused.statusCode, refused.body).toBe(400);
+        });
+    });
+
+    it.each(['view', 'admin'] as const)('projects plain personal version details for a %s reader', async accessLevel => {
+        // Socket delivery is the network boundary. The addressed events are built by the real write path.
+        const events = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => {});
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const details = (bodyVersion: number) => ({
+            v: 1, artifactId: id, bodyVersion,
+            provenance: {
+                savedBy: { kind: 'agent', accountId: owner.id, sessionId: `writer-${bodyVersion}` },
+                skillCreator: { kind: 'agent', accountId: owner.id, sessionId: 'creator' },
+                source: { machineId: `machine-${bodyVersion}`, path: `src/${bodyVersion}.md`, sha: 'a'.repeat(64),
+                    ...(bodyVersion === 1 ? { rootPath: '/private/workspace' } : { sessionId: 'source-session', runId: 'source-run' }) },
+                ...(bodyVersion === 2 ? { restoredFromBodyVersion: 1 } : {}),
+            },
+        });
+        const expected = (bodyVersion: number) => accessLevel === 'admin' ? details(bodyVersion) : ({
+            v: 1, artifactId: id, bodyVersion,
+            provenance: {
+                savedBy: { kind: 'agent', accountId: owner.id },
+                skillCreator: { kind: 'agent', accountId: owner.id },
+                ...(bodyVersion === 2 ? { restoredFromBodyVersion: 1 } : {}),
+            },
+        });
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const readerHeaders = { 'x-test-user-id': reader.id };
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: ownerHeaders, payload: {
+                id, header: encodePlainArtifactStoredContent({ kind: 'text', title: 'Result' }),
+                body: encodePlainArtifactStoredContent({ body: 'First' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                provenance: encodePlainArtifactStoredContent(details(1)),
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: reader.id, accessLevel,
+                createdByAccountId: owner.id } });
+            const updated = await app.inject({ method: 'POST', url, headers: ownerHeaders, payload: {
+                body: encodePlainArtifactStoredContent({ body: 'Second' }), expectedBodyVersion: 1,
+                provenance: encodePlainArtifactStoredContent(details(2)),
+            } });
+            expect(updated.statusCode, updated.body).toBe(200);
+            const head = await app.inject({ method: 'GET', url, headers: readerHeaders });
+            expect(head.statusCode, head.body).toBe(200);
+            expect(decodePlainArtifactStoredContent(head.json().provenance)).toEqual(expected(2));
+            const list = await app.inject({ method: 'GET', url: '/v1/artifacts', headers: readerHeaders });
+            expect(list.statusCode, list.body).toBe(200);
+            const listed = list.json().find((row: { id: string }) => row.id === id);
+            expect(decodePlainArtifactStoredContent(listed.provenance)).toEqual(expected(2));
+            const history = await app.inject({ method: 'GET', url: `${url}/revisions`, headers: readerHeaders });
+            expect(history.statusCode, history.body).toBe(200);
+            expect(history.json().revisions.map((revision: { provenance: string }) => decodePlainArtifactStoredContent(revision.provenance)))
+                .toEqual([expected(1)]);
+            const old = await app.inject({ method: 'GET', url: `${url}/revisions/1`, headers: readerHeaders });
+            expect(old.statusCode, old.body).toBe(200);
+            expect(decodePlainArtifactStoredContent(old.json().provenance)).toEqual(expected(1));
+            const published = events.mock.calls.map(([event]) => event).find(event =>
+                event.userId === reader.id && event.payload.body.t === 'update-artifact')?.payload.body;
+            expect(published?.t).toBe('update-artifact');
+            if (published?.t !== 'update-artifact' || !published.provenance) throw new Error('Expected published version details');
+            expect(decodePlainArtifactStoredContent(published.provenance)).toEqual(expected(2));
+        });
+    });
+
+    it('keeps an Edit reader’s new source and retains the old version’s source for its manager', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const editorHeaders = { 'x-test-user-id': editor.id };
+        const header = encodePlainArtifactStoredContent({ kind: 'text', title: 'Result' });
+        const body1 = encodePlainArtifactStoredContent({ body: 'First' });
+        const body2 = encodePlainArtifactStoredContent({ body: 'Second' });
+        const details = (bodyVersion: number, accountId: string) => ({
+            v: 1, artifactId: id, bodyVersion,
+            provenance: {
+                savedBy: { kind: 'agent', accountId, sessionId: `writer-${bodyVersion}` },
+                source: { machineId: `machine-${bodyVersion}`, path: `src/${bodyVersion}.md`, sha: 'a'.repeat(64), rootPath: '/workspace' },
+            },
+        });
+        const original = details(1, owner.id);
+        const replacement = details(2, editor.id);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: ownerHeaders, payload: {
+                id, header, body: body1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                provenance: encodePlainArtifactStoredContent(original),
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: editor.id, accessLevel: 'edit',
+                createdByAccountId: owner.id } });
+            const payload = { body: body2, expectedBodyVersion: 1, provenance: encodePlainArtifactStoredContent(replacement) };
+            const update = await app.inject({ method: 'POST', url, headers: editorHeaders, payload });
+            expect(update.statusCode, update.body).toBe(200);
+            expect(update.json()).toMatchObject({ success: true, bodyVersion: 2 });
+            const head = await app.inject({ method: 'GET', url, headers: ownerHeaders });
+            expect(head.statusCode, head.body).toBe(200);
+            expect(decodePlainArtifactStoredContent(head.json().provenance)).toEqual(replacement);
+            const old = await app.inject({ method: 'GET', url: `${url}/revisions/1`, headers: ownerHeaders });
+            expect(old.statusCode, old.body).toBe(200);
+            expect(decodePlainArtifactStoredContent(old.json().provenance)).toEqual(original);
+            const conflict = await app.inject({ method: 'POST', url, headers: editorHeaders, payload });
+            expect(conflict.json()).toEqual({ success: false, error: 'version-mismatch', currentBody: body2, currentBodyVersion: 2 });
+        });
+    });
+
+    it('keeps the stored source and attribution when an Edit reader becomes Admin before recording checks', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const editorHeaders = { 'x-test-user-id': editor.id };
+        const header = encodePlainArtifactStoredContent({ kind: 'text', title: 'Result' });
+        const body = encodePlainArtifactStoredContent({ body: 'Words' });
+        const author = { kind: 'agent', accountId: owner.id } as const;
+        const source = { machineId: 'original', path: 'report.md', rootPath: '/workspace', sha: 'a'.repeat(64) };
+        const original = {
+            savedBy: { ...author, sessionId: 'writer' }, skillCreator: { ...author, sessionId: 'creator' }, source,
+        };
+        const details = (provenance: unknown) => ({ v: 1, artifactId: id, bodyVersion: 1, provenance });
+        await makeShareEligibleForTest(owner.id, editor.id);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: ownerHeaders, payload: {
+                id, header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                provenance: encodePlainArtifactStoredContent(details(original)),
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const grant = async (accessLevel: 'edit' | 'admin') => {
+                const result = await app.inject({ method: 'PUT', url: `${url}/access/grants`, headers: ownerHeaders, payload: {
+                    artifactId: id, principal: { kind: 'account', accountId: editor.id }, accessLevel,
+                } });
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            await grant('edit');
+            const read = async (headers: typeof ownerHeaders) => {
+                const response = await app.inject({ method: 'GET', url, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return decodePlainArtifactStoredContent(response.json().provenance);
+            };
+            const shortened = { savedBy: author, skillCreator: author };
+            const opened = ArtifactPrivateRevisionMetadataV1Schema.parse(await read(editorHeaders));
+            expect(opened).toEqual(details(shortened));
+            await grant('admin');
+            expect(await read(editorHeaders)).toEqual(details(original));
+
+            const checker = { kind: 'agent', accountId: editor.id, sessionId: 'checker' } as const;
+            const report = recordArtifactVersionChecksV1(opened.provenance, [{ name: 'Links open', outcome: 'passed' }], checker, 1);
+            const save = async (headers: typeof ownerHeaders, headerVersion: number, provenance: unknown) => {
+                const result = await app.inject({ method: 'POST', url, headers, payload: {
+                    header, expectedMetadataRevision: { headerVersion, bodyVersion: 1 },
+                    provenance: encodePlainArtifactStoredContent(details(provenance)),
+                } });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ success: true, headerVersion: headerVersion + 1, bodyVersion: 1 });
+            };
+            await save(editorHeaders, 1, report);
+            expect.soft(await read(ownerHeaders)).toEqual(details({ ...original, checks: report.checks }));
+            await grant('edit');
+            expect(await read(editorHeaders)).toEqual(details({
+                ...shortened,
+                checks: { ...report.checks, by: { kind: 'agent', accountId: editor.id } },
+            }));
+
+            const cleared = recordArtifactVersionChecksV1(report, [], author, 2);
+            expect(cleared).not.toHaveProperty('checks');
+            await save(ownerHeaders, 2, { ...cleared, source: { ...source, path: 'replacement.md' } });
+            expect(await read(ownerHeaders)).toEqual(details(original));
+        });
+    });
+
+    it('keeps all stored Team version details when an Edit reader sends other details', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Release notes' } });
+        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: owner.id, role: 'admin' },
+            { teamId: team.id, accountId: editor.id, role: 'member' }] });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const editorHeaders = { 'x-test-user-id': editor.id };
+        const header = encodePlainArtifactStoredContent({ kind: 'text', title: 'Release notes' });
+        const body = encodePlainArtifactStoredContent({ body: 'Notes for this release' });
+        const savedBy = { kind: 'agent', accountId: owner.id, sessionId: 'author-session' };
+        const source = { machineId: 'original', path: 'notes.md', rootPath: '/workspace', sha: 'a'.repeat(64) };
+        const original = { v: 1, artifactId: id, bodyVersion: 1, provenance: { savedBy, source } };
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: ownerHeaders, payload: {
+                id, owner: { kind: 'team', teamId: team.id }, header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                provenance: encodePlainArtifactStoredContent(original),
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: editor.id, accessLevel: 'edit',
+                createdByAccountId: owner.id } });
+            const opened = await app.inject({ method: 'GET', url, headers: editorHeaders });
+            expect(opened.statusCode, opened.body).toBe(200);
+            expect(opened.json().provenance).toBeNull();
+
+            const checker = { kind: 'person', accountId: editor.id };
+            const checks = { by: checker, at: 1, items: [{ name: 'Links open', outcome: 'passed' }] };
+            const result = await app.inject({ method: 'POST', url, headers: editorHeaders, payload: {
+                header, expectedMetadataRevision: { headerVersion: 1, bodyVersion: 1 },
+                provenance: encodePlainArtifactStoredContent({ ...original, provenance: { savedBy: checker, checks } }),
+            } });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({ success: true, bodyVersion: 1 });
+            const read = await app.inject({ method: 'GET', url, headers: ownerHeaders });
+            expect(decodePlainArtifactStoredContent(read.json().provenance)).toEqual({
+                ...original, provenance: { ...original.provenance, checks },
+            });
+        });
+    });
+
+    it.each(['missing fields', 'no details'] as const)('keeps a plain version with %s when an Edit reader saves its header', async fixture => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const editorHeaders = { 'x-test-user-id': editor.id };
+        const header = encodePlainArtifactStoredContent({ kind: 'text', title: 'Result' });
+        const body = encodePlainArtifactStoredContent({ body: 'Notes' });
+        const savedBy = { kind: 'person', accountId: owner.id };
+        const original = { v: 1, artifactId: id, bodyVersion: 1, provenance: { savedBy } };
+        const hasDetails = fixture === 'missing fields';
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: ownerHeaders, payload: {
+                id, header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                ...(hasDetails ? { provenance: encodePlainArtifactStoredContent(original) } : {}),
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: editor.id, accessLevel: 'edit',
+                createdByAccountId: owner.id } });
+            const save = (headerVersion: number, provenance?: string) => app.inject({ method: 'POST', url, headers: editorHeaders, payload: {
+                header, expectedMetadataRevision: { headerVersion, bodyVersion: 1 }, provenance,
+            } });
+            expect((await save(1)).json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 1 });
+            const submitted = { ...original, provenance: { savedBy, skillCreator: { kind: 'person', accountId: editor.id }, restoredFromBodyVersion: 1 } };
+            const result = await save(2, encodePlainArtifactStoredContent(submitted));
+            if (hasDetails) {
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ success: true, headerVersion: 3, bodyVersion: 1 });
+            } else {
+                expect.soft(result.statusCode, result.body).toBe(400);
+                expect.soft(result.json()).toEqual({ error: 'Invalid parameters' });
+            }
+            const read = await app.inject({ method: 'GET', url, headers: ownerHeaders });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json().headerVersion).toBe(hasDetails ? 3 : 2);
+            expect(read.json().provenance && decodePlainArtifactStoredContent(read.json().provenance)).toEqual(hasDetails ? original : null);
         });
     });
 
