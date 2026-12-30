@@ -1109,12 +1109,22 @@ it('opens a disposition row into its Source → Match → Decision → Effect ch
   expect(screen.findByTestId(`${rowId('filtered')}-chain`)).toBeNull();
 });
 
-it('shows a quiet check from its summary without opening the Run body', async () => {
+it.each([
+  ['available', 'workflows.triggers.row.skippedNothingToDo'],
+  ['unavailable', 'tools.workflowActivityView.unavailable'],
+] as const)('shows a quiet check with %s details without opening the Run body', async (details, subtitle) => {
   const run = createWorkflowRunSummaryFixture({
     id: 'run-quiet', ownerAccountId: 'account-a', state: 'skipped', skippedReason: 'no_work',
     origin: { kind: 'automation', automationId: 'hourly' },
   });
-  home.answer(serverId, route, { body: { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+  const body = details === 'available'
+    ? await createWorkflowRunListStorageFixture({
+      runs: [run], definition: createWorkflowDefinitionFixture({
+        blocks: [{ kind: 'wait', id: 'check', document: { text: 'Read the check', references: [], attachments: [] } }],
+      }),
+    })
+    : { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+  home.answer(serverId, route, { body });
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
 
   await waitForHomeGovernance(() =>
@@ -1124,7 +1134,7 @@ it('shows a quiet check from its summary without opening the Run body', async ()
   expect(home.requestsFor(route).map(request => request.input)).toEqual([
     expect.objectContaining({ operation: 'list' }),
   ]);
-  expect(screen.getTextContent()).toContain('Nothing to do');
+  expect(screen.getTextContent()).toContain(t(subtitle));
   await screen.pressByTestIdAsync('workflow-run-row:run-quiet');
   expect(routerPush).toHaveBeenCalledWith(createWorkflowRunRoute({ kind: 'occurrence', automationId: 'hourly', runId: 'run-quiet' }, serverId));
 });
