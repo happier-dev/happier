@@ -26,6 +26,8 @@ export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(To
   savedLeadSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   lastReturned: z.optional(z.strictObject({ by: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
     version: TaskResourceV1Schema.shape.version, addedAtSave: z.optional(z.literal(true)) })),
+  /** A worker had it and left it. Which Sessions that were stays with the Task. */
+  hadEarlierWorker: z.optional(z.literal(true)),
   readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
   ownerAccountId: z.optional(z.string().check(z.minLength(1))), access: z.optional(ResourceCallerAccessV1Schema),
   ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName, sharedByName: TaskResourceV1Schema.shape.sharedByName,

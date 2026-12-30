@@ -707,6 +707,44 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             ...(partial ? { unavailableTasks: [{ taskId: 'unreadable', ownerAccountId: 'account', error: 'task_content_unavailable', reason: 'recipient_key_pending' }] } : {}),
         } });
     });
+    it('reports a saved result and keeps the linked Sessions in the real Tasks list response', async () => {
+        const returner = { sessionId: 'earlier-session' };
+        const returned = { id: 'returned', title: 'Review the work', state: 'ready_for_review', done: false,
+            createdAt: 1, updatedAt: 2, version: 2, lastReturned: { by: returner, version: 1 },
+            linkedSessions: { 'manual-session': { title: 'Manual link', linkedAt: 1 } },
+        } as const;
+        const taken = { ...returned, id: 'taken', state: 'started', version: 3, claimedAt: 3,
+            attemptBinding: { sessionId: 'current-session' },
+        } as const;
+        const linked = { id: 'linked', title: 'Linked by hand', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1,
+            linkedSessions: { 'manual-session': { title: 'Manual link', linkedAt: 1 } } } as const;
+        // Handed over once; the next worker has let it go again.
+        const handedOver = { ...linked, id: 'handed-over', hadEarlierWorker: true,
+            linkedSessions: { ...linked.linkedSessions, 'first-session': { title: '', linkedAt: 2 } } } as const;
+        await withExternalTaskSource(async ({ aggregate }) => {
+            const result = TriageListEntriesResultV1Schema.parse(await aggregate.invokeAction('tasks/list-v1', {
+                v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'newest',
+            }, { surface: 'agent' }));
+            const entries = result.window.taskProjection?.entries;
+            expect(entries?.find(entry => entry.entryRef.entryId === 'returned')).toMatchObject({
+                hasEarlierWork: true,
+                result: { kind: 'complete', links: expect.arrayContaining([
+                    { entryRef: expect.objectContaining({ entryId: 'returned' }), sessionId: 'earlier-session',
+                        sourceInstanceId: expect.any(String), linkedAtMs: 2, displayPath: 'Review the work' },
+                    expect.objectContaining({ sessionId: 'manual-session' }),
+                ]) },
+            });
+            const claimed = entries?.find(entry => entry.entryRef.entryId === 'taken');
+            expect(claimed).toMatchObject({ claim: { attemptBinding: { sessionId: 'current-session' } } });
+            expect(claimed?.hasEarlierWork).toBe(true);
+            expect(entries?.find(entry => entry.entryRef.entryId === 'handed-over')).toMatchObject({ hasEarlierWork: true,
+                result: { links: expect.arrayContaining([expect.objectContaining({ sessionId: 'first-session' })]) } });
+            expect(entries?.find(entry => entry.entryRef.entryId === 'linked')).not.toHaveProperty('hasEarlierWork');
+        }, { machineUnavailable: true, initialTaskPage: true, accountTaskList: {
+            status: 'ok', scope: { serverId: 'home', accountId: 'account' }, todos: [returned, taken, linked, handedOver],
+            undoneOrder: ['returned', 'taken', 'linked', 'handed-over'], completedOrder: [],
+        } });
+    });
     it('sends the agent task lens completion boundary only to declared task kinds through admitted scan wiring', async () => {
         await withExternalTaskSource(async ({ aggregate }) => {
             const input = { v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'newest', tasks: { completedSinceMs: 100 } };

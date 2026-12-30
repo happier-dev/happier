@@ -341,6 +341,39 @@ export function deriveTodoClaimReleaseV1(claim: Pick<TodoItemV1, 'attemptBinding
   return null;
 }
 
+export function readTodoClaimedSessionIdV1(claim: Readonly<{
+  attemptBinding?: Readonly<{ sessionId: string }>;
+  claimedAt?: number;
+}> | undefined): string | undefined {
+  return claim?.claimedAt === undefined ? undefined : claim.attemptBinding?.sessionId;
+}
+
+/** A worker had this Task and left it: returned, handed over, released, or stopped by a cancelled or finished Task. */
+export function hasTodoEarlierWorkV1(todo: Readonly<{
+  settledClaim?: unknown;
+  lastReturned?: unknown;
+  previousWorkerSessionIds?: readonly string[];
+  hadEarlierWorker?: true;
+}>): boolean {
+  return todo.settledClaim !== undefined || todo.lastReturned !== undefined || todo.hadEarlierWorker === true
+    || (todo.previousWorkerSessionIds?.length ?? 0) > 0;
+}
+
+/** Status comes from the current worker, or from the Task itself once a worker had it and left it.
+ * A saved Job without a worker or earlier work gets status from its designated lead.
+ * A null worker or lead address means the designated Session could not be resolved. */
+export function selectTodoStatusSessionsV1<T>(
+  claimed: T | null | undefined,
+  readLinkedSessions: () => readonly T[],
+  hasEarlierWork?: boolean,
+  savedJobLead?: T | null,
+): readonly T[] {
+  if (claimed !== undefined) return claimed === null ? [] : [claimed];
+  if (hasEarlierWork) return [];
+  if (savedJobLead !== undefined) return savedJobLead === null ? [] : [savedJobLead];
+  return readLinkedSessions();
+}
+
 /** Bind work that has already been admitted to a Session attempt. */
 export function bindTodoClaimV1(todo: TodoItemV1, attemptBinding: TodoClaimAttemptBindingV1, now: number): TodoItemV1 {
   return { ...transitionTodoItemV1(todo, 'started', now), attemptBinding, claimedAt: now,
@@ -360,13 +393,14 @@ function clearTodoWorkerAssignee(todo: TodoItemV1, attempt: TodoClaimAttemptBind
 /** Take and release keep the last published result. A new result replaces it whole, so two attempts' facts never mix. */
 export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   claim: Extract<TodoClaimMutationV1, { kind: 'take' | 'release' | 'result' }>,
-  claimant: TodoClaimAttemptBindingV1 | undefined, readiness: TodoReadinessV1 | undefined, now: number):
+  claimant: TodoClaimAttemptBindingV1 | undefined, readiness: TodoReadinessV1 | undefined, now: number, serverId: string):
   { ok: true; todo: TodoItemV1 } | { ok: false; reason: 'invalid_input' | 'task_claim_lost' | 'task_not_ready' | Extract<TodoReadinessV1, { ready: false }>['reason'] } {
   if (claim.kind === 'take') {
     if (state !== 'started') return { ok: false, reason: 'invalid_input' };
     const attemptBinding = claim.attemptBinding ?? claimant;
     if (!attemptBinding) return { ok: false, reason: 'task_claim_lost' };
-    if (claim.replaceAttempt && !sameTodoAttempt(claim.replaceAttempt, todo.attemptBinding ?? todo.settledClaim?.attempt)) {
+    const previousAttempt = todo.attemptBinding ?? todo.settledClaim?.attempt;
+    if (claim.replaceAttempt && !sameTodoAttempt(claim.replaceAttempt, previousAttempt)) {
       return { ok: false, reason: 'task_claim_lost' };
     }
     const reason = readiness?.ready === false ? readiness.reason : undefined;
@@ -378,6 +412,14 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
     }
     const updated = bindTodoClaimV1(todo, attemptBinding, now);
     if (todo.attemptBinding?.sessionId !== attemptBinding.sessionId) rememberTodoWorker(updated, todo.attemptBinding);
+    const previousSessionId = previousAttempt?.sessionId;
+    if (previousSessionId !== undefined && previousSessionId !== attemptBinding.sessionId) {
+      const links = todo.linkedSessions ?? {};
+      const alreadyLinked = Object.hasOwn(links, previousSessionId) || Object.values(links).some(({ session }) =>
+        session?.serverId === serverId && session.sessionId === previousSessionId);
+      // The old attempt supplies a Session ID, but no account or title. Use the existing bare link.
+      if (!alreadyLinked) updated.linkedSessions = { ...links, [previousSessionId]: { title: '', linkedAt: now } };
+    }
     delete updated.takeReceipt;
     return { ok: true, todo: updated };
   }

@@ -66,6 +66,9 @@ export type InternalTaskDetailDataV1 = Readonly<{
   /** Added for this viewer's mounted Notes surface from the admitted Discussion read. */
   discussionQuoteAuthors?: ReturnType<typeof discussionQuoteAuthorsSchema.parse>;
   state?: string;
+  savedJobLeadSessionId?: string;
+  /** A worker returned it or handed it over. */
+  hasEarlierWork?: true;
   notes?: string;
   access?: InternalTaskDetailAccessV1;
   links?: readonly InternalTaskDetailLinkV1[];
@@ -147,6 +150,8 @@ export function readInternalTaskDetailDataV1(
         ...(nonEmptyString(pause.title) ? { title: pause.title } : {}),
         ...(typeof pause.reason === 'string' ? { reason: pause.reason } : {}) } } : {}),
     ...(nonEmptyString(record.state) ? { state: record.state } : {}),
+    ...(nonEmptyString(record.savedJobLeadSessionId) ? { savedJobLeadSessionId: record.savedJobLeadSessionId } : {}),
+    ...(record.hasEarlierWork === true ? { hasEarlierWork: true } : {}),
     ...(typeof record.notes === 'string' ? { notes: record.notes } : {}),
     ...(pauseAccess.success ? { pauseAccess: pauseAccess.data } : {}),
     ...(access.success ? { access: access.data } : {}),
@@ -185,7 +190,7 @@ export function projectInternalTaskExactListEntryV1(
 ): InternalTaskListProjection['entries'][number] | undefined {
   const detail = readInternalTaskDetailDataV1(read.detailData);
   if (detail?.sessionLinks?.kind !== 'complete') return undefined;
-  const { claim } = detail;
+  const { claim, hasEarlierWork, savedJobLeadSessionId } = detail;
   return {
     entryRef,
     result: { kind: 'complete', links: detail.sessionLinks.links.map(({ localRef: _localRef, ...link }) => ({
@@ -195,5 +200,7 @@ export function projectInternalTaskExactListEntryV1(
     lanes: [{ source: entryRef.source, sourceInstanceId, displayLabel: sourceInstanceId, kindIds: [entryRef.kindId],
       health: { kind: 'complete' } }] },
     ...(claim === undefined || read.taskVersion === undefined ? {} : { claim: { ...claim, version: read.taskVersion } }),
+    ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
+    ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
   };
 }

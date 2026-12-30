@@ -57,7 +57,7 @@ import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js
 import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
 import { useIssueTaskLinks } from './useIssueTaskLinks.js';
 import { TriageLinkedTasks } from './linkedTasks.js';
-import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
+import { readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import { readTriageComparisonSource } from './readComparison.js';
 import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
@@ -1425,25 +1425,27 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     : composition.tabs.find((tab) => tab.kind === 'shared' && tab.id === 'checks' && tab.from === 'fixPullRequest')?.summary;
   // One public Session read feeds the permission card, agent step and mounted
   // command titles. Only changed titles propagate back into the shell's commands.
-  const liveSessionId = header.linkedSessions[0]?.sessionId ?? null;
+  const taskDetailData = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? detail.input.detailData : undefined;
+  const taskReview = React.useMemo(() => readInternalTaskDetailDataV1(taskDetailData), [taskDetailData]);
+  const claimedSessionId = readTodoClaimedSessionIdV1(taskReview?.claim);
+  const hasEarlierWork = taskReview?.hasEarlierWork;
+  const savedJobLeadSessionId = taskReview?.savedJobLeadSessionId;
   const linkedSessionIds = React.useMemo(() => header.linkedSessions.map((session) => session.sessionId), [header.linkedSessions]);
-  const linkedSessionStates = useSessionStates(linkedSessionIds, {
+  const statusSessionIds = React.useMemo(() =>
+    selectTodoStatusSessionsV1(claimedSessionId, () => linkedSessionIds, hasEarlierWork, savedJobLeadSessionId),
+  [claimedSessionId, linkedSessionIds, hasEarlierWork, savedJobLeadSessionId]);
+  const liveSessionId = statusSessionIds[0] ?? null;
+  const sessionReadIds = React.useMemo(() => liveSessionId !== null && !linkedSessionIds.includes(liveSessionId)
+    ? [...linkedSessionIds, liveSessionId] : linkedSessionIds, [linkedSessionIds, liveSessionId]);
+  const linkedSessionStates = useSessionStates(sessionReadIds, {
     includeActivity: tabSelection.value === 'activity',
     includeWaitingAnswer: true,
   }).sessions;
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
-  // A Happier Task's own read (state, last Run, live claim); its claiming Session is one of its links, so a released
-  // claim is read from the same Session states.
-  const taskDetailData = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? detail.input.detailData : undefined;
-  const taskReview = React.useMemo(() => readInternalTaskDetailDataV1(taskDetailData), [taskDetailData]);
   const startedTaskReadyForReview = React.useMemo(() => {
-    if (taskReview?.state !== 'started' || taskReview.claim === undefined) return false;
-    const states = linkedSessionIds.flatMap(sessionId => {
-      const state = linkedSessionStates.get(sessionId)?.state;
-      return state == null ? [] : [selectAgentState(state)];
-    });
-    return readTriageStartedTaskGroup(taskReview.claim, states, snapshot?.taskReadiness) === 'ready_for_review';
-  }, [taskReview?.state, taskReview?.claim, linkedSessionIds, linkedSessionStates, snapshot?.taskReadiness]);
+    if (taskReview?.state !== 'started' || claimedSessionId === undefined || liveSession.state === null) return false;
+    return readTriageStartedTaskGroup(selectAgentState(liveSession.state), snapshot?.taskReadiness) === 'ready_for_review';
+  }, [taskReview?.state, claimedSessionId, liveSession.state, snapshot?.taskReadiness]);
   const pause = taskReview?.pause;
   const pausePersonId = pause?.by.kind === 'person' ? pause.by.accountId : undefined;
   const acceptedBy = taskReview?.acceptance?.by;
@@ -1504,20 +1506,20 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       <TaskWriteNotice result={taskPause.failure ?? taskDeletion.failure} />
     </>
   );
-  const claimRelease = taskReview?.claim === undefined ? null : readTriageTaskClaimReleaseV1(taskReview.claim,
-    linkedSessionStates.get(taskReview.claim.attemptBinding.sessionId)?.state?.taskClaimFacts);
-  const activeClaim = claimRelease === null ? taskReview?.claim?.attemptBinding : undefined;
+  const claimRelease = claimedSessionId === undefined || taskReview?.claim === undefined ? null
+    : readTriageTaskClaimReleaseV1(taskReview.claim, linkedSessionStates.get(claimedSessionId)?.state?.taskClaimFacts);
+  const activeClaim = claimedSessionId !== undefined && claimRelease === null ? taskReview?.claim?.attemptBinding : undefined;
   const assignedSessionId = taskReview?.assignedAgent?.sessionId;
-  const questionSessionId = taskReview?.claim !== undefined
+  const questionSessionId = claimedSessionId !== undefined
     ? activeClaim?.sessionId ?? null
-    : assignedSessionId !== undefined && linkedSessionIds.includes(assignedSessionId) ? assignedSessionId : liveSessionId;
+    : assignedSessionId !== undefined && statusSessionIds.includes(assignedSessionId) ? assignedSessionId : liveSessionId;
   const assignedAgent = taskReview?.assignedAgent === undefined ? undefined
     : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
   const assignedAgentBrand = linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent?.brand?.pluginId;
-  // An Agent holds the task, or a linked Session is working or waiting for an answer.
   const agentAtWork = activeClaim !== undefined
-    || [...linkedSessionStates.values()].some(({ state }) => {
-      const status = state === null ? null : describeTriageAgentStatusV1(state);
+    || statusSessionIds.some((sessionId) => {
+      const state = linkedSessionStates.get(sessionId)?.state;
+      const status = state == null ? null : describeTriageAgentStatusV1(state);
       return status !== null && ['working', 'permission', 'action', 'input'].includes(status.kind);
     });
   const liveState = liveSession.state;
@@ -1551,10 +1553,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const activityAgent = React.useMemo(() => ({
     events: activitySessionEvents,
     refreshGeneration,
-    tail: header.linkedSessions.length === 0 ? null : (
+    tail: liveSessionId === null || header.linkedSessions.length === 0 ? null : (
       <TriageAgentStep
         onSelectSession={selectInlineSession}
         variant="card"
+        liveSessionId={liveSessionId}
         sessions={header.linkedSessions}
         hasMore={false}
         live={liveSession}
@@ -1563,7 +1566,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     ),
     next: activityNext === null ? null : <TriageActivityNext sentence={activityNext} text={text} />,
     ...(activityTailHeading === undefined ? {} : { tailHeading: activityTailHeading }),
-  }), [activityNext, activityTailHeading, activitySessionEvents, header.linkedSessions, liveSession, refreshGeneration, reviewEntry, reviewId, selectInlineSession, text]);
+  }), [activityNext, activityTailHeading, activitySessionEvents, header.linkedSessions, liveSession, liveSessionId, refreshGeneration, reviewEntry, reviewId, selectInlineSession, text]);
   const companionInput = detail?.kind === 'ready' && header.linkedSessions.length > 0
     ? buildTriageEntryDetailLaunchInput({
         entryRef: detail.input.observation.entryRef,
@@ -1724,7 +1727,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         } })}
         {...(acceptedBy === undefined ? {} : { acceptedBy: { you: acceptedBy.kind === 'person' && acceptedPersonId === undefined,
           ...(acceptedByName == null ? {} : { name: acceptedByName }) } })}
-        returnedBy={linkedSessionStates.get(taskReview?.claim?.attemptBinding.sessionId ?? taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent?.displayName}
+        returnedBy={linkedSessionStates.get(taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent?.displayName}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
         // hairline over an empty section.
         renderAgentStep={() => header.linkedSessions.length === 0 && agentEntry === null ? null : (

@@ -1,5 +1,5 @@
 import { isPluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
-import { readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
+import { hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.js';
 
@@ -28,6 +28,17 @@ export type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { 
 /** This source addresses one Task, so a saved plan's answer never comes back to it. */
 type TaskRead = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'unavailable' | 'plan_applied' }>;
 type Task = TaskList['todos'][number];
+export function readInternalTaskStatusFacts(task: Task | undefined): Readonly<{
+  takenBySessionId: string | undefined;
+  hasEarlierWork: true | undefined;
+  savedJobLeadSessionId: string | undefined;
+}> {
+  return {
+    takenBySessionId: readTodoClaimedSessionIdV1(task),
+    hasEarlierWork: task !== undefined && hasTodoEarlierWorkV1(task) ? true : undefined,
+    savedJobLeadSessionId: task?.group === true ? readSavedLeadSessionId(task) : undefined,
+  };
+}
 type TaskFields = Exclude<PluginActionInputById['tasks.internal.edit'], { expectedLeadSessionId: string }>['fields'];
 type TaskReadContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
 type TaskListReadContext = Readonly<{
@@ -365,6 +376,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
   const assignee = task.owner;
   const ask = readInternalTaskAskV1(task);
   const acceptance = readTodoReturnAcceptanceV1(task);
+  const { savedJobLeadSessionId, hasEarlierWork } = readInternalTaskStatusFacts(task);
   return { ...observation(task, list, children), localRef, taskFields: {
     title: task.title, body: task.notes ?? '', assigneeIds: assignee === undefined ? [] : [assignee],
     labelIds: [...(task.labels ?? [])], dueDate: taskDueDate(task),
@@ -373,6 +385,8 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     discussion: task.discussion ?? null,
   }, detailData: {
     state: task.state,
+    ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
+    ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
     ...(task.readiness?.ready !== false || task.readiness.reason !== 'on_hold' ? {} : { pause: { taskId: task.readiness.taskId, ...task.readiness.hold,
       ...(holderTask === undefined ? {} : { title: projectTriageDisplayTextV1(holderTask.title).value }) },
       ...(holderTask?.access === undefined ? {} : { pauseAccess: holderTask.access }) }),
@@ -403,6 +417,9 @@ type OwnTaskFacts = Pick<NonNullable<PluginWorkItemV1['task']>, 'workSpendingLim
 export type InternalTaskBatchResultV1 = Readonly<{
   observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   sessionLinks: TriageSourceReadSessionLinksResultV1;
+  claim?: Task['attemptBinding'];
+  hasEarlierWork?: true;
+  savedJobLeadSessionId?: string;
   savedLeadSessionId?: string;
   ownTaskFacts?: OwnTaskFacts;
   parent?: Readonly<{ ref: TriageEntryRefV1; title: string }>;
@@ -446,7 +463,12 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
       ? byId.get(taskKey(task.parentId, ownerOf(task, list))) : undefined;
     const holder = task?.readiness?.ready === false && task.readiness.reason === 'on_hold' && task.readiness.taskId !== task.id
       ? byId.get(taskKey(task.readiness.taskId, ownerOf(task, list))) : undefined;
+    const { takenBySessionId, hasEarlierWork, savedJobLeadSessionId } = readInternalTaskStatusFacts(task);
+    const claim = takenBySessionId === undefined ? undefined : task?.attemptBinding;
     return {
+      ...(claim === undefined ? {} : { claim }),
+      ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
+      ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
       observation: task === undefined
         ? { kind: 'unresolved', localRef: input.localRef, failure: missing === undefined
           ? { class: 'permission', code: 'task_not_found' } : UNAVAILABLE }
@@ -690,6 +712,8 @@ export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): 
   links: ReadonlyMap<string, number>;
   /** The Session that took it. */
   takenBySessionId?: string;
+  /** A worker returned it or handed it over, even if a newer one has taken it. */
+  hasEarlierWork?: true;
   /** Given to this Session, which has not taken it. It names the Session and says nothing about the Task's progress. */
   assignedSessionId?: string;
 }> {
@@ -701,12 +725,13 @@ export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): 
     const id = link.session?.sessionId ?? key;
     if (!links.has(id)) links.set(id, link.linkedAt);
   }
-  // Take also binds a Session. An earlier Run by itself is history.
-  const takenBySessionId = task.claimedAt === undefined ? undefined : task.attemptBinding?.sessionId;
+  const { takenBySessionId, hasEarlierWork } = readInternalTaskStatusFacts(task);
   if (takenBySessionId !== undefined && !links.has(takenBySessionId)) links.set(takenBySessionId, task.claimedAt!);
   const returnedBy = task.lastReturned?.by;
-  if (ownerAccountId === scope.accountId && task.claimedAt === undefined && returnedBy && returnedBy.runId === undefined
+  if (ownerAccountId === scope.accountId && takenBySessionId === undefined && returnedBy !== undefined && returnedBy.runId === undefined
     && !links.has(returnedBy.sessionId)) links.set(returnedBy.sessionId, task.updatedAt);
   return { links, ...(takenBySessionId === undefined ? {} : { takenBySessionId }),
-    ...(task.assignee?.kind === 'session' && !links.has(task.assignee.sessionId) ? { assignedSessionId: task.assignee.sessionId } : {}) };
+    ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
+    ...(task.assignee?.kind === 'session' && !links.has(task.assignee.sessionId)
+      ? { assignedSessionId: task.assignee.sessionId } : {}) };
 }

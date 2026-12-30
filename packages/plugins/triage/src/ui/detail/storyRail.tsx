@@ -69,8 +69,10 @@ export function TriageAgentStep(props: Readonly<{
   pageState?: 'idle' | 'loading' | 'failed';
   onLoadMore?: () => void;
   onSelectSession?: (sessionId: TriageLinkedSessionProjectionV1['sessionId']) => void;
-  /** The live read of `sessions[0]`, owned by the detail so the card and step share one watch. */
+  /** The live Session read, owned by the detail so the card and step share one watch. */
   live: SessionStateReadV1;
+  /** The live card's destination when the Task has a designated worker. */
+  liveSessionId?: string;
   /** The detail's live reads of the linked Sessions. */
   sessionStates?: ReadonlyMap<string, SessionStateReadV1>;
   /** This entry, as the Reviews read names it. */
@@ -190,8 +192,7 @@ export function TriageAgentStep(props: Readonly<{
     </>
   );
   if (props.variant === 'card') {
-    // The Activity's last word (lab c7 Activity): the shared Session card for the most recent linked Session.
-    const sessionId = props.sessions[0]?.sessionId;
+    const sessionId = props.liveSessionId ?? props.sessions[0]?.sessionId;
     if (sessionId === undefined) return null;
     return (
       <SessionCard

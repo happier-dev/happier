@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { readInternalTaskDetailDataV1 } from './detailData.js';
+import { projectInternalTaskExactListEntryV1, readInternalTaskDetailDataV1 } from './detailData.js';
 
 describe('readInternalTaskDetailDataV1', () => {
   it('preserves comment access from the exact Task read', () => {
@@ -16,5 +16,12 @@ describe('readInternalTaskDetailDataV1', () => {
   it('keeps no claim fact from a malformed attempt binding', () => {
     expect(readInternalTaskDetailDataV1({ state: 'started', claim: { attemptBinding: { runId: 'r-1' }, claimedAt: 40 } }))
       .toEqual({ state: 'started' });
+  });
+
+  it('keeps the edited lead and the earlier work of a Task when its list row is refreshed alone', () => {
+    const entryRef = { source: { id: 'internal-tasks', kind: 'internalTask' }, collisionScope: 'personal', kindId: 'task', entryId: 'job' };
+    expect(projectInternalTaskExactListEntryV1({ taskVersion: 3, detailData: {
+      state: 'unstarted', savedJobLeadSessionId: 'new-lead', hasEarlierWork: true, sessionLinks: { kind: 'complete', links: [] },
+    } }, entryRef as Parameters<typeof projectInternalTaskExactListEntryV1>[1], 'personal')).toMatchObject({ savedJobLeadSessionId: 'new-lead', hasEarlierWork: true });
   });
 });

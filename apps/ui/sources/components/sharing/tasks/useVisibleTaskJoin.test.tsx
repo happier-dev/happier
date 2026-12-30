@@ -145,7 +145,7 @@ it.each(['version conflict', 'lost Take answer'] as const)('continues the same S
         if (!matchesTodoTakeReplayV1({ ...exactTake, todo: task, version, expectedVersion })) {
             if (version !== expectedVersion) return { type: 'linkPending', takeRefusal: 'task_version_conflict' };
             const claimed = transitionTodoClaimV1(task, 'started', { kind: 'take', attemptBinding: attempt },
-                undefined, { ready: true }, 2);
+                undefined, { ready: true }, 2, 'home');
             if (!claimed.ok) throw new Error(claimed.reason);
             task = { ...claimed.todo, takeReceipt: { key: exactTake.key, requester: exactTake.requester } };
             version += 1;

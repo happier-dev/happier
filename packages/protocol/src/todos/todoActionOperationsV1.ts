@@ -47,7 +47,7 @@ function readOwnedTodoSavedLeadSessionId(todo: TodoItemV1, requesterAccountId: s
 }
 const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId) => {
   const savedLeadSessionId = readOwnedTodoSavedLeadSessionId(item, requesterAccountId, ownerAccountId);
-  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, previousWorkerSessionIds: _previousWorkers,
+  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, previousWorkerSessionIds: previousWorkers,
     runLink, owner, assignee, ...todo } = item;
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
@@ -60,6 +60,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string, 
     ...(assignee === undefined || assignee.kind === 'person' ? {} : { assignee }),
     ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
     ...(returnedRun === undefined ? {} : { runLink: returnedRun }),
+    ...(previousWorkers === undefined || previousWorkers.length === 0 ? {} : { hadEarlierWorker: true as const }),
     ...(lastReturned === undefined ? {} : { lastReturned }) };
 };
 const includeVisibleParent = <T extends TodoItemV1>(todo: T, visible: boolean) => {
@@ -824,7 +825,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         ? await settleTodoLinkedWorkV1({ todo: existing, expectedVersion: version, claim, state, acceptedBy,
           serverId: args.scope.serverId, now, evidence: args.linkedEvidence })
         : !state ? { ok: false as const, reason: 'invalid_input' as const }
-          : claim ? transitionTodoClaimV1(existing, state, claim, args.claimant, readiness, now)
+          : claim ? transitionTodoClaimV1(existing, state, claim, args.claimant, readiness, now, args.scope.serverId)
             : { ok: true as const, todo: transitionTodoItemV1(existing, state, now) };
       if (!result.ok) return result;
       const { todo } = result;

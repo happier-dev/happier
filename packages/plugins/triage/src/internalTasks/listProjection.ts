@@ -17,6 +17,8 @@ export const InternalTaskListProjectionSchema = defineProtocolObject({
     entryRef: TriageEntryRefV1Schema,
     result: TriageReadSourceSessionLinksResultV1Schema,
     groupTask: defineProtocolLiteral(true).optional(),
+    hasEarlierWork: defineProtocolLiteral(true).optional(),
+    savedJobLeadSessionId: text.optional(),
     claim: defineProtocolObject({
       attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema,
       claimedAt: defineProtocolNumber().optional(),

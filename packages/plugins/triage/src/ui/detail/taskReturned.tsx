@@ -132,16 +132,22 @@ export function TriageTaskReturned(props: Readonly<{
       </Row>
     </Row>
   );
+  const returnedBy = props.agentName === undefined ? undefined
+    : text('plugins.triage.tasks.returned.by', '{agent} brought it back.', { agent: props.agentName });
   if (complete === null) {
     // The link leads to the result; without one, this is the only place to read it.
     const shown = accepted !== null && changesUrl !== undefined ? null : result;
-    return shown === null && accepted === null ? null
-      : <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>{accepted}{shown}</Stack>;
+    return shown === null && accepted === null ? null : (
+      <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
+        {returnedBy === undefined ? null : <Text variant="meta" tone="secondary" value={returnedBy} />}
+        {accepted}
+        {shown}
+      </Stack>
+    );
   }
   const pullRequest = acceptance?.pullRequest;
   const said = [
-    props.agentName === undefined ? undefined
-      : text('plugins.triage.tasks.returned.by', '{agent} brought it back.', { agent: props.agentName }),
+    returnedBy,
     props.place?.lastOf === undefined ? undefined
       : text('plugins.triage.tasks.returned.last', 'It’s the last one of {phase}.', { phase: props.place.lastOf }),
     accepted !== null && pullRequest === 'open'

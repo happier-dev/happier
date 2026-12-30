@@ -4622,3 +4622,63 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
         await composition.reconcile([]);
     }
 });
+
+it.each(['own', 'shared'])('uses the current worker’s agent mark in Discussion Details after handover of %s Task', async whose => {
+    const { serverId, scope, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { ParticipantAgentMark } = await import('./DiscussionParticipantsPopover');
+    const { buildTaskResourceChangeEntityIdV1, TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const { bindTodoClaimV1, createTodoItemV1, transitionTodoClaimV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+    const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const discussionId = 'committed-thread';
+    expect((await client.create({ creationLocalId: 'handover', messageLocalId: 'handover-root', title: 'Release discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Who is reviewing this?' }] } })).kind).toBe('succeeded');
+    const first = { sessionId: 'first-worker' };
+    const next = { sessionId: 'next-worker' };
+    storage.getState().applySessions([
+        createSessionFixture({ id: first.sessionId, serverId, metadata: { path: '/repo', host: 'box', machineId: 'machine',
+            flavor: 'codex', homeDir: '/home/alice', summary: { text: 'First review', updatedAt: 1 } } }),
+        createSessionFixture({ id: next.sessionId, serverId, metadata: { path: '/repo', host: 'box', machineId: 'machine',
+            flavor: 'claude', homeDir: '/home/alice', summary: { text: 'Second review', updatedAt: 1 } } }),
+    ]);
+    const created = createTodoItemV1({ id: 'review', title: 'Review release', discussion: { serverId, discussionId } }, 1);
+    // Somebody else's Task names this Account's Sessions by their full address.
+    const shared = whose === 'shared';
+    const started = bindTodoClaimV1(shared ? { ...created, linkedSessions: Object.fromEntries([first, next].map(({ sessionId }) =>
+        [sessionId, { title: '', linkedAt: 1, session: { serverId, accountId: scope.accountId, sessionId } }])) } : created, first, 2);
+    const ownerAccountId = shared ? 'somebody-else' : scope.accountId;
+    let task = started;
+    let version = 1;
+    homes.answer(serverId, 'GET /v1/tasks', { select: () => ({ body: TaskResourcesListResponseV1Schema.parse({ tasks: [{
+        taskId: task.id, ownerAccountId, access: shared ? 'edit' : 'owner', encryptionMode: 'plain', encryptedDataKey: null,
+        version, content: { t: 'plain', v: task },
+    }] }) }) });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+    function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
+    const screen = await renderScreen(<AppPaneProvider><PaneControls /><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+    } /></AppPaneProvider>);
+    try {
+        await act(async () => { pane.current!.openRight({ tabId: 'discussionDetails' }); });
+        const row = `discussion-details-task-${internalTaskLocalRefV1(task.id, shared ? ownerAccountId : undefined).entryId}`;
+        const agent = () => screen.findByTestId(row)?.findAllByType(ParticipantAgentMark)[0]?.props.agentId;
+        await vi.waitFor(() => expect(agent()).toBe('codex'));
+
+        const handover = transitionTodoClaimV1(started, 'started', { kind: 'take', replaceAttempt: first }, next,
+            { ready: false, reason: 'task_claimed' }, 3, serverId);
+        if (!handover.ok) throw new Error(handover.reason);
+        expect(handover.todo.linkedSessions).toHaveProperty(first.sessionId);
+        task = handover.todo;
+        version = 2;
+        await act(async () => {
+            publishActivePluginCollectionChanges([{ kind: 'kv', cursor: 1, changedAt: 3,
+                entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: task.id }) }], undefined, scope);
+        });
+        await vi.waitFor(() => expect(agent()).toBe('claude'));
+    } finally {
+        await screen.unmount();
+    }
+});

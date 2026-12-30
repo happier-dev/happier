@@ -33,7 +33,7 @@ import { TriageReadSavedViewsInputV1Schema } from '../actions/savedViewsProtocol
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { MenuSubmenu, TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
-import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost, type PluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { triageSourcePanelIntentKeyV1 } from '@happier-dev/triage-sources/runtime';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
@@ -1000,7 +1000,7 @@ let currentHarness: ReturnType<typeof createHarness> | null = null;
 let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefined }> | null = null;
 let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
-type OwnHost = Readonly<{ taskOwnWork?: HostTaskOwnWork; renderTaskPersonTop?: (props: TaskPersonTopProps) => React.ReactNode }>;
+type OwnHost = Partial<Pick<PluginUiPresentationHost, 'taskOwnWork' | 'renderTaskPersonTop' | 'renderSessionQuestion' | 'renderSessionPart'>>;
 function OwnPresentationHost({ children, parentMenu, ...own }: React.PropsWithChildren<OwnHost & Readonly<{ parentMenu?: boolean }>>) {
     const host = useOptionalPluginUiPresentationHost()!;
     return <PluginUiPresentationHostProviderInternal host={{ ...host, ...own, ...(parentMenu !== true ? {} : { renderPopover: popover => {
@@ -1036,6 +1036,8 @@ async function mountShell(
         taskOwnWork?: HostTaskOwnWork;
         renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
         parentMenu?: boolean;
+        renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
+        renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
         responsible?: boolean;
         exactReadFailure?: TriageSourceFailureV1;
         partialScan?: boolean;
@@ -1178,12 +1180,16 @@ async function mountShell(
                         activity: { active: options.activeSurface ?? true } });
                 const shown = dataClient === undefined ? entry
                     : React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
-                const { taskOwnWork, renderTaskPersonTop, parentMenu } = options;
-                if (taskOwnWork === undefined && renderTaskPersonTop === undefined && parentMenu === undefined) return shown;
+                const own: OwnHost = {
+                    ...(options.taskOwnWork === undefined ? {} : { taskOwnWork: options.taskOwnWork }),
+                    ...(options.renderTaskPersonTop === undefined ? {} : { renderTaskPersonTop: options.renderTaskPersonTop }),
+                    ...(options.renderSessionQuestion === undefined ? {} : { renderSessionQuestion: options.renderSessionQuestion }),
+                    ...(options.renderSessionPart === undefined ? {} : { renderSessionPart: options.renderSessionPart }),
+                };
+                if (Object.keys(own).length === 0 && options.parentMenu === undefined) return shown;
                 // Inside the surface's own provider, which the test host's Action buttons need too.
                 const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
-                return React.cloneElement(root, undefined, <OwnPresentationHost {...(taskOwnWork === undefined ? {} : { taskOwnWork })} {...(parentMenu === undefined ? {} : { parentMenu })}
-                    {...(renderTaskPersonTop === undefined ? {} : { renderTaskPersonTop })}>{root.props.children}</OwnPresentationHost>);
+                return React.cloneElement(root, undefined, <OwnPresentationHost {...own} {...(options.parentMenu === undefined ? {} : { parentMenu: options.parentMenu })}>{root.props.children}</OwnPresentationHost>);
             },
             surfaceContext: options.hostTarget?.ready === false
                 ? { ...accountSurface, machineConnectionPending: options.hostTarget.pending ?? true,
@@ -5165,6 +5171,8 @@ describe('opening a row into the source detail', () => {
 async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     selection?: ReturnType<TaskGraphFixture['ref']>;
     readSession?: PluginUiTestkitHostHandlers['readSession'];
+    renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
+    renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
     query?: string;
     watchAccountData?: PluginUiDataClient['watchAccountData'];
     onOpenTaskGraphDestination?: (subPath: string) => void;
@@ -5176,6 +5184,8 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         automaticDemandOnly: options.query === undefined,
         watchAccountData: options.watchAccountData,
         readSession: options.readSession,
+        renderSessionQuestion: options.renderSessionQuestion,
+        renderSessionPart: options.renderSessionPart,
         subPath: buildTriageRouteSubPathV1({
             ...(taskGraph.viewer.accountId === 'guest' ? TRIAGE_ROUTE_DEFAULT_LENS_V1 : TRIAGE_MY_TASKS_ROUTE_LENS_V1),
             ...(options.query === undefined ? {} : { filters: { ...TRIAGE_MY_TASKS_ROUTE_LENS_V1.filters, tasks: 'everyone' } }),
@@ -5335,6 +5345,162 @@ it('preserves Pi and its Session tab on a viewer-qualified own Task address', as
         await expect(page.getByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
         await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
         await vi.waitFor(() => expect(document.body.textContent).toContain('Pi’s work'));
+    } finally { await graph.kit.dispose(); }
+});
+
+it('shows the worker on the Task and the earlier permission on its own Session card', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const task = graph.rows.get('todo.old')!;
+        task.value = { ...graph.readStored('old'), linkedSessions: {
+            session: { title: 'Pi work', linkedAt: 2 },
+            earlier: { title: 'Earlier work', linkedAt: 3 },
+        } };
+        const currentSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', { readSession: input => input.sessionId === 'earlier'
+            ? { sessionId: 'earlier', title: 'Earlier work', agent: { agentId: 'codex', displayName: 'Codex' },
+                lifecycle: 'active', runtime: 'waiting', operational: 'permission_required',
+                workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention',
+                    attentionType: 'approval', word: 'Permission required' },
+                pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }] }
+            : currentSession(input) });
+        await vi.waitFor(async () => {
+            expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
+                document.body.textContent ?? '').toBeDefined();
+        });
+        expect(document.body.textContent).toContain('Pi’s work');
+        const earlier = document.querySelector('[data-testid="triage-session-card-earlier"]');
+        expect(earlier?.textContent).toContain('Codex needs you');
+        await expect(page.getByRole('button', { name: 'Open Earlier work' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps a late permission on the returned Session card while the Task stays Ready for review', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'ready_for_review',
+            settledClaim: { expectedVersion: 0, attempt: { sessionId: 'session' } },
+        };
+        const page = await openGraphPage(graph, 'old', { readSession: ({ sessionId }) => ({
+            sessionId, title: 'Returned work', agent: { agentId: 'pi', displayName: 'Pi' },
+            lifecycle: 'active', runtime: 'waiting', operational: 'permission_required',
+            workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention',
+                attentionType: 'approval', word: 'Permission required' },
+            pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }],
+        }) });
+        await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Open Returned work' })).resolves.toBeDefined();
+        const card = document.querySelector('[data-testid="triage-session-card-session"]');
+        expect(card?.textContent).toContain('Pi needs you');
+        await expect(page.queryByRole('button', { name: 'Allow once' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+function graphPermissionSession(sessionId: string, title: string, summary = 'Check the migration') {
+    return {
+        sessionId, title, agent: { agentId: 'codex', displayName: 'Codex' },
+        lifecycle: 'active', runtime: 'waiting', operational: 'permission_required',
+        workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention',
+            attentionType: 'approval', word: 'Permission required' },
+        pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary, answers: ['allowOnce'] }],
+    } as const;
+}
+
+function renderGraphQuestion(...waiting: string[]): NonNullable<PluginUiPresentationHost['renderSessionQuestion']> {
+    return ({ candidates }) => {
+        const question = candidates.find(({ sessionId }) => waiting.includes(sessionId));
+        return question === undefined ? null : <span>{`Question from ${question.sessionId}`}</span>;
+    };
+}
+
+it('keeps a manually linked question in its Session after the successor returns', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        const former = graphPermissionSession('former', 'Earlier attempt');
+        const manual = graphPermissionSession('manual', 'Manually linked work', 'Check the rollout');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'ready_for_review', updatedAt: 3,
+            settledClaim: { expectedVersion: 0, attempt: { sessionId: 'successor' } },
+            linkedSessions: {
+                former: { title: 'Earlier attempt', linkedAt: 1 },
+                successor: { title: 'Returned attempt', linkedAt: 3 },
+                manual: { title: manual.title, linkedAt: 4 },
+            },
+        };
+        const currentSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: input => input.sessionId === former.sessionId ? former
+                : input.sessionId === manual.sessionId ? manual : currentSession(input),
+            renderSessionQuestion: renderGraphQuestion('former', manual.sessionId),
+            renderSessionPart: input => input.part === 'chat' && input.sessionId === manual.sessionId
+                ? <span>{manual.pendingPermissions[0].summary}</span>
+                : null,
+        });
+        await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            for (const sessionId of ['former', manual.sessionId]) {
+                expect(document.querySelector(`[data-testid="triage-session-card-${sessionId}"]`)?.textContent ?? '').toContain('Codex needs you');
+            }
+        });
+        expect(document.body.textContent).not.toContain('Question from former');
+        expect(document.body.textContent).not.toContain('Question from manual');
+        expect(document.querySelector('[data-testid="triage-permission-card"]')).toBeNull();
+
+        await pressGraphButton(page, manual.title);
+        await vi.waitFor(async () => expect(await page.queryByText(manual.pendingPermissions[0].summary)).toBeDefined());
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([true, false])('shows the bound Session question on a returned Task only after Take (%s)', async taken => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'started',
+            ...(taken ? { claimedAt: 2 } : {}),
+            attemptBinding: { sessionId: 'former' },
+            settledClaim: { expectedVersion: 0, attempt: { sessionId: 'session' } },
+            linkedSessions: {
+                former: { title: 'Earlier attempt', linkedAt: 1 },
+                session: { title: 'Pi work', linkedAt: 2 },
+            },
+        };
+        const currentSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: input => input.sessionId === 'former' ? graphPermissionSession('former', 'Earlier attempt') : currentSession(input),
+            renderSessionQuestion: renderGraphQuestion('former'),
+        });
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-session-card-former"]')?.textContent).toContain('Codex needs you'));
+        if (taken) await vi.waitFor(() => expect(document.body.textContent).toContain('Question from former'));
+        else expect(document.body.textContent).not.toContain('Question from former');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('credits the saved result after the successor settles a turn', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'started',
+            attemptBinding: { sessionId: 'session' }, claimedAt: 3,
+            assignee: { kind: 'session', sessionId: 'session' },
+            settledClaim: { expectedVersion: 1, attempt: { sessionId: 'former' } },
+            report: 'Saved report from the earlier attempt',
+            linkedSessions: {
+                former: { title: 'Earlier attempt', linkedAt: 2 },
+                session: { title: 'Pi work', linkedAt: 3 },
+            },
+        };
+        const currentSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: input => input.sessionId === 'former' ? graphPermissionSession('former', 'Earlier attempt') : currentSession(input),
+        });
+        await vi.waitFor(async () => expect(await page.queryByText('Saved report from the earlier attempt')).toBeDefined());
+        await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            const result = document.querySelector('[data-testid="triage-task-review"]');
+            expect(result?.textContent).toContain('Codex brought it back.');
+        });
     } finally { await graph.kit.dispose(); }
 });
 

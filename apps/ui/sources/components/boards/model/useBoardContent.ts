@@ -48,6 +48,7 @@ import {
     createBoardCardProjection,
     createBoardSummaryProjection,
     createBoardMachineSessionProjection,
+    readBoardTaskStatusSessionRefs,
     type BoardCard,
     type BoardCardFacts,
     type BoardWorkflowFacts,
@@ -645,10 +646,11 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
         const linked = new Map(members.filter(member => member.ref.kind === 'session').map(member => [member.key, member]));
         for (const member of members) {
             if (member.ref.kind !== 'task') continue;
-            for (const link of membership.taskItems?.get(member.key)?.linkedSessions ?? []) {
-                const ref = sessionRef(link.serverId, link.sessionId);
+            const task = membership.taskItems?.get(member.key);
+            if (!task) continue;
+            for (const ref of readBoardTaskStatusSessionRefs(member.ref.qualifiedId.serverId, task)) {
                 const key = buildWorkBoardItemKeyV1(ref);
-                if (!linked.has(key)) linked.set(key, { key, ref, picked: false, sourced: true, available: homes.isHomeMounted(link.serverId) });
+                if (!linked.has(key)) linked.set(key, { key, ref, picked: false, sourced: true, available: homes.isHomeMounted(ref.qualifiedId.serverId) });
             }
         }
         return [...linked.values()];

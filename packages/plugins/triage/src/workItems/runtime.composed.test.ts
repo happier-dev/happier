@@ -3,7 +3,7 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { PluginWorkItemsFindLinkedRequestV1Schema, PluginWorkItemsResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/workItems';
-import { applyTodoSessionLinkV1, createTodoItemV1, resolveTodoSessionLinkInputV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { applyTodoSessionLinkV1, createTodoItemV1, resolveTodoSessionLinkInputV1, selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { TaskResourceV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { describe, expect, it } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -118,7 +118,7 @@ describe('internal task Work Items batch', () => {
         const todos = Array.from({ length: 1_000 }, (_, index) => ({
             id: `task-${index}`, title: `Task ${index}`, done: false, createdAt: index, updatedAt: 100,
             ...(index === 0 ? { parentId: 'task-1' } : {}),
-            ...(index === 1 ? { state: 'started', claimedAt: 5, attemptBinding: { sessionId: 'session' },
+            ...(index === 1 ? { state: 'started', claimedAt: 5, attemptBinding: { sessionId: 'current' },
                 settledClaim: { attempt: { sessionId: 'session', runId: 'previous-run' } } } : {}),
             ...(index === 2 ? { state: 'ready_for_review', assignee: { kind: 'session', sessionId: 'session' },
                 runLink: { sessionId: 'session', runId: 'returned-run' },
@@ -171,16 +171,34 @@ describe('internal task Work Items batch', () => {
                 expect(first[itemIds[0]!]!.categoryLabel).toBe('To do');
                 expect(first[itemIds[0]!]!.transitions?.map(({ label }) => label)).toEqual(['Backlog', 'In progress', 'Ready for review', 'Done', 'Canceled']);
                 expect(first[itemIds[0]!]!.linkedSessions).toEqual([{ serverId: scope.serverId, sessionId: 'session' }]);
+                expect(first[itemIds[1]!]!).toMatchObject({
+                    task: { claim: { sessionId: 'current' } },
+                    linkedSessions: [{ serverId: scope.serverId, sessionId: 'session' }, { serverId: scope.serverId, sessionId: 'current' }],
+                });
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 1, bodiesOpened: 1_000, exactReads: 0 });
-                expect(first[itemIds[1]!]!.task).toMatchObject({ claim: { sessionId: 'session' } });
+                expect(first[itemIds[1]!]!.task?.hasEarlierWork).toBe(true);
                 expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnedBy');
                 expect(first[itemIds[2]!]!).toMatchObject({ linkedSessions: [],
-                    task: { assigneeSessionId: 'session', returnedBy: { sessionId: 'session', runId: 'returned-run' }, version: 1, returnToAccept: 1 } });
+                    task: { assigneeSessionId: 'session', hasEarlierWork: true,
+                        returnedBy: { sessionId: 'session', runId: 'returned-run' }, version: 1, returnToAccept: 1 } });
                 expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnToAccept');
                 rows.set('todo.task-0', { value: { ...todos[0]!, title: 'Updated task', linkedSessions: {} }, version: 2 });
+                const { claimedAt: _activeAt, attemptBinding: _attempt, ...former } = todos[1]!;
+                rows.set('todo.task-1', { value: { ...former, state: 'ready_for_review',
+                    settledClaim: { attempt: { sessionId: 'current' } },
+                }, version: 2 });
                 // A refresh creates a new surface-load context, as the Board host does.
-                const second = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, { ...context });
+                const second = PluginWorkItemsResolveResultV1Schema.parse(
+                    await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, { ...context }),
+                );
                 expect(second[itemIds[0]!]!).toMatchObject({ title: 'Updated task', linkedSessions: [] });
+                expect(second[itemIds[1]!]!.task).toMatchObject({
+                    hasEarlierWork: true,
+                });
+                expect(second[itemIds[1]!]!.task?.claim).toBeUndefined();
+                expect(second[itemIds[1]!]!.linkedSessions).toEqual([
+                    { serverId: scope.serverId, sessionId: 'session' }, { serverId: scope.serverId, sessionId: 'current' },
+                ]);
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 2, bodiesOpened: 2_000, exactReads: 0 });
             });
             await invoke();
@@ -245,9 +263,29 @@ describe('internal task Work Items batch', () => {
                 const moved = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({
                     serverId: scope.serverId, itemIds: [itemId], includeNativeTaskFacts: true,
                 }, refreshed));
-                expect(moved[itemId]?.task).toMatchObject({ savedTaskHandover: {
+                const movedJob = moved[itemId];
+                expect(movedJob?.task).toMatchObject({ savedTaskHandover: {
                     leadSessionId: 'new-lead', expectedVersion: revision + 1,
                 } });
+                const key = `todo.${rootId}`;
+                await applyTodoSessionLinkV1({ scope, taskId: rootId, session: { ...scope, sessionId: 'original-lead' } }, {
+                    read: () => port.read(key),
+                    compareAndSet: async (value, version) => {
+                        const current = await port.read(key);
+                        if (current.version !== version) return { success: false, ...current };
+                        rows.set(key, { value, version: version + 1 });
+                        return { success: true, version: version + 1 };
+                    },
+                }, { requireCurrent() {} });
+                // The normal Board read still sees the link, but status follows the edited lead.
+                const withFormerLink = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({
+                    serverId: scope.serverId, itemIds: [itemId],
+                }, { ...context }))[itemId];
+                expect(withFormerLink?.linkedSessions).toEqual([{ serverId: scope.serverId, sessionId: 'original-lead' }]);
+                const facts = withFormerLink?.task;
+                expect(selectTodoStatusSessionsV1(facts?.claim?.sessionId,
+                    () => withFormerLink?.linkedSessions.map(({ sessionId }) => sessionId) ?? [],
+                    facts?.hasEarlierWork, facts?.savedJobLeadSessionId)).toEqual(['new-lead']);
             });
             await invoke();
         } finally { await kit.dispose(); }

@@ -20,6 +20,9 @@ export {
     TodoReadinessV1ProtocolSchema,
     WorkerKeptArtifactAddressV1ProtocolSchema,
     deriveTodoClaimReleaseV1,
+    hasTodoEarlierWorkV1,
+    readTodoClaimedSessionIdV1,
+    selectTodoStatusSessionsV1,
     type TodoClaimObservationV1,
     type TodoReadinessV1,
 } from '@happier-dev/protocol/todos/todoSessionLinkV1';

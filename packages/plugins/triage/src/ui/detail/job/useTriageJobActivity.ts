@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { selectTodoStatusSessionsV1 } from '@happier-dev/plugin-sdk/protocol';
 import { usePluginSurfaceVisible, useSessionStates } from '@happier-dev/plugin-ui';
 import { selectAgentState, type TriageListSessionReads } from '../../list/useListSessionActivity.js';
 import { readTriageEntryAgentStateV1 } from '../agentState.js';
@@ -11,39 +12,41 @@ const NO_IDS: readonly string[] = [];
 export function useTriageJobActivity(model: TriageJobModel | null, listReads?: TriageListSessionReads): ReadonlyMap<string, TriageJobPieceActivity> {
   const visible = usePluginSurfaceVisible();
   const pieces = model?.pieces;
+  const statusPieces = useMemo(() => pieces?.map(piece => ({
+    piece, statusIds: selectTodoStatusSessionsV1(piece.takenBySessionId, () => piece.linkedSessionIds, piece.hasEarlierWork),
+  })), [pieces]);
   const ids = useMemo(() => {
-    if (!visible || pieces === undefined) return NO_IDS;
+    if (!visible || statusPieces === undefined) return NO_IDS;
     const required = new Set<string>();
-    for (const piece of pieces) {
-      for (const id of piece.linkedSessionIds) if (!listReads?.has(id)) required.add(id);
-      if (piece.assignedSessionId !== undefined && !listReads?.has(piece.assignedSessionId)) required.add(piece.assignedSessionId);
+    for (const { piece, statusIds } of statusPieces) {
+      for (const id of statusIds) if (!listReads?.has(id)) required.add(id);
+      if (statusIds.length === 0 && piece.assignee?.kind === 'session' && !listReads?.has(piece.assignee.sessionId)) {
+        required.add(piece.assignee.sessionId);
+      }
     }
     return [...required];
-  }, [pieces, listReads, visible]);
+  }, [statusPieces, listReads, visible]);
   const { sessions } = useSessionStates(ids, { includeActivity: false, select: selectAgentState });
   return useMemo(() => {
     const activity = new Map<string, TriageJobPieceActivity>();
-    for (const piece of pieces ?? []) {
-      const firstLink = piece.linkedSessionIds[0];
+    for (const { piece, statusIds } of statusPieces ?? []) {
+      const firstLink = statusIds[0];
       if (firstLink === undefined) {
-        // Until the Session takes the Task it only lends its mark: what it does elsewhere is not this piece's state.
-        const sessionId = piece.assignedSessionId;
-        if (sessionId === undefined) continue;
+        // Before the Session takes the Task and after it returned it, what it does elsewhere is not this piece's state.
+        if (piece.assignee?.kind !== 'session') continue;
+        const { sessionId } = piece.assignee;
         const agent = (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state?.agent;
         activity.set(piece.key, { sessionId, agentId: agent?.agentId, agentName: agent?.displayName, brandPluginId: agent?.brand?.pluginId });
         continue;
       }
-      const states = piece.linkedSessionIds.flatMap(sessionId => {
+      const states = statusIds.flatMap(sessionId => {
         const state = (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state;
         return state == null ? [] : [{ ...state, sessionId }];
       });
       const state = readTriageEntryAgentStateV1(states) ?? states[0];
-      // Whether the work came back, waits or ended early is said by the Session that took the Task, not by another linked one.
-      const taker = states.find(({ sessionId }) => sessionId === piece.takenBySessionId);
-      const taken = taker?.pieceFacts;
-      const attempt = taker ?? state;
-      const failed = attempt?.lifecycle === 'failed' || attempt?.operational === 'failed';
-      const stopped = attempt?.hasExplicitStopHold === true || attempt?.lifecycle === 'cancelled';
+      const taken = piece.takenBySessionId === undefined ? undefined : state?.pieceFacts;
+      const failed = state?.lifecycle === 'failed' || state?.operational === 'failed';
+      const stopped = state?.hasExplicitStopHold === true || state?.lifecycle === 'cancelled';
       activity.set(piece.key, {
         sessionId: state?.sessionId ?? firstLink,
         agentId: state?.agent?.agentId,
@@ -58,5 +61,5 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
       });
     }
     return activity;
-  }, [pieces, listReads, sessions]);
+  }, [statusPieces, listReads, sessions]);
 }

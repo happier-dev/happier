@@ -39,12 +39,15 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
     state: z.optional(TodoStateV1Schema),
     readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
     claim: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
-    /** The last returner, only when there is no active claim. */
+    /** The worker credited in Session Work when there is no active claim. */
     returnedBy: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
     /** The version these facts were read at: what a change of this Task names. */
     version: z.optional(TaskResourceVersionV1Schema),
     /** The returned edition that waits for a person's Accept. */
     returnToAccept: z.optional(TaskResourceVersionV1Schema),
+    /** A worker returned it or handed it over: the Task gives its own status until somebody takes it. */
+    hasEarlierWork: z.optional(z.literal(true)),
+    savedJobLeadSessionId: z.optional(ItemId),
     assigneeSessionId: z.optional(ItemId),
     savedTaskHandover: z.optional(z.readonly(z.strictObject({
       leadSessionId: ItemId, expectedVersion: TaskResourceVersionV1Schema,

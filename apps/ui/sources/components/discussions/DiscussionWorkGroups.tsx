@@ -60,8 +60,8 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
         return [{ id: message.id, title: splitTaskResultLead(words).lead ?? (firstMarkdownProse(words) || task.title), task: task.title, entryId: task.entry.entryId }];
     }).reverse(), [props.messages]);
     const mark = (name: IconName) => <Icon name={name} color={theme.colors.text.secondary} />;
-    // A Task's row ends in the face of the agent that did it.
-    const workers = React.useMemo(() => work.tasks.map(task => task.sessions[0]?.address ?? null), [work.tasks]);
+    // The mark follows the Session that supplies the Task's status.
+    const workers = React.useMemo(() => work.tasks.map(task => task.statusSessionAddress), [work.tasks]);
     const agentIds = useSessionDisplayNameProjections(
         React.useMemo(() => workers.filter(address => address !== null), [workers]), useDiscussionSessionAgentIdProjection());
     const agentOf = (index: number) => workers[index] ? agentIds[workers.slice(0, index).filter(address => address !== null).length] ?? null : null;

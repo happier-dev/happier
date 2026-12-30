@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { Collection, defineUiSurface, Text, type CollectionAnatomy, type ListMultiSelectionStore } from '@happier-dev/plugin-ui';
+import { Collection, defineUiSurface, Text, usePluginTranslation, type CollectionAnatomy, type ListMultiSelectionStore } from '@happier-dev/plugin-ui';
 import { useHappierCollection } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
@@ -66,6 +66,9 @@ describe('Task list status', () => {
     const settled = testkitEntryRef({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'settled' });
     const unknown = { ...settled, entryId: 'unknown' };
     const phase = { ...settled, entryId: 'phase' };
+    const handedOver = { ...settled, entryId: 'handed-over' };
+    const returned = { ...settled, entryId: 'returned' };
+    const manuallyLinked = { ...settled, entryId: 'manually-linked' };
     const github = testkitEntryRef({ source: { pluginId: 'happier.github', localId: 'github' }, kindId: 'issue', entryId: 'github' });
     const githubInstanceId = '22222222-2222-4222-8222-222222222222';
     const base = testkitObservation();
@@ -74,6 +77,9 @@ describe('Task list status', () => {
       { entryRef: unknown, title: 'Check the sale dates', sessionId: 'unreadable', sourceInstanceId: base.sourceInstanceId },
       { entryRef: github, title: 'Update the GitHub issue', sessionId: 'answered', sourceInstanceId: githubInstanceId },
       { entryRef: phase, title: 'Prepare the release', sessionId: 'answered', sourceInstanceId: base.sourceInstanceId },
+      { entryRef: handedOver, title: 'Finish the migration', sessionId: 'worker', sourceInstanceId: base.sourceInstanceId },
+      { entryRef: returned, title: 'Review the migration', sessionId: 'worker', sourceInstanceId: base.sourceInstanceId },
+      { entryRef: manuallyLinked, title: 'Review the rollout', sessionId: 'manual', sourceInstanceId: base.sourceInstanceId },
     ];
     const entryRefs = entries.map(({ entryRef }) => entryRef);
     const window = foldTriageListWindow({
@@ -81,7 +87,8 @@ describe('Task list status', () => {
         ...base, entryRef, sourceInstanceId,
         outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({
           title, state: entryRef === github ? { presentation: 'active', stage: 'started', nativeLabel: 'Investigating' }
-            : internalTaskStateV1(entryRef === phase ? 'unstarted' : 'started'),
+            : internalTaskStateV1(entryRef === phase ? 'unstarted'
+              : entryRef === returned || entryRef === manuallyLinked ? 'ready_for_review' : 'started'),
           ...(entryRef === phase ? { relations: {
             parent: { ...phase, entryId: 'job' }, children: { total: 1, completed: 1, complete: true as const },
           } } : {}),
@@ -95,27 +102,43 @@ describe('Task list status', () => {
     });
     const taskProjection = {
       sourceInstanceId: base.sourceInstanceId,
-      entries: [...entries.slice(0, 2).map(entry => ({
-        entryRef: entry.entryRef, result: relationOf(entry),
-        claim: { version: 1, claimedAt: 1, attemptBinding: { sessionId: entry.sessionId, runId: 'run' } },
-      })), { entryRef: phase, result: { kind: 'complete' as const, links: [] }, groupTask: true as const }],
+      entries: [...entries.filter(({ entryRef }) => entryRef !== github && entryRef !== phase).map(entry => {
+        const { entryRef, sessionId } = entry;
+        const link = relationOf(entry).links[0]!;
+        if (entryRef === returned || entryRef === manuallyLinked) {
+          return { entryRef, hasEarlierWork: true as const, result: { kind: 'complete' as const, links: [
+            { ...link, sessionId: 'former' }, { ...link, sessionId: 'worker', linkedAtMs: 2 },
+            ...(entryRef === manuallyLinked ? [{ ...link, linkedAtMs: 3 }] : []),
+          ] } };
+        }
+        return { entryRef, claim: { version: 1, claimedAt: 2, attemptBinding: { sessionId, runId: 'run' } },
+          result: { kind: 'complete' as const, links: [
+            { ...link, sessionId: 'former', linkedAtMs: 1 },
+            { ...link, linkedAtMs: 2 },
+          ] } };
+      }), { entryRef: phase, result: { kind: 'complete' as const, links: [] }, groupTask: true as const }],
     };
     const reads: string[] = [];
     const watches: string[] = [];
+    let itemOrder: string[] = [];
     await act(async () => {
       mounted.push(await createPluginUiTestkit({
         identity: { instanceId: 'task-list-status', mountNonce: 'task-list-status' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => {
-          const activity = useTriageListSessionActivityV1({ entryRefs, acquisition: 1, active: true, taskProjection, observeClaimRelease: true });
+          const text = usePluginTranslation();
+          const activity = useTriageListSessionActivityV1({ entryRefs, acquisition: 1, active: true,
+            taskProjection, observeClaimRelease: true });
           const items = planTriageListItemsV1({
             rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
             agentStatesOf: key => activity.agentStates.get(key) ?? [],
             readStartedTaskGroup: activity.readStartedTaskGroup,
             tasks: { audience: 'everyone', isTask: () => true, hasSessions: key => activity.linkedSessions.has(key),
+              urgency: { nowMs: base.observedAtMs, locale: 'en', text },
               isGroupTask: key => taskProjection.entries.some(entry => 'groupTask' in entry && entry.groupTask && triageEntryRowKey(entry.entryRef) === key),
               capabilitiesOf: ref => isInternalTaskReferenceV1(ref) ? INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities : undefined },
           });
+          itemOrder = items.map(item => item.row.entryRef.entryId);
           const model = useHappierCollection({ items, keyOf: item => item.key, openKey: null, onOpenChange: () => undefined,
             groups: { groupOf: item => item.group, axis: [{ key: 'started', title: 'In progress' }, { key: 'unstarted', title: 'To do' }, { key: 'completed', title: 'Done' }] } });
           const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
@@ -129,6 +152,17 @@ describe('Task list status', () => {
           executeAction: async () => ({ kind: 'entries', entries: [{ entryRef: github, result: relationOf(entries[2]!) }] }),
           readSession: ({ sessionId }) => {
             reads.push(sessionId);
+            if (sessionId === 'former' || sessionId === 'manual') return {
+              sessionId, lifecycle: 'active', runtime: 'waiting', operational: 'permission_required',
+              agent: { agentId: 'codex', displayName: 'Codex' },
+              pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }],
+              workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention', attentionType: 'approval', word: 'Permission required' },
+            };
+            if (sessionId === 'worker') return {
+              sessionId, lifecycle: 'active', runtime: 'working', operational: 'working',
+              agent: { agentId: 'pi', displayName: 'Pi' }, pendingPermissions: [],
+              workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+            };
             return sessionId === 'unreadable' ? null : {
               sessionId, lifecycle: 'active', runtime: 'idle', operational: 'ready', settled: true, pendingPermissions: [],
               workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' },
@@ -153,9 +187,18 @@ describe('Task list status', () => {
       rendered.querySelectorAll('[id^="happier-list-item-description-"]').forEach(node => node.remove());
       return rendered;
     };
-    expect(reads.sort()).toEqual(['answered', 'unreadable']);
-    expect(watches.sort()).toEqual(['answered', 'unreadable']);
+    expect(row('Finish the migration').textContent).toContain('Working');
+    expect(row('Finish the migration').textContent).not.toContain('Codex needs you');
     expect(row(entries[1]!.title).textContent).toContain('In progress');
+    expect(row(entries[1]!.title).textContent).not.toContain('Codex needs you');
+    expect(row('Review the migration').textContent).toContain('Ready for review');
+    expect(row('Review the migration').textContent).not.toContain('Codex needs you');
+    expect(row('Review the rollout').textContent).toContain('Ready for review');
+    expect(row('Review the rollout').textContent).not.toContain('Codex needs you');
+    expect(itemOrder.indexOf(handedOver.entryId)).toBeLessThan(itemOrder.indexOf(manuallyLinked.entryId));
+    expect(itemOrder.indexOf(handedOver.entryId)).toBeLessThan(itemOrder.indexOf(returned.entryId));
+    expect(reads.sort()).toEqual(['answered', 'unreadable', 'worker']);
+    expect(watches.sort()).toEqual(['answered', 'unreadable', 'worker']);
     expect(row(entries[2]!.title).textContent).toContain('Investigating');
     expect(row(entries[0]!.title).textContent).toContain('Ready for review');
     expect(row(entries[0]!.title).querySelector('[aria-label="Change status, Ready for review"]')).not.toBeNull();

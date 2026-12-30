@@ -12,25 +12,36 @@ import type { TriageDataActionContext } from '../../../actions/dataContext.js';
 import { useTriageJob } from './useTriageJob.js';
 import { useTriageTaskInventory } from './useTriageTaskInventory.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
+import { TriageJobStory } from './useJobStory.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it('takes the state of a piece from a Session only once it has taken the Task', async () => {
+it('follows the new worker after handover and silences linked Sessions after the return', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
   const assignee = { kind: 'session', sessionId: 'busy' } as const;
-  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
-    { ...root, group: true },
-    { ...root, id: 'taken', parentId: 'job', state: 'started', assignee, attemptBinding: { sessionId: 'busy' }, claimedAt: 2 },
-    { ...root, id: 'given', parentId: 'job', assignee },
+  const former = { former: { title: 'Earlier attempt', linkedAt: 1 } };
+  let returned = false;
+  const piece = { ...root, id: 'taken', parentId: 'job', state: 'started' as const, assignee,
+    attemptBinding: { sessionId: 'busy' }, claimedAt: 2, linkedSessions: former };
+  let list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true }, piece, { ...root, id: 'given', parentId: 'job', assignee },
   ] };
+  let changed: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
   let current: ReturnType<typeof useTriageJob>;
   function Probe() {
     const inventory = useTriageTaskInventory('job');
-    current = useTriageJob({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') }, inventory });
-    return null;
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+    current = useTriageJob({ entryRef, inventory });
+    return <TriageJobStory entryRef={entryRef} sourceInstanceId="internal" read={current}
+      canEdit={false} onApplied={async () => {}}>
+      {job => job?.top}
+    </TriageJobStory>;
   }
-  const dataClient = { async watchAccountData() { return { dispose() {} }; } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
+  const dataClient = { async watchAccountData(_selection, listener) {
+    changed = listener;
+    return { dispose() {} };
+  } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
   const surface = defineUiSurface(() => <Probe />);
   let fixture!: PluginUiTestkit;
   await act(async () => { fixture = await createPluginUiTestkit({
@@ -41,16 +52,49 @@ it('takes the state of a piece from a Session only once it has taken the Task', 
     surfaceContext: createSurfaceContextFixture(),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: {
-      readSession: ({ sessionId }) => ({ sessionId, agent: { agentId: 'codex', displayName: 'Codex' }, lifecycle: 'active',
-        runtime: 'working', operational: 'working', workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral',
-          attentionType: null, word: 'Working' }, pendingPermissions: [] }),
+      readSession: ({ sessionId }) => (sessionId === 'former' || (returned && (sessionId === 'busy' || sessionId === 'manual')))
+        ? { sessionId, agent: { agentId: 'codex', displayName: 'Codex' }, lifecycle: 'active',
+          runtime: 'waiting', operational: 'permission_required', workStatus: { state: 'permission_required', bucket: 'needs_you',
+            tone: 'attention', attentionType: 'approval', word: 'Permission required' },
+          pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }] }
+        : sessionId === 'busy'
+          ? { sessionId, agent: { agentId: 'pi', displayName: 'Pi' }, lifecycle: 'active',
+            runtime: 'working', operational: 'working', workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral',
+              attentionType: null, word: 'Working' }, pendingPermissions: [] }
+          : { sessionId, agent: { agentId: 'pi', displayName: 'Pi' }, lifecycle: 'active',
+            runtime: 'idle', operational: 'ready', workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral',
+              attentionType: null, word: 'Ready' }, pendingPermissions: [] },
+      watchSession: () => undefined,
       executeAction: async () => list,
     },
   }); });
   try {
     const pieces = current!.model!.pieces;
     expect(pieces.map(piece => [piece.ref.entryId, piece.group])).toEqual([['taken', 'working'], ['given', 'can_start']]);
-    for (const piece of pieces) expect(current!.activity.get(piece.key)).toMatchObject({ sessionId: 'busy', agentId: 'codex' });
+    expect(current!.activity.get(pieces[0]!.key)).toMatchObject({ sessionId: 'busy', agentId: 'pi', questionWaiting: false });
+    expect(current!.activity.get(pieces[1]!.key)).toMatchObject({ sessionId: 'busy', agentId: 'pi' });
+
+    returned = true;
+    const returnedPiece = { ...root, id: 'taken', parentId: 'job', state: 'ready_for_review' as const, assignee,
+      lastReturned: { by: { sessionId: 'busy' }, version: 1 },
+      linkedSessions: { ...former, busy: { title: 'Returned attempt', linkedAt: 2 } },
+    };
+    list = { ...list, todos: [list.todos[0]!, returnedPiece, list.todos[2]!] };
+    await act(async () => { changed?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof changed>>[0]); });
+    await act(async () => { fixture.invalidateSession('busy', `sha256:${'1'.repeat(64)}`); });
+    expect(current!.model!.pieces[0]!.group).toBe('ready_for_review');
+    // The row still says who brought it back, but not what that Session does now.
+    expect(current!.activity.get(pieces[0]!.key)).toEqual({ sessionId: 'busy', agentId: 'codex', agentName: 'Codex', brandPluginId: undefined });
+    expect(document.querySelector('[data-testid="triage-job-top"]')?.textContent).toContain('1 ready for review');
+
+    list = { ...list, todos: [list.todos[0]!, { ...returnedPiece, linkedSessions: {
+      ...returnedPiece.linkedSessions, manual: { title: 'Manually linked work', linkedAt: 3 },
+    } }, list.todos[2]!] };
+    await act(async () => { changed?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof changed>>[0]); });
+    expect(current!.model!.pieces[0]!.group).toBe('ready_for_review');
+    expect(current!.activity.get(pieces[0]!.key)).toMatchObject({ sessionId: 'busy' });
+    expect(current!.activity.get(pieces[0]!.key)?.questionWaiting).toBeUndefined();
+    expect(document.querySelector('[data-testid="triage-job-top"]')?.textContent).toContain('1 ready for review');
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 

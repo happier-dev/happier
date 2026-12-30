@@ -14,6 +14,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { computeVisibleSessionListProjection } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
 import {
@@ -328,6 +329,137 @@ describe('board cards', () => {
         expect(project([member(ref)], settled)[0]).toMatchObject({ availability: 'ready', title: task.title,
             status: { bucket: 'offline' } });
         expect(project([member(ref)], { ...settled, session: () => permissionSession })[0]?.status.bucket).toBe('needs_you');
+    });
+
+    it('keeps the former Session asking after handover and return while the Task is ready for review', () => {
+        const serverId = 'home-a';
+        const ref = { kind: 'task', qualifiedId: { serverId, id: 'task-7' }, pluginId: 'happier.triage' } as const;
+        const formerRef = { kind: 'session' as const, qualifiedId: { serverId, id: permissionSession.id } };
+        const currentRef = { kind: 'session' as const, qualifiedId: { serverId, id: workingSession.id } };
+        const rows = new Map([[permissionSession.id, permissionSession], [workingSession.id, workingSession]]);
+        const members = [member(ref), member(formerRef), member(currentRef)];
+        const linkedSessions = [
+            { serverId, sessionId: permissionSession.id },
+            { serverId, sessionId: workingSession.id },
+        ];
+        const task = { title: 'Fix payments', category: 'started' as const, linkedSessions };
+        const address = { ownerAccountId: 'owner', taskId: ref.qualifiedId.id };
+        const facts: BoardCardFacts = {
+            nowMs: NOW, session: item => rows.get(item.qualifiedId.id) ?? null,
+            workflowRun: () => null, machine: () => null, workflow: () => null,
+            machineSessionCounts: new Map(), accountScopedHome: () => true,
+        };
+        const claimedBy = (sessionId: string): BoardCardFacts => ({
+            ...facts, task: () => ({ ...task, task: { address, claim: { sessionId } } }),
+        });
+        const project = createBoardCardProjection();
+        const summarize = createBoardSummaryProjection();
+        expect(project(members, claimedBy(permissionSession.id))[0]?.status.bucket).toBe('needs_you');
+        const handedOver = claimedBy(workingSession.id);
+        const [taskCard, formerCard, workerCard] = project(members, handedOver);
+        expect(taskCard).toMatchObject({
+            status: { bucket: 'working', attentionType: null },
+            body: { kind: 'task', item: { linkedSessions } },
+        });
+        expect(taskCard?.status).toEqual(workerCard?.status);
+        expect(formerCard?.status).toMatchObject({ bucket: 'needs_you', attentionType: 'approval' });
+        expect(summarize(members, handedOver, 0).needYou).toBe(1);
+
+        // A missing current Session cannot make the Task speak for the former one.
+        const currentUnloaded = { ...handedOver, session: (item: BoardMember['ref']) =>
+            item.qualifiedId.id === permissionSession.id ? permissionSession : null };
+        const unloadedTask = project(members, currentUnloaded).find(card => card.key === member(ref).key);
+        expect(unloadedTask?.status.attentionType ?? null).toBeNull();
+
+        const returned = { ...facts, task: () => ({
+            ...task, categoryLabel: 'Ready for review', task: { address, hasEarlierWork: true as const },
+        }) };
+        const [returnedTask, stillAsking] = project(members, returned);
+        expect(returnedTask?.status).toMatchObject({ bucket: 'working', attentionType: null, word: 'Ready for review' });
+        expect(stillAsking?.status).toMatchObject({ bucket: 'needs_you', attentionType: 'approval' });
+        expect(summarize(members, returned, 0).needYou).toBe(1);
+
+        // A Task without a claim or a returned result still reports its linked Sessions.
+        const unclaimed = { ...facts, task: () => task };
+        expect(project(members, unclaimed)[0]).toMatchObject({
+            status: { bucket: 'needs_you', attentionType: 'approval' },
+            body: { kind: 'task', item: { linkedSessions } },
+        });
+        expect(summarize(members, unclaimed, 0).needYou).toBe(2);
+    });
+
+    it('keeps a Session manually linked after return in its own Needs you shelf', () => {
+        const serverId = 'home-a';
+        const ref = { kind: 'task', qualifiedId: { serverId, id: 'task-returned' }, pluginId: 'happier.triage' } as const;
+        const returner = { serverId, sessionId: permissionSession.id };
+        const returnerRef = { kind: 'session' as const, qualifiedId: { serverId, id: returner.sessionId } };
+        const linkedSession = { ...permissionSession, id: 'hand-linked', presence: 'online' as const,
+            canApprovePermissions: true, ownerAccountId: 'owner' };
+        const rows = new Map([[permissionSession.id, permissionSession], [linkedSession.id, linkedSession]]);
+        const members = [member(ref), member(returnerRef)];
+        const task = {
+            title: 'Review payments', category: 'started' as const, categoryLabel: 'Ready for review',
+            task: { address: { ownerAccountId: 'owner', taskId: ref.qualifiedId.id }, hasEarlierWork: true as const },
+            linkedSessions: [returner],
+        };
+        const facts: BoardCardFacts = {
+            nowMs: NOW, session: item => rows.get(item.qualifiedId.id) ?? null, task: () => task,
+            workflowRun: () => null, machine: () => null, workflow: () => null,
+            machineSessionCounts: new Map(), accountScopedHome: () => true,
+        };
+        const project = createBoardCardProjection();
+        const summarize = createBoardSummaryProjection();
+        const [taskCard, returnerCard] = project(members, facts);
+        expect(taskCard).toMatchObject({
+            status: { bucket: 'working', attentionType: null, word: 'Ready for review' },
+            body: { kind: 'task', item: { linkedSessions: [returner] } },
+        });
+        expect(returnerCard?.status).toMatchObject({ bucket: 'needs_you', attentionType: 'approval' });
+        expect(summarize(members, facts, 0).needYou).toBe(1);
+
+        const withHandLink = { ...facts, task: () => ({
+            ...task, linkedSessions: [...task.linkedSessions, { serverId, sessionId: linkedSession.id }],
+        }) };
+        const sessions = computeVisibleSessionListProjection({
+            source: [{ type: 'session', serverId, sessionId: linkedSession.id }],
+            resolveSessionRow: (_home, id) => rows.get(id) ?? null,
+            viewerAccountIdByServerId: new Map([[serverId, 'owner']]),
+            hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {}, nowMs: NOW,
+            sessionListAttentionPlacementV1: 'both', attentionPlacement: { mode: 'global' },
+            presentation: { enabled: false, presentation: 'grouped' },
+        });
+        expect(sessions.items).toContainEqual(expect.objectContaining({
+            type: 'session', sessionId: linkedSession.id, occurrenceRole: 'needsYou',
+        }));
+        expect(project(members, withHandLink)[0]?.status).toMatchObject({
+            bucket: 'working', attentionType: null, word: 'Ready for review',
+        });
+        expect(summarize(members, withHandLink, 0).needYou).toBe(1);
+    });
+
+    it('keeps a returned Task ready for review when its link uses a legacy Home profile id', async () => {
+        const serverId = 'srv_return_current';
+        const profile = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverId,
+            canonicalServerUrl: 'https://return-home.example.test', revision: 1,
+            endpoints: [{ kind: 'https', url: 'https://return-home.example.test' }],
+        }, source: 'manual' });
+        expect(profile.id).not.toBe(serverId);
+        expect(areServerProfileIdentifiersEquivalent(profile.id, serverId)).toBe(true);
+        const ref = { kind: 'task', qualifiedId: { serverId, id: 'task-legacy-home' }, pluginId: 'happier.triage' } as const;
+        const task = {
+            title: 'Review payments', category: 'started' as const, categoryLabel: 'Ready for review',
+            task: { address: { ownerAccountId: 'owner', taskId: ref.qualifiedId.id }, hasEarlierWork: true as const },
+            linkedSessions: [{ serverId: profile.id, sessionId: permissionSession.id }],
+        };
+        const facts: BoardCardFacts = {
+            nowMs: NOW, session: item => item.qualifiedId.id === permissionSession.id
+                && areServerProfileIdentifiersEquivalent(item.qualifiedId.serverId, serverId) ? permissionSession : null,
+            task: () => task, workflowRun: () => null, machine: () => null, workflow: () => null,
+            machineSessionCounts: new Map(), accountScopedHome: () => true,
+        };
+        expect(buildBoardCards([member(ref)], facts)[0]?.status).toMatchObject({
+            bucket: 'working', attentionType: null, word: 'Ready for review',
+        });
     });
 
     it('keeps external task cards, uses linked-agent status, and refreshes that status without changing task facts', () => {

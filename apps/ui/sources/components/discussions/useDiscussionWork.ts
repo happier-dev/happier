@@ -3,6 +3,7 @@ import { matchesOwnApprovalRequestArtifactIdV1 } from '@happier-dev/protocol/app
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions';
 import { isDiscussionPostActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { deriveDiscussionTaskReturnLocalIdV1 } from '@happier-dev/protocol/discussions/content';
+import { hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -32,6 +33,9 @@ type LinkedTask = Readonly<{
     /** How many messages its notes quote. */
     fromMessages: number;
     sessionIds: readonly string[];
+    claimedSessionId: string | null | undefined;
+    hasEarlierWork: boolean;
+    savedJobLeadSessionId: string | undefined;
     workerRun: { sessionId: string; runId: string } | null;
     latestReturn: { sessionId: string; requestId: string } | null;
 }>;
@@ -64,6 +68,8 @@ function projectLinkedTasks(inventory: AccountTaskInventory, discussionId: strin
         if (task.discussion?.discussionId !== discussionId
             || !areServerProfileIdentifiersEquivalent(task.discussion.serverId, serverId)) return [];
         const owner = task.ownerAccountId ?? accountId;
+        const claimedSessionId = readTodoClaimedSessionIdV1(task);
+        const sessionIds = linkedSessionIds(task, owner, inventory.scope);
         const worker = task.attemptBinding ?? task.runLink;
         const mine = (task.createdBy ?? owner) === accountId;
         const returned = task.lastReturned;
@@ -80,7 +86,10 @@ function projectLinkedTasks(inventory: AccountTaskInventory, discussionId: strin
             } : null,
             createdAt: task.createdAt,
             fromMessages: countQuotedMessages(task.notes),
-            sessionIds: linkedSessionIds(task, owner, inventory.scope),
+            sessionIds,
+            claimedSessionId: claimedSessionId === undefined || owner === accountId || sessionIds.includes(claimedSessionId) ? claimedSessionId : null,
+            hasEarlierWork: hasTodoEarlierWorkV1(task),
+            savedJobLeadSessionId: task.group === true ? task.savedLeadSessionId : undefined,
             workerRun: owner === accountId && worker?.runId ? { sessionId: worker.sessionId, runId: worker.runId } : null,
         }];
     });
@@ -130,7 +139,8 @@ export function useDiscussionWork(input: WorkTarget & Readonly<{ demanded?: bool
     const resultKept = useKeptTaskReturns(linked.tasks, discussion?.discussionId ?? null, accountLifetime.scope);
     const managedRuns = useDiscussionManagedWorkflowRuns(input);
     const serverId = accountLifetime.scope.serverId;
-    const sessionIds = React.useMemo(() => [...new Set(linked.tasks.flatMap(task => task.sessionIds))], [linked.tasks]);
+    const sessionIds = React.useMemo(() => [...new Set(linked.tasks.flatMap(task => task.savedJobLeadSessionId === undefined
+        ? task.sessionIds : [...task.sessionIds, task.savedJobLeadSessionId]))], [linked.tasks]);
     const addresses = React.useMemo(() => sessionIds.map(sessionId => ({ serverId, sessionId })), [serverId, sessionIds]);
     useSessionContentDemand(addresses, { tag: 'discussion.work.sessions', hydrate: 'unsettled', contentDemand: 'list-display' });
     const titles = useSessionDisplayNameProjections(addresses, useDiscussionSessionLabelProjection(true));
@@ -139,14 +149,16 @@ export function useDiscussionWork(input: WorkTarget & Readonly<{ demanded?: bool
             const title = titles[index];
             return title == null ? [] : [[address.sessionId, { address, title }] as const];
         }));
-        return linked.tasks.map(({ sessionIds: ids, workerRun, latestReturn: _latestReturn, ...task }, index) => ({
-            ...task,
-            resultKept: resultKept[index] === true,
-            sessions: ids.flatMap(id => {
+        return linked.tasks.map(({ sessionIds: ids, workerRun, latestReturn: _latestReturn, claimedSessionId, hasEarlierWork, savedJobLeadSessionId, ...task }, index) => {
+            const sessions = ids.flatMap(id => {
                 const session = admittedSessions.get(id);
                 return session ? [{ ...session, runId: workerRun?.sessionId === id ? workerRun.runId : null }] : [];
-            }),
-        }));
+            });
+            const claimed = typeof claimedSessionId === 'string' ? admittedSessions.get(claimedSessionId) ?? null : claimedSessionId;
+            const lead = savedJobLeadSessionId === undefined ? undefined : admittedSessions.get(savedJobLeadSessionId) ?? null;
+            const statusSessionAddress = selectTodoStatusSessionsV1(claimed, () => sessions, hasEarlierWork, lead)[0]?.address ?? null;
+            return { ...task, resultKept: resultKept[index] === true, sessions, statusSessionAddress };
+        });
     }, [addresses, linked.tasks, resultKept, titles]);
     return { tasks, status: linked.status, workflowRuns: enabled && discussion ? managedRuns.runs : [], managedRuns };
 }

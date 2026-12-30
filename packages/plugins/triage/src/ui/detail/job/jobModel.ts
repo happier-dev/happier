@@ -42,6 +42,8 @@ export type TriageJobPiece = TriageJobTask & JobEdges & Readonly<{
   linkedSessionIds: readonly string[];
   /** The Session that took it; the other linked ones only belong to it. */
   takenBySessionId?: string;
+  /** A worker returned it or handed it over. */
+  hasEarlierWork?: true;
   /** Given to this Session, which has not taken it yet. */
   assignedSessionId?: string;
 }>;
@@ -381,7 +383,7 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     const task = projectTask(node.row, node.blockers);
     const group = node.group!;
     const childCount = complete ? node.row.children.length : null;
-    const { links, assignedSessionId, takenBySessionId } = internalTaskSessionLinks(node.row.task, list.scope);
+    const { links, assignedSessionId, takenBySessionId, hasEarlierWork } = internalTaskSessionLinks(node.row.task, list.scope);
     const linkedSessionIds = links.size === 0 ? NO_LINKS : [...links.keys()];
     const prior = previousPieces.get(task.key);
     let count: number | undefined;
@@ -392,12 +394,13 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
       && statusEqual(prior.assignee, task.assignee) && statusEqual(prior.readiness, task.readiness)
       && keysEqual(prior.after, node.after) && keysEqual(prior.before, node.before)
       && keysEqual(prior.linkedSessionIds, linkedSessionIds) && prior.assignedSessionId === assignedSessionId
-      && prior.takenBySessionId === takenBySessionId
+      && prior.takenBySessionId === takenBySessionId && prior.hasEarlierWork === hasEarlierWork
       && keysEqual(prior.blockers.map(triageEntryRowKey), task.blockers.map(triageEntryRowKey))
       && JSON.stringify(prior.waitsFor) === JSON.stringify(node.waitsFor)
       ? prior : { ...task, group, phaseKey: node.phaseKey, column: node.column, childCount, linkedSessionIds,
         ...(assignedSessionId === undefined ? {} : { assignedSessionId }),
         ...(takenBySessionId === undefined ? {} : { takenBySessionId }),
+        ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
         after: node.after, before: node.before, waitsFor: node.waitsFor,
         get heldCount() { return count ??= heldCount(graph, task.key); } };
     counts[group] += 1;

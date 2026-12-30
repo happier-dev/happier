@@ -9,7 +9,8 @@ import { createDeploymentReceiptHeaderV1 } from '../testing/deploymentHeaderFixt
 import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
-import { createTodoBlockerStateReaderV1, createTodoItemV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
+import { applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, createTodoBlockerStateReaderV1, createTodoItemV1,
+  hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
 import { getUsageQueryKey } from '../inputs/usageQuery.js';
 import { aggregateUsageContributionCosts, createEmptyUsageTokens } from '../usage/usageAggregation.js';
 import { serializeUsageCostBasis } from '../usage/usageCostFacts.js';
@@ -1182,6 +1183,7 @@ describe('Internal Task Action revisions', () => {
     expect(releasedRow.value).toMatchObject(futureTask);
     expect(releasedRow.value).not.toHaveProperty('attemptBinding');
     expect(releasedRow.value).not.toHaveProperty('claimedAt');
+    expect(releasedRow.value).toHaveProperty('linkedSessions', {});
     expect((await port.read('todo.index')).value).toMatchObject(futureIndex);
     const binding = { sessionId: 'worker', runId: 'new-run' };
     expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
@@ -1257,7 +1259,9 @@ describe('Internal Task Action revisions', () => {
       state: 'started', attemptBinding: replacement, lastReturned: { by: attempt, version: 0 },
       report: stored.report, branch: stored.branch, runLink: attempt,
     } });
-    expect(rows.get(`todo.${taskId}`)?.value).toMatchObject({ settledClaim: { attempt } });
+    expect(rows.get(`todo.${taskId}`)?.value).toMatchObject({
+      settledClaim: { attempt }, linkedSessions: { [attempt.sessionId]: { title: '', linkedAt: expect.any(Number) } },
+    });
   });
 
   it('accepts a return added when saving a Task at edition zero and leaves replay unchanged', async () => {
@@ -1388,6 +1392,29 @@ describe('Internal Task Action revisions', () => {
     expect(await executeInternalTaskReorder({ scope, port, requireCurrent, input: { scope, sourceId: 'third', position: { anchorId: null, placement: 'before' } } })).toEqual({ status: 'applied' });
     const list = await executeInternalTaskAction({ actionId: 'tasks.internal.list', input: { ready: true }, scope, port, requireCurrent, createId: () => 'unused' });
     expect((list as { todos: readonly { id: string }[] }).todos.map(({ id }) => id)).toEqual(['third', 'first', 'second']);
+  });
+
+  it('retains the accepted return and its version when reading the Task status', async () => {
+    const task = linkedTaskFixture();
+    await expect(task.transition(1, 'ready_for_review', { kind: 'result', report: 'What changed' }))
+      .resolves.toMatchObject({ status: 'applied', todo: { lastReturned: { by: task.attempt, version: 2 } } });
+    const base = { scope: task.scope, port: task.port, requireCurrent() {}, createId: () => 'unused' };
+    const accepted = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
+      input: { taskId: 'task', expectedVersion: 2, claim: { kind: 'accept', returnVersion: 2 } },
+    });
+    expect(accepted).toMatchObject({ status: 'applied', todo: { state: 'completed', returnAcceptances: [
+      { returnVersion: 2, attempt: task.attempt, acceptedBy: { kind: 'person', accountId: task.scope.accountId } },
+    ] } });
+    if (accepted.status !== 'applied' || !('todo' in accepted)) throw new Error('Expected accepted Task');
+    const before = await task.port.read('todo.task');
+    const read = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.read', input: { taskId: 'task' } });
+    if (read.status !== 'applied' || !('todo' in read)) throw new Error('Expected Task status');
+    expect(selectTodoStatusSessionsV1(readTodoClaimedSessionIdV1(read.todo),
+      () => [task.attempt.sessionId], hasTodoEarlierWorkV1(read.todo))).toEqual([]);
+    expect(read.todo).toMatchObject({
+      state: 'completed', lastReturned: { by: task.attempt, version: 2 }, returnAcceptances: accepted.todo.returnAcceptances,
+    });
+    expect(await task.port.read('todo.task')).toEqual(before);
   });
 
   it('records ordinary completion of a moved return without claiming a merge', async () => {
@@ -1608,6 +1635,94 @@ describe('Internal Task Action revisions', () => {
     if (reopened.status !== 'applied' || !('todo' in reopened)) throw new Error('Reopen did not apply');
     expect(reopened.todo).not.toHaveProperty('handoff');
     expect(reopened.todo).not.toHaveProperty('branch');
+
+    // The returned Task still leads to both former workers, even though its result is now the last worker's.
+    expect.soft(reopened.todo.linkedSessions).toEqual({
+      [work.attempt.sessionId]: { title: '', linkedAt: expect.any(Number) },
+      [next.sessionId]: { title: '', linkedAt: expect.any(Number) },
+    });
+    await changeWorkerLink(work, { ...work.scope, sessionId: work.attempt.sessionId }, false);
+    await expect(executeInternalTaskAction({ ...work, actionId: 'tasks.internal.read', input: { taskId: 'task' },
+      requireCurrent() {}, createId: () => 'unused',
+    })).resolves.toMatchObject({ status: 'applied', todo: {
+      linkedSessions: { [next.sessionId]: { title: '', linkedAt: expect.any(Number) } },
+      report: 'Last report',
+    } });
+    expect(work.current().todo.linkedSessions).not.toHaveProperty(work.attempt.sessionId);
+  });
+
+  it('takes no status from the worker that handed over a Task after nobody works on it', async () => {
+    const work = linkedTaskFixture();
+    const next = { sessionId: 'worker-two', runId: 'run-two' };
+    await work.transition(1, 'started', { kind: 'take', replaceAttempt: work.attempt, attemptBinding: next }, next);
+    await expect(work.transition(2, 'unstarted', { kind: 'release', attemptBinding: next }, next))
+      .resolves.toMatchObject({ status: 'applied', todo: { state: 'unstarted' } });
+    const read = async () => {
+      const result = await executeInternalTaskAction({ ...work, actionId: 'tasks.internal.read', input: { taskId: 'task' },
+        requireCurrent() {}, createId: () => 'unused' });
+      if (result.status !== 'applied' || !('todo' in result)) throw new Error('Expected the Task');
+      return result.todo;
+    };
+    const released = await read();
+    // The link stays for the history and as the way to the chat.
+    expect(Object.keys(released.linkedSessions ?? {})).toEqual([work.attempt.sessionId]);
+    expect(selectTodoStatusSessionsV1(readTodoClaimedSessionIdV1(released), () => Object.keys(released.linkedSessions ?? {}),
+      hasTodoEarlierWorkV1(released))).toEqual([]);
+  });
+
+  it('takes no status from the former worker of a Task that was released, or canceled and opened again', async () => {
+    for (const leave of ['release', 'cancel'] as const) {
+      const work = linkedTaskFixture();
+      // The App links a worker's Session itself, so the link outlives the claim.
+      await changeWorkerLink(work, { ...work.scope, sessionId: work.attempt.sessionId }, true);
+      if (leave === 'cancel') {
+        await expect(work.transition(2, 'canceled')).resolves.toMatchObject({ status: 'applied', todo: { state: 'canceled' } });
+        await work.transition(3, 'unstarted');
+      } else {
+        await work.transition(2, 'unstarted', { kind: 'release', attemptBinding: work.attempt });
+      }
+      const { todo } = work.current();
+      expect(todo.state).toBe('unstarted');
+      // The way to the chat stays; whoever works on it next has to take it.
+      expect(Object.keys(todo.linkedSessions ?? {})).toHaveLength(1);
+      expect(readTodoClaimedSessionIdV1(todo)).toBeUndefined();
+      expect(selectTodoStatusSessionsV1(undefined, () => [work.attempt.sessionId], hasTodoEarlierWorkV1(todo))).toEqual([]);
+    }
+  });
+
+  it('takes the status from a linked Session while nobody has had the Task', () => {
+    const todo = { ...createTodoItemV1({ id: 'task', title: 'Fix the regression' }, 1), linkedSessions: { chat: { title: 'Chat', linkedAt: 1 } } };
+    expect(selectTodoStatusSessionsV1(undefined, () => ['chat'], hasTodoEarlierWorkV1(todo))).toEqual(['chat']);
+  });
+
+  it('keeps an existing qualified link and does not add a link for a new Run in the same Session', async () => {
+    const work = linkedTaskFixture();
+    const session = { ...work.scope, sessionId: work.attempt.sessionId };
+    const sameSession = { ...work.attempt, runId: 'new-run' };
+    await expect(work.transition(1, 'started', { kind: 'take', replaceAttempt: work.attempt }, sameSession))
+      .resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: sameSession } });
+    expect(work.current().todo.linkedSessions).toEqual({});
+
+    await changeWorkerLink(work, session, true);
+    const original = work.current().todo.linkedSessions;
+    expect(original).toMatchObject({ [buildTodoSessionLinkKeyV1(session)]: { title: 'Linked Session', session } });
+    const replacement = { sessionId: 'another-worker', runId: 'replacement-run' };
+    await expect(work.transition(3, 'started', { kind: 'take', replaceAttempt: sameSession }, replacement))
+      .resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: replacement } });
+    expect(work.current().todo.linkedSessions).toEqual(original);
+  });
+
+  it('keeps the previous worker when a link with the same Session ID points to another Home', async () => {
+    const work = linkedTaskFixture();
+    const session = { ...work.scope, serverId: 'other-home', sessionId: work.attempt.sessionId };
+    await changeWorkerLink(work, session, true);
+    const original = work.current().todo.linkedSessions;
+    const replacement = { sessionId: 'another-worker', runId: 'replacement-run' };
+    await expect(work.transition(2, 'started', { kind: 'take', replaceAttempt: work.attempt }, replacement))
+      .resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: replacement } });
+    expect(work.current().todo.linkedSessions).toEqual({
+      ...original, [work.attempt.sessionId]: { title: '', linkedAt: expect.any(Number) },
+    });
   });
 
   it('hands off only the claimed Task to an open PR and completes it only after that PR is verified merged', async () => {
@@ -1762,6 +1877,19 @@ function planGraphFixture() {
     actionId: 'tasks.internal.create', input: { plan: { source: { kind: 'plan_run', id: 'run' }, sessionId: 'lead', ...fields } },
   });
   return { adopt, rows, writes, port };
+}
+
+async function changeWorkerLink(work: ReturnType<typeof linkedTaskFixture>,
+  session: { serverId: string; accountId: string; sessionId: string }, linked: boolean): Promise<void> {
+  const key = 'todo.task';
+  await applyTodoSessionLinkV1({ taskId: 'task', scope: work.scope, session, linked }, {
+    read: () => work.port.read(key),
+    compareAndSet: async (value, version) => {
+      const result = await work.port.mutate([{ key, value, version }]);
+      if (result.success) return { success: true, version: result.results[0]!.version };
+      return { success: false, ...await work.port.read(key) };
+    },
+  }, { requireCurrent() {}, title: 'Linked Session' });
 }
 
 function linkedTaskFixture(blockedBy?: string[]) {

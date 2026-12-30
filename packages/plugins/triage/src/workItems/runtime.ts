@@ -201,35 +201,43 @@ async function readWorkItems(
         const current = { label: snapshot.state.nativeLabel ?? null, state: snapshot.state };
         const offered = transitions?.filter(transition => !isCurrentTriageTaskTransitionV1(transition, current))
             .map(({ id, label, category }) => ({ id, label, category }));
-        const nativeFacts = request.includeNativeTaskFacts ? native.get(task) : undefined;
-        const observation = nativeFacts?.observation;
-        const detail = observation?.kind === 'present' ? readInternalTaskDetailDataV1(observation.detailData) : null;
-        const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === detail?.state);
-        const address = detail && inventory ? readTaskBlockerAddressV1(task.entryRef, inventory.scope.accountId) : null;
-        const savedLeadSessionId = nativeFacts?.savedLeadSessionId;
+        const nativeRead = native.get(task);
+        const observation = request.includeNativeTaskFacts ? nativeRead?.observation : undefined;
+        const nativeDetail = observation?.kind === 'present' ? readInternalTaskDetailDataV1(observation.detailData) : null;
+        const claim = nativeRead?.claim;
+        const hasEarlierWork = nativeRead?.hasEarlierWork;
+        const savedJobLeadSessionId = nativeRead?.savedJobLeadSessionId;
+        const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === nativeDetail?.state);
+        const address = (nativeDetail !== null || claim !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined) && inventory !== null
+            ? readTaskBlockerAddressV1(task.entryRef, inventory.scope.accountId) : null;
+        const savedLeadSessionId = request.includeNativeTaskFacts ? nativeRead?.savedLeadSessionId : undefined;
         const expectedVersion = observation?.kind === 'present' ? observation.snapshot.version : undefined;
         const item: PluginWorkItemV1 = {
             ...(address !== null && inventory !== null ? { task: {
                 address,
-                blockedBy: snapshot.relations?.blockedBy?.flatMap(ref => {
-                    const blocker = readTaskBlockerAddressV1(ref, inventory.scope.accountId);
-                    return blocker === null ? [] : [blocker];
-                }) ?? [],
-                ...(state === undefined ? {} : { state }),
-                ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
-                ...(detail?.claim !== undefined ? { claim: detail.claim.attemptBinding }
-                    : detail?.earlierResult !== undefined ? { returnedBy: detail.earlierResult.by } : {}),
-                ...(expectedVersion === undefined ? {} : { version: expectedVersion }),
-                ...(detail?.acceptance?.asked ? { returnToAccept: detail.acceptance.returnVersion } : {}),
-                ...(detail?.assignedAgent?.sessionId === undefined ? {} : { assigneeSessionId: detail.assignedAgent.sessionId }),
+                ...(nativeDetail === null ? {} : {
+                    blockedBy: snapshot.relations?.blockedBy?.flatMap(ref => {
+                        const blocker = readTaskBlockerAddressV1(ref, inventory.scope.accountId);
+                        return blocker === null ? [] : [blocker];
+                    }) ?? [],
+                    ...(state === undefined ? {} : { state }),
+                    ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
+                    ...(expectedVersion === undefined ? {} : { version: expectedVersion }),
+                    ...(nativeDetail.acceptance?.asked ? { returnToAccept: nativeDetail.acceptance.returnVersion } : {}),
+                    ...(nativeDetail.assignedAgent?.sessionId === undefined ? {} : { assigneeSessionId: nativeDetail.assignedAgent.sessionId }),
+                }),
+                ...(claim !== undefined ? { claim }
+                    : nativeDetail?.earlierResult !== undefined ? { returnedBy: nativeDetail.earlierResult.by } : {}),
+                ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
+                ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
                 ...(savedLeadSessionId === undefined || expectedVersion === undefined ? {} : {
                     savedTaskHandover: { leadSessionId: savedLeadSessionId, expectedVersion },
                 }),
-                ...nativeFacts?.ownTaskFacts,
-                ...(nativeFacts?.parent === undefined ? {} : { parent: {
-                    itemId: buildTriageEntryRouteSegmentV1(nativeFacts.parent.ref), title: nativeFacts.parent.title,
+                ...nativeRead?.ownTaskFacts,
+                ...(nativeRead?.parent === undefined ? {} : { parent: {
+                    itemId: buildTriageEntryRouteSegmentV1(nativeRead.parent.ref), title: nativeRead.parent.title,
                 } }),
-                ...(nativeFacts?.group ? { group: nativeFacts.group } : {}),
+                ...(nativeRead?.group ? { group: nativeRead.group } : {}),
             } } : {}),
             title: snapshot.title, category: triageTaskStatusCategoryV1(snapshot.state),
             ...(snapshot.state.nativeLabel === undefined ? {} : { categoryLabel: snapshot.state.nativeLabel }),

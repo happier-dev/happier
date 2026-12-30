@@ -84,7 +84,7 @@ describe('stored Todo session linking', () => {
     expect(created).toMatchObject({ owner: person.accountId });
     expect(created.assignee).toBeUndefined();
     const legacy = { ...created, owner: 'older-owner', assignee: person };
-    const taken = transitionTodoClaimV1(legacy, 'started', { kind: 'take' }, worker, { ready: true }, 2);
+    const taken = transitionTodoClaimV1(legacy, 'started', { kind: 'take' }, worker, { ready: true }, 2, 'server');
     expect(taken).toMatchObject({ ok: true, todo: { owner: person.accountId, assignee: { kind: 'session', ...worker } } });
     if (!taken.ok) throw new Error(taken.reason);
     const edited = updateTodoItemV1(taken.todo, { assignee: { ...person, accountId: 'new-responsible' } }, 3);
@@ -151,9 +151,9 @@ describe('stored Todo session linking', () => {
     const task = updateTodoItemV1(createTodoItemV1({ id: 'task', title: 'Task' }, 9), { owner: 'sam' }, 10, 'nora');
     const fact = { to: 'sam', by: 'nora', at: 10 };
     const worker = { sessionId: 'agent' };
-    const taken = transitionTodoClaimV1(task, 'started', { kind: 'take' }, worker, { ready: true }, 11);
+    const taken = transitionTodoClaimV1(task, 'started', { kind: 'take' }, worker, { ready: true }, 11, 'home');
     if (!taken.ok) throw new Error(taken.reason);
-    const returned = transitionTodoClaimV1(taken.todo, 'ready_for_review', { kind: 'result' }, worker, undefined, 12);
+    const returned = transitionTodoClaimV1(taken.todo, 'ready_for_review', { kind: 'result' }, worker, undefined, 12, 'home');
     if (!returned.ok) throw new Error(returned.reason);
     expect(taken.todo).toHaveProperty('ask', fact);
     expect(returned.todo).toHaveProperty('ask', fact);

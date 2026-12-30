@@ -7,6 +7,7 @@ import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/disc
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { applyTodoSessionLinkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -163,6 +164,86 @@ describe('Saved plan through the Home', () => {
             const exact = await viewer.run('tasks.internal.read', { ownerAccountId: owner.id, taskId });
             expect(exact).toMatchObject({ status: 'applied', todo: { id: taskId } });
             expect(JSON.stringify(exact)).not.toContain(helperSessionId);
+        }, { authentication: 'real' });
+    });
+
+    it('lets an editor release a shared Task worker while preserving its Responsible person and explicit Session link', async () => {
+        const owner = await signedInAccount('plain');
+        const peer = await signedInAccount('plain');
+        await makeShareEligibleForTest(owner.id, peer.id);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, owner);
+            const editor = device(baseUrl, peer);
+            const created = InternalTaskCreateOutputSchema.parse(await author.run('tasks.internal.create', {
+                fields: { title: 'Review the handover', owner: peer.id },
+            }));
+            if (created.status !== 'applied') throw new Error(JSON.stringify(created));
+            const address = { ownerAccountId: owner.id, taskId: created.todo.id };
+            const key = `todo.${address.taskId}`;
+            const peerWorker = { sessionId: 'peer-worker' };
+            const ownerWorker = { sessionId: 'owner-worker' };
+            const grant = async (accessLevel: 'edit' | 'view') => {
+                const response = await app.inject({ method: 'PUT', url: `/v1/tasks/${owner.id}/${address.taskId}/grants`,
+                    headers: owner.headers, payload: { principal: { kind: 'account', accountId: peer.id }, accessLevel } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const read = async () => {
+                const result = InternalTaskReadOutputSchema.parse(await author.run('tasks.internal.read', address));
+                if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+                return result.todo;
+            };
+            const take = (actor: typeof editor, attempt: typeof peerWorker, expectedVersion: number) =>
+                actor.run('tasks.internal.transition', { ...address, expectedVersion, state: 'started', claim: { kind: 'take' } }, attempt);
+            const release = (attemptBinding: typeof peerWorker, expectedVersion: number) =>
+                editor.run('tasks.internal.transition', { ...address, expectedVersion, state: 'unstarted',
+                    claim: { kind: 'release', attemptBinding } });
+
+            // Use the ordinary manual-link writer before sharing the Task. Release only removes the claim.
+            await applyTodoSessionLinkV1({ taskId: address.taskId, scope: { serverId: 'home', accountId: owner.id },
+                session: { serverId: 'home', accountId: peer.id, ...peerWorker } }, {
+                read: () => author.port.read(key),
+                compareAndSet: async (value, version) => {
+                    const result = await author.port.mutate([{ key, value, version }]);
+                    if (!result.success) throw new Error('Fixture link conflicted');
+                    return { success: true, version: result.results[0]!.version };
+                },
+            }, { requireCurrent() {} });
+            await grant('edit');
+            expect(await take(editor, peerWorker, (await read()).version)).toMatchObject({
+                status: 'applied', todo: { owner: peer.id, attemptBinding: peerWorker,
+                    assignee: { kind: 'session', sessionId: peerWorker.sessionId } },
+            });
+            expect(await release(peerWorker, (await read()).version)).toMatchObject({ status: 'applied' });
+            const released = await read();
+            expect(released).toMatchObject({ state: 'unstarted', owner: peer.id });
+            expect(released.claimedAt).toBeUndefined();
+            expect(released.attemptBinding).toBeUndefined();
+            expect(released.assignee).toBeUndefined();
+            const linkedSessionIds = Object.values(released.linkedSessions ?? {}).flatMap(link =>
+                link.session === undefined ? [] : [link.session.sessionId]);
+            expect(selectTodoStatusSessionsV1(readTodoClaimedSessionIdV1(released), () => linkedSessionIds,
+                released.lastReturned !== undefined)).toEqual([peerWorker.sessionId]);
+
+            expect(await take(author, ownerWorker, released.version)).toMatchObject({ status: 'applied' });
+            const active = await read();
+            const currentVersion = active.version;
+            expect(await release(peerWorker, currentVersion)).toEqual({ status: 'refused', reason: 'task_claim_lost' });
+            expect(await read()).toEqual(active);
+
+            await grant('view');
+            const viewOnly = await read();
+            expect(await release(ownerWorker, viewOnly.version)).toEqual({ status: 'refused', reason: 'task_not_found' });
+            expect(await read()).toEqual(viewOnly);
+            expect(viewOnly.attemptBinding).toEqual(ownerWorker);
+
+            // An editor can also stop a different person's current worker.
+            await grant('edit');
+            expect(await release(ownerWorker, (await read()).version)).toMatchObject({ status: 'applied' });
+            const stopped = await read();
+            expect(stopped).toMatchObject({ state: 'unstarted', owner: peer.id });
+            expect(stopped.attemptBinding).toBeUndefined();
+            expect(stopped.assignee).toBeUndefined();
         }, { authentication: 'real' });
     });
 
