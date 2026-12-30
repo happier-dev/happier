@@ -1403,17 +1403,20 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       version: 1, inputs: [], defaults: { agentTarget },
       observationFingerprint: { kind: 'result', producer: { blockId: producerId, scope: { kind: 'current' } }, path: [] },
       blocks: [
-        { kind: 'parallel', id: 'checks', failurePolicy: 'fail_stop', branches: [
+        { kind: 'parallel', id: 'checks', failurePolicy: 'collect_outcomes', branches: [
           { id: 'east', blocks: [step('inspect')] },
           { id: 'west', blocks: [step('scan')] },
         ] },
         { ...step('follow-up'), input: [
           { kind: 'result', producer: { blockId: 'east', scope: { kind: 'current' } }, path: ['inspect'] },
         ] },
+        { kind: 'parallel', id: 'later', failurePolicy: 'collect_outcomes', branches: [
+          { id: 'optional-publish', blocks: [step('publish')] },
+        ] },
       ],
     };
     let lastReading: JsonValue | undefined;
-    const runOccurrence = async (scheduledFor: number, eastReading: string, interrupt = false) => {
+    const runOccurrence = async (scheduledFor: number, eastReading: string, interruptAt?: 1 | 3, westUnavailable = false) => {
       const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } });
       const cause = { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0, occurrenceKey,
         occurredAt: scheduledFor, evidence: { scheduledFor } } as const;
@@ -1432,12 +1435,14 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       const run = (withInterruption = false) => createTestWorkflowCoordinator({
         store: withInterruption ? { ...store, commitFrontier: async (frontier) => {
           await store.commitFrontier(frontier);
-          if (frontier.nextBlockOrdinal === 1) throw new WorkflowRuntimeInterruption();
+          if (frontier.nextBlockOrdinal === interruptAt) throw new WorkflowRuntimeInterruption();
         } } : store,
         resolveWorkspace: async () => ({ ok: true, workspace }),
         executeStep: async ({ step, input, beforeInputAdmission }) => {
           await beforeInputAdmission();
           started.push(step.id);
+          if (step.id === 'scan' && westUnavailable) return { kind: 'failed', code: 'source_unavailable' };
+          if (step.id === 'publish' && interruptAt === 3) return { kind: 'failed', code: 'publication_unavailable' };
           const result = step.id === 'inspect' ? eastReading : step.id === 'scan' ? 'west-reading' : String(input.values[0]);
           return { kind: 'completed', result };
         },
@@ -1448,25 +1453,41 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         },
       });
 
-      if (interrupt) {
+      if (interruptAt !== undefined) {
         await expect(run(true)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
-        expect(readings).toEqual([]);
+        if (interruptAt === 1) expect(readings).toEqual([]);
       }
       const result = await run();
-      if (result.state === 'succeeded') lastReading = result.observationFingerprint;
-      return { result, readings, started: started.sort(), followup: store.list().find(row => row.blockId === 'follow-up') };
+      if (result.state === 'succeeded' && result.observationFingerprint !== undefined) lastReading = result.observationFingerprint;
+      return { result, readings, started: started.sort(), followup: store.list().find(row => row.blockId === 'follow-up'),
+        scan: store.list().find(row => row.blockId === 'scan') };
     };
 
     const first = await runOccurrence(1000, 'original');
     expect(first.result).toMatchObject({ state: 'succeeded' });
     expect(first.followup).toMatchObject({ lifecycle: 'completed', result: 'original' });
-    for (const [scheduledFor, interrupt] of [[2000, false], [3000, true]] as const) {
+    for (const [scheduledFor, interrupt] of [[2000, undefined], [3000, 1]] as const) {
       const repeat = await runOccurrence(scheduledFor, 'original', interrupt);
       expect(repeat.result).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
       expect(repeat.readings).toEqual([first.result.observationFingerprint]);
       expect(repeat.started).toEqual(['inspect', 'scan']);
       expect(repeat.followup).toBeUndefined();
     }
+    for (const [scheduledFor, interrupt, reading] of [
+      [3500, undefined, 'original'],
+      [3600, 1, 'changed'],
+    ] as const) {
+      const partial = await runOccurrence(scheduledFor, reading, interrupt, true);
+      expect(partial.result).toMatchObject({ state: 'succeeded', completedWithFailures: true });
+      expect(partial.result).not.toHaveProperty('observationFingerprint');
+      expect(partial.readings).toEqual([]);
+      expect(partial.scan).toMatchObject({ lifecycle: 'failed', reason: 'source_unavailable' });
+      expect(partial.followup).toMatchObject({ lifecycle: 'completed', result: reading });
+    }
+    const reclaimedAfterPublicationFailure = await runOccurrence(3800, 'fresh reading', 3);
+    expect(reclaimedAfterPublicationFailure.result).toMatchObject({
+      state: 'succeeded', completedWithFailures: true, observationFingerprint: expect.anything(),
+    });
     const changed = await runOccurrence(4000, 'changed');
     expect(changed.result).toMatchObject({ state: 'succeeded' });
     expect(changed.readings).toEqual([changed.result.observationFingerprint]);

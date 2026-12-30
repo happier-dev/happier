@@ -1676,6 +1676,18 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const evaluateObservationFingerprint = async (): Promise<void> => {
           const reference = observationFingerprintRef;
           if (reference === undefined || resolvedObservationFingerprint !== undefined) return;
+          // Compare only a complete reading. On reclaim, inspect the persisted
+          // failures through the producer, since later work may already have run.
+          if (observationProducerIndex >= 0) {
+            if (root.collectedFailures) return;
+            if (observationProducerIndex < frontier.nextBlockOrdinal) {
+              const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, frozenChildren);
+              if (await hasCurrentWorkflowFailure(runId, deps.store, path => {
+                const rootOrdinal = locate(path)?.order[0];
+                return rootOrdinal !== undefined && rootOrdinal <= observationProducerIndex;
+              })) return;
+            }
+          }
           let fingerprint: WorkflowJsonValue;
           try {
             fingerprint = await resolveWorkflowValueReference(
@@ -2029,8 +2041,14 @@ async function hasSeededBrowserPreparation(context: ExecutionContext, frame: Fra
   return false;
 }
 
-export async function hasCurrentWorkflowFailure(runId: string, store: WorkflowCoordinatorStore): Promise<boolean> {
-  for await (const _ of currentWorkflowRows({ runId, deps: { store } }, 'failed')) return true;
+export async function hasCurrentWorkflowFailure(
+  runId: string,
+  store: WorkflowCoordinatorStore,
+  includes?: (path: WorkflowInvocationPath) => boolean,
+): Promise<boolean> {
+  for await (const { occurrence } of currentWorkflowRows({ runId, deps: { store } }, 'failed')) {
+    if (!includes || includes(occurrence.path)) return true;
+  }
   return false;
 }
 
