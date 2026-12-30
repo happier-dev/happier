@@ -3315,7 +3315,7 @@ describe('createOpenCodeServerRuntime', () => {
 
     await runtime.cancelTurn();
 
-    await expect(dispatch).rejects.toThrow('OpenCode server became unavailable before prompt submission');
+    await expect(dispatch).rejects.toMatchObject({ code: 'opencode_prompt_turn_retired_before_dispatch' });
     expect(client.sessionPromptAsync).not.toHaveBeenCalled();
   });
 

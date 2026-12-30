@@ -16,7 +16,7 @@ import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import { createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { buildOpenCodePromptParts, OpenCodePromptProjectionError } from './promptParts.js';
-import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
+import { OpenCodePromptIdentityUnresolvedError, OpenCodePromptTurnRetiredBeforeDispatchError } from './promptSubmissionError.js';
 
 
 /** Scope-neutral projection of the one OpenCode provider conversation owner. */
@@ -152,6 +152,9 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         if (!steer && activeTurnId === turnId) activeTurnId = null;
         if (error instanceof AgentInputImageUnavailableError) {
           return error.toSendResult();
+        }
+        if (!steer && error instanceof OpenCodePromptTurnRetiredBeforeDispatchError) {
+          return error.toStoppedInputResult();
         }
         const identityUnproven = error instanceof OpenCodePromptIdentityUnresolvedError;
         return {

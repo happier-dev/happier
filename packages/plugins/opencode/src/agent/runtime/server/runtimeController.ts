@@ -3654,6 +3654,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
       const serverReadyForPrompt = await waitForServerConnectedBeforePrompt(turnId);
       if (!serverReadyForPrompt) {
+        assertPromptTurnStillOwnsDispatch();
         throw new Error('OpenCode server became unavailable before prompt submission');
       }
 

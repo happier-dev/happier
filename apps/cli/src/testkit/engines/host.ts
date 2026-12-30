@@ -1,3 +1,4 @@
+import type { McpServerConfig } from '@/agent/core/AgentTypes';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import {
   getSessionCommittedTranscriptLocalIds,
@@ -444,6 +445,7 @@ export async function openSession(
     nativePendingPresentOwner?: true;
     hasSessionManager?(): boolean;
     fixtureSessionId?: string;
+    mcpServers?: Readonly<Record<string, McpServerConfig>>;
     notifyDaemonTurnLifecycle?: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
   },
   text: string | null,
@@ -618,7 +620,7 @@ export async function openSession(
     }),
   });
   const opened = await plan.config.createSessionRuntime({
-    directory: engine.cwd, metadata: stored ?? {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
+    directory: engine.cwd, metadata: stored ?? {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: engine.mcpServers ?? {},
     ...(providerHandoff ? { providerBindingLaunchHandoff: providerHandoff } : {}),
     permissionHandler, getPermissionMode: () => permissionMode,
     ...(engine.workspaceWrites ? { getWorkspaceWrites: () => engine.workspaceWrites } : {}),

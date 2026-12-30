@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/session-core/transcript/orderedMessages';
@@ -598,6 +599,46 @@ it.each(['with idle', 'before idle'] as const)('carries the same recorded OpenCo
 }));
 
 const COMPLETED = { status: 'completed', reason: '' };
+it('reports a message stopped while an OpenCode 1 MCP server is starting', () => withOpenCodeEngine(async engine => {
+  const { vendor } = engine;
+  const registration = vendor.holdNextMcpRegistration();
+  const sendStarted = Promise.withResolvers<void>();
+  const sessions = engine.runtime.sessions!;
+  const open = new Proxy(sessions.open, {
+    async apply(target, _receiver, input) {
+      const session = await Reflect.apply(target, sessions, input);
+      return { ...session, send: (...args: Parameters<AgentSessionRuntime['send']>) => {
+        const result = session.send(...args);
+        sendStarted.resolve();
+        return result;
+      } };
+    },
+  });
+  const conversation = await openSession({
+    ...engine,
+    mcpServers: { slowly: { command: 'slowly' } },
+    runtime: { ...engine.runtime, sessions: { ...sessions, open } },
+  }, 'Stop this message');
+  try {
+    await Promise.all([registration.requested, sendStarted.promise]);
+    await conversation.stop();
+    registration.release();
+    await vi.waitFor(() => {
+      expect(conversation.shown()).toContain(INPUT_STOPPED_BEFORE_READ);
+    }, { timeout: 5_000 });
+    expect(vendor.prompts).toHaveLength(0);
+    await conversation.send('Send this message');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    expect(vendor.prompts[0]?.text).toMatch(/Send this message$/);
+    await vendor.say('The next answer.');
+    await vendor.finishTurn();
+    await vi.waitFor(() => expect(conversation.readOutcomes().at(-1)).toEqual(COMPLETED));
+  } finally {
+    registration.release();
+    await conversation.dispose();
+  }
+}, 'managed'));
+
 const INPUT_REFUSAL = 'This message was not accepted: The attached file is not supported. Change it, then send again.';
 const PICTURE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 

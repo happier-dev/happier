@@ -430,7 +430,8 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       if (error instanceof AgentInputImageUnavailableError) {
         return error.toSendResult();
       }
-      if (ownedPendingSend && request.delivery.kind === 'steer' && error instanceof OpenCodePromptTurnRetiredBeforeDispatchError) {
+      if (ownedPendingSend && error instanceof OpenCodePromptTurnRetiredBeforeDispatchError) {
+        if (request.delivery.kind !== 'steer') return error.toStoppedInputResult();
         // Release the incumbent turn's terminal output. The send result returns the input to the queue.
         prepareReplay(ownedPendingSend.deferredRuntimeEvents, ({ input, emittedAtMs }) => publish(input, emittedAtMs))();
         return {

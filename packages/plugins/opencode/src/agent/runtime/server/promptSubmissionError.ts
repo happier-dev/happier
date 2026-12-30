@@ -12,6 +12,14 @@ export class OpenCodePromptTurnRetiredBeforeDispatchError extends Error {
     super('OpenCode prompt turn was cancelled before prompt submission');
     this.name = 'OpenCodePromptTurnRetiredBeforeDispatchError';
   }
+
+  toStoppedInputResult() {
+    return {
+      status: 'rejected',
+      diagnostic: { code: 'input_stopped_before_read', severity: 'warning' },
+      retryable: false,
+    } as const;
+  }
 }
 
 /** Native dispatch may have committed input without a usable identity receipt. */

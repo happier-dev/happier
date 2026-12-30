@@ -86,6 +86,7 @@ export type OpenCodeVendor = SimulatedVendor & {
     askForShell(input: Readonly<{ command: string; description: string }>, runAllowedTool: () => Promise<void>): Promise<string>;
   };
   holdNextCommandCatalog(until: () => Promise<void>): void;
+  holdNextMcpRegistration(): { requested: Promise<void>; release(): void };
   holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
   startNativePromptAfterTurn(text: string, waitForHostTurn?: () => Promise<unknown>): Promise<void>;
@@ -158,6 +159,7 @@ export const withOpenCodeEngine = (
   let refusal: string | null = null;
   let answerLost = false;
   let holdCommandCatalog: (() => Promise<void>) | undefined;
+  let holdMcpRegistration: (() => Promise<void>) | undefined;
   let holdHistoryRead: (() => Promise<void>) | undefined;
   let onTodoRead: (() => void) | undefined;
   let dropPromptResponse = false;
@@ -569,6 +571,11 @@ export const withOpenCodeEngine = (
         }
         return answer({ error: 'Not Found' }, 404);
       }
+      if (path === '/mcp' && method === 'POST' && holdMcpRegistration) {
+        const { name } = read<{ name: string }>();
+        await holdMcpRegistration();
+        return answer({ [name]: { status: 'failed', error: 'MCP connection timed out' } });
+      }
       if (path === '/session/status') return answer(turn && status.type !== 'idle' ? { [turn.sessionID]: status } : {});
       if (area === 'session' && action === 'message') {
         if (method === 'POST') return prompt(server, id!, read<PromptBody>());
@@ -840,6 +847,12 @@ export const withOpenCodeEngine = (
         } finally {
           await service.dispose();
         }
+      },
+      holdNextMcpRegistration() {
+        const requested = Promise.withResolvers<void>();
+        const held = Promise.withResolvers<void>();
+        holdMcpRegistration = () => { requested.resolve(); return held.promise; };
+        return { requested: requested.promise, release: held.resolve };
       },
       holdNextHistoryRead() {
         let release!: () => void;
