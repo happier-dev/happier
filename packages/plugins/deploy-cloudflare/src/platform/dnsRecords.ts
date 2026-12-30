@@ -28,7 +28,7 @@ async function records(input: DeploymentDomainDnsRecordInputV1, context: PluginA
         throw new PluginError({ code: 'provider_response_invalid' });
       }
       if (row.name.replace(/\.$/u, '').toLowerCase() === name && row.type === input.type
-        && row.ttl === input.ttl && row.proxied !== true) configured.add(row.content);
+        && row.proxied !== true) configured.add(row.content);
     }
     if (!cloudflareHasNextPage({ result: projectNativeJsonValueForTransport(reply.value),
       ...(reply.resultInfo === undefined ? {} : { result_info: projectNativeJsonValueForTransport(reply.resultInfo) }) },
