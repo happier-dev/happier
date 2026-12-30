@@ -34,7 +34,6 @@ import {
     type PluginUiHostApiErrorPayloadV1,
     type PluginUiHostApiRequestMethodV1,
     type PluginUiHostMethodV1,
-    PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1,
     PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiHostApiWireEnvelopeV1,
@@ -1428,7 +1427,7 @@ export function createCallerHostedHtmlHostApiBridgeHandler(
         questionPage: callerAuthority.kind === 'questionPage' ? true : undefined,
         negotiatedMethodCeiling: callerAuthority.kind === 'questionPage'
             ? PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1
-            : PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1,
+            : bridgeParams.canonicalHostApi?.methods ?? [],
         ...(handleRequest === undefined ? {} : {
             handleMountedRequest: async (input): Promise<MountedRequestSettlement> => {
                 const request = {

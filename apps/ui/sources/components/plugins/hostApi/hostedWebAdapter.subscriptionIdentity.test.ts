@@ -85,4 +85,31 @@ it('keeps the wire subscription identity authoritative over guest payload and cl
         controller.dispose();
     }
 });
+
+it('answers a method this page was admitted for and refuses one it was not', async () => {
+    const identity = { instanceId: 'work-frame', mountNonce: 'work-nonce' };
+    const bridge = createCallerHostedHtmlHostApiBridgeHandler({
+        callerAuthority: { kind: 'callerHostedHtml', sessionId: 'session-work', recordRevision: 'revision-work' },
+        requestIdPrefix: 'work', identity,
+        handleRequest: async request => ({ opened: (request.payload as { key: string }).key }),
+        // A page that follows the Session's Work may open its rows; the fixed caller list doesn't name that.
+        canonicalHostApi: { identity, surface: {}, methods: ['readResource', 'openResource'], activity: { active: true } },
+        readInstalledMethods: () => ['readResource', 'openResource', 'openSurface'], postToFrame: () => undefined,
+        isCurrent: () => true,
+    });
+    let sequence = 0;
+    const send = async (kind: string, payload: unknown) => await bridge({
+        version: 1, direction: 'frameToHost', identity, sequence: ++sequence, kind, payload,
+    } as Parameters<typeof bridge>[0]);
+    try {
+        await send('ready', { ready: true });
+        await send('hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
+        const request = async (method: string) => await send('hostApi', { wireVersion: 1, kind: 'request', identity,
+            requestId: method, method, payload: { kind: 'sessionWorkRow', key: 'row-1' } });
+        expect(await request('openResource')).toMatchObject({ payload: { kind: 'result', result: { opened: 'row-1' } } });
+        expect(await request('openSurface')).toMatchObject({ payload: { kind: 'error', error: { code: 'unsupported_method' } } });
+    } finally {
+        bridge.dispose();
+    }
+});
 });
