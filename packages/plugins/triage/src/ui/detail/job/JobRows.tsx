@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Collection, Icon, Row, Stack, Text, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { Button, Collection, Icon, Row, Stack, Text, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { HappierFilterChip, PieceMark } from '@happier-dev/plugin-ui/components';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import type { TriageJobWords } from './jobWords.js';
@@ -15,10 +15,18 @@ type RowsProps = Readonly<{
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
 }>;
 
+/** What a Task that waits for the person offers in its row or on its card: its own page, where the answer is given. */
+export function TriageJobPieceStep(props: Readonly<{ piece: TriageJobPiece; words: TriageJobWords; onOpen: (task: TriageJobTask) => void }>): React.ReactElement | null {
+  const { piece, words: { text }, onOpen } = props;
+  const title = piece.group === 'ready_for_review' ? text('plugins.triage.tasks.returned.look', 'Look at it')
+    : piece.group === 'needs_you' ? text('plugins.triage.tasks.job.answer', 'Answer') : null;
+  return title === null ? null : <Button size="small" variant="secondary" title={title} accessibilityLabel={`${title}, ${piece.title}`} onPress={() => onOpen(piece)} />;
+}
+
 const LINE = Object.freeze({ flexShrink: 1, minWidth: 0 });
 
 /** A Task of a job in every list of its page and on its Board: its mark and title, and under them who does it and why it stands there. */
-export function useTriageJobPieceAnatomy({ model, words, renderWho }: RowsProps): CollectionAnatomy<TriageJobPiece> {
+export function useTriageJobPieceAnatomy({ model, words, renderWho, onOpen }: RowsProps & Readonly<{ onOpen: (task: TriageJobTask) => void }>): CollectionAnatomy<TriageJobPiece> {
   const { text } = words;
   const phases = React.useMemo(() => new Map(model.phases.map(phase => [phase.key, phase.task?.title])), [model]);
   return React.useMemo(() => {
@@ -40,11 +48,12 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho }: RowsProps)
       columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
       title: piece => piece.title,
       byline: piece => facts(piece, 1),
-      card: { dense: true, facts: piece => facts(piece, 2) },
+      card: { dense: true, emptyNarrow: true, facts: piece => facts(piece, 2), footer: { heightAtNormalText: 28,
+        render: piece => piece.group === 'ready_for_review' || piece.group === 'needs_you' ? <TriageJobPieceStep piece={piece} words={words} onOpen={onOpen} /> : null } },
       needsYou: piece => piece.group === 'needs_you' ? { unopened: true } : null,
       accessibilityLabel: piece => [piece.title, words.group[piece.group], line(piece)].filter(part => part !== '').join(', '),
     };
-  }, [phases, renderWho, text, words]);
+  }, [onOpen, phases, renderWho, text, words]);
 }
 
 /** Some Tasks of a job, named once above them, with the rest one press away. */

@@ -55,6 +55,7 @@ const OPEN_GAP = 5;
 /** Beside a group's name. */
 const MINI_MARK = 4;
 const MINI_GAP = 1.5;
+const MINI_ROW_GAP = 1;
 const OPEN_MARK_MAX = 34;
 /** A group that is the whole picture stays about this much of its width high, so what stands under it is seen too. */
 const OPEN_HEIGHT = 0.7;
@@ -88,13 +89,19 @@ export function stackPieceColumns(marks: readonly PiecePictureMark[], max = COLU
   });
 }
 
-/** Small, beside a group's name: the same columns with a mark's size and gap fixed. It is read as a shape, never pressed. */
-export function layoutPiecePictureMini(marks: readonly PiecePictureMark[]): Omit<PiecePictureLayout, 'spans'> {
+/**
+ * Small, beside a group's name: the same columns with a mark's size and gap fixed. It is read as a shape, never pressed.
+ * `within` keeps it to a row's height: its marks shrink until the highest column fits.
+ */
+export function layoutPiecePictureMini(marks: readonly PiecePictureMark[], within?: number): Omit<PiecePictureLayout, 'spans'> {
   const columns = stackPieceColumns(marks);
-  const step = MINI_MARK + MINI_GAP;
-  const height = Math.max(1, ...columns.map(column => column.length)) * step - MINI_GAP;
-  return { width: Math.max(1, columns.length) * step - MINI_GAP, height, boxes: columns.flatMap((column, at) => column.map((mark, row) => ({
-    key: mark.key, x: at * step, y: height - row * step - MINI_MARK, size: MINI_MARK, mark,
+  const rows = Math.max(1, ...columns.map(column => column.length));
+  const gap = within === undefined ? MINI_GAP : MINI_ROW_GAP;
+  const size = within === undefined ? MINI_MARK : Math.min(MINI_MARK, within / rows - gap);
+  const step = size + gap;
+  const height = within ?? rows * step - gap;
+  return { width: Math.max(1, columns.length) * step - gap, height, boxes: columns.flatMap((column, at) => column.map((mark, row) => ({
+    key: mark.key, x: at * step, y: height - row * step - size, size, mark,
   }))) };
 }
 

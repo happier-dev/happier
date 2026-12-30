@@ -7,10 +7,12 @@ import { taskWriteMessage } from '../../taskWriteMessage.js';
 import type { TriageJobModel, TriageJobPhase, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { TRIAGE_JOB_ROW_MARK_PX } from './JobRows.js';
+import { TriageJobQuietRow } from './JobRows.js';
 import { triageJobPhaseMarks, type TriageJobWords } from './jobWords.js';
 
 type FlowItem = Readonly<{ kind: 'phase'; phase: TriageJobPhase; task: TriageJobTask }> | Readonly<{ kind: 'piece'; task: TriageJobPiece }>;
 type Edge = Readonly<{ from: string; to: string }>;
+const FINISHED: ReadonlySet<TriageJobPiece['group']> = new Set(['done', 'canceled']);
 const NO_GROUPS: ReadonlySet<string> = new Set();
 
 const keyOf = (item: FlowItem) => item.task.key;
@@ -24,16 +26,19 @@ export function TriageJobFlow(props: Readonly<{
   onOpen: (task: TriageJobTask) => void;
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
   editing: TriageJobEditing | null;
+  narrow: boolean;
 }>): React.ReactElement {
-  const { model, words, visible, onOpen, renderWho, editing } = props;
-  const { text } = words;
+  const { model, words, visible, onOpen, renderWho, editing, narrow } = props;
+  const { text, count } = words;
+  const [showDone, setShowDone] = React.useState(false);
   const items = React.useMemo(() => model.phases.flatMap((phase): FlowItem[] => {
-    const pieces = phase.pieces.filter(visible);
+    const begun = phase.pieces.some(piece => !FINISHED.has(piece.group));
+    const pieces = phase.pieces.filter(piece => visible(piece) && (showDone || !begun || !FINISHED.has(piece.group)));
     return [
       ...(phase.task === null || (pieces.length === 0 && phase.pieces.length > 0) ? [] : [{ kind: 'phase' as const, phase, task: phase.task }]),
       ...pieces.map(task => ({ kind: 'piece' as const, task })),
     ];
-  }), [model, visible]);
+  }), [model, showDone, visible]);
   const tasks = React.useMemo(() => new Map(items.map(item => [keyOf(item), item])), [items]);
   const edges = React.useMemo(() => items.flatMap((item): Edge[] => {
     const { after } = item.kind === 'phase' ? item.phase : item.task;
@@ -88,9 +93,18 @@ export function TriageJobFlow(props: Readonly<{
       removeLabel: text('plugins.triage.tasks.job.removeLine', 'Remove this line'),
     }),
   }), [connect, edges, model, openGroups, tasks, text, words]);
+  const closed = openGroups.size === 0 && items.some(item => item.kind === 'phase');
+  // Finished Tasks step aside while others are open: they wait for nothing, and what waited for them can go on.
+  const aside = closed ? 0 : model.phases.filter(phase => (phase.task === null || openGroups.has(phase.key)) && phase.pieces.some(piece => !FINISHED.has(piece.group)))
+    .reduce((sum, phase) => sum + phase.pieces.filter(piece => visible(piece) && FINISHED.has(piece.group)).length, 0);
   return <Stack gap="small">
-    {openGroups.size === 0 && items.some(item => item.kind === 'phase') ? <Text tone="secondary"
-      value={text('plugins.triage.tasks.job.flowHint', 'Press a phase to see its Tasks, and what waits for what.')} /> : null}
+    {closed ? <Text tone="secondary"
+      value={text('plugins.triage.tasks.job.flowHint', 'Press a phase to see its Tasks, and what waits for what.')} />
+      : connect === undefined || narrow ? null : <Text tone="secondary"
+        value={text('plugins.triage.tasks.job.flowDraw', 'Drag from the dot of one Task to another, and the other one waits for it. Press a line to take it away.')} />}
+    {aside === 0 ? null : <TriageJobQuietRow onPress={() => setShowDone(!showDone)} title={showDone
+      ? count('tasks.job.doneHide', aside, { one: 'Hide the {count} that is done', other: 'Hide the {count} that are done' })
+      : count('tasks.job.doneBefore', aside, { one: '{count} done before this', other: '{count} done before this' })} />}
     <Collection model={collection} anatomy={anatomy} accessibilityLabel={text('plugins.triage.tasks.job.viewFlow', 'Flow')}
     presentation="flow" flow={flow} scroll="page" detail="none" minListWidth={280} minDetailWidth={320} preferredListRatio={1}
     empty={<Text tone="secondary" value={text('plugins.triage.tasks.job.noneFound', 'No Task fits this.')} />} />

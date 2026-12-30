@@ -16,6 +16,8 @@ export type TriageJobWords = Readonly<{
   phaseCount: (phase: TriageJobPhase) => string;
   /** What matters now, of a job or one phase: "2 working · 3 can start". Empty when nothing of it moves yet. */
   now: (pieces: readonly TriageJobPiece[]) => string;
+  /** The same under a phase's name, which also says that it is empty or done. */
+  phaseNow: (phase: TriageJobPhase) => string;
   /** The one thing a closed phase says beside its count: Tasks that came back, or that need the person. */
   phaseNeed: (phase: TriageJobPhase) => Readonly<{ group: PieceGroup; words: string }> | null;
   /** Why it stands where it stands: what it waits for, or how many wait for it. */
@@ -92,6 +94,10 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       can_start: value => count('tasks.job.countCanStart', value, { one: '{count} can start', other: '{count} can start' }),
       stopped: value => count('tasks.job.countStopped', value, { one: '{count} stopped', other: '{count} stopped' }),
     };
+    const now = (pieces: readonly TriageJobPiece[]) => NOW_ORDER.flatMap(key => {
+      const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), 0);
+      return value === 0 ? [] : [some[key](value)];
+    }).join(' · ');
     const share = (done: number, total: number) => text('plugins.triage.tasks.job.tally', '{done} of {total}', { done, total });
     return {
       text, count, group,
@@ -110,10 +116,12 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
         const { done, total } = triageJobPhaseTally(phase.pieces, model.complete);
         return total === 0 ? text('plugins.triage.tasks.job.empty', 'Empty') : share(done, total);
       },
-      now: pieces => NOW_ORDER.flatMap(key => {
-        const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), 0);
-        return value === 0 ? [] : [some[key](value)];
-      }).join(' · '),
+      now,
+      phaseNow: phase => {
+        const { total, status } = triageJobPhaseTally(phase.pieces, model.complete);
+        return !model.complete ? now(phase.pieces) : total === 0 ? text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet')
+          : status === 'completed' ? text('plugins.triage.tasks.job.phaseDone', 'Every Task in it is done') : now(phase.pieces);
+      },
       phaseNeed: phase => {
         for (const key of ['ready_for_review', 'failed', 'needs_you'] as const) {
           const value = phase.pieces.reduce((sum, piece) => sum + Number(piece.group === key), 0);

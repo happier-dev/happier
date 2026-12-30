@@ -10,9 +10,9 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions';
 import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
-import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
+import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema, TriageTransitionTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
-import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
+import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, transitionInternalTask, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
 import { TriageTaskStory } from '../taskStory.js';
 import { TriageJobPath } from './JobPath.js';
@@ -45,12 +45,14 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   let offline = false;
   const opens: unknown[] = [];
   const edits: Writes = [];
+  const accepts: Writes = [];
   const creates: Writes = [];
   const notifications: string[] = [];
   const reorders: Array<ReturnType<typeof TodoReorderInputV1Schema.parse>> = [];
   let undoneOrder = inventory.filter(item => !item.done).map(item => item.id);
   const deletions: Array<{ action: unknown; input: unknown }> = [];
   let cancelDelete = false;
+  let refuseAccept = false;
   const expected = { children: 1, released: [], revision: 'phase-preview', group: true,
     parent: { taskId: job.id, title: job.title } } as const;
   const list = (items: Task[] = todos): TaskList => ({ status: 'ok', scope, todos: items, undoneOrder, completedOrder: [] });
@@ -124,6 +126,20 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
         todos = todos.filter(todo => todo.id !== build.id).map(todo => todo.parentId === build.id ? { ...todo, parentId: job.id } : todo);
         return { status: 'deleted', scope, taskId: build.id };
       }
+      if (action === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) {
+        const request = TriageTransitionTaskActionInputV1Schema.parse(input);
+        const { source: _source, ...localRef } = request.entryRef;
+        return transitionInternalTask({ v: 1, instance, localRef, transitionId: request.transitionId, claim: request.claim, expectedVersion: request.expectedVersion }, { accountScope: scope, signal: new AbortController().signal,
+          services: { actions: { execute: async (id: string, input: { taskId: string; state?: Task['state']; claim?: { returnVersion: number }; expectedVersion?: number }) => {
+            expect(id).toBe('tasks.internal.transition');
+            accepts.push(input);
+            if (refuseAccept) return { status: 'refused', reason: 'task_version_conflict' };
+            const entry = todos.find(item => item.id === input.taskId)!;
+            const todo = { ...entry, state: 'completed' as const, done: true };
+            todos = todos.map(item => item === entry ? todo : item);
+            return { status: 'applied', scope, todo };
+          } } } } as unknown as TriageDataActionContext);
+      }
       if (offline) {
         const unreachable = { status: 'failed', reason: 'server_unreachable' };
         if (action !== TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) return unreachable;
@@ -163,8 +179,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, opens, edits, creates, deletions, expected, notifications, reorders, getMenu: () => jobMenu,
-    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, goOffline: () => { offline = true; },
+  return { listReads: () => lists, opens, edits, accepts, creates, deletions, expected, notifications, reorders, getMenu: () => jobMenu,
+    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
 
@@ -239,6 +255,62 @@ it('keeps the counts and the choice of List, Board and Flow with the Tasks on a 
   } finally { await ui.dispose(); }
 });
 
+it('accepts work that came back from its phase, and says on the card what stopped it', async () => {
+  const other = task('other', 'Write the help', { parentId: build.id });
+  const ui = await openStory(build, [job, build, review, other]);
+  const top = () => section('triage-job-top').textContent;
+  try {
+    expect(top()).toContain(`Ready for review${review.title}It came back.`);
+    expect(top()).not.toContain(other.title);
+    ui.refuseAccept(true);
+    await pressLabel('Accept');
+    expect(section('triage-task-review').textContent).toMatch(/changed/i);
+    ui.refuseAccept(false);
+    await pressLabel('Accept');
+    expect(document.querySelector('[data-testid="triage-task-review"]')).toBeNull();
+    expect(top()).toMatch(/1 of 2 done/);
+  } finally { await ui.dispose(); }
+});
+
+it('opens work that came back from its row and from its card on the Board, where every group has its place', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    await pressLabel('Board');
+    expect(section('triage-job-sub-tasks').textContent).toMatch(/Needs you.*Can start.*Working.*Waiting.*Ready for review.*Done/s);
+    await pressLabel(`Look at it, ${review.title}`);
+    expect(ui.opens).toEqual([TRIAGE_TASK_DETAIL_DESTINATION_V1]);
+  } finally { await ui.dispose(); }
+  const list = await openStory(build, [job, build, review]);
+  try {
+    await pressLabel(`Look at it, ${review.title}`);
+    expect(list.opens).toEqual([TRIAGE_TASK_DETAIL_DESTINATION_V1]);
+  } finally { await list.dispose(); }
+});
+
+it('puts finished Tasks aside in Flow until they are asked for', async () => {
+  const made = task('made', 'Choose the colours', { parentId: build.id, state: 'completed', done: true });
+  const next = task('next', 'Paint the wall', { parentId: build.id, blockedBy: [internalTaskRef(made.id, 'owner', 'owner')] });
+  const ui = await openStory(build, [job, build, made, next]);
+  const tasks = () => section('triage-job-sub-tasks').textContent;
+  try {
+    await pressLabel('Flow');
+    expect(tasks()).toContain(next.title);
+    expect(tasks()).not.toContain(made.title);
+    await pressLabel('1 done before this');
+    expect(tasks()).toContain(made.title);
+  } finally { await ui.dispose(); }
+});
+
+it('says on a phone what of a phase can go on now and what comes after that', async () => {
+  const paint = task('paint', 'Paint the wall', { parentId: build.id });
+  const hang = task('hang', 'Hang the lamps', { parentId: build.id, blockedBy: [internalTaskRef(paint.id, 'owner', 'owner')] });
+  const ui = await openStory(build, [job, build, paint, hang], 'owner', undefined, false, true);
+  try {
+    await pressLabel('Flow');
+    expect(section('triage-job-sub-tasks').textContent).toMatch(/Now.*Paint the wall.*After that.*Hang the lamps/s);
+  } finally { await ui.dispose(); }
+});
+
 it('knows an empty phase by the address a shared link carries', async () => {
   const ui = await openStory(empty, [job, build, review, empty], 'owner', internalTaskRef(empty.id, 'owner', 'recipient'));
   try {
@@ -274,6 +346,7 @@ it('opens an empty phase and creates a Task within it', async () => {
   try {
     expect(section('triage-job-path').textContent).toContain(job.title);
     expect(section('triage-job-sub-tasks').textContent).toMatch(/nothing in it yet/i);
+    expect(section('triage-job-top').textContent).not.toMatch(/0 of 0/);
     await pressLabel('Add a Task');
     const input = document.querySelector<HTMLInputElement>('input[placeholder="What has to be done?"]')!;
     await act(async () => {
@@ -560,5 +633,28 @@ it('offers the containing phase choices when an opened Task has Sub-tasks of its
     const window = section('triage-job-move');
     expect(window.textContent).toContain(empty.title);
     expect(window.textContent).toContain('No phase');
+  } finally { await ui.dispose(); }
+});
+
+it('says yes on a phase to the edition its card shows, and shows what came back', async () => {
+  const returned = { ...review, version: 7, report: 'Both emails are written.', lastReturned: { by: { sessionId: 'worker' }, version: 6 } };
+  const ui = await openStory(build, [job, build, returned]);
+  try {
+    expect(section('triage-task-review').textContent).toContain('Both emails are written.');
+    await pressLabel('Accept');
+    expect(ui.accepts).toEqual([{ taskId: review.id, expectedVersion: 7, claim: { kind: 'accept', returnVersion: 6 } }]);
+  } finally { await ui.dispose(); }
+});
+
+it('asks nobody on a phase to accept what only its merge finishes', async () => {
+  const attempt = { sessionId: 'worker' };
+  const waits = { ...review, version: 7, lastReturned: { by: attempt, version: 6 }, handoff: {
+    kind: 'mark_completed_on_merge' as const, taskId: review.id, attempt, returnVersion: 6, prRef: { url: 'https://example.test/pull/61' } } };
+  const ui = await openStory(build, [job, build, waits]);
+  try {
+    expect(section('triage-task-review').textContent).toContain('It’s done once the pull request is merged.');
+    expect(section('triage-task-review').textContent).not.toContain('Accept');
+    await pressLabel('Look at it');
+    expect(ui.opens).toEqual([TRIAGE_TASK_DETAIL_DESTINATION_V1]);
   } finally { await ui.dispose(); }
 });

@@ -363,9 +363,14 @@ export const PieceMark = memo(function PieceMark(props: Readonly<{ state: PieceP
 });
 
 /** The same marks beside a group's name, in a row or on a closed box of Flow. Its row says the numbers. */
-export const PiecePictureMini = memo(function PiecePictureMini(props: Readonly<{ marks: readonly PiecePictureMark[]; theme?: HappierWorkTheme }>): ReactElement {
+export const PiecePictureMini = memo(function PiecePictureMini(props: Readonly<{
+  marks: readonly PiecePictureMark[];
+  /** The height it stands in, the same for every row of a list. Omitted: as high as its own columns. */
+  within?: number;
+  theme?: HappierWorkTheme;
+}>): ReactElement {
   const theme = useHappierWorkTheme(props.theme);
-  const layout = useMemo(() => layoutPiecePictureMini(props.marks), [props.marks]);
+  const layout = useMemo(() => layoutPiecePictureMini(props.marks, props.within), [props.marks, props.within]);
   const states = [...new Set(layout.boxes.map(box => box.mark.state))];
   return <Svg width={layout.width} height={layout.height} pointerEvents="none">
     {states.map(state => <Path key={state} fillOpacity={MINI_INK[state]}

@@ -237,6 +237,11 @@ export type CollectionAnatomy<Item> = Readonly<{
      * `facts` (or the description) beneath.
      */
     dense?: true;
+    /**
+     * On a dense Board: a column with nothing in it stands only as wide as its name, so every group is seen at once
+     * beside the full ones (lab agents-at-work s=13). Without it every column keeps one width.
+     */
+    emptyNarrow?: true;
     /** On a dense Board: what stands above this card, such as the name of the part it begins. Outside the card's own target. */
     above?: (item: Item) => ReactNode;
     /** On a dense Board: this card stands for several, drawn with the edges of the others beneath it. */
@@ -266,7 +271,8 @@ export type CollectionAnatomy<Item> = Readonly<{
     markBesideTitle?: boolean;
     /**
      * The card's own control at the end of its facts line ("Make my own"), outside the open target. It replaces the
-     * top-right `action` for a card that offers one labelled verb; the grid reserves its line height.
+     * top-right `action` for a card that offers one labelled verb; the grid reserves its line height. A dense Board's
+     * card draws it under its facts, where the item has one.
      */
     footer?: Readonly<{
       render: (item: Item) => ReactNode;

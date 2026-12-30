@@ -26,6 +26,8 @@ export type TriageJobEditing = Readonly<{
   /** Changes a phase's place with its neighbour; `null` where the order is not this person's. */
   place: ((phase: TriageJobTask, beside: TriageJobTask, placement: 'before' | 'after') => void) | null;
   remove: (task: TriageJobTask) => void;
+  /** The yes to work that came back, and what stopped it, which stands with the card it was given on. */
+  accept: Readonly<{ press: (task: TriageJobTask) => void; busy: boolean; notice: React.ReactNode }>;
   /** Makes a Task or phase wait for another one, or no longer. */
   connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean) => void;
   /** The name field of something new is open, in place of the rows that add. */
@@ -46,8 +48,9 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
   const [change, setChange] = React.useState<Change | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<TaskWritePresentationResult | null>(null);
-  const run = <Result,>(write: () => Promise<Result>, then?: (result: Result) => void) => {
-    setBusy(true); setFailure(null);
+  const [accepting, setAccepting] = React.useState(false);
+  const run = <Result,>(write: () => Promise<Result>, then?: (result: Result) => void, accept = false) => {
+    setBusy(true); setFailure(null); setAccepting(accept);
     void write().then(result => {
       const stopped = readJobWriteFailure(result);
       if (stopped === null) then?.(result); else setFailure(stopped);
@@ -79,13 +82,15 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
     remove: task => { setChange(null); run(() => edits.remove(task), result => {
       if (result.kind === 'deleted') sayTriageTaskDeleted(host, text, count, task.title, result);
     }); },
+    accept: { press: task => { setChange(null); run(() => edits.accept(task), undefined, true); }, busy: accepting && busy,
+      notice: accepting && failure !== null ? <TaskWriteNotice result={failure} context={{ sourceName: 'Happier', operation: 'edit' }} /> : null },
     adding: naming !== null && naming.kind !== 'rename',
     at: naming?.kind === 'rename' ? { key: naming.task.key, instead: true, content: field }
       : change === null ? null : { key: change.key, instead: false, content: <TriageJobChangeNotice text={text} title={change.title} detail={change.detail} undoing={busy}
         onUndo={() => run(change.undo, () => setChange(null))} onClose={() => setChange(null)} /> },
-    foot: (naming === null || naming.kind === 'rename') && failure === null ? null : <Stack gap="small">
+    foot: (naming === null || naming.kind === 'rename') && (failure === null || accepting) ? null : <Stack gap="small">
       {naming?.kind === 'rename' ? null : field}
-      <TaskWriteNotice result={failure} context={{ sourceName: 'Happier', operation: 'edit' }} />
+      <TaskWriteNotice result={accepting ? null : failure} context={{ sourceName: 'Happier', operation: 'edit' }} />
     </Stack>,
     window: <TriageJobMoveWindow selection={moving} text={text} onClose={() => setMoving(null)} onMove={({ job, piece }, to, place) => {
       setMoving(null);

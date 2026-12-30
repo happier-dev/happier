@@ -74,6 +74,6 @@ export function TriageJobPicture(props: Readonly<{
   return (
     <PiecePicture accessibilityLabel={props.accessibilityLabel} groups={groups} describe={describe} related={related}
       onOpen={open} onOpenGroup={open} {...(props.openPhaseKey === undefined ? {} : { openGroupKey: props.openPhaseKey })}
-      emptyLabel={text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet')} testID={TRIAGE_JOB_PICTURE_TEST_ID_V1} />
+      emptyLabel={props.openPhaseKey !== undefined ? '' : text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet')} testID={TRIAGE_JOB_PICTURE_TEST_ID_V1} />
   );
 }

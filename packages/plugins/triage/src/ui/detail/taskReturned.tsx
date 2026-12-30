@@ -27,6 +27,35 @@ const MARK_PX = 16;
 function LinkWords(props: Pick<React.ComponentProps<typeof HappierText>, 'children' | 'style'>) {
   return <HappierText variant="meta" emphasis="semiBold" {...props} />;
 }
+
+/** Work that came back, as one grey card (lab 13-8): the Task's own page and the page of its phase draw it the same way. */
+export function TriageReturnedCard(props: Readonly<{
+  /** The Task's name, where the card doesn't stand on the Task's own page. */
+  title?: string;
+  waits?: string | undefined;
+  said: string;
+  children?: React.ReactNode;
+  actions: React.ReactNode;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  return (
+    <Surface tone="inset" padding="medium">
+      <Stack gap="medium" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
+        <Stack gap="xsmall">
+          <Row gap="small" align="center">
+            <PieceMark state="ready_for_review" size={MARK_PX} />
+            <Stack grow><Text variant="label" emphasis="semiBold" value={text('plugins.triage.status.readyForReview', 'Ready for review')} /></Stack>
+            {props.waits === undefined ? null : <Text variant="meta" tone="secondary" value={props.waits} />}
+          </Row>
+          {props.title === undefined ? null : <Text variant="heading" value={props.title} />}
+          {props.said === '' ? null : <Text variant="meta" tone="secondary" value={props.said} />}
+        </Stack>
+        {props.children}
+        <Row gap="small" align="center" wrap>{props.actions}</Row>
+      </Stack>
+    </Surface>
+  );
+}
 /** Enough to judge a short result; a long one opens in place. */
 const REPORT_LINES = 8;
 
@@ -101,25 +130,12 @@ export function TriageTaskReturned(props: Readonly<{
       ? text('plugins.triage.tasks.returned.newer', 'An earlier version was accepted. This one is new.') : undefined,
   ].filter(part => part !== undefined).join(' ');
   return (
-    <Surface tone="inset" padding="medium">
-      <Stack gap="medium" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
-        <Stack gap="xsmall">
-          <Row gap="small" align="center">
-            <PieceMark state="ready_for_review" size={MARK_PX} />
-            <Stack grow><Text variant="label" emphasis="semiBold" value={text('plugins.triage.status.readyForReview', 'Ready for review')} /></Stack>
-            {props.place?.waits === undefined ? null : <Text variant="meta" tone="secondary" value={props.place.waits} />}
-          </Row>
-          {said === '' ? null : <Text variant="meta" tone="secondary" value={said} />}
-        </Stack>
-        {result}
-        {accepted ?? <Row gap="small" align="center" wrap>
-          <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}
-            title={accepts ? text('plugins.triage.tasks.returned.accept', 'Accept') : text('plugins.triage.tasks.complete', 'Mark as done')}
-            disabled={complete.disabled} />
-          {complete.changed !== true ? null : <Status tone="warning"
-            label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />}
-        </Row>}
-      </Stack>
-    </Surface>
+    <TriageReturnedCard waits={props.place?.waits} said={said} actions={accepted ?? <>
+      <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}
+        title={accepts ? text('plugins.triage.tasks.returned.accept', 'Accept') : text('plugins.triage.tasks.complete', 'Mark as done')}
+        disabled={complete.disabled} />
+      {complete.changed !== true ? null : <Status tone="warning"
+        label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />}
+    </>}>{result}</TriageReturnedCard>
   );
 }

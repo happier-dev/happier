@@ -123,3 +123,13 @@ it('gives a short phase the room of its name out of the large ones, with marks o
   const last = layout.spans[layout.spans.length - 1]!;
   expect(last.x + last.width).toBeLessThanOrEqual(611.001);
 });
+
+it('stands in the height of its row, however many pieces its longest column has', () => {
+  const column = (count: number) => Array.from({ length: count }, (_, at) => ({ key: String(at), state: 'waiting' as const, step: 0 }));
+  for (const count of [1, 9]) {
+    const { height, boxes } = layoutPiecePictureMini(column(count), 26);
+    expect(height).toBe(26);
+    expect(Math.min(...boxes.map(box => box.y))).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...boxes.map(box => box.y + box.size))).toBeCloseTo(26);
+  }
+});

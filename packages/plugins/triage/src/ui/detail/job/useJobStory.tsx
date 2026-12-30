@@ -156,7 +156,7 @@ function JobStory(props: StoryProps & Readonly<{
     },
     top: model === null ? null
       : <TriageJobTop narrow={narrow} model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho}
-        questionSessionId={questionSessionId} />,
+        questionSessionId={questionSessionId} accept={props.canEdit ? editing.accept : null} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
         nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,

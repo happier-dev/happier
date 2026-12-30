@@ -1,6 +1,8 @@
 import * as React from 'react';
-import { ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
+import { Button, ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
 import { SessionQuestion } from '@happier-dev/plugin-ui/components';
+import { TriageReturnedCard } from '../taskReturned.js';
+import type { TriageJobEditing } from './JobEditing.js';
 import { isShortTriageJob, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { TriageJobPicture } from './JobPicture.js';
 import { TriageJobRows } from './JobRows.js';
@@ -33,12 +35,35 @@ export type TriageJobTopProps = Readonly<{
   narrow?: boolean;
   /** Who does it: a face or an Agent's mark. */
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
+  /** `null` where the person may only look. */
+  accept?: TriageJobEditing['accept'] | null;
 }>;
 
 /** Stands with a question's Task, which the host draws only beside a question it shows: so the top knows there is one. */
 function Shown({ onShown, children }: Readonly<{ onShown: (shown: boolean) => void; children: React.ReactNode }>): React.ReactElement {
   React.useLayoutEffect(() => { onShown(true); return () => onShown(false); }, [onShown]);
   return <>{children}</>;
+}
+
+/** The Task of an opened phase that waits for a yes (lab 13-8): accepted here, or looked at on its own page first. */
+function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; last: boolean }>): React.ReactElement {
+  const { piece, accept, model, words, onOpen } = props;
+  const { text } = words;
+  // Where the merge alone finishes it, or the yes is given and the merge is still to come, nobody is asked again.
+  const { acceptance } = piece;
+  return (
+    <TriageReturnedCard title={piece.title} waits={words.pieceReason(piece)} said={[text('plugins.triage.tasks.returned.back', 'It came back.'),
+      ...(props.last ? [text('plugins.triage.tasks.returned.last', 'It’s the last one of {phase}.', { phase: model.root.title })] : []),
+      ...(acceptance?.pullRequest === 'open' && acceptance.asked !== true ? [text('plugins.triage.tasks.returned.waitsForMerge', 'It’s done once the pull request is merged.')] : [])].join(' ')}
+      actions={<>
+        {accept == null || piece.access === 'view' || (acceptance !== undefined && acceptance.asked !== true) ? null : <Button variant="primary" title={text('plugins.triage.tasks.returned.accept', 'Accept')}
+          disabled={accept.busy} onPress={() => accept.press(piece)} />}
+        <Button variant="secondary" title={text('plugins.triage.tasks.returned.look', 'Look at it')} onPress={() => onOpen(piece)} />
+      </>}>
+      {piece.report === undefined ? null : <Text value={piece.report} numberOfLines={2} />}
+      {accept?.notice}
+    </TriageReturnedCard>
+  );
 }
 
 /** A job at a glance: how far it is, every Task as one mark, what holds the most up, and what can start. */
@@ -50,6 +75,7 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
     ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
     : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' });
   const now = words.now(model.pieces);
+  const empty = model.complete && total === 0;
   const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
     .sort((left, right) => right.heldCount - left.heldCount);
   const [asked, setAsked] = React.useState(false);
@@ -66,7 +92,10 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   const returned = byHeld('ready_for_review');
   const shown = asked ? SHOWN - 1 : SHOWN;
   const nothingFree = free.length === 0 && model.counts.working > 0;
-  const next = isShortTriageJob(model) || (free.length === 0 && returned.length === 0 && !nothingFree) ? null : (
+  // A phase's Tasks stand right below, grouped the same way: only the one that waits for a yes is lifted out of them.
+  const phase = around != null;
+  const back = phase ? returned[0] : undefined;
+  const next = phase || isShortTriageJob(model) || (free.length === 0 && returned.length === 0 && !nothingFree) ? null : (
     <Stack gap="medium">
       {returned.length === 0 ? null : <TriageJobRows title={words.group.ready_for_review} total={returned.length} pieces={returned}
         model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} />}
@@ -82,7 +111,8 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   );
   return (
     <Stack gap="large" testID={TRIAGE_JOB_TOP_TEST_ID_V1}>
-      <Stack gap="xsmall">
+      {/* The empty list below already says that nothing is in it. */}
+      {empty ? null : <Stack gap="xsmall">
         <Row gap="small" align="center">
           {/* Somebody who sees only part of the job never reads how large the whole is, nor sees its share drawn. */}
           {model.complete ? <ProgressRing completed={done} total={total} tone="neutral" /> : null}
@@ -94,10 +124,12 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
         {now === '' || !narrow ? null : <Stack style={model.complete ? COUNTS_BELOW : undefined}><Text variant="body" tone="secondary" value={now} /></Stack>}
         {model.complete ? null : <Text variant="meta" tone="secondary"
           value={text('plugins.triage.tasks.job.partSeen', 'You see the Tasks that are shared with you.')} />}
-      </Stack>
+      </Stack>}
       {props.start === null ? null : <TriageJobStartResults start={props.start} model={model} words={words} onOpen={props.onOpen} />}
-      <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head}
-        {...(around == null ? {} : { openPhaseKey: model.root.key })} onOpen={props.onOpen} />
+      {/* On a phone an opened phase stands alone in its picture, and an empty one would be a gap. */}
+      {narrow && empty ? null : <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head}
+        {...(around == null ? {} : { openPhaseKey: model.root.key })} onOpen={props.onOpen} />}
+      {back === undefined ? null : <Returned {...props} piece={back} last={model.complete && total - done === 1} />}
       {asks.length === 0 && next === null ? null : (
         <Row align="flex-start" wrap style={COLUMNS}>
           {asks.length === 0 ? null : <Stack gap="none" style={asked ? COLUMN : HIDDEN}><SessionQuestion candidates={asks} /></Stack>}

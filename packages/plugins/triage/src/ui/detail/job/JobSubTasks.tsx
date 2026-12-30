@@ -7,7 +7,7 @@ import { HappierFilterChip, PIECE_GROUP_ORDER, PieceMark, PiecePictureMini, type
 import { isShortTriageJob, phaseNeighbours, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
-import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobQuietRow, useTriageJobPieceAnatomy } from './JobRows.js';
+import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy } from './JobRows.js';
 import { triageJobPhaseMark, triageJobPhaseMarks, type TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_SUB_TASKS_TEST_ID_V1 = 'triage-job-sub-tasks';
@@ -80,7 +80,7 @@ function Filters(props: Readonly<{
 }
 
 /** Columns a person expects on every job; the others stand only while something is in them. */
-const STANDING: ReadonlySet<PieceGroup> = new Set(['can_start', 'working', 'waiting', 'ready_for_review', 'done']);
+const STANDING: ReadonlySet<PieceGroup> = new Set(['needs_you', 'can_start', 'working', 'waiting', 'ready_for_review', 'done']);
 const keyOf = (item: Readonly<{ key: string }>) => item.key;
 
 export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactElement {
@@ -135,7 +135,8 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
       {pieces.length === 0 && narrowed ? <EmptyState titleKey="plugins.triage.tasks.job.noneLike" title="No Task like this"
         action={<Button size="small" variant="secondary" title={text('plugins.triage.tasks.job.showAll', 'Show all')}
           onPress={() => { setFind(''); props.onFilterChange('all'); }} />} />
-        : view === 'flow' ? <TriageJobFlow model={model} words={words} visible={visible} onOpen={props.onOpen} renderWho={props.renderWho} editing={editing} />
+        : view === 'flow' && narrow && props.isPhase ? <JobPieces {...props} pieces={pieces} />
+        : view === 'flow' ? <TriageJobFlow narrow={narrow} model={model} words={words} visible={visible} onOpen={props.onOpen} renderWho={props.renderWho} editing={editing} />
           : phasesShown ? <JobPhases {...props} /> : <JobPieces {...props} pieces={pieces} />}
       {below}
       {editing?.foot}
@@ -182,7 +183,7 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
     columnTitles: { title: text('plugins.triage.tasks.job.phase', 'Phase') },
     title: words.phaseTitle,
     byline: phase => {
-      const now = words.now(phase.pieces);
+      const now = words.phaseNow(phase);
       return now === '' ? null : <Text variant="meta" tone="secondary" value={now} />;
     },
     // One end column on the row's centre, so the row's menu takes its place there and never covers half of it. Where the
@@ -197,7 +198,7 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
         </Row>
       );
     },
-    accessibilityLabel: phase => [words.phaseTitle(phase), words.phaseCount(phase), words.now(phase.pieces)].filter(part => part !== '').join(', '),
+    accessibilityLabel: phase => [words.phaseTitle(phase), words.phaseCount(phase), words.phaseNow(phase)].filter(part => part !== '').join(', '),
   }), [at, model.complete, pictured, text, width, words]);
   const useRowActions = React.useCallback((phase: TriageJobPhase): CollectionRowActions => {
     const { task } = phase;
@@ -229,23 +230,59 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
   </Stack>;
 }
 
+/** Every phase's row stays as high as the others, however many Tasks its longest way has. */
+const PHASE_PICTURE_PX = 26;
 const PhaseMini = React.memo(function PhaseMini({ phase }: Readonly<{ phase: TriageJobPhase }>) {
-  return <PiecePictureMini marks={React.useMemo(() => triageJobPhaseMarks(phase), [phase])} />;
+  return <PiecePictureMini within={PHASE_PICTURE_PX} marks={React.useMemo(() => triageJobPhaseMarks(phase), [phase])} />;
 });
+
+const STEP_KEYS = ['now', 'after', 'then', 'later', 'done'] as const;
+type StepKey = (typeof STEP_KEYS)[number];
+
+/** How far each open Task is from now: what waits for nothing open, what waits only for that, and so on. */
+function stepsAhead(pieces: readonly TriageJobPiece[]): ReadonlyMap<string, StepKey> {
+  const open = new Map(pieces.filter(piece => piece.group !== 'done' && piece.group !== 'canceled').map(piece => [piece.key, piece]));
+  const depths = new Map<string, number>();
+  const depthOf = (piece: TriageJobPiece): number => {
+    const known = depths.get(piece.key);
+    if (known !== undefined) return known;
+    depths.set(piece.key, 0);
+    const depth = piece.after.reduce((deepest, key) => { const before = open.get(key); return before === undefined ? deepest : Math.max(deepest, depthOf(before) + 1); }, 0);
+    depths.set(piece.key, depth);
+    return depth;
+  };
+  return new Map(pieces.map(piece => [piece.key, open.has(piece.key) ? STEP_KEYS[Math.min(3, depthOf(piece))]! : 'done']));
+}
+
+function stepWord(key: StepKey, { text, group }: TriageJobWords): string {
+  switch (key) {
+    case 'now': return text('plugins.triage.tasks.job.stepNow', 'Now');
+    case 'after': return text('plugins.triage.tasks.job.stepAfter', 'After that');
+    case 'then': return text('plugins.triage.tasks.job.stepThen', 'Then');
+    case 'later': return text('plugins.triage.tasks.job.stepLater', 'And then');
+    case 'done': return group.done;
+  }
+}
 
 function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   pieces: readonly TriageJobPiece[];
 }>): React.ReactElement {
-  const { model, words, onOpen, pieces, view } = props;
+  const { model, words, onOpen, pieces, view, narrow = false } = props;
   const { text } = words;
-  const groups = React.useMemo<HappierCollectionGrouping<TriageJobPiece>>(() => ({
+  // A phone has no room for lines between boxes: what can go on now stands first, then what comes after that.
+  const steps = React.useMemo(() => view === 'flow' ? stepsAhead(pieces) : null, [pieces, view]);
+  const groups = React.useMemo<HappierCollectionGrouping<TriageJobPiece>>(() => steps !== null ? {
+    axis: STEP_KEYS.flatMap(key => pieces.some(piece => steps.get(piece.key) === key) ? [{ key, title: stepWord(key, words) }] : []),
+    groupOf: piece => steps.get(piece.key)!,
+    retainEmpty: false,
+  } : ({
     axis: PIECE_GROUP_ORDER.filter(group => STANDING.has(group) && view === 'board' || pieces.some(piece => piece.group === group))
       .map(group => ({ key: group, title: words.group[group], mark: <PieceMark state={group} size={TRIAGE_JOB_ROW_MARK_PX} />,
         ...(view === 'board' ? { emptyStatement: text('plugins.triage.tasks.job.nothingHere', 'Nothing here') } : {}),
         ...(ATTENTION.has(group) ? { tone: 'attention' as const } : {}) })),
     groupOf: piece => piece.group,
     retainEmpty: view === 'board',
-  }), [pieces, text, view, words]);
+  }), [pieces, steps, text, view, words]);
   const collection = useHappierCollection<TriageJobPiece>({
     items: pieces, keyOf, groups, openKey: null, expandable: false,
     onOpenChange: key => {
@@ -259,9 +296,13 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   const anatomy = React.useMemo<CollectionAnatomy<TriageJobPiece>>(() => ({ ...row,
     wrapItem: (piece, content) => wrapJobRow(at, piece.key, <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />, content) }), [at, row]);
   const useRowActions = React.useCallback((piece: TriageJobPiece): CollectionRowActions => {
-    if (editing === null) return {};
+    // A row says its step at its end; a card carries it under its facts, and a phone's row is pressed itself.
+    const step = view === 'list' && !narrow && (piece.group === 'ready_for_review' || piece.group === 'needs_you')
+      ? { accessory: <TriageJobPieceStep piece={piece} words={words} onOpen={onOpen} /> } : {};
+    if (editing === null) return step;
     const move = editing.move(piece);
     return {
+      ...step,
       secondaryActionAccessibilityLabel: text('plugins.triage.tasks.job.moreFor', 'More for {name}', { name: piece.title }),
       secondaryActions: [
         { id: 'rename', label: text('plugins.triage.tasks.job.rename', 'Rename') },
@@ -270,7 +311,7 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
       ],
       onSecondaryAction: id => { if (id === 'move') move?.(); else if (id === 'rename') editing.rename(piece); else editing.remove(piece); },
     };
-  }, [editing, text]);
+  }, [editing, narrow, onOpen, text, view, words]);
   return <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')}
     rowActionsAtRest presentation={view === 'board' ? 'board' : 'list'} scroll="page" detail="none" withinSection
     minListWidth={280} minDetailWidth={320} preferredListRatio={1}

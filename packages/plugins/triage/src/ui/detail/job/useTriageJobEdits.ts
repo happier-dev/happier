@@ -1,9 +1,10 @@
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { TriageTaskWriteResultV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import { TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 } from '../../../actions/tasksProtocol.js';
+import { TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../../actions/tasksProtocol.js';
 import { isPersonalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { internalTaskWriteFailureV1 } from '../../../internalTasks/source.js';
+import { buildTriageTaskTransitionV1 } from '../../../projection/taskTransitions.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { deleteTriageTask } from '../taskGraphActions.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
@@ -32,6 +33,16 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     if (result.kind === 'applied' || result.kind === 'uncertain') refresh();
     return result;
   }
+  /** The yes to work that came back, for the edition the card stands for: the same write its own page makes. */
+  async function accept(task: TriageJobTask) {
+    const result = TriageTaskWriteResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
+      { ...buildTriageTaskTransitionV1({ entryRef: task.ref, sourceInstanceId }, 'completed'),
+        ...(task.version === undefined ? {} : { expectedVersion: task.version }),
+        ...(task.acceptance?.asked !== true ? {} : { claim: { kind: 'accept', returnVersion: task.acceptance.returnVersion } }) }));
+    // Also after a refusal: the card then stands for what is there now.
+    refresh();
+    return result;
+  }
   async function remove(task: TriageJobTask) {
     const result = await deleteTriageTask(host, task.ref);
     if (result.kind === 'deleted' || result.kind === 'uncertain') refresh();
@@ -58,6 +69,7 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean, signal?: AbortSignal) => edit(task, {
       blockedBy: [...task.blockers.filter(ref => triageEntryRowKey(ref) !== blocker.key), ...(wait ? [blocker.ref] : [])],
     }, signal),
+    accept,
     remove,
   };
 }

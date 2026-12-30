@@ -288,6 +288,9 @@ const DETAIL_PARKED_STYLE_V1 = Object.freeze({ display: 'none' as const });
 /** The entry's reason leading the inline identity's facts line, when it adds information. */
 export const TRIAGE_DETAIL_REASON_TEST_ID_V1 = 'triage-detail-reason';
 const DETAIL_FILL_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0, minHeight: 0 });
+/** The story's clip stands in the page's gutter, so a fill or a focus ring that hangs over the page's edge is drawn whole. */
+const DETAIL_TASK_SCROLL_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, marginLeft: -10 });
+const DETAIL_TASK_SCROLL_CONTENT_STYLE_V1 = Object.freeze({ paddingLeft: 10 });
 const DETAIL_TITLE_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
 
 const EMPTY_SESSIONS: readonly TriageLinkedSessionProjectionV1[] = Object.freeze([]);
@@ -1639,7 +1642,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
     // its whole detail scrolls itself, but a task's chapters are Triage's own.
     const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? <>{notes}{subjectRuns}</> : (
-      <ScrollArea clipContentOverflow style={DETAIL_FILL_STYLE_V1} testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
+      <ScrollArea clipContentOverflow style={DETAIL_TASK_SCROLL_STYLE_V1} contentContainerStyle={DETAIL_TASK_SCROLL_CONTENT_STYLE_V1}
+        testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
       <TriageTaskStory
         task={task}
         notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}</Stack>}

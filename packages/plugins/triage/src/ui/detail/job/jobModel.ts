@@ -1,4 +1,5 @@
 import { PIECE_GROUP_ORDER, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/components';
+import { readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
@@ -18,6 +19,10 @@ export type TriageJobTask = Readonly<{
   version?: number;
   access?: Task['access'];
   groupTask?: true;
+  /** Which returned edition waits for a yes, or what it waits for instead. */
+  acceptance?: ReturnType<typeof readTodoReturnAcceptanceV1>;
+  /** What came back, in the agent's own words. */
+  report?: string;
   blockers: readonly TriageEntryRefV1[];
 }>;
 function isUnfinished(state: Task['state']): boolean {
@@ -105,6 +110,7 @@ function projectTask(row: Row, blockers: readonly TriageEntryRefV1[]): TriageJob
   const { task, ref, key } = row;
   return { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id, state: task.state,
     readiness: task.readiness, dueAt: task.dueAt, version: task.version, access: task.access, groupTask: row.group, blockers,
+    ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), report: task.report?.trim() || undefined } : {}),
     assignee: task.assignee ?? (task.owner === undefined ? undefined : { kind: 'person', accountId: task.owner }) };
 }
 

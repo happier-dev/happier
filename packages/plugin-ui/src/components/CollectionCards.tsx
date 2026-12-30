@@ -80,6 +80,8 @@ const CARD = Object.freeze({
 /** A dense Board (lab agents-at-work s=7, `.cls .clh .ac`): many small cards between hairlines. */
 const DENSE = Object.freeze({
   firstColumnMinWidth: 232, columnMinWidth: 196, firstColumnWeight: 1.25,
+  /** Where empty columns stand narrow, the full ones share what is left, and stay readable from here on. */
+  sharedColumnMinWidth: 150, emptyColumnMinWidth: 112, emptyColumnWeight: 0.35,
   headerHeight: 44, headerInsetX: 14, markGap: 8,
   columnInsetX: 10,
   /** Seven between two cards, with the row's transparent focus edge. */
@@ -367,6 +369,7 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && actionsCorner !== null;
   const age = anatomy.age?.(item);
   const facts = anatomy.card?.facts?.(item) ?? anatomy.description?.(item);
+  const footer = anatomy.card?.footer?.render(item);
   const testID = anatomy.testID?.(item);
   const card = <View {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
     style={[denseCardStyle, { backgroundColor: hovered ? palette.navigationHover : palette.sheet, borderColor: palette.sheetBorder },
@@ -381,6 +384,7 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
     {!present(facts) ? null : <View style={denseFactsStyle}>
       {typeof facts === 'string' ? <HappierText variant="meta" tone="secondary" numberOfLines={2} style={shrinkStyle}>{facts}</HappierText> : facts}
     </View>}
+    {!present(footer) ? null : <View style={denseFooterStyle}>{footer}</View>}
     {props.selected ? <View pointerEvents="none" style={[ringStyle, { borderRadius: DENSE.cardRadius + 1, borderColor: theme.colors.text, borderWidth: 1.5 }]} /> : null}
   </View>;
   if (anatomy.card?.stacked?.(item) !== true) return card;
@@ -395,7 +399,11 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
 const denseStackEdgeStyle: HappierPortableStyle = { position: 'absolute', height: 20, borderWidth: 1, borderRadius: DENSE.cardRadius };
 const denseCardStyle: HappierPortableStyle = { borderWidth: 1, borderRadius: DENSE.cardRadius, paddingHorizontal: DENSE.cardInsetX,
   paddingTop: DENSE.cardInsetTop, paddingBottom: DENSE.cardInsetBottom, gap: DENSE.factsGap, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
+const denseFooterStyle: HappierPortableStyle = { flexDirection: 'row', paddingTop: 3, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
+/** A column's name with its mark and count, about: only decides how narrow an empty column may get. */
+const emptyColumnNameWidth = (title: string) => 70 + 7 * title.length;
 const denseItemStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX, paddingBottom: DENSE.cardGap };
+const densePagedStyle: HappierPortableStyle = { flex: 1, minHeight: 0, marginHorizontal: -DENSE.columnInsetX };
 const denseAboveStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX };
 const denseTitleStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'flex-start', gap: DENSE.markGap };
 const denseFactsStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 0 };
@@ -513,7 +521,7 @@ function BoardColumn<Item>(props: Readonly<{
         </View>
       )}
       {/* An empty column says so by its header's count ("Needs you 0"); only a dense Board's caller adds a line. */}
-      {dense && props.showHeader && section.items.length === 0 && group?.emptyStatement !== undefined && !present(group.lead) ? <HappierText variant="body" tone="secondary"
+      {dense && section.items.length === 0 && group?.emptyStatement !== undefined && !present(group.lead) ? <HappierText variant="body" tone="secondary"
         style={denseEmptyStyle}>{group.emptyStatement}</HappierText> : null}
       {dense && group !== null && present(group.lead) ? <View style={denseLeadStyle}>{group.lead}</View> : null}
       <View style={props.pageScroll ? undefined : fillStyle}>
@@ -545,6 +553,19 @@ function BoardColumn<Item>(props: Readonly<{
   </View>;
 }
 
+/** Shares a Board's width by weight; no column gets narrower than its least, and without room for that the Board scrolls. */
+function shareBoardWidth(available: number, columns: readonly Readonly<{ min: number; weight: number }>[]): readonly number[] {
+  const fixed = new Set<number>();
+  for (;;) {
+    const room = available - [...fixed].reduce((sum, index) => sum + columns[index]!.min, 0);
+    const weights = columns.reduce((sum, column, index) => fixed.has(index) ? sum : sum + column.weight, 0);
+    const widths = columns.map((column, index) => fixed.has(index) ? column.min : room * column.weight / weights);
+    const short = widths.findIndex((width, index) => !fixed.has(index) && width < columns[index]!.min);
+    if (short < 0) return widths;
+    fixed.add(short);
+  }
+}
+
 function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement {
   const { model } = props;
   const card = useCardLayout();
@@ -561,14 +582,16 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   const dense = props.anatomy.card?.dense === true;
   const minColumn = dense ? DENSE.columnMinWidth * textScale : props.minCardWidth === undefined ? CARD.boardColumnMinWidth * textScale
     : props.minCardWidth * textScale + 2 * card.boardCardInsetX;
-  // Empty and populated buckets keep the same track; arrivals never resize their neighbours.
+  // Empty and populated buckets keep the same track, so arrivals never resize their neighbours, unless the Board asked
+  // for narrow empty columns: then all its groups fit beside each other.
+  const emptyNarrow = dense && props.anatomy.card?.emptyNarrow === true;
   const availableWidth = props.width === null ? null : Math.max(0, props.width - 2 * (GUTTER - card.boardCardInsetX));
-  const shares = Math.max(1, sections.length) + (dense ? DENSE.firstColumnWeight - 1 : 0);
-  const firstMinColumn = dense ? DENSE.firstColumnMinWidth * textScale : minColumn;
-  const fits = availableWidth === null || firstMinColumn + (sections.length - 1) * minColumn <= availableWidth;
-  const firstColumnWidth = availableWidth === null ? null : Math.max(firstMinColumn, availableWidth / shares * (dense ? DENSE.firstColumnWeight : 1));
-  const columnWidth = availableWidth === null || firstColumnWidth === null ? null : !dense ? firstColumnWidth
-    : Math.max(minColumn, (availableWidth - firstColumnWidth) / Math.max(1, sections.length - 1));
+  const tracks = sections.map((section, index) => emptyNarrow
+    ? section.items.length > 0 ? { min: DENSE.sharedColumnMinWidth * textScale, weight: 1 }
+      : { min: Math.max(DENSE.emptyColumnMinWidth, emptyColumnNameWidth(section.group?.title ?? '')) * textScale, weight: DENSE.emptyColumnWeight }
+    : dense && index === 0 ? { min: DENSE.firstColumnMinWidth * textScale, weight: DENSE.firstColumnWeight } : { min: minColumn, weight: 1 });
+  const fits = availableWidth === null || tracks.reduce((sum, track) => sum + track.min, 0) <= availableWidth;
+  const columnWidths = availableWidth === null ? null : shareBoardWidth(availableWidth, tracks);
   useLayoutEffect(() => {
     horizontalScroll.current?.scrollTo({ x: boardViewport.horizontalOffsetRef.current, animated: false });
     if (!props.pageScroll) stackedScroll.current?.scrollTo({ y: boardViewport.offsetRef.current, animated: false });
@@ -583,10 +606,10 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   // A board that does not fit scrolls sideways to show one whole column, edge and focus ring included; the
   // nearest edge moves, and a column already on screen stays put.
   const revealColumn = (column: number) => {
-    if (fits || narrow || stacked || column < 0 || columnWidth === null || firstColumnWidth === null || props.width === null) return;
+    if (fits || narrow || stacked || column < 0 || columnWidths === null || props.width === null) return;
     const edge = GUTTER - card.boardCardInsetX;
-    const start = edge + (column === 0 ? 0 : firstColumnWidth + (column - 1) * columnWidth);
-    const end = start + (column === 0 ? firstColumnWidth : columnWidth);
+    const start = columnWidths.slice(0, column).reduce((sum, width) => sum + width, edge);
+    const end = start + columnWidths[column]!;
     const offset = boardViewport.horizontalOffsetRef.current;
     const next = start - edge < offset ? Math.max(0, start - edge)
       : end + edge > offset + props.width ? end + edge - props.width : offset;
@@ -601,7 +624,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   useEffect(() => {
     revealColumn(openColumn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openColumn, fits, columnWidth, props.width]);
+  }, [openColumn, fits, columnWidths?.[openColumn], props.width]);
   useEffect(() => {
     if (focusRequest === null) return;
     const column = sections.findIndex(section => section.items.some(item => model.keyOf(item) === focusRequest.key));
@@ -692,13 +715,14 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
             />
           </View>
         )}
-        {section === undefined ? null : columnFor(section, index, fillStyle, sections.length < 2)}
+        {/* One dense column alone stands on the page's own edge, as its pager does. */}
+        {section === undefined ? null : columnFor(section, index, dense ? densePagedStyle : fillStyle, sections.length < 2)}
       </View>
     );
   }
 
   const columns = sections.map((section, index) => columnFor(section, index, [
-    columnWidth === null ? { flex: 1, minWidth: 0 } : { width: index === 0 ? firstColumnWidth! : columnWidth, flexShrink: 0 },
+    columnWidths === null ? { flex: 1, minWidth: 0 } : { width: columnWidths[index]!, flexShrink: 0 },
     dense && index > 0 ? { borderLeftWidth: 1, borderLeftColor: palette.rowDivider } : null,
   ], true));
   return fits ? (

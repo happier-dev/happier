@@ -6737,6 +6737,21 @@ describe('board', () => {
     } finally { view.unmount(); }
   });
 
+  it('gives an empty group of a dense Board only the room of its name, so all of them fit', async () => {
+    const axis = [...['needs', 'rest'].map(key => ({ key, title: key })), ...['Can start', 'Working', 'Waiting', 'Done'].map(title => ({ key: title, title }))];
+    const view = mount({
+      presentation: 'board', boardLayout: 'columns', detail: 'none', anatomy: { ...anatomy, card: { dense: true, emptyNarrow: true } },
+      grouping: { axis, groupOf: entry => entry.group, retainEmpty: true },
+    });
+    const width = (key: string) => Number.parseFloat(view.query(`collection:column:${key}`)!.style.width);
+    try {
+      await act(async () => { view.measure(1030); });
+      expect(width('needs')).toBe(width('rest'));
+      expect(width('Working')).toBeLessThan(width('needs') / 1.5);
+      expect(axis.reduce((sum, { key }) => sum + width(key), 0)).toBeLessThanOrEqual(1030);
+    } finally { view.unmount(); }
+  });
+
   it('mounts an assignable empty column through the real DropTarget transport and leaves derived columns read-only', async () => {
     const requests: import('@happier-dev/plugin-sdk/ui').PluginUiUpdateEntityDragDropRequestV1[] = [];
     const view = mount({
