@@ -263,7 +263,8 @@ describe('the PRs & Issues grouping axis', () => {
     expect(item?.task?.displayCategory ?? item?.task?.category).toBe(finished ? 'completed' : 'unstarted');
     expect(item?.task?.category).toBe('unstarted');
     expect(item?.task?.storedStatusLabel ?? item?.task?.statusLabel).toBe('To do');
-    expect(item?.group).toBe('unstarted');
+    expect(item?.group).toBe(finished ? 'completed' : 'unstarted');
+    expect(item?.statusGroup).toBe(finished ? 'completed' : 'unstarted');
   });
 
   it('retains unchanged items in a 2000-row window when one linked Session changes work group', () => {

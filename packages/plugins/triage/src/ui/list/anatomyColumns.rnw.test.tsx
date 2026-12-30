@@ -117,7 +117,7 @@ describe('Task list status', () => {
               capabilitiesOf: ref => isInternalTaskReferenceV1(ref) ? INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities : undefined },
           });
           const model = useHappierCollection({ items, keyOf: item => item.key, openKey: null, onOpenChange: () => undefined,
-            groups: { groupOf: item => item.group, axis: [{ key: 'started', title: 'In progress' }, { key: 'unstarted', title: 'To do' }] } });
+            groups: { groupOf: item => item.group, axis: [{ key: 'started', title: 'In progress' }, { key: 'unstarted', title: 'To do' }, { key: 'completed', title: 'Done' }] } });
           const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
           const paneMinimums = useTriagePaneMinimumWidthsV1();
           return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" presentation={presentation}

@@ -299,12 +299,13 @@ export function planTriageListItemsV1(input: Readonly<{
   }).map((pin) => {
     const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
     const row = projectTriagePinnedRow(pin, projected, input.display);
+    const shown = projectTaskRow(row, projected);
     return Object.freeze({
       key: row.key,
-      ...projectTaskRow(row, projected),
+      ...shown,
       group: 'pinned' as const,
       // A pin the window never walked has no facts to file it by.
-      statusGroup: projected === null ? 'everythingElse' : statusGroupOf(projected, row.key),
+      statusGroup: projected === null ? 'everythingElse' : shown.task?.displayCategory ?? statusGroupOf(projected, row.key),
       summary: projected?.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
@@ -315,10 +316,12 @@ export function planTriageListItemsV1(input: Readonly<{
     if (!included(windowRow.entryRef, windowRow)) continue;
     const row = projectTriageWindowRow(windowRow, pinIndex, input.display);
     if (row.pinned) continue;
-    const statusGroup = statusGroupOf(windowRow, row.key);
+    const shown = projectTaskRow(row, windowRow);
+    // A finished phase stands under the word it shows.
+    const statusGroup = shown.task?.displayCategory ?? statusGroupOf(windowRow, row.key);
     items.push(Object.freeze({
       key: row.key,
-      ...projectTaskRow(row, windowRow),
+      ...shown,
       group: statusGroup,
       statusGroup,
       summary: windowRow.content?.outcome.snapshot.summary ?? null,
