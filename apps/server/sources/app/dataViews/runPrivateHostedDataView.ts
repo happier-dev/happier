@@ -37,12 +37,11 @@ export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput,
         }
         const definition = HostedDatabaseViewDefinitionSchema.safeParse(databaseDefinition);
         if (!definition.success) return refuse('data_view_rearm_required');
-        const { series, reportTable } = definition.data;
-        isTable = !series;
+        isTable = !definition.data.series;
         if (digest) {
-            if (reportTable === true && !series) display = { kind: 'table' };
-            else if (series && reportTable === undefined) display = { kind: 'chart', series };
-            else return refuse('data_view_rearm_required');
+            const { selectHostedDatabaseReportDisplay } = await import('./hostedDataViewReport');
+            display = selectHostedDatabaseReportDisplay(definition.data);
+            if (!display) return refuse('data_view_rearm_required');
         }
     } else if (view.sourceKind === 'analytics_view') {
         const admitted = await readScheduledHostedAnalyticsAdmission(view, claim.requesterAccountId, env, digest);

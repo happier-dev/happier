@@ -272,6 +272,8 @@ export type PluginUiHostApiSurfaceContextV1 = {
     /** Host-selected default Agent for presentation, scoped to this Account. */
     readonly preferredAgent?: ProtocolPluginUiHostApiSurfaceContextV1['preferredAgent'];
     accountEncryptionMode: 'plain' | 'e2ee';
+    /** Home custody configuration for connected credentials. */
+    readonly connectedAccountBrokerConfigured?: ProtocolPluginUiHostApiSurfaceContextV1['connectedAccountBrokerConfigured'];
     platform: PluginUiPlatform;
     locale: string;
     direction: 'ltr' | 'rtl';

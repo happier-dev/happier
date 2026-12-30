@@ -1,10 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
+import { BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthSealedCompletionAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -30,6 +33,8 @@ import {
     type SelectedBrokerEntry,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 
+import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
+
 import type { BrokerEntryRow } from './privateBrokerStore';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -43,6 +48,7 @@ const postThroughAppReturn = async (
     attempt: NonNullable<Awaited<ReturnType<typeof prepareInstalledBrokerOAuthEntry>>>,
     enroll: (payload: object) => PromiseLike<{ statusCode: number; json(): unknown }>,
     callback: (url: string) => PromiseLike<{ statusCode: number; headers: Record<string, unknown> }>,
+    code?: string,
 ) => {
     try {
         const started = await enroll(attempt.enrollment);
@@ -52,7 +58,7 @@ const postThroughAppReturn = async (
         const authorize = new URL(link);
         const url = new URL(brokerCallbackUrl);
         url.searchParams.set('state', authorize.searchParams.get('state')!);
-        url.searchParams.set('code', authorize.searchParams.get('client_id')!);
+        url.searchParams.set('code', code ?? authorize.searchParams.get('client_id')!);
         const returned = await callback(url.pathname + url.search);
         expect(returned.statusCode).toBe(303);
         const activation = attempt.prepareActivation(String(returned.headers.location));
@@ -68,6 +74,191 @@ const resolveProviderAddresses = async (hostname: string) => hostname === 'priva
 const bytes = (value: unknown) => new TextEncoder().encode(createCanonicalJsonSigningInput(value));
 
 describe('signed Broker jobs', () => {
+    it('requires new signed Search Console consent after reconnecting as another Google identity', async () => {
+        const submitToken = randomBytes(32).toString('base64url');
+        const origin = 'https://gsc-broker-internal.example.test';
+        const home = await createLightSqliteHarness({ initAuth: true, tempDirPrefix: 'broker-gsc-entry-', env: {
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: origin,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submitToken,
+        } });
+        const brokerDb = await createBrokerTestDatabase();
+        const homeApi = createAuthenticatedTestApp({ authentication: 'real' });
+        let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
+        let restoreRelay: (() => void) | undefined;
+        try {
+            const homeId = await readCurrentServerIdentityId();
+            if (!homeId) throw new Error('Expected the Home identity');
+            const accountSecret = randomBytes(32);
+            const signingPublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(accountSecret));
+            const { id: accountId } = await db.account.create({ data: {
+                encryptionMode: 'e2ee', pqSigningPublicKey: Buffer.from(signingPublicKey),
+            } });
+            const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+            const brokerId = 'search-console-broker';
+            const keyId = 'search-console-key';
+            const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+            const { GSC_OAUTH_AUTHORIZE_URL, GSC_OAUTH_SCOPE, SEO_ACTION_IDS, SEO_PLUGIN_ID, gscServiceRef, seoActionId } = await import('@happier-dev/plugins-seo/identity');
+            const providerRequests: URL[] = [];
+            const property = 'sc-domain:fixture.test';
+            const connectedAccountId = 'connected-search-console';
+            const queries: unknown[] = [];
+            const queryCredentials: string[] = [];
+            const running = await createPrivateDeploymentBroker({
+                databaseUrl: brokerDb.url, brokerId, key: { keyId, publicKey, privateKey },
+                proofLifetimeMs: configuredProofLifetimeMs, submissionTokens: [{ homeId, token: submitToken }],
+                oauthCallbackUrl: brokerCallbackUrl, oauthAppCallbackUrl: appCallbackUrl,
+                operatorApps: { [SEO_PLUGIN_ID]: { clientId: 'fixture-google-client', clientSecret: 'fixture-google-client-secret' } },
+                resolveProviderAddresses,
+                fetchProvider: async (target, init) => {
+                    const url = new URL(String(target));
+                    providerRequests.push(url);
+                    const body = await new Response(init?.body).text();
+                    if (url.href === 'https://oauth2.googleapis.com/token') {
+                        const form = new URLSearchParams(body);
+                        expect(form.get('client_secret')).toBe('fixture-google-client-secret');
+                        const otherGoogle = form.get('code') === 'other-google-login'
+                            || form.get('refresh_token') === 'fixture-gsc-other-refresh';
+                        const login = otherGoogle ? 'other' : 'original';
+                        return Response.json({ access_token: 'fixture-gsc-' + login + '-access', refresh_token: 'fixture-gsc-' + login + '-refresh',
+                            expires_in: 3600, token_type: 'Bearer', scope: GSC_OAUTH_SCOPE });
+                    }
+                    expect(url.href).toBe(`https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(property)}/searchAnalytics/query`);
+                    queryCredentials.push(new Headers(init?.headers).get('authorization') ?? '');
+                    queries.push(JSON.parse(body));
+                    return Response.json({ rows: [] });
+                },
+            });
+            broker = running;
+            const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
+                const url = new URL(String(target));
+                expect(url.origin).toBe(origin);
+                const result = await running.app.inject({ method: 'POST', url: url.pathname,
+                    headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+                return new Response(result.body, { status: result.statusCode });
+            });
+            restoreRelay = () => relay.mockRestore();
+            registerHomeBrokerRoutes(homeApi);
+            const authority = { homeId, accountId, encryptionMode: 'e2ee' as const, isCurrent: () => true,
+                credentials: { token, secret: encodeBase64(accountSecret, 'base64url') } };
+            const wrappingKey = { keyId, publicKey: encodeBase64(publicKey, 'base64url') };
+            const connectGoogle = async (replaces?: string, code?: string) => {
+                const entry = await prepareInstalledBrokerOAuthEntry(authority, {
+                    brokerId, callbackUrl: brokerCallbackUrl, appCallbackUrl, authorizeOrigin: new URL(GSC_OAUTH_AUTHORIZE_URL).origin,
+                    wrappingKey,
+                    entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'oauth', destination: null,
+                        ref: { service: gscServiceRef, accountId: connectedAccountId }, settings: {}, ...(replaces ? { replaces } : {}) },
+                    configurationValues: {},
+                });
+                if (!entry) throw new Error('Expected the App to prepare the Search Console entry');
+                await postThroughAppReturn(entry, async payload => {
+                    const answer = await homeApi.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1,
+                        headers: { authorization: `Bearer ${token}` }, payload });
+                    expect(answer.body).not.toContain('fixture-gsc-');
+                    expect(answer.body).not.toContain('accounts.google.com');
+                    return answer;
+                }, url => running.app.inject({ method: 'GET', url }), code);
+                return entry;
+            };
+            const original = await connectGoogle();
+            expect(providerRequests).toHaveLength(1);
+
+            const input = { property, accountId: connectedAccountId };
+            const actionId = seoActionId(SEO_ACTION_IDS.gscSync);
+            const startsAt = Date.now() + 10_000;
+            const everyMs = 86_400_000;
+            const subject = { kind: 'schedule', automationId: 'gsc-cloud-daily-workflow', triggerId: randomUUID(), triggerRevision: 1,
+                schedule: { kind: 'interval', scheduleExpr: null, timezone: null, everyMs } } as const;
+            const permission = await prepareInstalledBrokerPermission(authority, {
+                brokerId, wrappingKey, entries: [original], actionId, input, startsAt, endsAt: startsAt + everyMs * 3, subject,
+            });
+            if (!permission) throw new Error('Expected the App to sign Search Console consent');
+            const fromHome = (url: string, payload: object) =>
+                homeApi.inject({ method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload });
+            const allowed = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment);
+            expect(allowed.statusCode, allowed.body).toBe(201);
+            expect(allowed.json()).toMatchObject(permission.ref);
+
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(startsAt);
+            try {
+                const job = {
+                    occurrence: { v: 1, brokerId, homeId, kind: 'schedule', permission: permission.ref,
+                        ownerAccountId: accountId, actionId, scheduledFor: startsAt },
+                    input,
+                    runtime: { latestFinalDate: '2025-01-01', deployDays: [], coveredDeployPageStarts: [] },
+                };
+                const run = (payload: object) => fromHome(HOME_BROKER_JOBS_PATH_V1, payload);
+                const forgeries = [
+                    { ...job, input: { ...input, property: 'sc-domain:other.test' } },
+                    { ...job, input: { ...input, accountId: 'other-connected-account' } },
+                    { ...job, runtime: { ...job.runtime, property: 'sc-domain:other.test' } },
+                    { ...job, occurrence: { ...job.occurrence, scheduledFor: startsAt - 1 } },
+                ];
+                for (const forged of forgeries) expect((await run(forged)).statusCode).toBe(403);
+                expect(providerRequests).toHaveLength(1);
+
+                const first = await run(job);
+                expect(first.statusCode, first.body).toBe(200);
+                expect(first.body).not.toContain('fixture-gsc-');
+                expect(first.json()).toMatchObject({ ok: true, result: { daily: [], latestFinalDate: '2025-01-01' } });
+                expect(queries).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ dimensions: ['date'], startDate: '2025-01-02' }),
+                    expect.objectContaining({ dimensions: ['query', 'page'] }),
+                ]));
+
+                const firstReadCount = queries.length;
+                expect((await run(job)).json()).toEqual(first.json());
+                expect(queries).toHaveLength(firstReadCount);
+
+                clock.mockReturnValue(startsAt + everyMs);
+                const second = await run({ ...job, occurrence: { ...job.occurrence, scheduledFor: startsAt + everyMs },
+                    runtime: { ...job.runtime, latestFinalDate: '2025-01-02' } });
+                expect(second.statusCode, second.body).toBe(200);
+                expect(second.json()).toMatchObject({ ok: true, result: { daily: [], latestFinalDate: '2025-01-02' } });
+                expect(queries).toContainEqual(expect.objectContaining({ dimensions: ['date'], startDate: '2025-01-03' }));
+                expect(new Set(queryCredentials)).toEqual(new Set(['Bearer fixture-gsc-original-access']));
+
+                const other = await connectGoogle(original.entryDigest, 'other-google-login');
+                const beforeRefusal = queries.length;
+                const refusedAt = startsAt + 2 * everyMs;
+                clock.mockReturnValue(refusedAt);
+                const refused = await run({ ...job, occurrence: { ...job.occurrence, scheduledFor: refusedAt } });
+                expect.soft(refused.statusCode, refused.body).toBe(403);
+                expect.soft(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_replaced' });
+                expect(queries).toHaveLength(beforeRefusal);
+                expect((await run(job)).json()).toEqual(first.json());
+                expect(queries).toHaveLength(beforeRefusal);
+
+                const nextDue = startsAt + 3 * everyMs;
+                const renewed = await prepareInstalledBrokerPermission(authority, {
+                    brokerId, wrappingKey, entries: [other], actionId, input, startsAt: nextDue, endsAt: nextDue + everyMs,
+                    subject: { ...subject, triggerRevision: 2 }, replaces: permission.ref, withdrawsPredecessor: true,
+                });
+                if (!renewed) throw new Error('Expected the App to sign renewed Search Console consent');
+                const accepted = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, renewed.enrollment);
+                expect(accepted.statusCode, accepted.body).toBe(201);
+                const withdrawal = await signInstalledBrokerPermissionWithdrawal({ v: 1, brokerId, homeId, ownerAccountId: accountId,
+                    ...permission.ref }, permission.withdrawalSeed);
+                if (!withdrawal) throw new Error('Expected the App to sign withdrawal of the former Search Console consent');
+                expect((await fromHome(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal)).statusCode).toBe(200);
+
+                clock.mockReturnValue(nextDue);
+                const next = await run({ ...job, occurrence: { ...job.occurrence, permission: renewed.ref, scheduledFor: nextDue } });
+                expect(next.statusCode, next.body).toBe(200);
+                expect(next.json()).toMatchObject({ ok: true, result: { daily: [] } });
+                expect(queryCredentials.length).toBeGreaterThan(beforeRefusal);
+                expect(new Set(queryCredentials.slice(beforeRefusal))).toEqual(new Set(['Bearer fixture-gsc-other-access']));
+            } finally {
+                clock.mockRestore();
+            }
+        } finally {
+            restoreRelay?.();
+            await homeApi.close();
+            await broker?.close();
+            await brokerDb.close();
+            await home.close();
+        }
+    });
+
     it.each(['e2ee', 'plain'] as const)('connects, renews, publishes, replays and withdraws with an installed signer (%s)', async encryptionMode => {
         const brokerDb = await createBrokerTestDatabase();
         const { Platform } = await import('../../../../../ui/sources/dev/reactNativeStub');
@@ -634,6 +825,8 @@ describe('signed Broker jobs', () => {
         const actionId = formatQualifiedPluginActionId({ pluginId, localId: 'describe' });
         const proofLifetimeMs = configuredProofLifetimeMs;
         const readId = formatQualifiedPluginActionId({ pluginId, localId: 'read' });
+        const scheduledId = formatQualifiedPluginActionId({ pluginId, localId: 'scheduled' });
+        const scheduledEffects: string[] = [];
         const inputSchema = z.strictObject({ text: z.string(), endpoint: z.optional(z.url()) });
         const runs: string[] = [];
         const providerRequests: string[] = [];
@@ -671,6 +864,15 @@ describe('signed Broker jobs', () => {
                     id: 'read-labels', actionId: readId, inputSchema, effect: 'read', allowsSessionRequester: true, authenticationModeIds: { fixture: ['token'] },
                     async run({ credentials, input }) {
                         return { text: input.text, labels: credentials.map(entry => entry.grant) };
+                    },
+                }), defineBrokerHostedOperation({
+                    id: 'scheduled-text', actionId: scheduledId, inputSchema, effect: 'write',
+                    supportsRepeatingSchedule: true, authenticationModeIds: { fixture: ['token'] },
+                    async run({ operationId, input, http, signal }) {
+                        await http.request({ url: 'https://plugin-provider.example.test/post', method: 'POST',
+                            headers: { authorization: 'Bearer fixture-token' } }, { signal });
+                        scheduledEffects.push(operationId);
+                        return { text: input.text, operationId };
                     },
                 })],
                 readOAuth(service, mode) {
@@ -725,6 +927,74 @@ describe('signed Broker jobs', () => {
                 return entry;
             };
             const entry = await makeEntry();
+            const interval = 60_000;
+            const initialNow = Date.now();
+            const startsAt = initialNow + interval;
+            const second = startsAt + interval;
+            const endsAt = Number.MAX_SAFE_INTEGER;
+            const input = { text: 'Approved recurring text' };
+            const scheduled = await prepareInstalledBrokerPermission(authority, {
+                brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                entries: [entry], actionId: scheduledId, input, startsAt, endsAt,
+                subject: { kind: 'schedule', automationId: 'fixture-automation', triggerId: randomUUID(), triggerRevision: 7,
+                    schedule: { kind: 'interval', everyMs: interval, scheduleExpr: null, timezone: null } },
+            });
+            if (!scheduled) throw new Error('Expected the App to sign the repeating permission');
+            const permission = await send(BROKER_PERMISSIONS_PATH_V1, scheduled.enrollment);
+            expect(permission.statusCode, permission.body).toBe(201);
+            expect(scheduled.enrollment.permission).toMatchObject({ startsAt, endsAt });
+            const subject = scheduled.enrollment.permission.subject;
+            if (subject.kind !== 'schedule') throw new Error('Expected the signed schedule subject');
+            async function stage(replaces: typeof scheduled.ref, triggerRevision: number) {
+                const successor = await prepareInstalledBrokerPermission(authority, {
+                    brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                    entries: [entry], actionId: scheduledId, input, startsAt, endsAt, replaces, withdrawsPredecessor: true,
+                    subject: { kind: 'schedule', automationId: subject.automationId, triggerId: subject.triggerId,
+                        triggerRevision, schedule: subject.schedule },
+                });
+                if (!successor) throw new Error('Expected a signed successor');
+                const response = await send(BROKER_PERMISSIONS_PATH_V1, successor.enrollment);
+                expect(response.statusCode, response.body).toBe(201);
+                return successor.ref;
+            }
+            const firstEdit = await stage(scheduled.ref, 8);
+            const concurrentEdit = await stage(scheduled.ref, 8);
+            const nextEdit = await stage(firstEdit, 9);
+            const occurrence = (scheduledFor: number, operand = input, ref = scheduled.ref) => send(BROKER_JOBS_PATH_V1, {
+                occurrence: { v: 1, brokerId, homeId, ownerAccountId: accountId, kind: 'schedule',
+                    permission: ref, actionId: scheduledId, scheduledFor },
+                input: operand,
+            });
+            expect((await occurrence(startsAt)).json()).toMatchObject({ ok: false, errorCode: 'not_due' });
+            const scheduleClock = vi.spyOn(Date, 'now').mockReturnValue(second);
+            try {
+                expect((await occurrence(startsAt - interval)).json()).toMatchObject({ ok: false, errorCode: 'scheduled_occurrence_mismatch' });
+                expect((await occurrence(startsAt + 1)).json()).toMatchObject({ ok: false, errorCode: 'scheduled_occurrence_mismatch' });
+                expect((await occurrence(startsAt, { text: 'Changed by Home' })).json())
+                    .toMatchObject({ ok: false, errorCode: 'scheduled_parts_mismatch' });
+                expect(scheduledEffects).toHaveLength(0);
+                const first = await occurrence(startsAt);
+                expect(first.statusCode, first.body).toBe(200);
+                expect((await occurrence(startsAt)).json()).toEqual(first.json());
+                expect((await occurrence(second)).statusCode).toBe(200);
+                expect(scheduledEffects).toHaveLength(2);
+                expect(scheduledEffects[0]).not.toEqual(scheduledEffects[1]);
+                for (const edit of [firstEdit, concurrentEdit, nextEdit]) {
+                    await occurrence(startsAt, input, edit);
+                    await occurrence(second, input, edit);
+                }
+                expect(scheduledEffects).toHaveLength(2);
+                const third = second + interval;
+                scheduleClock.mockReturnValue(third);
+                expect((await occurrence(third, input, nextEdit)).statusCode).toBe(200);
+                await occurrence(third, input, firstEdit);
+                await occurrence(third, input, scheduled.ref);
+                expect(scheduledEffects).toHaveLength(3);
+            } finally {
+                scheduleClock.mockRestore();
+            }
+            expect(providerRequests.splice(0)).toHaveLength(3);
+
             const job = await prepareInstalledBrokerPress(authority, { brokerId, proofLifetimeMs, entries: [entry], actionId, input: { text: 'Approved text' } });
             if (!job) throw new Error('Expected App press');
             expect.soft(job.press.request.expiresAt - job.press.request.issuedAt).toBe(proofLifetimeMs);

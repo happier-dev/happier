@@ -9,6 +9,7 @@ export { fetchHostedGscSync, hostedGscSyncSnapshotSchema, projectSearchDecayNoti
     readHostedGscSyncBasis, type HostedGscSyncBasis } from './gsc.js';
 export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHostedGscCredential,
     invokeHostedGscCredential } from './gscAccount.js';
+export { exchangeGscOAuthGrant, GSC_OAUTH_SCOPE, GSC_OAUTH_TOKEN_URL, type GscOAuthWebClient } from './gscOAuth.js';
 
 /** Hosted crawls use the crawler's public-address, connection-pinned transport and the admitted Plan ceiling. */
 export function crawlSite(input: { baseUrl: string; maxPages?: number; noSitemapPageLimit?: number; reservedPages: number;

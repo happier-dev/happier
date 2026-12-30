@@ -4,9 +4,11 @@ import { projectDatabaseViewChartRows, projectNativeAnalyticsBreakdownChart,
     projectNativeAnalyticsBucketChart, projectNativeAnalyticsVisitChart } from '@happier-dev/plugins-analytics-views/view-series';
 import { freezePluginDeclarativeDataNodeV1, type PluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { HostedDataViewReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { z } from 'zod';
 
 import { type HostedAnalyticsViewSource } from './hostedAnalyticsViewDefinition';
+import type { HostedDatabaseViewDefinition } from './hostedDatabaseViewDefinition';
 import { hostedDataViewProjectionBytes, type HostedDataViewRunProjection } from './hostedDataViewEffect';
 import { openHostedDataViewRunProjection, sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
@@ -16,6 +18,28 @@ export type HostedReportDisplay = Readonly<
     | { kind: 'chart'; series: AnalyticsViewSeriesMappingV1 }
     | { kind: 'analytics'; definition: HostedAnalyticsViewSource }
 >;
+
+export function selectHostedDatabaseReportDisplay({ reportTable, series }: HostedDatabaseViewDefinition): HostedReportDisplay | undefined {
+    if (reportTable === true && !series) return { kind: 'table' };
+    if (series && reportTable === undefined) return { kind: 'chart', series };
+}
+
+export function formatHostedDataViewAlert(kind: 'deliverRecovery' | 'deliver', periodTo: number, value: number) {
+    const title = kind === 'deliverRecovery' ? 'Back to normal' : 'Data View alert';
+    return `${title} for ${formatWorkflowMetricAlertPeriod(periodTo, value)}`;
+}
+
+export async function renderHostedDataViewAttachment(snapshot: Report) {
+    const { renderReportSnapshotHtml } = await import('@/app/reports/reportHtmlRenderer');
+    const rendered = await renderReportSnapshotHtml(snapshot);
+    let html = rendered.html;
+    // The existing renderer returns mail CIDs. Telegram downloads one standalone document.
+    for (const attachment of rendered.attachments) {
+        html = html.replace(`src="cid:${attachment.cid}"`,
+            `src="data:${attachment.mime};base64,${Buffer.from(attachment.bytes).toString('base64')}"`);
+    }
+    return { filename: 'data-view-digest.html', mime: 'text/html', bytes: new TextEncoder().encode(html) };
+}
 
 function displayChart(label: string, style: 'line' | 'bar', rows: ReadonlyArray<{ key: string; value: number; partial: boolean }>): PluginDeclarativeDataNodeV1 {
     return { kind: 'chart', label, style, data: { kind: 'value', value: [...rows] }, rows: [],
@@ -112,9 +136,18 @@ export function freezeHostedDataViewReport(view: View, scheduledFor: number,
         ? openHostedDataViewRunProjection(owner, sourceInput)
         : sourceInput;
     if (!source || !display) return null;
+    const reportSnapshot = projectHostedDataViewReport(view, scheduledFor, source, display);
+    if (!reportSnapshot) return null;
     const { sourceKind, projection, sourceRevision } = source;
-    const retainedSource = { sourceKind, projection, ...(sourceRevision === undefined ? {} : { sourceRevision }) };
-    if (hostedDataViewProjectionBytes(retainedSource) > view.outputBytesLimit) return null;
+    const ciphertext = sealHostedDataViewRunProjection(owner, { sourceKind, projection, sourceRevision, reportSnapshot });
+    return { snapshot: reportSnapshot.snapshot, ciphertext };
+}
+
+/** The bounded, displayed snapshot used by both hosted execution placements. */
+export function projectHostedDataViewReport(view: Omit<View, 'accountId'>, scheduledFor: number,
+    { sourceKind, projection, sourceRevision }: HostedDataViewRunProjection,
+    display: HostedReportDisplay): z.output<typeof DeliverableReportSchema> | null {
+    if (hostedDataViewProjectionBytes({ sourceKind, projection, sourceRevision }) > view.outputBytesLimit) return null;
     const node = sourceKind === 'database_query' && display.kind !== 'analytics' ? databaseNode(display, projection, scheduledFor)
         : sourceKind === 'analytics_view' && display.kind === 'analytics' ? nativeChart(display.definition, projection, scheduledFor) : null;
     if (!node) return null;
@@ -125,8 +158,6 @@ export function freezeHostedDataViewReport(view: View, scheduledFor: number,
             document: { version: 1, root: freezePluginDeclarativeDataNodeV1(node, node.data.kind === 'value' ? node.data.value : null) } },
     });
     if (!result.success) return null;
-    const reportSnapshot = { projection: 'displayed', snapshot: result.data };
-    if (Buffer.byteLength(JSON.stringify(reportSnapshot)) > view.outputBytesLimit) return null;
-    const ciphertext = sealHostedDataViewRunProjection(owner, { ...retainedSource, reportSnapshot });
-    return { snapshot: result.data, ciphertext };
+    const reportSnapshot = { projection: 'displayed', snapshot: result.data } as const;
+    return Buffer.byteLength(JSON.stringify(reportSnapshot)) <= view.outputBytesLimit ? reportSnapshot : null;
 }

@@ -5,7 +5,6 @@ import type { PluginMachineMaterializationRefV1 } from '../../plugins/availabili
 import * as zMini from '../../zodRuntimePolicy.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { PrivateGscOAuthEnrollmentSchema } from '../../growth/privateGscOAuth.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiagnostic.js';
 import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
@@ -444,6 +443,9 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
     z.refine(value => value.intervalStartsAt === undefined || (value.cloudDataView !== undefined
       && value.trigger.kind === 'schedule' && value.trigger.enabled && value.trigger.schedule.kind !== 'once'),
     'A reviewed start requires an enabled recurring hosted Data View schedule'),
+    z.refine(value => value.observationOnly.brokerDelivery === undefined || (value.cloudDataView !== undefined
+      && value.trigger.kind === 'schedule' && value.trigger.enabled && value.armingCustody === undefined),
+    'A Broker delivery requires an enabled hosted Data View schedule'),
     z.refine(value => value.hostedDeliverySelection === undefined || (value.armingCustody === 'hosted'
       && value.cloudDataView !== undefined && value.trigger.kind === 'schedule'
       && (value.observationOnly.hostedDataViewAlert !== undefined || value.observationOnly.hostedDataViewDigest !== undefined)),
@@ -455,7 +457,6 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   expectedRevision: z.optional(Revision),
   confirmLegacyConversion: z.optional(z.literal(true)),
-  privateGscEnrollment: z.optional(PrivateGscOAuthEnrollmentSchema),
   ...triggerArmingFields(),
   armingIssuer: z.optional(privateProvisionIssuerSchema),
   patch: z.strictObject({
@@ -464,6 +465,8 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
+    brokerDelivery: AutomationObservationOnlyDraftV1Schema.shape.brokerDelivery,
+    brokerDeliveryReview: AutomationObservationOnlyDraftV1Schema.shape.brokerDeliveryReview,
     ...zMini.partial(ContextFields).shape,
     /** The profile control's explicit choice. Null selects the Account settings. */
     approvalProfileChoice: AutomationStoredWorkflowDefinitionV2Schema.shape.approvalProfileId,
@@ -485,15 +488,16 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     || Object.keys(patch).length !== 1 || Object.keys(options).length > 0)) {
     ctx.addIssue({ code: 'custom', path: ['expectedRevision'], message: 'A revision is required for edits beyond pause or resume' });
   }
-  if (value.privateGscEnrollment !== undefined && (value.patch.cloudGrowth?.jobKind !== 'gsc_sync'
-    || value.patch.cloudGrowth.secret.issuer !== 'private_broker' || value.triggerId === undefined)) {
-    ctx.addIssue({ code: 'custom', path: ['privateGscEnrollment'], message: 'A private Search Console enrollment needs its exact trigger' });
-  }
   if (value.armingCustody === undefined && Object.keys(value.patch).length === 0) {
     ctx.addIssue({ code: 'custom', path: ['patch'], message: 'A trigger update needs a change' });
   }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });
+  }
+  if ((patch.brokerDelivery !== undefined || patch.brokerDeliveryReview !== undefined)
+    && (patch.brokerDelivery === undefined || patch.brokerDeliveryReview === undefined || patch.cloudDataView === undefined
+      || patch.enabled !== true || value.triggerId === undefined || value.armingCustody !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['patch', 'brokerDelivery'], message: 'A new Broker permission needs its reviewed hosted Data View trigger' });
   }
   if (value.patch.intervalStartsAt !== undefined && (value.patch.cloudDataView === undefined || value.triggerId === undefined)) {
     ctx.addIssue({ code: 'custom', path: ['patch', 'intervalStartsAt'], message: 'An interval start needs its hosted Data View trigger' });

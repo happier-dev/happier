@@ -186,7 +186,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
   carriedActionTriggers?: readonly OpenedActionTriggerV1[];
-}> & Pick<WorkflowTriggerActionsDependencies, 'runBrokerRentalNow' | 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readApprovalProfileVersions' | 'readProviderConnections' | 'readRequesterRoles' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'runBrokerRentalNow' | 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readApprovalProfileVersions' | 'readProviderConnections' | 'readRequesterRoles' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -1596,7 +1596,6 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.readProviderConnections ? { readProviderConnections: params.readProviderConnections } : {}),
     ...(params.readRequesterRoles ? { readRequesterRoles: params.readRequesterRoles } : {}),
     ...(params.withdrawPrivateGscSchedule ? { withdrawPrivateGscSchedule: params.withdrawPrivateGscSchedule } : {}),
-    ...(params.withdrawPrivateGscAccess ? { withdrawPrivateGscAccess: params.withdrawPrivateGscAccess } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),
     ...(params.listContributedActionDefinitions ? { listContributedActionDefinitions: params.listContributedActionDefinitions } : {}),
     ...(params.sessionList ? { sessionList: params.sessionList } : {}),

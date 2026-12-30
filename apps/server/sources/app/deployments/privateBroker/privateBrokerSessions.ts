@@ -441,9 +441,9 @@ export function createPrivateBrokerSessions(
                 readOutcome: () => store.readOutcome(operationId),
                 async run(consumed) {
                     let entry: BrokerPinnedEntryRow;
-                    if (typeof consumed === 'string') {
+                    if ('resource_id' in consumed) {
                         const [current] = await store.readEntries([entryDigest]);
-                        if (!current || current.withdrawn || current.resource_id !== consumed) {
+                        if (!current || current.withdrawn || current.resource_id !== consumed.resource_id) {
                             return startRefused(brokerFailure('broker_credential_withdrawn'));
                         }
                         entry = current;

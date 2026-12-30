@@ -21,6 +21,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { HOSTED_DATA_VIEW_TELEGRAM_CONSENT } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 import { readHostedDataViewBacktestInput } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { t } from '@/text';
@@ -36,7 +37,6 @@ const resultLabels = {
     alert: 'workflows.bi.scheduledAlert',
     digest: 'workflows.bi.scheduledDigest',
 } as const;
-const TELEGRAM_DELIVERY_CONSENT = { service: 'always_on', purpose: 'telegram_automation_result' } as const;
 
 export type HostedScheduleDeliveryDraft = Readonly<{
     outcome: keyof typeof resultLabels;
@@ -192,7 +192,7 @@ function HostedDeliveryCredential({ lifetime, value, onChange }: Readonly<{
     onChange: (pin: HostedWorkerSecretPinV1) => void;
 }>) {
     const { read, retry, choose } = useHostedWorkerSecretChoice({
-        lifetime, value, onChange, consent: TELEGRAM_DELIVERY_CONSENT,
+        lifetime, value, onChange, consent: HOSTED_DATA_VIEW_TELEGRAM_CONSENT,
     });
     if (read.status === 'failed') return <SurfaceStateCard size="line" kind="unavailable"
         title={t('projects.deployments.platformLink.homeTokensFailed')} diagnosticCode={read.code}

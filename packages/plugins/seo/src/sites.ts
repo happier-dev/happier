@@ -22,6 +22,7 @@ const triggerRef = defineProtocolObject({ automationId: text, triggerId: text,
     placementKind: defineProtocolUnion([defineProtocolLiteral('machine'), defineProtocolLiteral('cloud')]).optional() }, { policy: 'closed' });
 const triggerRefs = defineProtocolObject({ deploy: triggerRef.optional(), daily: triggerRef.optional() }, { policy: 'closed' });
 export const cloudGscSecret = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' });
+export const brokerGscSiteCredential = defineProtocolObject({ accountId: text, custody: defineProtocolLiteral('broker') }, { policy: 'closed' });
 const keywordTarget = defineProtocolObject({ termId: text, targetUrl: text }, { policy: 'closed' });
 const keywordAttachment = defineProtocolObject({ listId: text, targets: defineProtocolArray(keywordTarget) }, { policy: 'closed' });
 const checkPolicy = defineProtocolObject({
@@ -55,7 +56,7 @@ export const sites = defineAccountCollection({
     identityFields: ['id'], serverReadable: ['id'], indexes: [],
 });
 export const saveSiteInput = defineProtocolObject({ ...settings, id: text.optional(),
-    expectedMachineId: text.optional() }, { policy: 'closed' });
+    expectedMachineId: text.optional(), gscCredential: brokerGscSiteCredential.optional() }, { policy: 'closed' });
 export const siteInput = defineProtocolObject({ siteId: text }, { policy: 'closed' });
 export const listSitesInput = defineProtocolUnion([
     siteInput,

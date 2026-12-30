@@ -129,14 +129,18 @@ describe('SavedSecret catalog captured request boundary', () => {
         expect(paths).toEqual(['/v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', '/v1/account/saved-secrets/resources']);
     });
 
-    it('offers only Broker-backed deployment keys on the installed pin’s Home', async () => {
+    it.each([
+        HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
+        { service: 'always_on', purpose: 'data_view_query' },
+        { service: 'always_on', purpose: 'telegram_automation_result' },
+    ] as const)('offers only Broker-backed $purpose keys on the installed pin’s Home', async consent => {
         const accountId = 'deploy-picker-owner';
         const homeId = 'srv_deploy_picker_home';
         const homeOrigin = 'https://saved-secret-deploy-picker.test';
         const makeChoice = (id: string, name: string) => SavedSecretCatalogEntryV1Schema.parse({
             ref: `happier:shared-secret:v1:${id}`, source: 'shared_resource', relationship: 'owner',
             name, kind: 'token', revision: 3, materialStatus: 'ready', encryptionMode: 'plain',
-            hostedWorkerConsents: [HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1],
+            hostedWorkerConsents: [consent],
             capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
         });
         const legacy = makeChoice('legacy-deployment-key', 'Legacy deploy key');
@@ -163,7 +167,7 @@ describe('SavedSecret catalog captured request boundary', () => {
                 },
             });
             const scope = { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), accountId };
-            const list = () => catalog.readHostedWorkerSecretChoices(scope, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1);
+            const list = () => catalog.readHostedWorkerSecretChoices(scope, consent);
             await expect(list()).resolves.toEqual({ ok: true, choices: [
                 { resourceId: 'legacy-deployment-key', revision: 3, name: 'Legacy deploy key' },
                 { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },

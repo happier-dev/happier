@@ -16,7 +16,7 @@ import {
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
     createBrokerPermissionWithdrawalReceiptSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1,
-    type BrokerPermissionRefV1, type BrokerPermissionV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
+    type BrokerPermissionRefV1, type BrokerPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -29,6 +29,8 @@ import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
 
+type ScheduleOccurrenceIdentity = Readonly<{ permissionId: string; triggerRevision: number }>;
+
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 type PermissionRow = Readonly<{
     scope: { homeId: string; accountId: string; brokerId: string };
@@ -36,7 +38,7 @@ type PermissionRow = Readonly<{
         permission: BrokerPermissionV1;
         digest: string;
         receipt?: BrokerPermissionWithdrawalReceiptV1;
-        occurrenceOperationId?: string;
+        occurrenceOperationId?: string | ScheduleOccurrenceIdentity;
         manualOperations?: Record<string, string>;
     };
     signing_public_key: string;
@@ -48,11 +50,15 @@ const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
 const withdrawn = () => brokerFailure('broker_credential_withdrawn');
 const permissionResourceId = (id: string) => `permission:${id}`;
 const delegate = z.strictObject({ receiptSeed: z.string() });
-function scheduledOperationId(permission: Extract<BrokerPermissionV1, { endsAt: number }>, scheduledFor: number, actionId: BrokerPressV1['actionId']): string {
+
+function scheduledOperationId(
+    permission: Extract<BrokerPermissionV1, { endsAt: number }>, scheduledFor: number,
+    actionId: BrokerPressV1['actionId'], origin?: ScheduleOccurrenceIdentity,
+): string {
     const { subject, homeId, brokerId } = permission;
     return deriveBrokerScheduledJobOperationIdV1({
-        brokerId, homeId, accountId: subject.requester.accountId, permissionId: permission.permissionId,
-        triggerId: subject.triggerId, triggerRevision: subject.triggerRevision, actionId, scheduledFor,
+        brokerId, homeId, accountId: subject.requester.accountId, permissionId: origin?.permissionId ?? permission.permissionId,
+        triggerId: subject.triggerId, triggerRevision: origin?.triggerRevision ?? subject.triggerRevision, actionId, scheduledFor,
     });
 }
 
@@ -96,7 +102,7 @@ async function openReceiptSeed(permission: BrokerPermissionV1, envelope: BrokerS
 export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, store: Store, settings: BrokerPressTimeSettings & Readonly<{
     brokerId: string;
     authenticatedHome: (request: FastifyRequest) => string | undefined;
-    supportsAction: (actionId: BrokerPressV1['actionId']) => boolean;
+    supportsAction: (actionId: BrokerPressV1['actionId'], kind: BrokerScheduledPermissionSubjectV1['schedule']['kind']) => boolean | Promise<boolean>;
     supportsScopedAction: (actionId: BrokerPressV1['actionId']) => Promise<boolean>;
 }> & BrokerEntryKeyring) {
     const matchesHome = (input: Pick<BrokerPressV1, 'homeId' | 'brokerId'>, request: FastifyRequest) =>
@@ -143,9 +149,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 || subject.requester.accountId !== accountId
                 || permission.endsAt <= now
                 || (subject.schedule.kind === 'once'
-                    ? subject.schedule.scheduledAt < permission.startsAt || subject.schedule.scheduledAt >= permission.endsAt
-                    : permission.actions[0]?.actionId !== MANAGED_ACQUIRE_ACTION_ID_V1)
-                || permission.actions.length !== 1 || !settings.supportsAction(permission.actions[0]!.actionId)
+                    && (subject.schedule.scheduledAt < permission.startsAt || subject.schedule.scheduledAt >= permission.endsAt))
+                || permission.actions.length !== 1 || !await settings.supportsAction(permission.actions[0]!.actionId, subject.schedule.kind)
             ))) {
             return reply.code(403).send(brokerUnavailable());
         }
@@ -168,7 +173,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
 
         const scope = { homeId, accountId, brokerId };
         const stagedReplacement = 'endsAt' in permission && permission.withdrawsPredecessor ? permission : undefined;
-        let occurrenceOperationId: string | undefined;
+        let occurrenceOperationId: PermissionRow['target']['occurrenceOperationId'];
         if (stagedReplacement && replaces) {
             const { actionId } = stagedReplacement.actions[0]!;
             const schedule = stagedReplacement.subject;
@@ -177,11 +182,13 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const prior = predecessor.target.permission;
             if (!('endsAt' in prior)) return reply.code(403).send(brokerUnavailable());
             const previous = prior.subject;
-            if (prior.actions[0]?.actionId !== actionId || previous.schedule.kind !== 'once'
+            if (prior.actions[0]?.actionId !== actionId || previous.schedule.kind !== schedule.schedule.kind
                 || previous.automationId !== schedule.automationId || previous.triggerId !== schedule.triggerId
                 || previous.requester.sessionId !== schedule.requester.sessionId) return reply.code(403).send(brokerUnavailable());
             occurrenceOperationId = predecessor.target.occurrenceOperationId
-                ?? scheduledOperationId(prior, previous.schedule.scheduledAt, actionId);
+                ?? (previous.schedule.kind === 'once'
+                    ? scheduledOperationId(prior, previous.schedule.scheduledAt, actionId)
+                    : { permissionId: prior.permissionId, triggerRevision: previous.triggerRevision });
         }
         // Person revisions record enrollment order under the existing owner Account lock.
         // Signed time orders only the legacy rows which all started at revision 1.
@@ -378,7 +385,8 @@ export async function admitPrivateBrokerScheduledJob(
     if (permission.actions.find(action => action.actionId === actionId)?.rule.inputDigest !== inputDigest) {
         return brokerFailure('scheduled_parts_mismatch');
     }
-    const operationId = row.target.occurrenceOperationId ?? scheduledOperationId(permission, scheduledFor, actionId);
+    const origin = row.target.occurrenceOperationId;
+    const operationId = typeof origin === 'string' ? origin : scheduledOperationId(permission, scheduledFor, actionId, origin);
     const digest = computeCanonicalDomainSeparatedDigest('happier:broker:scheduled-job:v1', [
         occurrence.permission.permissionDigest, actionId, String(scheduledFor), inputDigest,
     ]);
@@ -386,10 +394,11 @@ export async function admitPrivateBrokerScheduledJob(
     const replay = { operationId, digest };
     if (row.withdrawn) return { ...withdrawn(), replay };
     const digests = permission.entries.map(pin => pin.entryDigest);
-    const entries = await store.readEntries(digests).catch(() => undefined);
-    if (!entries || entries.length !== digests.length) return brokerUnavailable();
-    if (!computer && entries.some(entry => entry.withdrawn)) return { ...withdrawn(), replay };
-    const manualOperationIds = await readScheduledManualOperationIds(store, row).catch(() => undefined);
+    const entries = computer ? await store.readEntries(digests).catch(() => undefined) : [];
+    if (!entries || (computer && entries.length !== digests.length)) return brokerUnavailable();
+    const manualOperationIds = subject.schedule.kind === 'once'
+        ? await readScheduledManualOperationIds(store, row).catch(() => undefined)
+        : [];
     if (!manualOperationIds) return brokerUnavailable();
     return {
         ok: true as const, operationId, digest, entries, digests,

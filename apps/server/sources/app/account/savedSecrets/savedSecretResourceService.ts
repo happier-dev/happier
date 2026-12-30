@@ -12,7 +12,7 @@ import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/t
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { captureSavedSecretRecipientCurrentnessInTx, type EncryptedSavedSecretMaterialStatus } from './savedSecretCurrentness';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { describeSavedSecretResourceContentV1, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type HomeCloudSessionEmailEndpointV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { describeSavedSecretResourceContentV1, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, readBrokerSavedSecretConsentV1, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type HomeCloudSessionEmailEndpointV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
 import { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID,
@@ -939,7 +939,7 @@ function projectRow(
     const { kind: metadataKind } = metadata;
     const stored = metadata.stored;
     const consents = includeHostedWorkerConsents && isOwner
-        ? stored.broker ? [HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1]
+        ? stored.broker ? [readBrokerSavedSecretConsentV1(stored.broker)]
             : includeHostedWorkerConsents === true && stored.t === "plain" && (stored.v.v === 1 || stored.v.v === 3)
                 ? stored.v.hostedWorkerConsents : undefined
         : undefined;
@@ -1943,7 +1943,8 @@ function readBrokerHostedDeploymentEntryDigest(row: Readonly<{ id: string; encry
         const { ref } = content.v.brokerEntry.signedEntry.entry;
         if (!('savedSecret' in ref) || ref.savedSecret !== row.id) return undefined;
     }
-    return content.broker?.entryDigest;
+    return content.broker && readBrokerSavedSecretConsentV1(content.broker).purpose === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose
+        ? content.broker.entryDigest : undefined;
 }
 
 function readHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
@@ -2481,7 +2482,7 @@ export type CreateSavedSecretResourceInput = Readonly<{
 }>;
 
 function hostedWorkerConsents(content: SavedSecretResourceStoredContentV1) {
-    if (content.broker) return [HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1];
+    if (content.broker) return [readBrokerSavedSecretConsentV1(content.broker)];
     if (content.t === 'encrypted') return content.homeCopy ? [content.homeCopy.consent] : [];
     return content.t === 'plain' && (content.v.v === 1 || content.v.v === 3)
         ? content.v.hostedWorkerConsents ?? [] : [];
@@ -2504,6 +2505,8 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     env?: NodeJS.ProcessEnv;
 }>, previous?: SavedSecretResourceStoredContentV1 | null, validateOnly?: true): Promise<SavedSecretResourceServiceError | null> {
     const next = input.storedContent;
+    if (next.broker && previous?.broker && next.broker.entryDigest === previous.broker.entryDigest
+        && next.broker.purpose !== previous.broker.purpose) return 'invalid_resource';
     if (next.broker?.entryDigest !== previous?.broker?.entryDigest) {
         if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
         if (next.broker && (next.t === 'encrypted' ? input.ownerMode !== 'e2ee' : input.ownerMode !== 'plain')) {
@@ -3284,7 +3287,10 @@ export async function updateSavedSecretResource(
     if (input.brokerWithdrawal) {
         const admitted = await inReadSnapshot(tx => readSavedSecretUpdateInTx(tx, input, true));
         if (!admitted.ok) return admitted;
-        acknowledgedDigest = await settleSavedSecretBrokerWithdrawal({ ...input, entryDigest: admitted.value.endingBrokerDigest });
+        acknowledgedDigest = await settleSavedSecretBrokerWithdrawal({
+            ...input, entryDigest: admitted.value.endingBrokerDigest,
+            replacementEntryDigest: admitted.value.storedContent.broker?.entryDigest,
+        });
     }
     return await inTx(tx => updateSavedSecretResourceInTx(tx, input, acknowledgedDigest), {
         // Refresh the PostgreSQL census after serializing the Account audience.

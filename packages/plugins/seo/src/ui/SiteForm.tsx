@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Button, Action, Field, FlowSheet, LoadingState, ModalCardFooterActions, Row, Select, Stack, TextField, Toggle,
-  useExecutePluginAction, usePluginHostApi, usePluginResource, usePluginTranslation } from '@happier-dev/plugin-ui';
+  useExecutePluginAction, usePluginHostApi, usePluginResource, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { HostedConnectedAccountCredential } from '@happier-dev/plugin-ui/components';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -46,6 +46,7 @@ export function SeoSiteForm({ site, connectGscAccount, keepsHistoryAtHome, onSav
 }>) {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
+  const { connectedAccountBrokerConfigured } = useSurfaceContext();
   const save = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.siteSave });
   const [name, setName] = useState(site?.displayName ?? '');
   const [url, setUrl] = useState(site?.baseUrl ?? '');
@@ -99,7 +100,9 @@ export function SeoSiteForm({ site, connectGscAccount, keepsHistoryAtHome, onSav
     const result = await save.execute({
       ...old, displayName: name.trim(), baseUrl: url.trim(), serverId: machine.serverId, homeMachineId: machineId,
       gscProperty: gscProperty.trim() || null, gscConnectedAccountId: gscAccount,
-      ...(cloudGscSecret ? { cloudGscSecret } : {}),
+      ...(keepsHistoryAtHome && syncGscDaily && connectedAccountBrokerConfigured && gscAccount
+        ? { gscCredential: { accountId: gscAccount, custody: 'broker' as const } }
+        : cloudGscSecret ? { cloudGscSecret } : {}),
       syncGscDaily,
       indexNowKey: key || null,
       environmentId, crawlAfterDeploy: wantsDeployCrawl,
@@ -146,7 +149,7 @@ export function SeoSiteForm({ site, connectGscAccount, keepsHistoryAtHome, onSav
     : !goalValid ? text('plugins.seo.ui.enterAValidConversionEvent', 'Enter a valid conversion event name.')
     : syncGscDaily && (!gscAccount || !gscProperty.trim()) ? text('plugins.seo.ui.chooseASearchConsoleAccount', 'Choose a Search Console account and enter its property to sync daily.')
     : null;
-  const needsHomeCredential = Boolean(keepsHistoryAtHome && syncGscDaily && gscAccount);
+  const needsHomeCredential = Boolean(keepsHistoryAtHome && syncGscDaily && gscAccount && !connectedAccountBrokerConfigured);
   const canSave = missing === null && (!needsHomeCredential || cloudGscSecret !== null);
   return (
     <FlowSheet

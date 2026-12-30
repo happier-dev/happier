@@ -309,10 +309,11 @@ describe('Cloud Automation occurrence', () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const siteId = randomUUID();
         const isPrivate = issuer === 'private_broker';
-        const secret = { resourceId: isPrivate ? `broker:${randomUUID()}` : randomUUID(), revision: 1,
-            ...(isPrivate ? { issuer } : {}) };
+        const credential = isPrivate ? { broker: { brokerId: 'broker', permission: {
+            permissionId: randomUUID(), permissionDigest: 'A'.repeat(43),
+        } } } : { secret: { resourceId: randomUUID(), revision: 1 } };
         const cloudGrowth = { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
-            connectedAccountId: 'gsc-one', secret } as const;
+            connectedAccountId: 'gsc-one', ...credential } as const;
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const schedule = { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 86_400_000 } as const;
         const startsAt = Date.now() + schedule.everyMs;
@@ -332,7 +333,7 @@ describe('Cloud Automation occurrence', () => {
         } }));
         expect(await db.automation.findUniqueOrThrow({ where: { id: created.id }, select: {
             cloudGrowthTarget: true, assignments: { select: { machineId: true } },
-        } })).toMatchObject({ cloudGrowthTarget: { siteId, secret }, assignments: [] });
+        } })).toMatchObject({ cloudGrowthTarget: { siteId, ...credential }, assignments: [] });
         if (!isPrivate) return;
 
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {

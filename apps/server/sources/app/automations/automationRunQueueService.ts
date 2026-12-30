@@ -554,7 +554,7 @@ async function readSignedCadenceAutomationIdsInTx(tx: Tx, schedules: readonly Sc
         if (scheduleKind !== "interval") continue;
         if (run.cloudJobKind === null) workflows.add(automationId);
         else if (run.cloudJobKind === "data_view_run" || (run.cloudJobKind === "gsc_sync"
-            && AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget).data?.secret.issuer === "private_broker")) signed.add(automationId);
+            && AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget).data?.broker !== undefined)) signed.add(automationId);
     }
     for (const ids of portableQueryChunks({ values: [...workflows], bindingsPerValue: 1, fixedBindings: 2 })) {
         const rows = await tx.automation.findMany({ where: { id: { in: [...ids] },

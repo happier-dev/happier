@@ -21,6 +21,7 @@ import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
+import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import {
   addAutomationStoredEnvelopeUtf8LimitIssue,
@@ -53,6 +54,8 @@ export type AutomationManagedTargetV1 = z.infer<typeof AutomationManagedTargetV1
 const observationFields = () => ({
   kind: z.literal('observationOnly'),
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
+  brokerDelivery: z.optional(BrokerDataViewDeliveryPinV1Schema),
+  brokerDeliveryReview: z.optional(z.string().check(z.minLength(1))),
   hostedDataViewAlert: z.optional(z.strictObject({
     condition: WorkflowSeriesConditionV1Schema,
     // The Channels owner parses its registered destination on receipt at Home.
@@ -62,8 +65,11 @@ const observationFields = () => ({
     destination: StrictJsonValueSchema.check(z.refine(isJsonObject)),
   })),
 });
-const hasSingleViewDelivery = (value: { hostedDataViewDigest?: unknown; hostedDataViewAlert?: unknown }) =>
-  value.hostedDataViewDigest === undefined || value.hostedDataViewAlert === undefined;
+const hasSingleViewDelivery = (value: {
+  hostedDataViewDigest?: unknown; hostedDataViewAlert?: unknown; brokerDelivery?: unknown; brokerDeliveryReview?: unknown;
+}) => value.brokerDelivery === undefined
+  ? value.brokerDeliveryReview === undefined && (value.hostedDataViewDigest === undefined || value.hostedDataViewAlert === undefined)
+  : value.hostedDataViewDigest === undefined && value.hostedDataViewAlert === undefined;
 
 export const AutomationObservationOnlyDraftV1Schema = lazyZodSchema(() =>
   z.strictObject(observationFields()).check(z.refine(hasSingleViewDelivery)));

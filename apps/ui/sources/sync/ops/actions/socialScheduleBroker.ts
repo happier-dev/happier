@@ -3,33 +3,18 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     brokerPublicationReceipt, brokerScheduledPublicationInput, SOCIAL_BROKER_PUBLISH_ACTION_ID,
 } from '@happier-dev/plugins-social/broker-schedule';
-import {
-    BrokerPermissionEnrollmentSuccessV1Schema, BrokerPermissionRefV1Schema,
-    HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
-} from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import {
     BROKER_BINARY_CONTENT_TYPE_V1, BrokerJobSuccessV1Schema, encodeBrokerBinaryHeaderV1,
     HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_SOCIAL_MEDIA_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { getRandomBytes } from '@/platform/cryptoRandom';
 import { loadAppConfig } from '@/sync/runtime/appConfig';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
-import {
-    prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal, verifyInstalledBrokerPermissionWithdrawal,
-} from './actionBrokerSchedulePermission';
-
-import { z } from '@happier-dev/protocol/zodRuntimePolicy';
+import { enrollInstalledBrokerSchedule, withdrawInstalledBrokerSchedule } from './installedBrokerSchedule';
 import { prepareInstalledBrokerPress } from './actionAccountAutomationArming';
-
-const stopContent = z.strictObject({
-    permission: BrokerPermissionRefV1Schema, receiptPublicKey: z.string(), withdrawalSeed: z.string(),
-});
-const stopContentKind = 'plugin_collection_private_payload';
 
 export function createUiCloudSocialScheduleBroker(
     scope: ActiveServerAccountScopeLifetime['scope'], signal: AbortSignal,
@@ -96,7 +81,7 @@ export function createUiCloudSocialScheduleBroker(
         return receipt.data;
     }
     return {
-        async review({ targets, replaces, automationId, triggerId, triggerRevision, scheduledAt }) {
+        async review({ targets, replaces, predecessorStop, automationId, triggerId, triggerRevision, scheduledAt }) {
             const trigger = AutomationTriggerIdSchema.safeParse(triggerId);
             if (!trigger.success) throw new PluginError({ code: 'broker_signer_unavailable' });
             const bound = await bind();
@@ -107,29 +92,16 @@ export function createUiCloudSocialScheduleBroker(
             const publication = brokerScheduledPublicationInput.parse({
                 targets: targets.map(({ account, parts }, index) => ({ destination: account, entryDigest: entryDigests[index], parts })),
             });
-            const authority = await bound.authority();
-            const permission = await prepareInstalledBrokerPermission(authority, {
-                brokerId: bound.pin.brokerId, wrappingKey: bound.pin.wrappingKey, entries,
-                actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, input: publication, replaces,
-                ...(replaces ? { withdrawsPredecessor: true } : {}),
+            if (replaces && !predecessorStop) throw new PluginError({ code: 'broker_signer_unavailable' });
+            const predecessor = replaces && predecessorStop
+                ? { brokerId: bound.pin.brokerId, permission: replaces, stop: predecessorStop } : undefined;
+            const permission = await enrollInstalledBrokerSchedule(bound, {
+                entries,
+                actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, input: publication,
                 subject: { kind: 'schedule', automationId, triggerId: trigger.data, triggerRevision, schedule: { kind: 'once', scheduledAt } },
                 endsAt: Number.MAX_SAFE_INTEGER,
-            });
-            if (!permission?.withdrawalSeed) throw new PluginError({ code: 'broker_signer_unavailable' });
-            const storage = await bound.persistence.content.readStorage('fresh-authority', authority.encryptionMode);
-            const payload = { permission: permission.ref, receiptPublicKey: permission.receiptPublicKey,
-                withdrawalSeed: permission.withdrawalSeed };
-            const stop = storage.mode === 'plain' ? { t: 'plain' as const, v: payload }
-                : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-                    kind: stopContentKind, material: storage.material, writePolicy: storage.writePolicy, payload, randomBytes: getRandomBytes,
-                }) };
-            const enrollment = BrokerPermissionEnrollmentSuccessV1Schema.safeParse(
-                await bound.post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment));
-            if (!enrollment.success || enrollment.data.permissionId !== permission.ref.permissionId
-                || enrollment.data.permissionDigest !== permission.ref.permissionDigest) {
-                throw new PluginError({ code: 'broker_operation_unavailable' });
-            }
-            return { brokerId: bound.pin.brokerId, permission: permission.ref, stop, entryDigests };
+            }, predecessor);
+            return { ...permission, entryDigests };
         },
         publish,
         continuePublication: publish,
@@ -152,26 +124,8 @@ export function createUiCloudSocialScheduleBroker(
         },
         async withdraw({ brokerId, permission, stop }) {
             const bound = await bind();
-            if (!bound || brokerId !== bound.pin.brokerId) throw new PluginError({ code: 'broker_signer_unavailable' });
-            const storage = await bound.persistence.content.readStorage('fresh-authority');
-            const payload = storage.mode === 'plain' && stop.t === 'plain' ? stop.v
-                : storage.mode === 'e2ee' && stop.t === 'encrypted'
-                    ? (await openAccountScopedBlobCiphertextWithHistory({
-                        kind: stopContentKind, ciphertext: stop.c, material: storage.material,
-                        readPredecessorHistory: storage.readPredecessorHistory,
-                    }))?.value
-                    : undefined;
-            const parsed = stopContent.safeParse(payload);
-            if (!parsed.success || parsed.data.permission.permissionId !== permission.permissionId
-                || parsed.data.permission.permissionDigest !== permission.permissionDigest) {
-                throw new PluginError({ code: 'broker_signer_unavailable' });
-            }
-            const scope = { ...permission, v: 1 as const, homeId: bound.pin.homeId, brokerId };
-            const withdrawal = await signInstalledBrokerPermissionWithdrawal({ ...scope, ownerAccountId: scopeAccountId }, parsed.data.withdrawalSeed);
-            if (!withdrawal || !await verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey: parsed.data.receiptPublicKey },
-                await bound.post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal))) {
-                throw new PluginError({ code: 'broker_operation_unavailable' });
-            }
+            if (!bound) throw new PluginError({ code: 'broker_signer_unavailable' });
+            await withdrawInstalledBrokerSchedule(bound, scopeAccountId, { brokerId, permission, stop });
         },
     };
 }

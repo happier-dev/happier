@@ -47,7 +47,6 @@ import { closeBrokerAccount } from './privateBrokerAccountStore';
 import { connectPrivateBrokerStore, type BrokerTargetPin } from './privateBrokerStore';
 import { PrivateWebhookBrokerPinSchema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
-import { createPrivateGscOAuth, type PrivateGscOAuthSettings } from './privateGscOAuth';
 import { registerPrivateBrokerJobRoutes, type HostedBrokerContribution } from './privateBrokerJobs';
 import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
 import { registerPrivateProvisionBrokerRoutes, type PrivateProvisionBrokerKey } from './privateProvisionBrokerRoutes';
@@ -78,7 +77,6 @@ type WorkerBrokerSettings = Readonly<{
     previousKeys?: readonly PrivateProvisionBrokerKey[];
     fetchProvider?: typeof fetch;
     resolveProviderAddresses?: import('@/app/net/outboundIdentityFetch').ResolveAddresses;
-    gscOAuth?: PrivateGscOAuthSettings;
     oauthCallbackUrl?: string;
     oauthAppCallbackUrl?: string;
     growthMediaEnv?: NodeJS.ProcessEnv;
@@ -156,14 +154,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     const authenticatedHomes = new WeakMap<FastifyRequest, string>();
     const store = await connectPrivateBrokerStore(settings.databaseUrl);
     const app = fastify({ logger: false });
-    let gscOAuth: Awaited<ReturnType<typeof createPrivateGscOAuth>> | undefined;
-    app.addHook('onClose', async () => {
-        try {
-            await gscOAuth?.callback.close();
-        } finally {
-            await store.close();
-        }
-    });
+    app.addHook('onClose', async () => store.close());
     app.addHook('onRequest', (request, reply, done) => {
         if (settings.oauthCallbackUrl && request.method === 'GET' && request.routeOptions.url === BROKER_OAUTH_CALLBACK_ROUTE_V1) {
             done();
@@ -210,13 +201,6 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
         }
         const provisionStore = await connectPrivateProvisionBrokerStore(store.pool);
         registerPrivateProvisionBrokerRoutes(app, { ...settings, store: provisionStore, authenticatedHome });
-        if (settings.gscOAuth) {
-            gscOAuth = await createPrivateGscOAuth(store, {
-                ...settings.gscOAuth, brokerId: settings.brokerId, key: settings.key,
-                fetcher: settings.fetchProvider ?? fetch,
-            });
-            gscOAuth.registerEffects(app, authenticatedHome);
-        }
         app.post(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, async (request, reply) => {
             const signed = BrokerRentalAccountCloseV1Schema.safeParse(request.body);
             const plain = signed.success ? undefined : DeploymentBrokerAccountCloseV1Schema.safeParse(request.body);
@@ -445,5 +429,5 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     };
     registerConsumedEffectLifecycleRoute(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, 'observe');
     registerConsumedEffectLifecycleRoute(DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, 'cancel');
-    return { app, gscOAuth, close: () => app.close() };
+    return { app, close: () => app.close() };
 }

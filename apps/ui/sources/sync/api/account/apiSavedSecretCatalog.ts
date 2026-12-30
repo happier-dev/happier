@@ -30,7 +30,7 @@ function catalogProviderDeclarations(scope: ServerAccountScope) {
 
 import type { SavedSecretResourceMaterialSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
-import { isHostedDeploymentSavedSecretConsentV1, type HostedWorkerSecretConsentV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { isBrokerHostedSavedSecretConsentV1, type HostedWorkerSecretConsentV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 export type SavedSecretCatalogReadResult =
     | Readonly<{ ok: true; resources: readonly SavedSecretResourceMaterialV1[] }>
@@ -110,7 +110,7 @@ export async function readSavedSecretCatalogLabelsInContext(
 export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string }>;
 
 /**
- * The person's own saved secrets consented for one hosted worker purpose. Broker deployment choices use the
+ * The person's own saved secrets consented for one hosted worker purpose. Broker-hosted choices use the
  * Home's custody-scoped consent projection. Recipients never see the owner's consents.
  */
 export async function readHostedWorkerSecretChoices(
@@ -122,7 +122,7 @@ export async function readHostedWorkerSecretChoices(
     const context = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try {
         let includeHostedWorkerConsents: SharedSavedSecretListInputV1['includeHostedWorkerConsents'] = true;
-        if (isHostedDeploymentSavedSecretConsentV1(consent)) {
+        if (isBrokerHostedSavedSecretConsentV1(consent)) {
             const { resolveUiDeploymentBrokerCustody } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
             const custody = await resolveUiDeploymentBrokerCustody(context, signal);
             includeHostedWorkerConsents = custody.kind === 'none' ? true : 'broker';

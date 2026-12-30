@@ -331,7 +331,7 @@ export async function updateScheduleDraft(request: ReturnType<typeof updateInput
             } else {
                 const result = await broker.review({
                     automationId: automation.automationId, triggerId: trigger.id, triggerRevision: nextTriggerRevision,
-                    scheduledAt: next.scheduledAt, replaces: pin.permission,
+                    scheduledAt: next.scheduledAt, replaces: pin.permission, predecessorStop: pin.stop,
                     targets: selected.map(({ draft }) => ({ account: draft.account, parts: draft.parts.map(describeBrokerSocialPart) })),
                 });
                 for (const [index, { member }] of selected.entries()) {

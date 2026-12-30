@@ -227,6 +227,7 @@ export type CloudSocialScheduleBroker = Readonly<{
       parts: readonly JsonValue[];
     }>[];
     replaces?: import('@happier-dev/protocol/broker/brokerPermissionV1').BrokerPermissionRefV1;
+    predecessorStop?: CloudSocialScheduleStop;
   }>): Promise<Readonly<{
     brokerId: string;
     entryDigests: readonly string[];

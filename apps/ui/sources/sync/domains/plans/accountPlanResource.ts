@@ -329,7 +329,7 @@ export function usePrivateBrokerAvailable(serverId: string | undefined, enabled:
 const selectPrivateBrokerConfigured = (entry: AccountPlanEntry): boolean => readPrivateBrokerConfigured(entry) === true;
 
 /** True only once the Home said that it has a private Broker. */
-export function usePrivateBrokerConfigured(serverId: string, enabled: boolean): boolean {
+export function usePrivateBrokerConfigured(serverId: string | undefined, enabled: boolean): boolean {
     return useAccountPlan(selectPrivateBrokerConfigured, { serverId, enabled });
 }
 

@@ -30,6 +30,9 @@ import { signInstalledPrivateBrokerProof } from '@/sync/ops/actions/actionAccoun
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { enrollPlainInstalledBrokerSigningSeed, plainInstalledBrokerSignerKey, readPlainInstalledBrokerSigningSeed } from '@/sync/ops/actions/plainInstalledBrokerSigner';
 
+import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+
 import { WorkflowActionError } from './workflowActionError';
 
 type Operation = Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal?: AbortSignal }>;
@@ -318,15 +321,33 @@ export async function disarmHostedDataViewBroker(arm: TriggerPin, operation: Ope
 }
 
 export async function disarmHostedDataViewTriggers(
-    definition: Readonly<{ id: string; triggers: readonly Readonly<{ id: string; revision: number; kind: string; enabled: boolean }>[] }>,
+    definition: Pick<AutomationDefinitionDetail, 'id' | 'observationOnly'> & Readonly<{
+        triggers: readonly Readonly<{ id: string; revision: number; kind: string; enabled: boolean }>[];
+    }>,
     removesEffect: (triggerId: string) => boolean,
     operation: Operation,
 ) {
-    for (const trigger of definition.triggers) {
-        if (trigger.kind === 'schedule' && trigger.enabled && removesEffect(trigger.id)) {
-            await disarmHostedDataViewBroker({ automationId: definition.id, triggerId: trigger.id,
-                triggerRevision: trigger.revision }, operation);
+    const affected = definition.triggers.filter(trigger => trigger.kind === 'schedule' && trigger.enabled && removesEffect(trigger.id));
+    if (affected.length === 0) return;
+    const { brokerDelivery, brokerDeliveryReview } = definition.observationOnly ?? {};
+    if (brokerDelivery) {
+        if (!brokerDeliveryReview || affected.length !== 1) brokerRefusal('data_view_rearm_required');
+        const { accountLifetime, signal } = operation;
+        const { scope } = accountLifetime;
+        const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+        try {
+            const custody = bindUiBrokerAccount(account, signal);
+            if (custody.kind !== 'bound') brokerRefusal('broker_scope_mismatch');
+            const { withdrawHostedDataViewBrokerDelivery } = await import('./hostedDataViewDeliveryBroker');
+            await withdrawHostedDataViewBrokerDelivery(custody.broker, scope.accountId, brokerDelivery, brokerDeliveryReview,
+                { automationId: definition.id, triggerId: affected[0]!.id });
+            return;
+        } finally {
+            account.dispose();
         }
+    }
+    for (const trigger of affected) {
+        await disarmHostedDataViewBroker({ automationId: definition.id, triggerId: trigger.id, triggerRevision: trigger.revision }, operation);
     }
 }
 

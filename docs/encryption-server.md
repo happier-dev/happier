@@ -263,21 +263,19 @@ After withdrawal, a live endpoint accepts a fresh operator package for its
 current revision. If the endpoint is retired, withdraw the original binding so
 the broker erases its remaining secret.
 
-#### Move a Cloud Search Console schedule to the private broker
+#### Run Cloud Search Console schedules on the private broker
 
-Configure `HAPPIER_GSC_OAUTH_WEB_CLIENT` on the isolated worker. Set
-`HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_URI` to the registered HTTPS callback and
-`HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_PORT` to a separate loopback listener.
-Route the public callback to that listener on the isolation host. Keep the
-private broker submission origin behind its existing private ingress.
+Configure `HAPPIER_GSC_OAUTH_WEB_CLIENT` on the isolated broker and register its
+shared `/v1/broker/oauth/callback` HTTPS redirect with Google. The installed
+app uses Connected Accounts to connect Google Search Console. The broker
+handles the OAuth exchange and refresh. Home receives sealed connection
+answers and the Search Console results.
 
-The operator pins the Account signing key, Site and Search Console property
-and starts the `gsc-oauth` enrollment. Complete the provider authorization
-through that enrollment link. In the installed Workflow trigger editor,
-review the private Search Console enrollment for the existing schedule.
-The broker authorizes the signed schedule and its due occurrences. OAuth
-exchange and refresh run on the isolated worker. Home receives the scoped
-Search Console result for the existing Site.
+Choose the Search Console property and connected Google account, then allow
+the Cloud Workflow schedule. The approval binds both choices for every due
+occurrence. After the cutover, reconnect through Connected Accounts and use
+Allow again on an existing Search Console schedule. A brokerless Home
+continues to use its existing Home credential flow.
 
 #### Re-arm a scheduled Data View
 

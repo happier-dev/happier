@@ -982,7 +982,10 @@ selected seasonality, looking back at most 30 days plus six comparison intervals
 For hosted Telegram delivery, choose the destination and an approved delivery
 credential. Consent lasts until you withdraw it or the connection, destination,
 or credential revision changes. Withdrawal applies when the next Run is
-admitted. Review the new destination or credential before resuming delivery.
+admitted. In a 0.3 development build with a private Broker, if a database login
+or Telegram bot was removed or replaced, open the failed Run and choose
+**Renew Cloud access** after setting up the credential you want to use.
+Review that credential and the next start before confirming.
 
 The same Workflow can own no automatic triggers, one trigger, or several.
 Every enabled trigger is independent: if any one of them fires, the recipe

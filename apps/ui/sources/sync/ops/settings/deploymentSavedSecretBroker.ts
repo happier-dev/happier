@@ -8,7 +8,10 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
-    isHostedDeploymentSavedSecretConsentV1,
+    HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
+    isBrokerHostedSavedSecretConsentV1,
+    readBrokerSavedSecretConsentV1,
+    type BrokerHostedSavedSecretConsentV1,
     type HostedWorkerSecretConsentV1,
     type SavedSecretBrokerEntryV1,
     type SavedSecretResourceContentV1,
@@ -40,17 +43,22 @@ export function deploymentSavedSecretBrokerFailure(code: string): never {
 }
 
 export function wantsDeploymentSavedSecretBroker(consents: readonly HostedWorkerSecretConsentV1[] | undefined): boolean {
-    return consents?.some(isHostedDeploymentSavedSecretConsentV1) === true;
+    return consents?.some(isBrokerHostedSavedSecretConsentV1) === true;
 }
 
 export function readSavedSecretBrokerEntry(content: SavedSecretResourceContentV1 | null) {
     return content?.v === 1 || content?.v === 4 ? content.brokerEntry : undefined;
 }
 
+type BrokerSavedSecretPin = Readonly<{
+    resourceId: string;
+    resourceRevision: number;
+    /** Omitting consent defaults to deployment. Withdrawal may open an entry for any purpose. */
+    consent?: BrokerHostedSavedSecretConsentV1 | null;
+}>;
+
 /** Open the selected owner's entry without disclosing the provider value to the caller. */
-export async function readOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: Readonly<{
-    resourceId: string; resourceRevision: number;
-}>, signal?: AbortSignal) {
+export async function readOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
     const { resourceId, resourceRevision: expectedRevision } = pin;
     const catalog = await readSavedSecretCatalogInContext(account, signal, { resourceId, expectedRevision });
     account.assertCurrent();
@@ -59,9 +67,20 @@ export async function readOwnedDeploymentSavedSecretBrokerEntry(account: LazyAct
     return openOwnedDeploymentSavedSecretBrokerEntry(account, pin, resource, signal);
 }
 
-export async function openOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: Readonly<{
-    resourceId: string; resourceRevision: number;
-}>, resource: SavedSecretResourceMaterialV1 | undefined, signal?: AbortSignal,
+export async function readCurrentOwnedDeploymentSavedSecretBrokerEntry(
+    account: LazyActionAccountContext, resourceId: string, signal?: AbortSignal, consent?: BrokerSavedSecretPin['consent'],
+) {
+    const catalog = await readSavedSecretCatalogInContext(account, signal, { resourceId });
+    account.assertCurrent();
+    if (!catalog.ok) return deploymentSavedSecretBrokerFailure(homeDomainFailureCode(catalog.failure));
+    const resource = catalog.resources.find(item => 'resourceId' in item && item.resourceId === resourceId);
+    if (!resource) return null;
+    const resourceRevision = resource.entry.revision;
+    const entry = await openOwnedDeploymentSavedSecretBrokerEntry(account, { resourceId, resourceRevision, consent }, resource, signal);
+    return entry && { entry, resourceRevision };
+}
+
+export async function openOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, resource: SavedSecretResourceMaterialV1 | undefined, signal?: AbortSignal,
     admittedEncryption?: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>>) {
     const { resourceId, resourceRevision: expectedRevision } = pin;
     signal?.throwIfAborted();
@@ -85,6 +104,10 @@ export async function openOwnedDeploymentSavedSecretBrokerEntry(account: LazyAct
         if (!entry || !ref || !('savedSecret' in ref) || ref.savedSecret !== resourceId) {
             return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
         }
+        const expected = pin.consent === undefined ? HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 : pin.consent;
+        if (expected && readBrokerSavedSecretConsentV1(ref).purpose !== expected.purpose) {
+            return deploymentSavedSecretBrokerFailure('hosted_worker_use_not_allowed');
+        }
         return entry;
     } finally { dataKey?.fill(0); }
 }
@@ -96,13 +119,16 @@ export async function consentDeploymentSavedSecretWithBroker(broker: SavedSecret
     name: string;
     kind: InlineSecret['kind'];
     value: string;
+    consent: BrokerHostedSavedSecretConsentV1;
 }>): Promise<InlineSecret | BrokerSecret> {
     const { brokerId, wrappingKey } = broker.pin;
-    const { mode, resourceId, revision, name, kind, value } = input;
+    const { mode, resourceId, revision, name, kind, value, consent } = input;
+    const ref = { savedSecret: resourceId, revision,
+        ...(consent.purpose !== HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose ? { purpose: consent.purpose } : {}) };
     const authority = await broker.authority();
     const prepared = await prepareInstalledBrokerEntry(authority, {
         brokerId, wrappingKey, secret: value,
-        entry: { entryVersion: 1, entryId: randomUUID(), ref: { savedSecret: resourceId, revision },
+        entry: { entryVersion: 1, entryId: randomUUID(), ref,
             authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, destination: null, settings: {} },
     });
     if (!prepared) return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
@@ -115,11 +141,16 @@ export async function consentDeploymentSavedSecretWithBroker(broker: SavedSecret
     return mode === 'plain' ? { v: 4, name, kind, brokerEntry } : { v: 1, name, kind, value, brokerEntry };
 }
 
-export async function prepareDeploymentSavedSecretBrokerWithdrawal(broker: SavedSecretBroker, entry: SavedSecretBrokerEntryV1) {
+export async function prepareDeploymentSavedSecretBrokerWithdrawal(
+    broker: SavedSecretBroker, entry: SavedSecretBrokerEntryV1, replacementEntryDigest?: string,
+) {
     const { brokerId, proofLifetimeMs } = broker.pin;
     return prepareInstalledBrokerPress(await broker.authority(), {
         brokerId, proofLifetimeMs, entries: [entry],
         actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
-        input: BrokerSavedSecretWithdrawalInputV1Schema.parse({ kind: 'saved-secret-withdrawal' }),
+        input: BrokerSavedSecretWithdrawalInputV1Schema.parse({
+            kind: 'saved-secret-withdrawal',
+            ...(replacementEntryDigest ? { replacementEntryDigest } : {}),
+        }),
     });
 }

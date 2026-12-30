@@ -184,7 +184,7 @@ async function removeBrokerScheduleTarget(
             throw refusal('scheduled_occurrence_mismatch');
         }
         const { brokerId, permission, stop, entryDigests } = await broker.review({
-            automationId, triggerId, triggerRevision: nextRevision, scheduledAt, replaces: pin.permission,
+            automationId, triggerId, triggerRevision: nextRevision, scheduledAt, replaces: pin.permission, predecessorStop: pin.stop,
             targets: remaining.map(({ draft }) => ({ account: draft.account, parts: draft.parts.map(describeBrokerSocialPart) })),
         });
         const stage = ({ value }: SavedPost, candidate: SavedPostValue, outcome?: { status: 'cancelled' }) => {

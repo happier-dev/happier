@@ -351,9 +351,10 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     },
     ...(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? {
       projectObservationInput: redactObservationInputPaths('hostedDeliverySelection',
-        'observationOnly.hostedDataViewAlert', 'observationOnly.hostedDataViewDigest'),
+        'observationOnly.hostedDataViewAlert', 'observationOnly.hostedDataViewDigest',
+        'observationOnly.brokerDelivery', 'observationOnly.brokerDeliveryReview'),
     } : actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? {
-      projectObservationInput: redactObservationInputPaths('privateGscEnrollment'),
+      projectObservationInput: redactObservationInputPaths('patch.brokerDelivery', 'patch.brokerDeliveryReview'),
     } : {}),
     ...(deletesRetainedContent || actionId === 'workflow.trigger.remove'
       ? { irreversible: true as const, confirmVerb: { key: 'common.delete', fallback: 'Delete' } } : {}),
@@ -397,7 +398,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
               : phrase(context, 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows this Automation to start machines on infrastructure Happier operates. Happier can run commands on those machines.'),
           ].filter((line) => line !== null).join(' ') || null;
         },
-        technicalInputPaths: ['termsAcceptance', 'hostedDeliverySelection', 'privateGscEnrollment'],
+        technicalInputPaths: ['termsAcceptance', 'hostedDeliverySelection'],
       } : {}),
       ...(actionId === 'workflow.definition.delete' || actionId === 'workflow.trigger.remove' ? {
         summary: (input: unknown) => actionId === 'workflow.trigger.remove'

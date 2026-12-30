@@ -13,6 +13,12 @@ export const hostedBrokerPluginImports = {
         operatorApp: "slack-bot",
         load: () => import("@happier-dev/plugins-channel-slack/hosted-broker"),
     },
+    "happier.seo": {
+        actions: {"gsc/sync":"read"},
+        oauth: {"gsc":["oauth"]},
+        operatorApp: "gsc",
+        load: () => import("@happier-dev/plugins-seo/hosted-broker"),
+    },
     "happier.social": {
         actions: {"post-publish":"write"},
         oauth: {"x":["oauth"],"linkedin":["oauth"],"instagram":["oauth"],"facebook-pages":["oauth"],"threads":["oauth"]},

@@ -444,6 +444,10 @@ export function resolveWorkflowProblemPresentation(
     ] };
 }
 
+export function hostedWorkflowNeedsNewBrokerConsent(code: string | null | undefined): boolean {
+    return code === 'broker_credential_replaced' || code === 'broker_credential_withdrawn';
+}
+
 export function isHostedWorkflowLoginIneligible(code: string | null): boolean {
     return code === 'hosted_worker_use_not_allowed' || code === 'secret_requires_home_managed_storage'
         || code === 'external_secret_unsupported';

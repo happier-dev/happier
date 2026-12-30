@@ -11,7 +11,8 @@ const boardRevision = z.strictObject({
   headerVersion: z.number().check(z.int(), z.nonnegative()),
   bodyVersion: z.number().check(z.int(), z.nonnegative()),
 });
-const workBoardWidgetRef = WidgetInstanceRefV1Schema.check(z.refine(ref => ref.surface.owner.kind === 'workBoard'));
+const workBoardWidgetRef = lazyZodSchema(() =>
+  WidgetInstanceRefV1Schema.check(z.refine(ref => ref.surface.owner.kind === 'workBoard')));
 
 /** Immutable, machine-captured input to the server's report renderer. */
 export const BoardReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({

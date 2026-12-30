@@ -6,7 +6,7 @@ import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, 
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { log } from '@/utils/logging/log';
-import type { connectPrivateBrokerStore } from './privateBrokerStore';
+import type { BrokerEntryConsumeRefusal, connectPrivateBrokerStore } from './privateBrokerStore';
 
 export const brokerFailure = <TError extends string>(errorCode: TError) => ({ ok: false as const, error: errorCode, errorCode });
 export const brokerUnavailable = () => brokerFailure('broker_operation_unavailable');
@@ -55,13 +55,13 @@ export async function runPrivateBrokerOperation<T extends z.ZodMiniType<object>>
     });
 }
 
-export async function runConsumedPrivateBrokerOperation<C, T extends z.ZodMiniType<object>>(input: Readonly<{
+export async function runConsumedPrivateBrokerOperation<C extends object, T extends z.ZodMiniType<object>>(input: Readonly<{
     store: BrokerStore;
     operationId: string;
     digest: string;
     success: T;
     signal: AbortSignal;
-    consume: () => Promise<C | undefined>;
+    consume: () => Promise<C | BrokerEntryConsumeRefusal | undefined>;
     readOutcome: () => ReturnType<BrokerStore['readOutcome']>;
     /** Only for an admitted effect whose provider can prove recovery of this exact signed request. */
     resumeUnsettled?: () => C;
@@ -74,14 +74,17 @@ export async function runConsumedPrivateBrokerOperation<C, T extends z.ZodMiniTy
     const settlement = z.union([input.success, ActionExecuteFailureSchema]);
     let consumed;
     try {
-        consumed = await input.consume();
-        if (!consumed) {
+        const acquired = await input.consume();
+        if (!acquired || 'errorCode' in acquired) {
             const previous = await input.readOutcome();
-            if (previous?.digest !== digest) return brokerUnavailable();
+            if (!previous) return acquired ? brokerFailure(acquired.errorCode) : brokerUnavailable();
+            if (previous.digest !== digest) return brokerUnavailable();
             const result = settlement.safeParse(previous.result);
             if (result.success) return result.data;
             if (previous.result !== null || !input.resumeUnsettled) return brokerUncertain();
             consumed = input.resumeUnsettled();
+        } else {
+            consumed = acquired;
         }
     } catch {
         return input.preInvocationFailure?.() ?? brokerUncertain();

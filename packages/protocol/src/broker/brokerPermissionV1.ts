@@ -77,7 +77,7 @@ const scheduledPermission = () => z.strictObject({
     /** The exact acquire action digest binds the signed computer request. */
     computer: z.optional(z.strictObject({ renterSigningPublicKey: publicKey() })),
     endsAt: timestamp,
-    /** The enrolling caller owns withdrawal of this one-time permission's predecessor. */
+    /** The enrolling caller owns withdrawal of this scheduled permission's predecessor. */
     withdrawsPredecessor: z.optional(z.literal(true)),
 });
 
@@ -160,6 +160,7 @@ export const BrokerScheduledJobV1Schema = lazyZodSchema(() => z.strictObject({
     }),
     input: StrictJsonValueSchema,
     rentalRouting: z.optional(BrokerRentalRoutingV1Schema),
+    runtime: z.optional(StrictJsonValueSchema),
 }));
 export type BrokerScheduledJobV1 = z.output<typeof BrokerScheduledJobV1Schema>;
 export const BrokerPersonJobV1Schema = lazyZodSchema(() => z.strictObject({

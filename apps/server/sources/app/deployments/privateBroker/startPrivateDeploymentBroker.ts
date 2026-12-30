@@ -9,11 +9,8 @@ import { PrivateWebhookEnrollmentPackageV1Schema } from '@happier-dev/protocol/p
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { readHostedBrokerOperatorApps } from '@/app/plugins/webhooks/readHostedBrokerOperatorApps';
-import { readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { readPinnedBrokerReceiptSeed } from './privateBrokerReceiptSigning';
-import { connectPrivateBrokerStore } from './privateBrokerStore';
-import { createPrivateGscOAuth } from './privateGscOAuth';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
 
 /** One key file: the 32 bytes its X-Wing pair comes from. */
@@ -46,10 +43,6 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
             ? { homeId: '', token: '' }
             : { homeId: assignment.slice(0, separator), token: assignment.slice(separator + 1) };
     }));
-    const gscCallbackUri = env.HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_URI?.trim();
-    const gscCallbackPort = Number(env.HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_PORT?.trim());
-    const gscClient = gscCallbackUri && readGscOAuthWebClient(env);
-    const gscOAuth = gscClient && gscCallbackUri ? { redirectUri: gscCallbackUri, client: gscClient, env } : undefined;
     const pinFile = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE?.trim();
     const portText = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PORT?.trim();
     const port = Number(portText);
@@ -68,10 +61,6 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         throw new Error('Private deployment broker worker configuration is incomplete');
     }
 
-    if (gscCallbackUri && (!gscOAuth || (!pinFile && (!Number.isInteger(gscCallbackPort)
-        || gscCallbackPort < 1 || gscCallbackPort > 65535 || gscCallbackPort === port)))) {
-        throw new Error('Private Search Console OAuth requires a distinct callback listener and its provider client');
-    }
     const previous = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PREVIOUS_KEYS?.split(/\s+/u).filter(Boolean) ?? [];
     const key = await readBrokerKey(keyId, keyFile);
     const previousKeys: Awaited<ReturnType<typeof readBrokerKey>>[] = [];
@@ -87,24 +76,6 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         }
         if (pinFile) {
             const operatorInput: unknown = JSON.parse(await readFile(pinFile, 'utf8'));
-            const kind = operatorInput && typeof operatorInput === 'object' && 'kind' in operatorInput ? operatorInput.kind : undefined;
-            if (kind === 'gsc-oauth') {
-                if (!gscOAuth) throw new Error('Private Search Console OAuth is unavailable');
-                const input = z.strictObject({ kind: z.literal('gsc-oauth'), enrollment: z.unknown() }).parse(operatorInput);
-                const store = await connectPrivateBrokerStore(databaseUrl);
-                try {
-                    const enrollment = await createPrivateGscOAuth(store, { ...gscOAuth, brokerId,
-                        key, fetcher: globalThis.fetch });
-                    try {
-                        process.stdout.write(`${await enrollment.beginEnrollment(input.enrollment)}\n`);
-                    } finally {
-                        await enrollment.callback.close();
-                    }
-                } finally {
-                    await store.close();
-                }
-                return;
-            }
             const pinned = await registerPrivateBrokerCredential(databaseUrl, operatorInput, brokerId);
             const schema = 'provider' in pinned.target ? PrivateWebhookEnrollmentPackageV1Schema
                 : 'kind' in pinned.target ? PrivateBrokerDataViewEnrollmentPackageV1Schema : DeploymentBrokerEnrollmentPackageV1Schema;
@@ -144,12 +115,10 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                 HAPPIER_COMPUTE_PROVIDERS: env.HAPPIER_COMPUTE_PROVIDERS,
                 HAPPIER_COMPUTE_PROVIDER_KEYS: env.HAPPIER_COMPUTE_PROVIDER_KEYS,
             },
-            gscOAuth,
             operatorApps, oauthCallbackUrl, oauthAppCallbackUrl,
             restoredAt, proofLifetimeMs, rentalOperatorSigningPublicKey, rentalReceiptSeed,
         });
         try {
-            if (broker.gscOAuth) await broker.gscOAuth.callback.listen({ host: '127.0.0.1', port: gscCallbackPort });
             await broker.app.listen({ host: '127.0.0.1', port });
         } catch (error) {
             await broker.close();

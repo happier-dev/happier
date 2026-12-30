@@ -30,8 +30,6 @@ import {
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 }
     from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
-import { PRIVATE_BROKER_GSC_EFFECT_PATH } from '@happier-dev/protocol/growth/privateGscOAuth';
-import { PRIVATE_BROKER_GSC_RUN_PATH } from '@/app/growth/privateGscScheduledContract';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import type { DeploymentCredentialCustodyV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
@@ -41,6 +39,22 @@ import type { z } from 'zod/mini';
 
 export function readPrivateDeploymentBrokerOrigin(env: NodeJS.ProcessEnv = process.env): string | undefined {
     return env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN?.trim() || undefined;
+}
+
+function readPrivateDeploymentBrokerSubmission(env: NodeJS.ProcessEnv) {
+    const origin = readPrivateDeploymentBrokerOrigin(env);
+    const token = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();
+    if (!origin || !token) return null;
+    try {
+        const url = new URL(origin);
+        return url.protocol === 'https:' && url.origin === origin ? { url, token } : null;
+    } catch {
+        return null;
+    }
+}
+
+export function hasPrivateDeploymentBrokerSubmission(env: NodeJS.ProcessEnv = process.env): boolean {
+    return readPrivateDeploymentBrokerSubmission(env) !== null;
 }
 
 export function readDeploymentCredentialCustody(env: NodeJS.ProcessEnv = process.env): DeploymentCredentialCustodyV1 {
@@ -137,7 +151,6 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
     | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
-    | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH
     | typeof BROKER_PERMISSIONS_PATH_V1 | typeof BROKER_WITHDRAW_PERMISSION_PATH_V1
     | typeof import('@happier-dev/protocol/broker/brokerMachineRepairV1').BROKER_MACHINE_REPAIR_SETUP_PATH_V1
     | typeof import('@happier-dev/protocol/broker/brokerMachineRepairV1').BROKER_MACHINE_REPAIR_RESTART_PATH_V1
@@ -232,18 +245,11 @@ async function openPinnedBrokerResponse(
     env: NodeJS.ProcessEnv, query?: URLSearchParams, options?: ReturnType<typeof streamingFetchOptions>,
     stream?: ReadableStream<Uint8Array>,
 ): Promise<{ ok: true; response: Response } | { ok: false; status: number; body: typeof unavailable | typeof uncertain }> {
-    const origin = readPrivateDeploymentBrokerOrigin(env);
-    const token = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();
-    if (!origin || !token || signal.aborted) return { ok: false, status: 503, body: unavailable };
-    let url: URL;
-    try {
-        url = new URL(origin);
-        if (url.protocol !== 'https:' || url.username || url.password || url.origin !== origin) return { ok: false, status: 503, body: unavailable };
-        url.pathname = path;
-        if (query) url.search = query.toString();
-    } catch {
-        return { ok: false, status: 503, body: unavailable };
-    }
+    const configuration = readPrivateDeploymentBrokerSubmission(env);
+    if (!configuration || signal.aborted) return { ok: false, status: 503, body: unavailable };
+    const { url, token } = configuration;
+    url.pathname = path;
+    if (query) url.search = query.toString();
     try {
         // Native fetch also consumes the runtime-specific streaming options spread into this request.
         const init: Omit<RequestInit, 'dispatcher'> & { duplex?: 'half' } = {

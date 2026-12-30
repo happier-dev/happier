@@ -21,6 +21,7 @@ export function openBrokerStoredEntrySecret<T extends z.ZodMiniType>(
     return key ? openBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId), envelope, schema) : Promise.resolve(null);
 }
 
+export const brokerSavedSecretValue = z.string().check(z.minLength(1));
 export const brokerEntrySecretValues = z.record(z.string(), z.nullable(z.string()));
 export const brokerEntrySecret = z.strictObject({ credentialValues: brokerEntrySecretValues, configurationValues: brokerEntrySecretValues });
 const decoder = new TextDecoder('utf-8', { fatal: true });

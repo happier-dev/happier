@@ -5101,6 +5101,12 @@ function hasSavedCloudExecutionTarget(automation: Pick<AutomationListItem, 'clou
     return automation.cloudJobKind === 'workflow_template' || automation.cloudSiteId !== null || automation.cloudDataViewId !== null;
 }
 
+function assertAuthoredCloudGscCredential(target: Extract<AutomationCloudGrowthTarget, { jobKind: 'gsc_sync' }>): void {
+    if (target.secret?.issuer === 'private_broker' || (target.secret === undefined) === (target.broker === undefined)) {
+        throw new AutomationValidationError('Search Console schedule needs exactly one supported credential');
+    }
+}
+
 async function assertCurrentCloudGrowthTargetTx(tx: Tx, input: Readonly<{
     accountId: string; workflow: unknown; target: { siteId: string | null; jobKind: string }; enabled: boolean;
     termsAcceptance?: HostedTermsAcceptance;
@@ -5130,12 +5136,15 @@ async function assertCurrentCloudGrowthTargetTx(tx: Tx, input: Readonly<{
 
 async function assertCurrentCloudDataViewTargetTx(tx: Tx, accountId: string, target: Readonly<{
     dataViewId: string; revision: number;
-}>): Promise<void> {
+}>, brokerDelivery: boolean): Promise<void> {
     const view = await tx.dataView.findFirst({
         where: { id: target.dataViewId, accountId, revision: target.revision, invalidatedAt: null },
         select: { sourceKind: true },
     });
     if (!view) throw new AutomationValidationError('Hosted Data View target is unavailable');
+    if (brokerDelivery !== (view.sourceKind === 'broker_delivery')) {
+        throw new AutomationValidationError('automation_rearm_required');
+    }
     const refusal = readHostedDataViewAdmissionRefusal(view.sourceKind);
     if (refusal) throw new AutomationValidationError(refusal);
 }
@@ -5304,7 +5313,8 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     const consentOnly = isAutomationConsentDefinition(triggerInputs.map(item => item.trigger));
     const cloudGrowth = isAutomationCurrentUpsertInput(params.input) ? params.input.cloudGrowth : undefined;
     const cloudDataView = isAutomationCurrentUpsertInput(params.input) ? params.input.cloudDataView : undefined;
-    const privateGsc = cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.secret.issuer === 'private_broker';
+    const privateGsc = cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.broker !== undefined;
+    if (cloudGrowth?.jobKind === 'gsc_sync') assertAuthoredCloudGscCredential(cloudGrowth);
     const firstOccurrence = triggerInputs[0]?.intervalStartsAt;
     if (privateGsc ? firstOccurrence === undefined || !params.input.enabled || triggerInputs.length !== 1
         || triggerInputs[0]?.trigger.kind !== 'schedule' || !triggerInputs[0].trigger.enabled
@@ -5313,6 +5323,8 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         throw new AutomationValidationError('A reviewed first occurrence requires an enabled private Search Console interval');
     }
     if (cloudGrowth && cloudDataView) throw new AutomationValidationError('Choose one Cloud target');
+    const brokerDelivery = currentUpsert?.observationOnly?.brokerDelivery !== undefined;
+    if (brokerDelivery && !cloudDataView) throw new AutomationValidationError('Hosted Data View target is unavailable');
     if (cloudDataView) {
         if (triggerInputs.length !== 1 || triggerInputs[0]?.trigger.kind !== 'schedule') {
             throw new AutomationValidationError('Hosted Data View schedule is unavailable');
@@ -5325,7 +5337,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             }
             assertReviewedHostedDataViewStart(trigger.schedule, firstOccurrence, new Date());
         }
-        await assertCurrentCloudDataViewTargetTx(tx, params.accountId, cloudDataView);
+        await assertCurrentCloudDataViewTargetTx(tx, params.accountId, cloudDataView, brokerDelivery);
     }
     const storedCloudMediaHandoffs: StoredCloudMediaHandoff[] = [];
     if (cloudGrowth) {
@@ -6315,6 +6327,12 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         const consentOnly = isAutomationConsentDefinition(params.input.triggers.map(item =>
             item.trigger ?? existingTriggersById.get(item.triggerId)!));
         const cloudGrowth = params.input.cloudGrowth;
+        if (cloudGrowth?.jobKind === 'gsc_sync') {
+            assertAuthoredCloudGscCredential(cloudGrowth);
+            if (cloudGrowth.broker && params.input.triggers[0]?.intervalStartsAt === undefined) {
+                throw new AutomationValidationError('A reviewed first occurrence requires a Search Console interval');
+            }
+        }
         const cloudDataView = params.input.cloudDataView;
         if (cloudGrowth && cloudDataView) throw new AutomationValidationError('Choose one Cloud target');
         if (cloudDataView) {
@@ -6332,7 +6350,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             } else {
                 assertHostedDataViewSchedule(effectiveTrigger.schedule);
             }
-            await assertCurrentCloudDataViewTargetTx(tx, params.accountId, cloudDataView);
+            const observation = params.input.observationOnly ?? parseAutomationObservationOnlyDefinitionV1(existing.templateCiphertext);
+            await assertCurrentCloudDataViewTargetTx(tx, params.accountId, cloudDataView, observation?.brokerDelivery !== undefined);
         }
         const storedCloudMediaHandoffs: StoredCloudMediaHandoff[] = [];
         if (cloudGrowth) {
@@ -6517,12 +6536,12 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             }
             const trigger = existingTriggersById.get(item.triggerId)!;
             if (item.intervalStartsAt !== undefined) {
-                const retainedGsc = cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.secret.issuer === 'private_broker'
+                const retainedGsc = cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.broker !== undefined
                     && existing.cloudJobKind === 'gsc_sync' && existing.cloudSiteId === cloudGrowth.siteId
                     && trigger.scheduleKind === 'interval';
                 const savedGsc = retainedGsc ? AutomationCloudGscTargetSchema.safeParse(existing.cloudGrowthTarget).data : undefined;
                 const reviewedGsc = retainedGsc && savedGsc !== undefined && savedGsc.gscProperty === cloudGrowth.gscProperty
-                    && ((existing.enabled && trigger.enabled) || savedGsc.secret.issuer === 'private_broker');
+                    && cloudGrowth.secret === undefined;
                 const pausedDataView = cloudDataView && (!existing.enabled || !trigger.enabled);
                 if ((!reviewedGsc && !pausedDataView) || !params.input.enabled || !(item.enabled ?? trigger.enabled)
                     || trigger.kind !== 'schedule' || item.trigger?.kind !== 'schedule'

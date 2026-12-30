@@ -32,6 +32,7 @@ import { applyAutomationRunTerminalEffectsTx, applyBatchAutomationRunTerminalEff
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { decideWorkflowMetricAlertObservation, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
 import { validateAutomationStoredContentEnvelopeOuterForMode } from './automationStoredContentRead';
@@ -699,6 +700,8 @@ export async function retainHostedDataViewDeliveryInput(input: Readonly<{
     }, { transactionClass: 'automation-cloud-view-alert', signal: input.signal });
 }
 
+const brokerDeliveryRearmRequired = { kind: 'refused', code: 'data_view_rearm_required' } as const;
+
 export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>) {
     const { claim } = input;
     const { runId, automationId, requesterAccountId: accountId, dataViewId, dataViewRevision } = claim;
@@ -714,15 +717,23 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
         if (fence.status !== 'ready') return hostedViewCustodyRequired;
 
         const { templateVersion, templateCiphertext } = run.automation;
+        const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
+        if (observation?.brokerDelivery) {
+            const previousObservation = await readPreviousHostedDataViewAlertObservation(tx, claim);
+            return { kind: 'broker' as const, pin: observation.brokerDelivery, previousObservation };
+        }
         const ready = await (async () => {
             if (fence.account.currentness.encryptionMode === 'plain') {
-                const subject = readPlainHostedDataViewDeliverySubject(parseAutomationObservationOnlyDefinitionV1(templateCiphertext));
-                return subject ? readCurrentPlainHostedDataViewDeliveryInTx(tx, {
+                const subject = readPlainHostedDataViewDeliverySubject(observation);
+                if (!subject) return { kind: 'sourceOnly' } as const;
+                if (readDeploymentCredentialCustody() === 'broker') return brokerDeliveryRearmRequired;
+                return readCurrentPlainHostedDataViewDeliveryInTx(tx, {
                     accountId, target: { dataViewId, revision: dataViewRevision }, subject,
-                }) : { kind: 'sourceOnly' } as const;
+                });
             }
             const binding = await readHostedDataViewDeliveryBindingInTx(tx, { accountId, dataViewId, dataViewRevision });
             if (!binding) return { kind: 'sourceOnly' } as const;
+            if (readDeploymentCredentialCustody() === 'broker') return brokerDeliveryRearmRequired;
             const arm = await readCurrentHostedChannelsArmInTx(tx, { accountId, automationId, dataViewId, dataViewRevision });
             if (!arm?.custody) return null;
             return arm.intent === 'alert'
@@ -765,7 +776,12 @@ export async function decideHostedDataViewAlertObservation(input: Readonly<{
     if (periodTo === undefined || (evaluation.kind !== 'anomaly' && evaluation.kind !== 'normal')) {
         return { kind: 'skip' } as const;
     }
-    const previous = await db.automationRun.findFirst({
+    const prior = await readPreviousHostedDataViewAlertObservation(db, claim);
+    return decideWorkflowMetricAlertObservation({ ...input, prior, now: Date.now() });
+}
+
+async function readPreviousHostedDataViewAlertObservation(reader: Pick<Tx, 'automationRun'>, claim: CloudDataViewClaim) {
+    const previous = await reader.automationRun.findFirst({
         where: {
             accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
             cloudJobKind: claim.jobKind, state: 'succeeded',
@@ -774,14 +790,11 @@ export async function decideHostedDataViewAlertObservation(input: Readonly<{
         orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         select: { id: true, events: { where: { type: hostedAlertObservationEvent }, select: { payload: true }, take: 1 } },
     });
-    let prior: WorkflowAlertConditionStateV1 | null = null;
-    if (previous) {
-        const { sealed } = z.object({ sealed: z.string() }).parse(previous.events[0]?.payload);
-        prior = WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(
-            hostedAlertObservationKeyPath(claim.requesterAccountId, previous.id), decodeBase64(sealed),
-        )));
-    }
-    return decideWorkflowMetricAlertObservation({ ...input, prior, now: Date.now() });
+    if (!previous) return null;
+    const { sealed } = z.object({ sealed: z.string() }).parse(previous.events[0]?.payload);
+    return WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(
+        hostedAlertObservationKeyPath(claim.requesterAccountId, previous.id), decodeBase64(sealed),
+    )));
 }
 
 export async function heartbeatCloudAutomationRun(params: { runId: string; workerId: string; attempt: number }): Promise<boolean> {

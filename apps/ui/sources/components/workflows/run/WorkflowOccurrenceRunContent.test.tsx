@@ -458,6 +458,21 @@ describe('canonical Run page occurrence target', () => {
         }
     });
 
+    it.each(['broker_credential_replaced', 'broker_credential_withdrawn'])(
+    'offers Cloud renewal from the existing report Run for a typed %s failure', async code => {
+        const { Platform } = await import('react-native');
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const { row } = await seedHostedViewOccurrence(code);
+            const screen = await open(row);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props.onPress)
+                .toEqual(expect.any(Function)));
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    });
+
     it('says how to go on after a changed View where an alert or digest can never be renewed', async () => {
         const { row, artifactId } = await seedHostedViewOccurrence('data_view_revision_invalidated');
         const { createWorkflowAutomationDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');

@@ -29,6 +29,8 @@ import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActio
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
+import { usePrivateBrokerConfigured } from '@/sync/domains/plans/accountPlanResource';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { useExpressionMediaSourceContext } from '@/components/expressions/useExpressionMediaSources';
 import { createHostedExpressionHandlers } from './hostedExpressionHandlers';
@@ -1145,11 +1147,14 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     React.useLayoutEffect(() => {
         activeUiRef.current = activeUi;
     }, [activeUi]);
+    const brokerServerId = canonicalIdentity.pluginId === SEO_PLUGIN_ID ? canonicalIdentity.accountLifetime?.scope.serverId : undefined;
+    const connectedAccountBrokerConfigured = usePrivateBrokerConfigured(brokerServerId ?? '', brokerServerId !== undefined);
     const surfaceSource = React.useMemo(() => createPluginSurfaceContext({
         mountId: rendererMount.identity?.instanceId,
         mount: canonicalIdentity.mount,
         target: canonicalIdentity.target,
         accountEncryptionMode: canonicalIdentity.accountEncryptionMode,
+        ...(brokerServerId ? { connectedAccountBrokerConfigured } : {}),
         accountLifetime: canonicalIdentity.accountLifetime,
         preferredAgent,
         environment,
@@ -1164,6 +1169,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         canonicalIdentity.mount,
         canonicalIdentity.target,
         canonicalIdentity.accountEncryptionMode,
+        brokerServerId,
+        connectedAccountBrokerConfigured,
         canonicalIdentity.accountLifetime,
         canonicalIdentity.translations,
         canonicalIdentity.targetedContributions,

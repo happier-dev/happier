@@ -1,41 +1,61 @@
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import {
-    createPrivateGscOAuthSigningInput,
-    HOSTED_GSC_BROKER_CONSENT_PATH,
-    PrivateGscConsentResultSchema,
-    SignedPrivateGscOAuthIntentSchema,
-    type PrivateGscOAuthEnrollment,
-    type PrivateGscConsentIntent,
-} from '@happier-dev/protocol/growth/privateGscOAuth';
+import { gscServiceRef, seoActionId, SEO_ACTION_IDS } from '@happier-dev/plugins-seo/identity';
+import type {
+    PreparePrivateGscSchedule, WorkflowTriggerActionsDependencies,
+} from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationRunCause';
 
-import { randomUUID } from '@/platform/randomUUID';
-import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
-import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
+import { Modal } from '@/modal';
+import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { enrollInstalledBrokerSchedule, withdrawInstalledBrokerSchedule } from '@/sync/ops/actions/installedBrokerSchedule';
+import { bindUiBrokerAccount, connectedAccountBrokerFailure } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 
-import { signBrokerConsentWithInstalledAccount } from './hostedDataViewBroker';
-import { WorkflowActionError } from './workflowActionError';
+export async function prepareHostedSearchConsoleSchedule(
+    account: LazyActionAccountContext, draft: Parameters<PreparePrivateGscSchedule>[0], signal?: AbortSignal,
+): ReturnType<PreparePrivateGscSchedule> {
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    const custody = bindUiBrokerAccount(account, signal);
+    const trigger = AutomationTriggerIdSchema.safeParse(draft.triggerId);
+    if (custody.kind !== 'bound' || !trigger.success) return connectedAccountBrokerFailure('broker_signer_unavailable');
+    const { broker: bound } = custody;
+    const { connectedAccountId: accountId, gscProperty: property } = draft.cloudGrowth;
+    const entry = await bound.persistence.readBrokerCredential({ service: gscServiceRef, accountId });
+    if (!entry) return connectedAccountBrokerFailure('connected_account_not_found');
+    const now = Date.now();
+    const startsAt = draft.nextRunAt !== undefined && draft.nextRunAt > now
+        ? draft.nextRunAt : now + draft.schedule.everyMs;
+    const time = formatWithCachedDateTimeFormatter(startsAt, undefined, {
+        year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+    });
+    const confirmed = await Modal.confirm(
+        t('workflows.triggers.hosted.resumeSearchConsole'),
+        [property, t('workflows.triggers.row.nextRun', { time })].join('\n'),
+    );
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    if (!confirmed) return connectedAccountBrokerFailure('approval_canceled');
+    if (startsAt <= Date.now()) return connectedAccountBrokerFailure('gsc_rearm_required');
+    const broker = await enrollInstalledBrokerSchedule(bound, {
+        entries: [entry],
+        subject: { kind: 'schedule', automationId: draft.automationId, triggerId: trigger.data,
+            triggerRevision: draft.triggerRevision, schedule: draft.schedule },
+        actionId: seoActionId(SEO_ACTION_IDS.gscSync),
+        input: { property, accountId },
+        startsAt,
+        endsAt: Number.MAX_SAFE_INTEGER,
+    }, draft.predecessor);
+    return { startsAt, broker };
+}
 
-export async function writeHostedSearchConsoleConsent(account: LazyActionAccountContext,
-    enrollment: PrivateGscOAuthEnrollment, intent: PrivateGscConsentIntent, signal?: AbortSignal) {
-    if (intent.operation === 'gsc.arm' && (enrollment.property !== intent.property
-        || enrollment.connectedAccountId !== intent.connectedAccountId)) {
-        throw new WorkflowActionError({ rawCode: 'broker_scope_mismatch', message: 'broker_scope_mismatch' });
-    }
-    const issuedAt = Date.now();
-    const request = SignedPrivateGscOAuthIntentSchema.shape.request.parse({ ...enrollment.binding, ...intent,
-        issuedAt, expiresAt: issuedAt + enrollment.proofLifetimeMs, operationId: randomUUID() });
-    const signature = await signBrokerConsentWithInstalledAccount(account, enrollment.binding,
-        enrollment.accountSigningPublicKey, createPrivateGscOAuthSigningInput(request), signal);
-    if (!signature) throw new WorkflowActionError({ rawCode: 'broker_signer_unavailable', message: 'broker_signer_unavailable' });
-    const result = await requestHomeDomain({ scope: account.accountLifetime.scope, requestAuthority: {
-        ...account, requestWithResponse: account.requestHomeAction, isAccountCurrent: account.accountOnlyLifetime.isCurrent,
-    }, path: HOSTED_GSC_BROKER_CONSENT_PATH, method: 'POST', effect: 'write', signal,
-    schema: PrivateGscConsentResultSchema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: { request, signature } });
-    if (!result.ok) {
-        const actionFailure = homeDomainActionFailureFromDomainFailure(HOSTED_GSC_BROKER_CONSENT_PATH, result.failure);
-        throw new WorkflowActionError({ rawCode: actionFailure.errorCode, message: actionFailure.error,
-            rawDetails: actionFailure.details, actionFailure });
-    }
-    return result.value;
+export async function withdrawHostedSearchConsoleSchedule(
+    account: LazyActionAccountContext,
+    permission: Parameters<NonNullable<WorkflowTriggerActionsDependencies['withdrawPrivateGscSchedule']>>[0],
+    signal?: AbortSignal,
+    withdrawalTarget?: Parameters<NonNullable<WorkflowTriggerActionsDependencies['withdrawPrivateGscSchedule']>>[2],
+): Promise<void> {
+    const custody = bindUiBrokerAccount(account, signal);
+    if (custody.kind !== 'bound') return connectedAccountBrokerFailure('broker_signer_unavailable');
+    await withdrawInstalledBrokerSchedule(custody.broker, account.accountId, permission, withdrawalTarget);
 }

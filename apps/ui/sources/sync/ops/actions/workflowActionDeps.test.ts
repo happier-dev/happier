@@ -342,7 +342,9 @@ function createdAutomation(input: AutomationDefinitionCreateRequest): Automation
 function reconciledAutomation(row: AutomationDefinitionDetail, input: AutomationDefinitionReconcileRequest): AutomationDefinitionDetail {
     return { ...row, enabled: input.enabled, templateVersion: row.templateVersion + 1,
         ...(input.cloudGrowth?.jobKind === 'gsc_sync' ? { cloudGscSchedule: { siteId: input.cloudGrowth.siteId,
-            property: input.cloudGrowth.gscProperty, issuer: input.cloudGrowth.secret.issuer ?? 'home' } } : {}),
+            property: input.cloudGrowth.gscProperty, connectedAccountId: input.cloudGrowth.connectedAccountId,
+            issuer: input.cloudGrowth.broker ? 'private_broker' : input.cloudGrowth.secret?.issuer ?? 'home',
+            ...(input.cloudGrowth.broker ? { brokerPermission: input.cloudGrowth.broker.permission } : {}) } } : {}),
         ...(input.workflowDefinitionId === undefined ? {} : { workflowDefinitionId: input.workflowDefinitionId }),
         ...(input.executionRecipe ? { executionRecipe: input.executionRecipe, templateCiphertext: undefined, targetType: null, existingSessionId: null } : {}),
         ...(input.executionRecipe?.v === 2 && input.executionRecipe.managedTarget !== undefined
@@ -2139,110 +2141,6 @@ describe('UI Workflow Action front door', () => {
                 inlineDefinition: { defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     permissionMode: 'default', conversation: { kind: 'existing_session', sessionId: 'session-old', machineId: 'machine-a' } } } } }] } });
         } finally { h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
-    });
-    it.each([true, false])('retries a Search Console move and offers Google account access only after confirmed withdrawal (%s)', async (brokerAnswers) => {
-        const h = await createHarness('e2ee', { identity: true });
-        const { Platform } = await import('react-native');
-        const originalPlatform = Platform.OS;
-        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
-        try {
-            const ordinary = { siteId: 'growth-site', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.test',
-                connectedAccountId: 'legacy-gsc', secret: { resourceId: 'old-credential', revision: 1 } } as const;
-            const scheduled = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
-                project: { machineId: 'machine-a', directory: '/repo' }, cloudGrowth: ordinary,
-                trigger: { kind: 'schedule', enabled: true,
-                    schedule: { kind: 'interval', everyMs: 86_400_000, scheduleExpr: null, timezone: null } },
-            }, h.context);
-            if (!scheduled.ok) throw new Error(`Expected the existing Search Console Automation: ${scheduled.errorCode}`);
-            const saved = WorkflowTriggerWriteResultV1Schema.parse(scheduled.result);
-            if (!saved.triggerId || !h.account.serverIdentityId) throw new Error('Expected a saved trigger on an identified Home');
-            const { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
-            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
-            const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
-            const {
-                HOSTED_GSC_BROKER_CONSENT_PATH, SignedPrivateGscOAuthIntentSchema, createPrivateGscOAuthSigningInput,
-            } = await import('@happier-dev/protocol/growth/privateGscOAuth');
-            const publicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(24)));
-            const enrolled = { ...ordinary, connectedAccountId: 'new-gsc',
-                secret: { issuer: 'private_broker', resourceId: 'broker:gsc', revision: 1 } } as const;
-            const enrollment = { binding: { homeId: h.account.serverIdentityId, brokerId: 'broker', accountId,
-                tenantId: accountId, projectId: enrolled.siteId, resourceId: enrolled.secret.resourceId, resourceRevision: 1 },
-                property: enrolled.gscProperty, connectedAccountId: enrolled.connectedAccountId,
-                accountSigningPublicKey: encodeBase64(publicKey, 'base64url'), proofLifetimeMs: 60_000 };
-            const transport = runtimeFetch.getMockImplementation();
-            if (!transport) throw new Error('Expected the real Action at the Home network boundary');
-            const proposedStarts: number[] = [];
-            const savedStarts: number[] = [];
-            const consents: string[] = [];
-            runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
-                const target = new URL(String(url));
-                if (target.pathname === HOSTED_GSC_BROKER_CONSENT_PATH) {
-                    const proof = SignedPrivateGscOAuthIntentSchema.parse(JSON.parse(String(init?.body)));
-                    expect(await verifyAccountMlDsa65(createPrivateGscOAuthSigningInput(proof.request),
-                        decodeBase64(proof.signature, 'base64url'), publicKey)).toBe(true);
-                    consents.push(proof.request.operation);
-                    if (proof.request.operation === 'gsc.withdraw') {
-                        return brokerAnswers ? json({ ok: true }) : json({ error: 'broker_operation_outcome_uncertain' }, 502);
-                    }
-                    expect(proof.request).toMatchObject({ automationId: saved.set.automationId, triggerId: saved.triggerId });
-                    if (proof.request.operation === 'gsc.disarm') return json({ ok: true });
-                    if (proof.request.operation !== 'gsc.arm') throw new Error('Expected schedule consent');
-                    proposedStarts.push(proof.request.startsAt);
-                    return json({ ok: true, startsAt: proposedStarts[0] });
-                }
-                if (target.pathname === `/v3/automations/${encodeURIComponent(saved.set.automationId)}`
-                    && init?.method === 'PUT' && proposedStarts.length > savedStarts.length) {
-                    const write = AutomationDefinitionReconcileRequestSchema.parse(JSON.parse(String(init.body)));
-                    const item = write.triggers.find(candidate => candidate.triggerId === saved.triggerId);
-                    if (item?.kind !== 'existing' || item.intervalStartsAt === undefined) {
-                        throw new Error('Expected the signed first Search Console occurrence at the Home write');
-                    }
-                    savedStarts.push(item.intervalStartsAt);
-                    if (savedStarts.length === 1) return json({ error: 'currentness_conflict' }, 409);
-                }
-                return transport(url, init);
-            });
-            const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
-            const interactive = createFrontDoorActionExecute(createDefaultActionExecutor({
-                workflowAction: h.createUiWorkflowAction({ account: h.account, transport: h.transport }),
-                presentUserActionConfirmation: async () => true,
-            }));
-            const move = { automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: saved.set.revision,
-                privateGscEnrollment: enrollment, patch: { cloudGrowth: enrolled } };
-            const now = Date.now();
-            vi.useFakeTimers({ toFake: ['Date'] });
-            vi.setSystemTime(now);
-            const first = await interactive('workflow.trigger.update', move, h.context);
-            expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
-            expect(proposedStarts).toHaveLength(1);
-            expect(savedStarts).toEqual([proposedStarts[0]]);
-            vi.setSystemTime(now + 4_000);
-            const retry = await interactive('workflow.trigger.update', move, h.context);
-            expect(retry).toMatchObject({ ok: true, result: { triggerId: saved.triggerId } });
-            expect(proposedStarts).toEqual([now + 86_400_000, now + 86_404_000]);
-            expect(savedStarts).toEqual([proposedStarts[0], proposedStarts[0]]);
-            const { readPresentationNotice, retirePresentationNotice } =
-                await import('@/components/sessions/presentation/presentationNotices');
-            retirePresentationNotice();
-            try {
-                const removed = await interactive('workflow.trigger.remove', { automationId: saved.set.automationId,
-                    triggerId: saved.triggerId }, h.context);
-                expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true });
-                expect(consents).toEqual(['gsc.arm', 'gsc.arm', 'gsc.disarm', 'gsc.withdraw']);
-                if (brokerAnswers) {
-                    expect(readPresentationNotice()).toMatchObject({ severity: 'info', action: { run: expect.any(Function) } });
-                } else {
-                    expect(removed).toMatchObject({ ok: true, result: { postWriteFailure: {
-                        errorCode: 'gsc_access_withdrawal_unconfirmed',
-                    } } });
-                    expect(readPresentationNotice()).toBeNull();
-                }
-            } finally { retirePresentationNotice(); }
-        } finally {
-            vi.useRealTimers();
-            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
-            h.account.dispose();
-        }
     });
     it('settles mounted active Session Habits through installed Account Channels while its Machine never acknowledges', async () => {
         const previousState = storage.getState();

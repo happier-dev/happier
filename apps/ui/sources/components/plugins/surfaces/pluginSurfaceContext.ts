@@ -487,6 +487,7 @@ export function createPluginSurfaceContext(input: Readonly<{
     target: PluginSurfaceTarget;
     /** Resolved by the Account-lifetime-bound host admission path. */
     accountEncryptionMode: SurfaceContext['accountEncryptionMode'];
+    connectedAccountBrokerConfigured?: boolean;
     /** The physical mount's admitted lifetime, never the globally focused Account. */
     accountLifetime?: PreferredAgentLifetime;
     preferredAgent?: PreferredAgent | null;
@@ -521,6 +522,8 @@ export function createPluginSurfaceContext(input: Readonly<{
             ? projectPreferredAgent(readLastUsedBackendSelection(scope), readBackendEnablement(scope), getAcpCatalogSnapshot(scope)?.catalog)
             : input.preferredAgent,
         accountEncryptionMode: input.accountEncryptionMode,
+        ...(scope && input.connectedAccountBrokerConfigured !== undefined
+            ? { connectedAccountBrokerConfigured: input.connectedAccountBrokerConfigured } : {}),
         platform: input.environment.platform,
         locale: input.environment.locale,
         direction: input.environment.direction,

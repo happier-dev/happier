@@ -20,8 +20,12 @@ const digest = brokerDigestSchemaV1;
 
 export const BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1 = 'savedSecret';
 
+export const BrokerSavedSecretReportPurposeV1Schema = z.enum(['data_view_query', 'telegram_automation_result']);
+
 export const BrokerSavedSecretRefV1Schema = lazyZodSchema(() => z.strictObject({
     savedSecret: SavedSecretResourceIdV1Schema, revision: DeploymentRevisionV1Schema,
+    // Legacy signed Saved Secret entries omitted purpose and consented only to deployment.
+    purpose: z.optional(BrokerSavedSecretReportPurposeV1Schema),
 }));
 
 export const BrokerScopedOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

@@ -15,7 +15,7 @@ export const HOSTED_DATA_VIEW_LIMITS = {
     queryTimeoutMs: 20_000,
 } as const satisfies HostedDataViewEffectLimits & Readonly<{ queryTimeoutMs: number }>;
 
-export type HostedDataViewDeadlines = Readonly<{ leaseExpiresAt: Date; queryExpiresAt: Date }>;
+export type HostedDataViewDeadlines = Readonly<{ leaseExpiresAt?: Date; queryExpiresAt: Date }>;
 
 export type HostedDataViewEffectRefusal = Readonly<{
     status: number;
@@ -42,7 +42,7 @@ export function resolveHostedDataViewDeadline({ leaseExpiresAt, queryExpiresAt }
     remainingMs: number;
     refusal: HostedDataViewEffectRefusal;
 }> {
-    const leaseDeadline = leaseExpiresAt.getTime();
+    const leaseDeadline = leaseExpiresAt?.getTime() ?? Infinity;
     const queryDeadline = queryExpiresAt.getTime();
     return {
         remainingMs: Math.min(leaseDeadline, queryDeadline) - Date.now(),

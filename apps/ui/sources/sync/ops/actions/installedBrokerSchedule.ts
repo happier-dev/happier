@@ -1,0 +1,121 @@
+import {
+    BrokerPermissionEnrollmentSuccessV1Schema, BrokerPermissionRefV1Schema,
+    HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
+    type BrokerPermissionEnrollmentV1, type BrokerPermissionRefV1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { AutomationStoredContentEnvelopeV1 } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { z } from '@happier-dev/protocol/zodRuntimePolicy';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import type { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+
+import {
+    prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal, verifyInstalledBrokerPermissionWithdrawal,
+} from './actionBrokerSchedulePermission';
+
+type Bound = Extract<ReturnType<typeof bindUiBrokerAccount>, { kind: 'bound' }>['broker'];
+type Draft = Omit<Extract<Parameters<typeof prepareInstalledBrokerPermission>[1], { actionId: unknown }>, 'brokerId' | 'wrappingKey' | 'replaces' | 'withdrawsPredecessor'>;
+type SchedulePermission = Readonly<{
+    brokerId: string;
+    permission: z.output<typeof BrokerPermissionRefV1Schema>;
+    stop: AutomationStoredContentEnvelopeV1;
+}>;
+
+export type InstalledBrokerScheduleStop = Readonly<{
+    permission: BrokerPermissionRefV1;
+    receiptPublicKey: string;
+    withdrawalSeed: string;
+    predecessor?: InstalledBrokerScheduleStop;
+}>;
+export type InstalledBrokerScheduleWithdrawal = 'schedule' | 'candidate';
+
+export const installedBrokerScheduleStopFields = {
+    permission: BrokerPermissionRefV1Schema,
+    receiptPublicKey: z.string(),
+    withdrawalSeed: z.string(),
+    predecessor: z.optional(z.lazy((): z.ZodType<InstalledBrokerScheduleStop> => stopContent)),
+};
+const stopContent = z.strictObject(installedBrokerScheduleStopFields);
+const stopContentKind = 'plugin_collection_private_payload';
+
+function brokerScheduleRefusal(code: string): never {
+    throw new PluginError({ code });
+}
+
+export function sameInstalledBrokerSchedulePermission(left: BrokerPermissionRefV1 | undefined, right: BrokerPermissionRefV1) {
+    return left?.permissionId === right.permissionId && left.permissionDigest === right.permissionDigest;
+}
+
+export async function postInstalledBrokerScheduleEnrollment(bound: Bound, permission: BrokerPermissionRefV1,
+    enrollment: BrokerPermissionEnrollmentV1, refuse = brokerScheduleRefusal): Promise<void> {
+    const reply = BrokerPermissionEnrollmentSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_PERMISSIONS_PATH_V1, enrollment));
+    if (!reply.success || !sameInstalledBrokerSchedulePermission(reply.data, permission)) refuse('broker_operation_unavailable');
+}
+
+export async function postInstalledBrokerScheduleWithdrawal(bound: Bound, ownerAccountId: string,
+    stop: InstalledBrokerScheduleStop, refuse = brokerScheduleRefusal,
+    withdrawalTarget: InstalledBrokerScheduleWithdrawal = 'schedule'): Promise<void> {
+    let failure: { cause: unknown } | undefined;
+    for (let current: InstalledBrokerScheduleStop | undefined = stop; current;
+        current = withdrawalTarget === 'schedule' ? current.predecessor : undefined) {
+        const { permission, receiptPublicKey, withdrawalSeed } = current;
+        const scope = { ...permission, v: 1 as const, homeId: bound.pin.homeId, brokerId: bound.pin.brokerId };
+        try {
+            const withdrawal = await signInstalledBrokerPermissionWithdrawal({ ...scope, ownerAccountId }, withdrawalSeed);
+            if (!withdrawal || !await verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey },
+                await bound.post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal))) refuse('broker_operation_unavailable');
+        } catch (cause) {
+            failure ??= { cause };
+        }
+    }
+    if (failure) throw failure.cause;
+}
+
+export async function enrollInstalledBrokerSchedule(
+    bound: Bound, input: Draft, previous?: SchedulePermission,
+): Promise<SchedulePermission> {
+    const predecessor = previous && await openInstalledBrokerScheduleStop(bound, previous);
+    const authority = await bound.authority();
+    const { brokerId, wrappingKey } = bound.pin;
+    const permission = await prepareInstalledBrokerPermission(authority, {
+        ...input, brokerId, wrappingKey,
+        ...(predecessor ? { replaces: predecessor.permission, withdrawsPredecessor: true } : {}),
+    });
+    if (!permission?.withdrawalSeed) throw new PluginError({ code: 'broker_signer_unavailable' });
+
+    const storage = await bound.persistence.content.readStorage('fresh-authority', authority.encryptionMode);
+    const payload = { permission: permission.ref, receiptPublicKey: permission.receiptPublicKey,
+        withdrawalSeed: permission.withdrawalSeed, ...(predecessor ? { predecessor } : {}) };
+    const stop = storage.mode === 'plain' ? { t: 'plain' as const, v: payload }
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+            kind: stopContentKind, material: storage.material, writePolicy: storage.writePolicy, payload, randomBytes: getRandomBytes,
+        }) };
+    await postInstalledBrokerScheduleEnrollment(bound, permission.ref, permission.enrollment);
+    return { brokerId, permission: permission.ref, stop };
+}
+
+async function openInstalledBrokerScheduleStop(bound: Bound, { brokerId, permission, stop }: SchedulePermission) {
+    if (brokerId !== bound.pin.brokerId) throw new PluginError({ code: 'broker_signer_unavailable' });
+    const storage = await bound.persistence.content.readStorage('fresh-authority');
+    const payload = storage.mode === 'plain' && stop.t === 'plain' ? stop.v
+        : storage.mode === 'e2ee' && stop.t === 'encrypted'
+            ? (await openAccountScopedBlobCiphertextWithHistory({
+                kind: stopContentKind, ciphertext: stop.c, material: storage.material,
+                readPredecessorHistory: storage.readPredecessorHistory,
+            }))?.value
+            : undefined;
+    const parsed = stopContent.safeParse(payload);
+    if (!parsed.success || !sameInstalledBrokerSchedulePermission(parsed.data.permission, permission)) {
+        throw new PluginError({ code: 'broker_signer_unavailable' });
+    }
+    return parsed.data;
+}
+
+export async function withdrawInstalledBrokerSchedule(
+    bound: Bound, ownerAccountId: string, permission: SchedulePermission, withdrawalTarget?: InstalledBrokerScheduleWithdrawal,
+): Promise<void> {
+    const stop = await openInstalledBrokerScheduleStop(bound, permission);
+    await postInstalledBrokerScheduleWithdrawal(bound, ownerAccountId, stop, brokerScheduleRefusal, withdrawalTarget);
+}

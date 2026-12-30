@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_MANIFEST as CHANNELS_MANIFEST } from '@happier-dev/plugins-channels';
 import { TELEGRAM_CHANNEL_PLUGIN_ID } from '@happier-dev/plugins-channel-telegram/hosted';
+import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -389,6 +390,105 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
             completeness: { complete: true },
         });
     }
+
+    it('sends the pinned Broker input and retains the alert observation for its next occurrence', async () => {
+        const fixture = await seedPlainDigestFixture();
+        const brokerDelivery = {
+            brokerId: 'schedule-broker',
+            permission: { permissionId: randomUUID(), permissionDigest: Buffer.alloc(32, 0xaa).toString('base64url') },
+            input: { sealedOperand: { keyId: 'broker-key', ciphertext: 'YQ' } },
+        };
+        const observation = {
+            conditionFingerprint: 'alert-condition',
+            signal: 'active',
+            lastDeliveredAt: fixture.dueAt.getTime(),
+            lastObservedPeriodTo: fixture.dueAt.getTime(),
+        };
+        await db.dataView.update({
+            where: { id: fixture.view.id },
+            data: { sourceKind: 'broker_delivery', sourceRef: {}, hostedSourceCiphertext: new Uint8Array() },
+        });
+        await db.automation.update({
+            where: { id: fixture.automation.id },
+            data: { templateCiphertext: JSON.stringify({ kind: 'observationOnly', templateVersion: 1, brokerDelivery }) },
+        });
+
+        const sent: { pathname: string; body: unknown }[] = [];
+        vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            sent.push({ pathname: new URL(String(url)).pathname, body: JSON.parse(String(init?.body)) });
+            return sent.length === 1
+                ? Response.json({ ok: true, result: {
+                    rowCount: 1,
+                    projection: { sourceKind: 'database_query', projection: sampleProjection },
+                    observation,
+                } })
+                : Response.json({ ok: false, errorCode: 'broker_credential_withdrawn', error: 'broker_credential_withdrawn' }, { status: 403 });
+        });
+
+        worker = startGrowthWorker({ env: BASE_ENV });
+        const first = await vi.waitFor(async () => {
+            const row = await db.automationRun.findUniqueOrThrow({ where: { id: fixture.run.id } });
+            expect(row.finishedAt).not.toBeNull();
+            return row;
+        });
+        await worker.stop();
+        worker = undefined;
+        expect(first).toMatchObject({ state: 'succeeded', dataViewResultRowCount: 1 });
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatchObject({
+            pathname: BROKER_JOBS_PATH_V1,
+            body: {
+                occurrence: {
+                    brokerId: brokerDelivery.brokerId,
+                    homeId: SERVER_ID,
+                    ownerAccountId: fixture.accountId,
+                    permission: brokerDelivery.permission,
+                    scheduledFor: fixture.dueAt.getTime(),
+                },
+                input: brokerDelivery.input,
+            },
+        });
+        expect(sent[0]?.body).not.toHaveProperty('runtime');
+        expect(openHostedDataViewRunProjection(
+            { accountId: fixture.accountId, viewId: fixture.view.id },
+            new Uint8Array(first.dataViewResultCiphertext!),
+        )).toEqual({ sourceKind: 'database_query', projection: sampleProjection });
+
+        const dueAt = new Date(fixture.dueAt.getTime() + 1);
+        const secondRun = await db.automationRun.create({
+            data: {
+                accountId: fixture.accountId,
+                automationId: fixture.automation.id,
+                cloudJobKind: 'data_view_run',
+                cloudDataViewId: fixture.view.id,
+                cloudDataViewRevision: fixture.view.revision,
+                triggerId: fixture.trigger.id,
+                causeKind: 'trigger',
+                causeTriggerKind: 'schedule',
+                causeTriggerRevision: fixture.trigger.revision,
+                causeOccurredAt: dueAt,
+                causeScheduledFor: dueAt,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                    triggerId: fixture.trigger.id,
+                    evidence: { v: 1, kind: 'schedule', scheduledFor: dueAt.getTime() },
+                }),
+                scheduledAt: dueAt,
+                dueAt,
+            },
+        });
+        worker = startGrowthWorker({ env: BASE_ENV });
+        const second = await vi.waitFor(async () => {
+            const row = await db.automationRun.findUniqueOrThrow({ where: { id: secondRun.id } });
+            expect(row.finishedAt).not.toBeNull();
+            return row;
+        });
+        expect(second).toMatchObject({ state: 'failed', errorCode: 'broker_credential_withdrawn' });
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toMatchObject({
+            pathname: BROKER_JOBS_PATH_V1,
+            body: { input: brokerDelivery.input, runtime: { previousObservation: observation } },
+        });
+    });
 
     it('delivers and reopens every point of an hourly chart after a retry', async () => {
         const dueAt = new Date(Date.UTC(2026, 11, 12));

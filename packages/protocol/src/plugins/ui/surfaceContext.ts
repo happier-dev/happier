@@ -380,6 +380,8 @@ export const PluginUiHostApiSurfaceContextV1Schema = lazyZodSchema(() => z.stric
     label: PluginUiHostApiSurfaceNonBlankStringV1Schema,
   }))),
   accountEncryptionMode: z.enum(['plain', 'e2ee']),
+  /** Home custody configuration for authors that offer connected credentials. */
+  connectedAccountBrokerConfigured: z.optional(z.boolean()),
   platform: PluginUiPlatformV1Schema,
   locale: PluginUiHostApiSurfaceNonBlankStringV1Schema,
   direction: z.enum(['ltr', 'rtl']),

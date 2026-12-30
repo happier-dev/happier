@@ -12,7 +12,8 @@ import { BROKER_JOBS_PATH_V1, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/prot
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, type SavedSecretBrokerEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, sealSavedSecretResourceStoredContentV1,
+    type SavedSecretBrokerEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { buildDeploymentPreviewEnvironmentQueryV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -213,6 +214,55 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
             } finally {
                 stop();
                 vi.unstubAllGlobals();
+            }
+        }, { authentication: 'real' });
+    });
+
+    it('projects only the signed Reports purpose through the Home’s Broker-only Saved Secret catalog', async () => {
+        await withAuthenticatedTestApp(registerSavedSecretResourceRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const credentials = { token, secret: encodeBase64(randomBytes(32), 'base64url') };
+            const { publicKey } = await createXWingDraft11Recipient(randomBytes(32));
+            const wrappingKey = { keyId: 'broker-report-fixture', publicKey: encodeBase64(publicKey, 'base64url') };
+            const headers = { authorization: `Bearer ${token}` };
+            const brokerPurposeByRef = new Map<string, string>();
+            for (const purpose of ['data_view_query', 'telegram_automation_result'] as const) {
+                const resourceId = randomUUID();
+                const prepared = await prepareInstalledBrokerEntry({
+                    homeId: serverId, accountId: owner.id, credentials, isCurrent: () => true,
+                }, {
+                    brokerId: 'private-broker', wrappingKey, secret: 'private-report-fixture',
+                    entry: { entryVersion: 1, entryId: randomUUID(), ref: { savedSecret: resourceId, revision: 1, purpose },
+                        authenticationModeId: 'savedSecret', destination: null, settings: {} },
+                });
+                if (!prepared) throw new Error('Expected the App to sign the Reports Saved Secret entry');
+                const brokerEntry = { signedEntry: prepared.signedEntry, entryDigest: prepared.entryDigest };
+                const name = `Broker ${purpose}`;
+                const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+                    content: { v: 4, name, kind: 'token', brokerEntry } });
+                const created = await app.inject({ method: 'POST', url: secretsPath, headers,
+                    payload: { resourceId, displayName: name, kind: 'token', encryptionMode: 'plain', storedContent } });
+                expect(created.statusCode, created.body).toBe(200);
+                brokerPurposeByRef.set(formatSharedSavedSecretRefV1(resourceId), purpose);
+            }
+
+            const legacyId = randomUUID();
+            const legacyName = 'Home-readable key';
+            const legacy = await app.inject({ method: 'POST', url: secretsPath, headers,
+                payload: { resourceId: legacyId, displayName: legacyName, kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 1, name: legacyName, kind: 'token', value: 'legacy-report-fixture',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'data_view_query' }] } } } });
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            for (const custody of ['broker', 'true']) {
+                const catalog = await app.inject({ method: 'GET', url: `${secretsPath}?includeHostedWorkerConsents=${custody}`, headers });
+                expect(catalog.statusCode, catalog.body).toBe(200);
+                expect(catalog.body).not.toContain('legacy-report-fixture');
+                const { resources } = SharedSavedSecretListOutputV1Schema.parse(catalog.json());
+                const expected = new Map(brokerPurposeByRef);
+                if (custody === 'true') expected.set(formatSharedSavedSecretRefV1(legacyId), 'data_view_query');
+                expect(new Map(resources.flatMap(row => 'ref' in row
+                    ? (row.hostedWorkerConsents ?? []).map(consent => [row.ref, consent.purpose] as const) : []))).toEqual(expected);
             }
         }, { authentication: 'real' });
     });

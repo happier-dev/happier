@@ -1,10 +1,34 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { createElement, Fragment } from 'react';
+import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { PLUGIN_MANIFEST as channelsManifest } from '@happier-dev/plugins-channels/manifest';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { ConversationNotificationDestinationV1Schema } from '@happier-dev/channels-protocol/v1';
 import { Platform } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
+    HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, type BrokerPermissionRefV1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewBrokerPublishInputV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import {
     PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
@@ -19,15 +43,21 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { renderScreen } from '@/dev/testkit';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { answerSourceDeclaredAccountPluginForHome } from '@/dev/testkit/harness/portableAccountPlugin';
+import { installBundledPluginUiDeclarationsForTest } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const home = createHomeGovernanceHarness();
+vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => import('@/dev/testkit/mocks/bundledPluginUiAssets'));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 
-it('keeps a stale schedule editable and retries only the committed schedule at the real Broker', async () => {
+it('retries the committed schedule and preserves report approvals through replacements', async () => {
     const accountId = 'installed-account';
     const homeId = `srv_${'d'.repeat(32)}`;
     const serverUrl = 'https://data-view-authoring.test';
@@ -36,10 +66,19 @@ it('keeps a stale schedule editable and retries only the committed schedule at t
     const projectId = 'project-source';
     const schedule = { kind: 'interval', everyMs: 900_000, scheduleExpr: null, timezone: null } as const;
     await home.reset();
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(channelsManifest);
+    const contracts = normalizePluginAccountCollectionContractsV1({ pluginId: manifest.id, contributions: manifest.contributes.accountCollections });
+    installBundledPluginUiDeclarationsForTest([{ pluginId: manifest.id, pluginVersion: manifest.version, displayName: manifest.displayName,
+        packageName: '@happier-dev/plugins-channels', entriesById: {}, normalizedManifest: manifest, artifactGraphs: [],
+        collectionContracts: contracts.map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
+            ({ pluginId, collectionId, schemaVersion, contractDigest })),
+    }]);
     await loadSyncSingletonForTests();
     const serverId = await home.addHome({ name: 'Data View Home', serverUrl, accountId, serverIdentityId: homeId, currentAccount: true });
     const features = createRootLayoutFeaturesResponse();
     tryWriteServerEnabledBitInPlace(features, 'workflows', true);
+    tryWriteServerEnabledBitInPlace(features, 'plugins', true);
+    answerSourceDeclaredAccountPluginForHome(home, serverId, manifest.id);
     tryWriteServerEnabledBitInPlace(features, 'automations', true);
     home.answer(serverId, '/v1/features', { body: features });
     home.answer(serverId, '/v1/features/authenticated', { body: features });
@@ -70,6 +109,24 @@ it('keeps a stale schedule editable and retries only the committed schedule at t
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     let storage: Awaited<ReturnType<typeof createBrokerTestDatabase>> | undefined;
     let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
+    const sends: string[] = [];
+    const replacementToken = '123456789:BBBBBBB_123456789012345678901234';
+    const initialToken = '123456789:AAAAAAA_123456789012345678901234';
+    const clickhouse = createServer(async (request, response) => {
+        const url = new URL(request.url!, 'http://localhost');
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const sql = (url.searchParams.get('query') ?? Buffer.concat(chunks).toString()).trim();
+        if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return response.end();
+        if (sql.includes('grouping(bucket)')) {
+            return response.end([
+                { isTotal: 1, bucket: 0, events: 40, actors: 12 },
+                { isTotal: 0, bucket: Number(url.searchParams.get('param_since')), events: 40, actors: 12 },
+            ].map(row => JSON.stringify(row)).join('\n'));
+        }
+        response.statusCode = 400;
+        return response.end('Unexpected ClickHouse query');
+    });
     try {
         connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId,
             credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: home.request });
@@ -92,8 +149,27 @@ it('keeps a stale schedule editable and retries only the committed schedule at t
             dataViewSigningPublicKey: enrollment.accountSigningPublicKey,
         });
         const token = randomUUID();
+        await new Promise<void>((ready, reject) => {
+            clickhouse.once('error', reject);
+            clickhouse.listen(0, '127.0.0.1', ready);
+        });
+        const address = clickhouse.address();
+        if (!address || typeof address === 'string') throw new Error('Expected the ClickHouse listener');
         const listener = await createPrivateDeploymentBroker({
             databaseUrl: storage.url, brokerId: enrollment.binding.brokerId, submissionTokens: [{ homeId, token }], key,
+            proofLifetimeMs: enrollment.proofLifetimeMs,
+            analyticsEnv: { HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: `http://127.0.0.1:${address.port}` },
+            resolveProviderAddresses: async () => ['1.1.1.1'],
+            fetchProvider: async (target, init) => {
+                const [bot, method] = new URL(String(target)).pathname.slice(1).split('/');
+                if (method === 'getMe') return Response.json({ ok: true, result: {
+                    id: 123, is_bot: true, first_name: 'Report', username: 'HappierBot',
+                } });
+                if (method !== 'sendDocument') throw new Error(`Unexpected Telegram effect ${method}`);
+                expect(await new Response(init?.body).text()).toMatch(/name="chat_id"\r?\n\r?\n456/);
+                sends.push(bot.slice(3));
+                return Response.json({ ok: true, result: { message_id: sends.length } });
+            },
         });
         broker = listener;
         const brokerResponses: number[] = [];
@@ -114,16 +190,15 @@ it('keeps a stale schedule editable and retries only the committed schedule at t
             return { status: response.statusCode, body: response.json() };
         } });
 
-        const { newHostedDataViewAutomationDraft, readCommittedHostedDataViewSchedule, saveHostedDataViewAutomation } =
+        const { newHostedDataViewAutomationDraft, readCommittedHostedDataViewSchedule, renewHostedDataViewAutomation, saveHostedDataViewAutomation } =
             await import('./hostedDataViewAutomation');
         const draft = newHostedDataViewAutomationDraft(artifactId);
         draft.enrollment = enrollment;
         // The schedule step follows completed consent and source publication.
         draft.publication = {
             target: { dataViewId: randomUUID(), revision: 1 },
-            source: { kind: 'analytics_view', definition: { operation: 'funnel',
-                input: { serverId: homeId, environmentId, since: 0, until: 60_000, bucketMs: 60_000,
-                    steps: [{ event: 'signup' }, { event: 'activated' }] }, measure: 'conversionFromStart' } },
+            source: { kind: 'analytics_view', definition: { operation: 'trend',
+                input: { serverId: homeId, environmentId, since: 0, until: 60_000, bucketMs: 60_000 }, measure: 'uniqueActors' } },
         };
         const trigger = { kind: 'schedule', enabled: true, schedule } as const;
         draft.reviewedSchedule = { schedule, startsAt };
@@ -148,12 +223,344 @@ it('keeps a stale schedule editable and retries only the committed schedule at t
         expect(attemptedArms[1]).toEqual(attemptedArms[0]);
         expect(brokerResponses).toEqual([200]);
         expect(automations.creates).toHaveLength(1);
+
+        startsAt = Date.now() + schedule.everyMs;
+        const config = await import('@/sync/runtime/appConfig');
+        const installedBroker = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
+            v: 1, homeId, homeOrigin: serverUrl, brokerId: enrollment.binding.brokerId, wrappingKey: enrollment.wrappingKey,
+            callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+            proofLifetimeMs: enrollment.proofLifetimeMs,
+        } });
+        try {
+            const delivery = {
+                kind: 'digest' as const,
+                destination: ConversationNotificationDestinationV1Schema.parse({
+                    connectionId: 'telegram-fixture', endpoint: { kind: 'direct', audience: 'direct', id: '456' },
+                }),
+                credential: { resourceId: 'telegram-secret', resourceRevision: 1 },
+            };
+            const report = newHostedDataViewAutomationDraft(artifactId);
+            Object.assign(report, { delivery, enrollment, publication: draft.publication, reviewedSchedule: { schedule, startsAt } });
+            await home.setActionPolicy(serverId, ['workflow.trigger.add', 'artifact.get'], 'ui', 'allowed');
+            await expect(saveHostedDataViewAutomation(report, trigger, accountLifetime)).rejects.toMatchObject({ rawCode: 'source_unavailable' });
+            expect(brokerResponses).toEqual([200]);
+            expect(automations.creates).toHaveLength(1);
+
+            await home.setActionPolicy(serverId, ['workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.list'], 'ui', 'allowed');
+            const relay = (url: string, input: unknown) => listener.app.inject({
+                method: 'POST', url, payload: JSON.stringify(input),
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            });
+            let interruptedPredecessor: BrokerPermissionRefV1 | undefined;
+            for (const [homePath, brokerPath] of [
+                [HOME_BROKER_PERMISSIONS_PATH_V1, BROKER_PERMISSIONS_PATH_V1],
+                [HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1],
+            ]) {
+                home.answer(serverId, `POST ${homePath}`, { select: async input => {
+                    if (brokerPath === BROKER_WITHDRAW_PERMISSION_PATH_V1 && interruptedPredecessor
+                        && (input as { request?: BrokerPermissionRefV1 }).request?.permissionId === interruptedPredecessor.permissionId) {
+                        return { status: 503, body: { error: 'unavailable' } };
+                    }
+                    const response = await relay(brokerPath, input);
+                    return { status: response.statusCode, body: response.json() };
+                } });
+            }
+            home.answer(serverId, `POST ${HOSTED_DATA_VIEW_PUBLISH_PATH_V1}`, { select: input => {
+                const { id, viewRevision } = HostedDataViewBrokerPublishInputV1Schema.parse(input);
+                return { body: { ok: true, id, revision: viewRevision } };
+            } });
+            const { deriveWorkflowObservationTriggerIdentityV1 } = await import('@happier-dev/protocol/workflows/workflowInvocationIdentityV1');
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const { prepareInstalledBrokerEntry, prepareInstalledBrokerPress } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+            const { bindUiBrokerAccount } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+            const { prepareHostedDataViewBrokerDelivery, readHostedDataViewBrokerReview } = await import('./hostedDataViewDeliveryBroker');
+            const signal = new AbortController().signal;
+            const operation = { accountLifetime, signal };
+            const initial = newHostedDataViewAutomationDraft(artifactId, delivery);
+            const identity = deriveWorkflowObservationTriggerIdentityV1(accountId, initial.actionRequestId);
+            const { automationId } = identity;
+            const target = draft.publication.target;
+            const { source } = draft.publication;
+            if (source.kind !== 'analytics_view') throw new Error('Expected the report source');
+            const account = await captureLazyActionAccountContext(serverId, signal, undefined, accountLifetime.scope);
+            try {
+                const custody = bindUiBrokerAccount(account, signal);
+                if (custody.kind !== 'bound') throw new Error('Expected the installed Broker pin');
+                const signBot = async (revision: number, secret: string) => prepareInstalledBrokerEntry(await custody.broker.authority(), {
+                    brokerId: enrollment.binding.brokerId, wrappingKey: enrollment.wrappingKey,
+                    entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
+                        destination: null, settings: {}, ref: { savedSecret: delivery.credential.resourceId, revision,
+                            purpose: 'telegram_automation_result' } },
+                    secret,
+                });
+                const bot = await signBot(1, initialToken);
+                if (!bot) throw new Error('Expected a signed Telegram credential');
+                const { entryDigest } = bot;
+                const registered = await relay(BROKER_ENTRIES_PATH_V1, bot.enrollment);
+                expect(registered.statusCode, registered.body).toBe(201);
+
+                // Start at the already-reviewed App draft, then use the real signer, write action and Broker.
+                const reviewed = { startsAt, schedule };
+                type Prepared = Awaited<ReturnType<typeof prepareHostedDataViewBrokerDelivery>>;
+                const reviews = new Map<string, Prepared>();
+                const prepare = async (attempt: typeof initial, triggerRevision: number, replaces?: BrokerPermissionRefV1) => {
+                    if (custody.kind !== 'bound') throw new Error('Expected the installed Broker pin');
+                    const previous = replaces && reviews.get(replaces.permissionId);
+                    const predecessor = previous && (await readHostedDataViewBrokerReview(custody.broker,
+                        previous.brokerDelivery, previous.brokerDeliveryReview, { ...identity, artifactId, target })).stop;
+                    const prepared = await prepareHostedDataViewBrokerDelivery(custody.broker, {
+                        ...identity, artifactId, target, triggerRevision, delivery, ...reviewed, entries: [bot], predecessor,
+                        source: { ...source, projectId, environmentId },
+                        telegram: { destination: { connection: { v: 1, connectionId: delivery.destination.connectionId,
+                            providerConnectionKey: 'telegram-bot:123', providerConfigVersion: 1,
+                            providerConfig: { botUsername: 'HappierBot', canReadAllGroupMessages: false },
+                            credentialRef: { service: { pluginId: 'happier.channel.telegram', localId: 'telegram-bot' }, accountId: 'bot:123' },
+                        }, endpoint: delivery.destination.endpoint }, entryDigest },
+                    });
+                    attempt.brokerAttempt = { reviewed, target, prepared };
+                    reviews.set(prepared.brokerDelivery.permission.permissionId, prepared);
+                    return prepared.brokerDelivery.permission;
+                };
+                const seed = await prepare(initial, 0);
+                await expect(saveHostedDataViewAutomation(initial, trigger, accountLifetime)).resolves.toBe(true);
+
+                function reportDetail(row: unknown, observation: unknown) {
+                    const saved = AutomationDefinitionDetailSchema.parse(row);
+                    const stored = AutomationDefinitionDetailSchema.shape.observationOnly.parse(observation);
+                    if (!stored?.brokerDelivery || !stored.brokerDeliveryReview) throw new Error('Expected a stored Broker review');
+                    return AutomationDefinitionDetailSchema.parse({ ...saved, observationOnly: stored, hostedDataViewArtifactId: artifactId,
+                        hostedDataViewDeliveryReview: { kind: 'broker_delivery', target, brokerDelivery: stored.brokerDelivery,
+                            brokerDeliveryReview: stored.brokerDeliveryReview },
+                        triggers: saved.triggers.map(item => ({ ...item, nextRunAt: startsAt })) });
+                }
+                const created = automations.rows.get(automationId)!;
+                automations.rows.set(automationId, reportDetail({ ...created,
+                    triggers: created.triggers.map(item => ({ ...item, revision: 0 })) }, created.observationOnly));
+                let mode: 'refuse' | 'concurrent' | 'lost' | 'unreadable' | 'normal' = 'refuse';
+                let readLost = false;
+                const winnerCommitted = Promise.withResolvers<void>();
+                let losingPermission: BrokerPermissionRefV1 | undefined;
+                const path = `/v3/automations/${automationId}`;
+                home.answer(serverId, `GET ${path}`, { select: () => readLost
+                    ? { status: 503, body: { error: 'unavailable' } }
+                    : { body: automations.rows.get(automationId) } });
+                home.answer(serverId, `PUT ${path}`, { select: async (raw, request) => {
+                    const input = AutomationDefinitionReconcileRequestSchema.parse(raw);
+                    if (mode === 'refuse') return { status: 409, body: { error: 'automation_template_version_conflict' } };
+                    if (mode === 'concurrent' && input.observationOnly?.brokerDelivery?.permission.permissionId === losingPermission?.permissionId) {
+                        await winnerCommitted.promise;
+                    }
+                    const response = await automations.handle(new URL(request.url), request.init);
+                    if (response?.status === 409) return { status: 409, body: { error: 'automation_template_version_conflict' } };
+                    if (!response?.ok) throw new Error('Expected the Home to reconcile the schedule');
+                    const saved = reportDetail(await response.json(), input.observationOnly);
+                    automations.rows.set(automationId, saved);
+                    if (mode === 'concurrent') winnerCommitted.resolve();
+                    if (mode === 'unreadable') readLost = true;
+                    return mode === 'lost' || mode === 'unreadable' ? { dispatchThenFail: true } : { body: saved };
+                } });
+                const renew = (attempt: typeof initial) => renewHostedDataViewAutomation({ ...identity, artifactId }, attempt, operation);
+                async function withdrawn(ref: BrokerPermissionRefV1) {
+                    const { rows } = await storage!.database.query<{ withdrawn: boolean }>(
+                        "SELECT withdrawn FROM broker_credential_binding WHERE target->'permission'->>'permissionId' = $1", [ref.permissionId],
+                    );
+                    return rows[0]?.withdrawn;
+                }
+                const runDue = async (delivery: Prepared['brokerDelivery'], scheduledFor: number) => {
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    try {
+                        vi.setSystemTime(scheduledFor);
+                        return await relay(BROKER_JOBS_PATH_V1, {
+                            occurrence: { v: 1, kind: 'schedule', brokerId: enrollment.binding.brokerId, homeId, ownerAccountId: accountId,
+                                permission: delivery.permission, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor },
+                            input: delivery.input,
+                        });
+                    } finally {
+                        vi.useRealTimers();
+                    }
+                };
+                const refused = newHostedDataViewAutomationDraft(artifactId);
+                const rejectedPin = await prepare(refused, 1, seed);
+                const refusal = await renew(refused).catch((error: unknown) => error);
+                expect(refusal, refusal instanceof Error ? refusal.stack : undefined).toMatchObject({ rawCode: 'currentness_conflict' });
+                expect(await withdrawn(seed)).toBe(false);
+                expect(await withdrawn(rejectedPin)).toBe(true);
+                expect.soft(automations.rows.get(automationId)?.observationOnly?.brokerDelivery?.permission).toEqual(seed);
+
+                const stillActive = await runDue(reviews.get(seed.permissionId)!.brokerDelivery, startsAt);
+                expect(stillActive.json(), stillActive.body).toMatchObject({ ok: true });
+                expect(sends).toEqual([initialToken]);
+
+                interruptedPredecessor = seed;
+                mode = 'concurrent';
+                const firstEdit = newHostedDataViewAutomationDraft(artifactId);
+                const secondEdit = newHostedDataViewAutomationDraft(artifactId);
+                const winner = await prepare(firstEdit, 1, seed);
+                losingPermission = await prepare(secondEdit, 1, seed);
+                const [first, second] = await Promise.allSettled([renew(firstEdit), renew(secondEdit)]);
+                expect(first).toMatchObject({ status: 'fulfilled', value: true });
+                expect(second.status).toBe('rejected');
+                expect.soft(automations.rows.get(automationId)?.observationOnly?.brokerDelivery?.permission).toEqual(winner);
+                expect.soft(await withdrawn(seed)).toBe(false);
+                expect.soft(await withdrawn(winner)).toBe(false);
+                expect.soft(await withdrawn(losingPermission)).toBe(true);
+
+                mode = 'lost';
+                const lost = newHostedDataViewAutomationDraft(artifactId);
+                const committed = await prepare(lost, 2, winner);
+                await expect.soft(renew(lost)).resolves.toBe(true);
+                expect.soft(automations.rows.get(automationId)?.observationOnly?.brokerDelivery?.permission).toEqual(committed);
+                expect.soft(await withdrawn(winner)).toBe(true);
+                expect.soft(await withdrawn(committed)).toBe(false);
+
+                mode = 'unreadable';
+                const interrupted = newHostedDataViewAutomationDraft(artifactId);
+                const retained = await prepare(interrupted, 3, committed);
+                await expect(renew(interrupted)).rejects.toMatchObject({ rawCode: expect.any(String) });
+                expect(automations.rows.get(automationId)?.observationOnly?.brokerDelivery?.permission).toEqual(retained);
+                expect.soft(await withdrawn(retained)).toBe(false);
+
+                mode = 'normal';
+                readLost = false;
+                const restarted = newHostedDataViewAutomationDraft(artifactId);
+                const afterRestart = await prepare(restarted, 4, retained);
+                await expect(renew(restarted)).resolves.toBe(true);
+                expect(automations.rows.get(automationId)?.observationOnly?.brokerDelivery?.permission).toEqual(afterRestart);
+                expect.soft(await withdrawn(retained)).toBe(true);
+                expect(await withdrawn(afterRestart)).toBe(false);
+                expect(await withdrawn(seed)).toBe(false);
+
+                const replacementBot = await signBot(2, replacementToken);
+                if (!replacementBot) throw new Error('Expected the rotated Telegram credential');
+                const rotated = await relay(BROKER_ENTRIES_PATH_V1, replacementBot.enrollment);
+                expect(rotated.statusCode, rotated.body).toBe(201);
+                const withdrawBot = await prepareInstalledBrokerPress(await custody.broker.authority(), {
+                    brokerId: enrollment.binding.brokerId, proofLifetimeMs: enrollment.proofLifetimeMs, entries: [bot],
+                    actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
+                    input: { kind: 'saved-secret-withdrawal', replacementEntryDigest: replacementBot.entryDigest },
+                });
+                if (!withdrawBot) throw new Error('Expected the signed withdrawal for the old Telegram credential');
+                const ended = await relay(BROKER_JOBS_PATH_V1, withdrawBot);
+                expect(ended.statusCode, ended.body).toBe(200);
+                const failedDue = await runDue(reviews.get(afterRestart.permissionId)!.brokerDelivery, startsAt + schedule.everyMs);
+                expect(failedDue.json(), failedDue.body).toMatchObject({ ok: false, errorCode: 'broker_credential_replaced' });
+                expect(sends).toEqual([initialToken]);
+
+                // The new App draft can only recover the destination, View, and token from their real Home reads.
+                const { resourceId } = delivery.credential;
+                const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content: {
+                    v: 4, name: 'Report bot', kind: 'token',
+                    brokerEntry: { signedEntry: replacementBot.signedEntry, entryDigest: replacementBot.entryDigest },
+                } });
+                home.answer(serverId, `GET ${SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1}`, { body: { resources: [{
+                    resourceId, encryptionMode: 'plain', storedContent, recipientEnvelope: null,
+                    entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner', name: 'Report bot',
+                        kind: 'token', ownerAccountId: accountId, revision: 2, materialStatus: 'ready',
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                }] } });
+                const artifact = encodeAnalyticsViewArtifact({ title: 'Audience', source: { kind: 'product-analytics',
+                    query: { operation: 'trend', input: { serverId, environmentId, since: 0, until: 60_000, bucketMs: 60_000 } } },
+                    presentation: { kind: 'chart', measure: 'uniqueActors' } });
+                home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+                    id: artifactId, isDecrypted: true, header: artifact.header, body: artifact.body,
+                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                }, accountId));
+                await home.setActionPolicy(serverId, ['artifact.get', DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, 'workflow.trigger.update', 'workflow.trigger.list'], 'ui', 'allowed');
+                home.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: { ok: true, targetLinks: [],
+                    environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: homeId, projectSourceId: projectId,
+                        owner: { kind: 'account', accountId } }),
+                } });
+                const { CHANNEL_STATE_COLLECTION_ID } = await import('../../../../../../packages/plugins/channels/src/collectionMigrations');
+                const contract = contracts.find(item => item.collectionId === CHANNEL_STATE_COLLECTION_ID);
+                if (!contract) throw new Error('Expected the Channels collection declaration');
+                const { ensureActivePluginAccountCollectionContract } = await import('@/sync/api/plugins/availability/ensureActivePluginAccountCollectionContract');
+                const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
+                const readAvailability = () => readPluginAccountAvailability(accountLifetime.scope);
+                const ref = { pluginId: contract.pluginId, collectionId: contract.collectionId,
+                    schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
+                home.answer(serverId, 'POST /v1/plugins/data/contract', { body: { access: 'writable', contract } });
+                const connectionId = delivery.destination.connectionId;
+                const { createCurrentConversationConnectionFixture } = await import('../../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture');
+                const connected = createCurrentConversationConnectionFixture({ connectionId, authority: {
+                    providerPluginId: 'happier.channel.telegram', providerContributionSelection: { contributionId: 'telegram' }, providerSetupInput: {},
+                    credentialRef: { service: { pluginId: 'happier.channel.telegram', localId: 'telegram-bot' }, accountId: 'bot:123' },
+                    transportOrigin: { serverIdentityId: homeId, machineId: 'machine-1' },
+                    providerConnectionKey: 'telegram-bot:123', providerConfig: { botUsername: 'HappierBot', canReadAllGroupMessages: false },
+                    routingIdentityKey: 'r'.repeat(43), integrationPrincipal: { id: 'bot:123' }, authorityEpoch: 1,
+                } });
+                const validate = compilePluginJsonSchema(contract.schema);
+                const encoded = encodePluginCollectionLogicalValueV1({ contract, value: connected, encryptionMode: 'plain',
+                    isValidLogicalValue: value => isValidPluginJsonSchemaValue(validate, value),
+                    material: null, writePolicy: null, randomBytes,
+                });
+                if (encoded.status !== 'encoded') throw new Error('Expected the saved Telegram destination row');
+                const { rowId, content, projection } = encoded;
+                home.answer(serverId, 'POST /v1/plugins/data/get', {
+                    body: { row: { rowId, revision: 1, content, projection }, absenceEpoch: 0 },
+                });
+                expect(await ensureActivePluginAccountCollectionContract({ pluginId: manifest.id, ref, accountLifetime, readAvailability })).toBe(true);
+                const nextDue = startsAt + 2 * schedule.everyMs;
+                const beforeRenewal = automations.rows.get(automationId)!;
+                automations.rows.set(automationId, { ...beforeRenewal, triggers: beforeRenewal.triggers.map(item => ({ ...item, nextRunAt: nextDue })) });
+                const { HostedDataViewRunResult } = await import('@/components/workflows/run/HostedDataViewRunResult');
+                const { ModalProvider } = await import('@/modal');
+                const screen = await renderScreen(createElement(Fragment, null,
+                    createElement(HostedDataViewRunResult, { runId: 'failed-report-run', focused: true, accountLifetime,
+                        renewal: { automationId, artifactId, triggerId: identity.triggerId, runCreatedAt: startsAt + schedule.everyMs,
+                            reason: 'Broker credential replaced' },
+                    }), createElement(ModalProvider, null, null)));
+                try {
+                    await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+                    await vi.waitFor(() => expect(screen.findByTestId('hosted-terms-accept')).not.toBeNull());
+                    await screen.pressByTestIdAsync('hosted-terms-accept');
+                    await screen.pressByTestIdAsync('hosted-terms-continue');
+                    await vi.waitFor(() => expect(screen.findByTestId('hosted-data-view-result-renewed'),
+                        screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle).not.toBeNull());
+                } finally {
+                    await screen.unmount();
+                }
+                const renewed = automations.rows.get(automationId)!.hostedDataViewDeliveryReview;
+                if (renewed?.kind !== 'broker_delivery' || !renewed.brokerDeliveryReview) throw new Error('Expected the renewed report');
+                const review = await readHostedDataViewBrokerReview(custody.broker, renewed.brokerDelivery, renewed.brokerDeliveryReview,
+                    { ...identity, artifactId, target });
+                expect(review.delivery.credential.resourceRevision).toBe(2);
+                const next = await runDue(renewed.brokerDelivery, nextDue);
+                expect(next.json(), next.body).toMatchObject({ ok: true });
+                expect(sends).toEqual([initialToken, replacementToken]);
+
+                interruptedPredecessor = undefined;
+                const saved = automations.rows.get(automationId)!;
+                const { disarmHostedDataViewTriggers } = await import('./hostedDataViewBroker');
+                await connection.dispose();
+                expect(accountLifetime.isCurrent()).toBe(false);
+                connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId,
+                    credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: home.request });
+                const newLifetime = captureActiveServerAccountScopeLifetime();
+                if (!newLifetime) throw new Error('Expected the reopened Account scope');
+                await disarmHostedDataViewTriggers(saved, id => id === identity.triggerId,
+                    { accountLifetime: newLifetime, signal: new AbortController().signal });
+                expect(await withdrawn(renewed.brokerDelivery.permission)).toBe(true);
+                expect(await withdrawn(afterRestart)).toBe(true);
+                const due = await runDue(reviews.get(seed.permissionId)!.brokerDelivery, startsAt + 3 * schedule.everyMs);
+                expect(due.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                expect(await withdrawn(seed)).toBe(true);
+                expect(sends).toEqual([initialToken, replacementToken]);
+            } finally {
+                account.dispose();
+            }
+        } finally {
+            installedBroker.mockRestore();
+        }
     } finally {
         Object.defineProperty(Platform, 'OS', os);
         try {
             await connection?.dispose();
         } finally {
-            try { await broker?.close(); } finally { await storage?.close(); }
+            try { await broker?.close(); } finally {
+                clickhouse.closeAllConnections();
+                await new Promise<void>(resolve => clickhouse.close(() => resolve()));
+                await storage?.close();
+            }
         }
     }
 });

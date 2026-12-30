@@ -43,6 +43,8 @@ type PreparePermission = Readonly<{
     actionId: BrokerPressV1['actionId'];
     input: JsonValue;
     withdrawsPredecessor?: true;
+    permissionId?: string;
+    startsAt?: number;
     endsAt: number;
     computer?: Readonly<{ permissionId: string; startsAt?: number; withdrawalPublicKey: string }>;
     sessionId?: BrokerScheduledPermissionSubjectV1['requester']['sessionId'];
@@ -87,12 +89,12 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
         try {
             const issuedAt = Date.now();
             const header = {
-                v: 1 as const, brokerId, homeId, permissionId: computer?.permissionId ?? randomUUID(), ownerAccountId: accountId,
+                v: 1 as const, brokerId, homeId, permissionId: computer?.permissionId ?? ('actionId' in input ? input.permissionId : undefined) ?? randomUUID(), ownerAccountId: accountId,
                 entries: digests.map(entryDigest => ({ entryDigest })),
                 ...terms,
                 ...(input.replaces ? { replaces: input.replaces } : {}),
                 ...(computer ? { computer: { renterSigningPublicKey: accountPublicKey } } : {}),
-                issuedAt, startsAt: computer?.startsAt ?? issuedAt,
+                issuedAt, startsAt: computer?.startsAt ?? ('actionId' in input ? input.startsAt : undefined) ?? issuedAt,
                 withdrawalPublicKey: computer?.withdrawalPublicKey
                     ?? encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url'),
                 receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),

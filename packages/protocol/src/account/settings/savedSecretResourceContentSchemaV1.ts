@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { BrokerEntrySuccessV1Schema, computeBrokerEntryDigestV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
+import { BrokerEntrySuccessV1Schema, BrokerSavedSecretReportPurposeV1Schema, computeBrokerEntryDigestV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { SavedSecretPasskeySourceV1Schema } from './savedSecretPasskeySourceV1.js';
 export { SavedSecretPasskeySourceV1Schema, type SavedSecretPasskeySourceV1 } from './savedSecretPasskeySourceV1.js';
 export { parseSavedSecretPasskeyImportV1, type SavedSecretPasskeyImportResultV1 } from './savedSecretPasskeyImportV1.js';
@@ -97,11 +97,10 @@ export const HostedWorkerSecretPurposeV1Schema = z.enum([
   'voice_mint',
   'webhook_ingress',
   'channel_status_notice',
-  'telegram_automation_result',
+  ...BrokerSavedSecretReportPurposeV1Schema.options,
   'cloud_machine_wake',
   'cloud_session',
   'api_deploy',
-  'data_view_query',
   'hosted_home_provision',
   'growth_gsc_sync',
   'growth_x_publish',
@@ -144,6 +143,24 @@ export function isHostedDeploymentSavedSecretConsentV1(consent: HostedWorkerSecr
     && consent.purpose === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose;
 }
 
+type BrokerSavedSecretReportPurposeV1 = z.infer<typeof BrokerSavedSecretReportPurposeV1Schema>;
+export type BrokerHostedSavedSecretConsentV1 = Readonly<{
+  service: typeof HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.service;
+  purpose: typeof HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose | BrokerSavedSecretReportPurposeV1;
+}>;
+
+export function isBrokerHostedSavedSecretConsentV1(consent: HostedWorkerSecretConsentV1): consent is BrokerHostedSavedSecretConsentV1 {
+  return isHostedDeploymentSavedSecretConsentV1(consent)
+    || (consent.service === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.service
+      && BrokerSavedSecretReportPurposeV1Schema.safeParse(consent.purpose).success);
+}
+
+/** Apply the same purpose default to signed entries and their catalog marker. */
+export function readBrokerSavedSecretConsentV1(ref: Readonly<{ purpose?: BrokerSavedSecretReportPurposeV1 }>): BrokerHostedSavedSecretConsentV1 {
+  return { service: HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.service,
+    purpose: ref.purpose ?? HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose };
+}
+
 export const HomeCloudSessionEmailEndpointV1Schema = lazyZodSchema(() => z.strictObject({
   mailbox: z.string().check(z.minLength(1)),
   receivingAddress: z.string().check(z.minLength(1)),
@@ -167,13 +184,29 @@ export const HostedWorkerSecretPinV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type HostedWorkerSecretPinV1 = Readonly<z.infer<typeof HostedWorkerSecretPinV1Schema>>;
 
-const SavedSecretBrokerMarkerV1Schema = lazyZodSchema(() => z.pick(BrokerEntrySuccessV1Schema, { entryDigest: true }));
+const SavedSecretBrokerDigestV1Schema = lazyZodSchema(() => z.pick(BrokerEntrySuccessV1Schema, { entryDigest: true }));
+const SavedSecretBrokerMarkerV1Schema = lazyZodSchema(() => z.extend(SavedSecretBrokerDigestV1Schema, {
+  purpose: z.optional(BrokerSavedSecretReportPurposeV1Schema),
+}));
 
-export const SavedSecretBrokerEntryV1Schema = lazyZodSchema(() => z.extend(SavedSecretBrokerMarkerV1Schema, {
+export const SavedSecretBrokerEntryV1Schema = lazyZodSchema(() => z.extend(SavedSecretBrokerDigestV1Schema, {
   signedEntry: SignedBrokerEntryV1Schema,
 }).check(z.refine(({ entryDigest, signedEntry }) => 'savedSecret' in signedEntry.entry.ref
   && computeBrokerEntryDigestV1(signedEntry.entry) === entryDigest)));
 export type SavedSecretBrokerEntryV1 = Readonly<z.infer<typeof SavedSecretBrokerEntryV1Schema>>;
+
+export function projectSavedSecretBrokerMarkerV1(entry: SavedSecretBrokerEntryV1) {
+  const { ref } = entry.signedEntry.entry;
+  return { entryDigest: entry.entryDigest, ...('savedSecret' in ref && ref.purpose ? { purpose: ref.purpose } : {}) };
+}
+
+export function matchesSavedSecretBrokerMarkerV1(
+  marker: z.infer<typeof SavedSecretBrokerMarkerV1Schema> | undefined,
+  entry: SavedSecretBrokerEntryV1 | undefined,
+): boolean {
+  const expected = entry ? projectSavedSecretBrokerMarkerV1(entry) : undefined;
+  return marker?.entryDigest === expected?.entryDigest && marker?.purpose === expected?.purpose;
+}
 
 const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -289,7 +322,7 @@ export const SavedSecretResourceStoredContentV1Schema = lazyZodSchema(() => z.di
 ]).check(z.refine(content => {
   if (content.t === 'encrypted') return !(content.broker && content.homeCopy);
   if (content.v.v === 1 && content.v.brokerEntry) return false;
-  return content.broker?.entryDigest === (content.v.v === 4 ? content.v.brokerEntry?.entryDigest : undefined);
+  return matchesSavedSecretBrokerMarkerV1(content.broker, content.v.v === 4 ? content.v.brokerEntry : undefined);
 })));
 
 export type SavedSecretResourceStoredContentV1 = Readonly<

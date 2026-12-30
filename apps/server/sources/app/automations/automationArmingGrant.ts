@@ -5,6 +5,7 @@ import { readPrivateProvisionBrokerReceiptInTx } from '@/app/machines/managed/re
 import { randomBytes } from 'node:crypto';
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import type { HostedDataViewPrepareDeliveryInputV1, HostedDataViewPrepareDeliveryResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { ConversationNotificationDestinationV1Schema, HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
@@ -156,6 +157,7 @@ export async function assertPlainHostedDataViewDeliveryInTx(tx: Tx, input: Reado
 }>) {
     const subject = readPlainHostedDataViewDeliverySubject(input.observation);
     if (!subject) return;
+    if (readDeploymentCredentialCustody() === 'broker') throw new AutomationValidationError('automation_rearm_required');
     if (input.accountMode !== 'plain' || !input.target
         || !await readCurrentPlainHostedDataViewDeliveryInTx(tx, { accountId: input.accountId, target: input.target, subject })) {
         throw new AutomationValidationError('automation_resource_consent_required');
@@ -207,6 +209,7 @@ async function readHostedChannelsConnectionInTx(tx: Tx, accountId: string, conne
 
 /** Prepare pins for the present person's selected destination and separately consented credential. */
 export async function prepareHostedDataViewDelivery(accountId: string, input: HostedDataViewPrepareDeliveryInputV1): Promise<HostedDataViewPrepareDeliveryResultV1> {
+    if (readDeploymentCredentialCustody() === 'broker') return { ok: false, code: 'offline_delivery_requires_home_custody' };
     const parsed = ConversationNotificationDestinationV1Schema.safeParse(input.destination);
     const destinationMismatch = { ok: false, code: 'offline_delivery_destination_mismatch' } as const;
     if (!parsed.success || parsed.data.newThread !== undefined) return destinationMismatch;
@@ -340,9 +343,15 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
 }>): Promise<NonNullable<AutomationDefinitionDetail['hostedDataViewDeliveryReview']>> {
     const { accountId, automationId, target } = input;
     const view = await tx.dataView.findFirst({ where: { accountId, id: target.dataViewId },
-        select: { revision: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
+        select: { revision: true, sourceKind: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
     if (!view) return { kind: 'unavailable' };
     const current = view.revision === target.revision && !view.invalidatedAt && view.consentedAt !== null;
+    if (input.observation.brokerDelivery) {
+        if (!current) return { kind: 'view_changed' };
+        const { brokerDelivery, brokerDeliveryReview } = input.observation;
+        return view.sourceKind === 'broker_delivery' && brokerDeliveryReview !== undefined
+            ? { kind: 'broker_delivery', target, brokerDelivery, brokerDeliveryReview } : { kind: 'unavailable' };
+    }
     const binding = parseHostedDataViewDeliveryBinding(view.sourceRef);
     if (!current && (binding || await isHostedDataViewDeliveryInTx(tx, input))) return { kind: 'view_changed' };
     if (!binding) return { kind: 'source_only' };
@@ -661,6 +670,9 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     if (grant.issuerMode === 'kept_start') return prepareAutomationKeptStartGrantInTx(tx, { ...input, grant });
     // A Home without a storage sealing keyring holds nothing; it publishes the same fact as `workflows.hostedEscrow`.
     if (grant.issuerMode === 'hosted_escrow') {
+        if (grant.hostedDelivery && readDeploymentCredentialCustody() === 'broker') {
+            throw new AutomationValidationError('automation_rearm_required');
+        }
         const refusal = readHostedWorkflowArmRefusal(grant);
         if (refusal) throw new AutomationValidationError(refusal);
         if (!hasActiveServerSealingKey()) throw new AutomationValidationError('automation_hosted_escrow_not_supported');

@@ -6,6 +6,7 @@ import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOA
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { hasPrivateDeploymentBrokerSubmission } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 const grant = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('authorizationCode'), code: z.string().min(1),
@@ -18,7 +19,7 @@ export function registerGscOAuthRoutes(app: Fastify): void {
     app.post('/v1/connect/qualified/oauth/token', {
         // Refuse the exchange before Fastify reads an OAuth grant from the body.
         onRequest: async (_request, reply) => {
-            if (isHappierCloudCredentialDeployment()) {
+            if (isHappierCloudCredentialDeployment() || hasPrivateDeploymentBrokerSubmission()) {
                 return reply.header('Cache-Control', 'no-store').code(503).send({ error: 'broker_operation_unavailable' });
             }
         },

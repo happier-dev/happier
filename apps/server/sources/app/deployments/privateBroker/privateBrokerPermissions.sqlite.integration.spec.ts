@@ -622,8 +622,8 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         expect(statements.filter(query => query.includes("target->>'kind' = 'permission'"))).toHaveLength(1);
                         expect(statements.filter(query => query.includes('INSERT INTO broker_operation'))).toHaveLength(1);
                         const setReads = statements.filter(query => /\bentry_digest = ANY\(/.test(query));
-                        expect(setReads.filter(query => !query.includes('INSERT INTO broker_operation'))).toHaveLength(1);
-                        expect(setReads.filter(query => query.includes('INSERT INTO broker_operation'))).toHaveLength(1);
+                        expect(setReads).toHaveLength(1);
+                        expect(setReads[0]).toContain('INSERT INTO broker_operation');
                         expect(statements.filter(query => /\bentry_digest = \$1\b/.test(query))).toHaveLength(0);
                     } finally {
                         queries.mockRestore();

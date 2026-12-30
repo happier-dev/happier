@@ -4116,6 +4116,23 @@ describe('SEO daemon Actions', () => {
         })] });
     });
 
+    it('replaces a legacy Cloud Search Console Site schedule through ordinary connected-account consent', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, mountedAction, triggers } = await hostFixture(baseUrl, { cloudPlacement: true, mountedActions: true });
+        const saved = { id: site.id, displayName: 'Site', baseUrl,
+            homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true };
+        await action(SEO_ACTION_IDS.siteSave, { ...saved, cloudGscSecret: { resourceId: 'legacy-home-grant', revision: 1 } });
+        const old = [...triggers.keys()][0];
+
+        const result = await mountedAction(SEO_ACTION_IDS.siteSave, { ...saved, gscCredential: { accountId: 'search', custody: 'broker' } });
+        expect(result).not.toMatchObject({ site: { cloudGscSecret: expect.anything() } });
+        expect(triggers.has(old)).toBe(false);
+        expect([...triggers.values()]).toEqual([expect.objectContaining({
+            cloudGrowth: { siteId: site.id, jobKind: 'gsc_sync', gscProperty: baseUrl, connectedAccountId: 'search' },
+        })]);
+    });
+
     it('keeps the original history Machine when another Machine submits site settings', async () => {
         const baseUrl = 'https://history-owner.example';
         const { site, host, action } = await hostFixture(baseUrl);

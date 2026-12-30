@@ -1369,14 +1369,20 @@ cannot check which machine presets use a secret, it keeps the secret and explain
 why after removing the account. Check **Saved Secrets** before deleting any
 remaining key.
 
+In 0.3 development builds with a private Broker, connect Google Search Console
+from **Connected Accounts**. If you connect a different Google account, open the
+existing sync trigger and choose **Re-authorize and resume Search Console**.
+Review the property and next start before giving the new connection access.
+
 After disconnecting Google Search Console or ending its daily sync, [open your Google account](https://myaccount.google.com/connections) to remove Happier completely.
 
 ## Security model
 
 In Happier 0.3, the Connected Account plugin handles the sign-in flow for its
 service. Codex and Claude subscription sign-ins exchange provider codes on the
-computer running the plugin. Google Search Console uses your Home to exchange
-and refresh tokens with its configured OAuth client.
+computer running the plugin. Google Search Console exchanges and refreshes
+tokens on your private Broker when you connect through it. On a Home without a
+private Broker, the Home handles the exchange and refresh.
 
 Happier 0.2 used a different Home OAuth flow. Update your Home and clients
 together when moving to 0.3. Previously stored credentials remain readable.

@@ -1,0 +1,214 @@
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { AutomationScheduleSchema } from '@happier-dev/protocol/automations/automationSchedule';
+import {
+    BrokerDataViewDeliveryInputV1Schema, BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1,
+    type BrokerDataViewDeliveryPinV1,
+} from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import {
+    ConversationNotificationDestinationV1Schema, HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1,
+    type ConversationNotificationDestinationV1,
+} from '@happier-dev/channels-protocol/v1';
+import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
+import { projectHostedChannelsDeliveryConnection } from '@happier-dev/plugins-channels/happier-plugin-ui/channels-account-runtime';
+import {
+    HostedWorkerSecretPinV1Schema, type SavedSecretBrokerEntryV1,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { z } from '@happier-dev/protocol/zodRuntimePolicy';
+
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { randomUUID } from '@/platform/randomUUID';
+import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
+import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { prepareInstalledBrokerPermission } from '@/sync/ops/actions/actionBrokerSchedulePermission';
+import {
+    installedBrokerScheduleStopFields, postInstalledBrokerScheduleEnrollment, postInstalledBrokerScheduleWithdrawal,
+    sameInstalledBrokerSchedulePermission, type InstalledBrokerScheduleStop, type InstalledBrokerScheduleWithdrawal,
+} from '@/sync/ops/actions/installedBrokerSchedule';
+import { withInstalledBrokerJobSigningSeed } from '@/sync/ops/actions/actionAccountAutomationArming';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+
+import { brokerRefusal } from './hostedDataViewBroker';
+
+const deliveryFields = {
+    destination: asProtocolZod(ConversationNotificationDestinationV1Schema),
+    credential: HostedWorkerSecretPinV1Schema,
+};
+const deliverySchema = z.discriminatedUnion('kind', [
+    z.strictObject({ ...deliveryFields, kind: z.literal('digest') }),
+    z.strictObject({ ...deliveryFields, kind: z.literal('alert'), condition: WorkflowSeriesConditionV1Schema }),
+]);
+export type HostedDataViewAutomationDelivery = z.output<typeof deliverySchema>;
+
+const reviewSchema = z.strictObject({
+    ...installedBrokerScheduleStopFields,
+    automationId: z.string(),
+    triggerId: z.string(),
+    artifactId: z.string(),
+    target: z.strictObject({ dataViewId: z.string(), revision: z.number() }),
+    delivery: deliverySchema,
+});
+const reviewEnvelopeSchema = z.discriminatedUnion('t', [
+    z.strictObject({ t: z.literal('plain'), v: reviewSchema, signature: z.string() }),
+    z.strictObject({ t: z.literal('encrypted'), c: z.string() }),
+]);
+function reviewSigningInput(payload: z.input<typeof reviewSchema>) {
+    return new TextEncoder().encode(createCanonicalJsonSigningInput({ domain: 'happier.data-view-delivery.review.v1', payload }));
+}
+const reviewContentKind = 'plugin_collection_private_payload';
+type ReviewAddress = Pick<z.output<typeof reviewSchema>, 'automationId' | 'triggerId' | 'artifactId' | 'target'>;
+type BoundBroker = Extract<ReturnType<typeof bindUiBrokerAccount>, { kind: 'bound' }>['broker'];
+export const HOSTED_DATA_VIEW_TELEGRAM_CONSENT = { service: 'always_on', purpose: 'telegram_automation_result' } as const;
+
+type DeliveryOperand = z.output<typeof BrokerDataViewDeliveryOperandV1Schema>;
+
+export async function readHostedDataViewTelegramDestination(
+    account: LazyActionAccountContext, destination: ConversationNotificationDestinationV1, signal: AbortSignal,
+) {
+    const { accountLifetime } = account;
+    const pluginId = CONVERSATION_CORE_PLUGIN_ID_V1;
+    await ensureAddressedPluginAccountAvailability(accountLifetime, pluginId);
+    const admission = readPluginAccountAvailability(accountLifetime.scope).readCurrentCollectionContract({
+        pluginId, collectionId: CHANNEL_STATE_COLLECTION_ID,
+    });
+    if (admission.kind !== 'available') brokerRefusal(admission.code);
+    const collection = await createActivePluginCollectionClientForContractRef({ ref: admission.ref, accountLifetime, signal });
+    if (collection.status !== 'ready') brokerRefusal('offline_delivery_destination_mismatch');
+    const { connectionId, endpoint } = destination;
+    const selected = await collection.client.get(connectionId, { signal }, true);
+    if (selected.status !== 'ready' || !selected.row) brokerRefusal('offline_delivery_destination_mismatch');
+    const connection = projectHostedChannelsDeliveryConnection(selected.row, {
+        connectionId, connectionRevision: selected.row.revision, providerPluginId: HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1.pluginId,
+    });
+    if (!connection) brokerRefusal('offline_delivery_destination_mismatch');
+    return { connection, endpoint };
+}
+
+export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, request: ReviewAddress & Readonly<{
+    delivery: HostedDataViewAutomationDelivery;
+    source: DeliveryOperand['source'];
+    telegram: DeliveryOperand['telegram'];
+    entries: readonly SavedSecretBrokerEntryV1[];
+    schedule: z.output<typeof AutomationScheduleSchema>;
+    startsAt: number;
+    triggerRevision: number;
+    predecessor?: InstalledBrokerScheduleStop;
+}>) {
+    const { pin: { brokerId, wrappingKey }, persistence } = broker;
+    const { delivery, source, telegram, entries, schedule, startsAt, triggerRevision, predecessor, ...address } = request;
+    const triggerId = AutomationTriggerIdSchema.safeParse(address.triggerId);
+    const { keyId, publicKey } = wrappingKey;
+    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+    if (!triggerId.success || !recipientPublicKey) brokerRefusal('broker_signer_unavailable');
+
+    const permissionId = randomUUID();
+    const operand = BrokerDataViewDeliveryOperandV1Schema.safeParse({
+        view: { id: address.target.dataViewId, revision: address.target.revision }, source, telegram,
+        delivery: delivery.kind === 'digest' ? { kind: 'digest' } : {
+            kind: 'alert', condition: delivery.condition,
+        },
+    });
+    if (!operand.success) brokerRefusal('data_view_invalid_request');
+    const kem = await loadXWingDraft11();
+    const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput(operand.data));
+    let ciphertext: string;
+    try {
+        ciphertext = encodeBase64(sealXWingBoxV1({
+            plaintext, recipientPublicKey, purpose: 'private-deployment-broker',
+            context: createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), kem, randomBytes: getRandomBytes,
+        }), 'base64url');
+    } finally {
+        plaintext.fill(0);
+    }
+    const input = BrokerDataViewDeliveryInputV1Schema.parse({ sealedOperand: { keyId, ciphertext } });
+    const authority = await broker.authority();
+    const storage = await persistence.content.readStorage('fresh-authority', authority.encryptionMode);
+    if (startsAt <= Date.now()) brokerRefusal('hosted_data_view_schedule_start_past');
+    const prepared = await prepareInstalledBrokerPermission(authority, {
+        brokerId, wrappingKey, entries, permissionId, startsAt, endsAt: Number.MAX_SAFE_INTEGER,
+        actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, input,
+        ...(predecessor ? { replaces: predecessor.permission, withdrawsPredecessor: true } : {}),
+        subject: { kind: 'schedule', automationId: address.automationId, triggerId: triggerId.data, triggerRevision, schedule },
+    });
+    if (!prepared?.withdrawalSeed) brokerRefusal('broker_signer_unavailable');
+    const payload = {
+        ...address, delivery, permission: prepared.ref,
+        receiptPublicKey: prepared.receiptPublicKey, withdrawalSeed: prepared.withdrawalSeed,
+        ...(predecessor ? { predecessor } : {}),
+    } satisfies z.input<typeof reviewSchema>;
+    const review = storage.mode === 'plain' ? await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => ({
+        t: 'plain' as const, v: payload,
+        signature: encodeBase64(await signAccountMlDsa65(reviewSigningInput(payload), seed, getRandomBytes), 'base64url'),
+    }))
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+            kind: reviewContentKind, material: storage.material, writePolicy: storage.writePolicy, payload, randomBytes: getRandomBytes,
+        }) };
+    if (!review) brokerRefusal('broker_signer_unavailable');
+    return {
+        brokerDelivery: { brokerId, permission: prepared.ref, input } satisfies BrokerDataViewDeliveryPinV1,
+        brokerDeliveryReview: JSON.stringify(review),
+        enrollment: prepared.enrollment,
+    };
+}
+
+export async function enrollHostedDataViewBrokerDelivery(broker: BoundBroker, prepared: Awaited<ReturnType<typeof prepareHostedDataViewBrokerDelivery>>) {
+    await postInstalledBrokerScheduleEnrollment(broker, prepared.brokerDelivery.permission, prepared.enrollment, brokerRefusal);
+}
+
+async function openHostedDataViewBrokerReview(broker: BoundBroker, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string) {
+    let candidate: unknown;
+    try { candidate = JSON.parse(review); } catch { brokerRefusal('data_view_rearm_required'); }
+    const envelope = reviewEnvelopeSchema.safeParse(candidate);
+    if (!envelope.success || brokerDelivery.brokerId !== broker.pin.brokerId) brokerRefusal('data_view_rearm_required');
+    const storage = await broker.persistence.content.readStorage('fresh-authority');
+    const value = envelope.data;
+    const payload = storage.mode === 'plain' && value.t === 'plain'
+        ? await withInstalledBrokerJobSigningSeed(await broker.authority(), false, async (_homeId, seed) => {
+            const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+            return await verifyBrokerOwnerSignatureV1(publicKey, value.signature, reviewSigningInput(value.v)) ? value.v : null;
+        })
+        : storage.mode === 'e2ee' && envelope.data.t === 'encrypted'
+            ? (await openAccountScopedBlobCiphertextWithHistory({
+                kind: reviewContentKind, ciphertext: envelope.data.c, material: storage.material,
+                readPredecessorHistory: storage.readPredecessorHistory,
+            }))?.value
+            : undefined;
+    const parsed = reviewSchema.safeParse(payload);
+    if (!parsed.success || !sameInstalledBrokerSchedulePermission(parsed.data.permission, brokerDelivery.permission)) {
+        brokerRefusal('data_view_rearm_required');
+    }
+    return parsed.data;
+}
+
+export async function readHostedDataViewBrokerReview(
+    broker: BoundBroker, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string, address: ReviewAddress,
+) {
+    const opened = await openHostedDataViewBrokerReview(broker, brokerDelivery, review);
+    if (opened.automationId !== address.automationId || opened.triggerId !== address.triggerId
+        || opened.artifactId !== address.artifactId || opened.target.dataViewId !== address.target.dataViewId
+        || opened.target.revision !== address.target.revision) brokerRefusal('data_view_rearm_required');
+    const { delivery, permission, receiptPublicKey, withdrawalSeed, predecessor } = opened;
+    return { delivery, stop: { permission, receiptPublicKey, withdrawalSeed, ...(predecessor ? { predecessor } : {}) } };
+}
+
+export async function withdrawHostedDataViewBrokerDelivery(
+    broker: BoundBroker, accountId: string, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string,
+    identity: Readonly<{ automationId: string; triggerId: string }>,
+    withdrawalTarget?: InstalledBrokerScheduleWithdrawal,
+) {
+    const opened = await openHostedDataViewBrokerReview(broker, brokerDelivery, review);
+    if (opened.automationId !== identity.automationId || opened.triggerId !== identity.triggerId) brokerRefusal('data_view_rearm_required');
+    await postInstalledBrokerScheduleWithdrawal(broker, accountId, opened, brokerRefusal, withdrawalTarget);
+}

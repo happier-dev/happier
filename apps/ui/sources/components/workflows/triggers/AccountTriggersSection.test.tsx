@@ -3662,7 +3662,15 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(rows).toHaveLength(0));
         await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows).toHaveLength(0));
     });
-    it.each([undefined, false, true])('uses the Broker offer %s for Search Console re-authorization on a retained trigger', async (configured) => {
+    it.each([
+        { configured: undefined, failure: undefined, current: false, offersAuthorization: false },
+        { configured: false, failure: undefined, current: false, offersAuthorization: false },
+        { configured: true, failure: undefined, current: false, offersAuthorization: true },
+        { configured: true, failure: 'broker_credential_replaced', current: true, offersAuthorization: true },
+        { configured: true, failure: 'broker_credential_withdrawn', current: true, offersAuthorization: true },
+        { configured: true, failure: 'broker_credential_replaced', current: false, offersAuthorization: false },
+    ] as const)('uses the Broker offer $configured and due failure $failure (current $current) for Search Console re-authorization',
+    async ({ configured, failure, current, offersAuthorization }) => {
         home.answer(serverId, 'GET /v1/account/plan', {
             status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: configured } },
         });
@@ -3670,11 +3678,28 @@ describe('Account Workflow Library and settings', () => {
         serve(set);
         const [row] = rows;
         if (!row) throw new Error('Expected the existing Search Console Automation');
-        rows = [AutomationDefinitionDetailSchema.parse({ ...row, assignments: [], enabled: false,
-            cloudGscSchedule: { issuer: 'private_broker', siteId: 'growth-site', property: 'sc-domain:example.test' },
-            triggers: [{ ...row.triggers[0], enabled: false,
+        rows = [AutomationDefinitionDetailSchema.parse({ ...row, assignments: [], enabled: true,
+            cloudGscSchedule: { issuer: 'private_broker', siteId: 'growth-site', property: 'sc-domain:example.test',
+                ...(failure ? { connectedAccountId: 'google-login', brokerPermission: {
+                    permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43),
+                } } : {}) },
+            triggers: [{ ...row.triggers[0], enabled: true,
                 schedule: { kind: 'interval', everyMs: 86_400_000, scheduleExpr: null, timezone: null } }],
         })];
+        const runsRoute = '/v3/automations/runs/workflow-storage';
+        if (failure) {
+            const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+            const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationRunCause');
+            const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule',
+                triggerId: set.triggers[0]!.id, triggerRevision: current ? 1 : 0,
+                occurredAt: 1, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 1 } });
+            home.answer(serverId, `POST ${runsRoute}`, { body: {
+                runs: [createWorkflowRunSummaryFixture({ ownerAccountId: 'account-a', state: 'failed',
+                    machineId: null, workflowCustodyState: null, errorCode: failure,
+                    origin: { kind: 'automation', automationId: set.automationId, cause } })],
+                acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
+            } });
+        }
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { Platform } = await import('react-native');
         const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS');
@@ -3697,14 +3722,15 @@ describe('Account Workflow Library and settings', () => {
             if (target.kind !== 'accountTrigger') throw new Error('Expected the existing Search Console schedule settings');
             await act(async () => library.getCurrent().editor.open(target, { current: null }));
             const popover = library.getCurrent().editor.popover;
-            if (popover === null) throw new Error('Expected the paused Search Console settings popover');
+            if (popover === null) throw new Error('Expected the existing Search Console settings popover');
             const screen = await renderAccountScreen(popover);
             const { getAccountPlanEntry } = await import('@/sync/domains/plans/accountPlanResource');
             await waitForHomeGovernance(() => {
                 expect(getAccountPlanEntry()).toMatchObject({ status: 'unavailable', privateBrokerConfigured: configured });
                 const authorization = screen.findByTestId('workflows-column-trigger-search-console-broker');
-                if (configured === false) expect(authorization).toBeNull();
-                else expect(authorization).not.toBeNull();
+                if (failure) expect(home.requestsFor(runsRoute)).not.toHaveLength(0);
+                if (offersAuthorization) expect(authorization).not.toBeNull();
+                else expect(authorization).toBeNull();
             });
         } finally {
             Object.defineProperty(Platform, 'OS', originalPlatform);
@@ -3951,6 +3977,7 @@ describe('Account Workflow Library and settings', () => {
             title: t('workflows.triggers.section.saveFailed'),
         });
         await screen.pressByTestIdAsync('web-modal-button-0');
+        await waitForHomeGovernance(() => expect(screen.findAllByType(WebAlertModal)).toHaveLength(0));
 
         installRow(set.automationId);
         await act(async () => screen.findByTestId(switchId)?.props.onValueChange(false));

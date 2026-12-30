@@ -20,7 +20,7 @@ import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountC
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 
-import { formatWorkflowProblemMessage, isHostedWorkflowLoginIneligible } from '../presentation/workflowProblemPresentation';
+import { formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent, isHostedWorkflowLoginIneligible } from '../presentation/workflowProblemPresentation';
 
 type ReadState = { kind: 'closed' | 'loading' | 'unavailable' | 'failed' }
     | { kind: 'open'; result: Extract<HostedDataViewReadResultV1, { ok: true }> };
@@ -29,7 +29,9 @@ type RenewalTarget = Readonly<{ automationId: string; artifactId: string; trigge
 
 /** A presentation affordance for the worker's typed hosted View and saved-login failures. */
 export function getHostedDataViewRenewalReason(code: string | null): string | null {
-    if (code === 'data_view_rearm_required') return t('workflows.bi.hostedResultNeedsRearm');
+    if (code === 'data_view_rearm_required' || hostedWorkflowNeedsNewBrokerConsent(code)) {
+        return t('workflows.bi.hostedResultNeedsRearm');
+    }
     if (code === 'resource_changed' || isHostedWorkflowLoginIneligible(code)) {
         return t('workflows.triggers.hosted.cloudReadableLogin');
     }

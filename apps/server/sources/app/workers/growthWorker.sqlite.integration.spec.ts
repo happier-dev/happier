@@ -33,11 +33,10 @@ import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
     PrivateBrokerDataViewRunV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { GSC_OAUTH_SCOPE } from '@happier-dev/plugins-seo/identity';
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { encodeBase64 as encodeBrokerBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createPrivateGscOAuthSigningInput, PRIVATE_BROKER_GSC_EFFECT_PATH,
-    type PrivateGscOAuthIntent } from '@happier-dev/protocol/growth/privateGscOAuth';
+import { GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
+import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerScheduledJobV1Schema, type BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { enrollGscBrokerScheduleFixture, gscAppCallbackUrl, gscBrokerCallbackUrl, gscDailySchedule } from '@/app/deployments/privateBroker/privateBrokerGsc.testFixture';
 import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 
@@ -1503,15 +1502,14 @@ describe('Growth worker SQLite execution', () => {
             }),
         } });
         const origin = 'https://private-broker.example';
-        const redirectUri = 'https://oauth-broker.example/gsc/callback';
         const token = randomBytes(32).toString('base64url');
-        const binding = { brokerId: 'private-broker', homeId: serverId, accountId: requester.id,
-            tenantId: requester.id, projectId: siteId, resourceId, resourceRevision: 1 };
+        const brokerId = 'private-broker';
         await worker.stop();
-        worker = execution.startGrowthWorker({ env });
-        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
-        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', token);
-        const requests: unknown[] = [];
+        worker = execution.startGrowthWorker({ env: { ...env,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: origin,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: token,
+        } });
+        const requests: BrokerScheduledJobV1[] = [];
         const grants: string[] = [];
         const queries: string[] = [];
         const deployPageStarts: string[] = [];
@@ -1524,30 +1522,32 @@ describe('Growth worker SQLite execution', () => {
             vi.useFakeTimers({ toFake: ['Date'] });
             vi.setSystemTime(firstPassAt);
         }
-        const due = new Date(firstPassAt - 1_000);
-        const schedule = { kind: 'interval' as const, everyMs: 86_400_000, timezone: null, scheduleExpr: null };
-        const target = { siteId, jobKind: 'gsc_sync', gscProperty: property,
-            connectedAccountId: 'private-gsc', secret: { resourceId, revision: 1, issuer: 'private_broker' } };
-        const create = (name: string) => db.automation.create({ data: { accountId: requester.id, name,
+        const schedule = gscDailySchedule;
+        const connectedAccountId = 'private-gsc';
+        const legacy = { siteId, jobKind: 'gsc_sync', gscProperty: property, connectedAccountId,
+            secret: { resourceId, revision: 1, issuer: 'private_broker' } };
+        const create = (id: string, triggerId: string, name: string, due: Date, target: typeof legacy | (Omit<typeof legacy, 'secret'> & {
+            broker: Awaited<ReturnType<typeof enrollGscBrokerScheduleFixture>>['broker'];
+        })) => db.automation.create({ data: { id, accountId: requester.id, name,
             templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
             cloudSiteId: siteId, cloudJobKind: 'gsc_sync', cloudGrowthTarget: target,
-            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'interval', everyMs: schedule.everyMs, nextRunAt: due } },
+            triggers: { create: { id: triggerId, kind: 'schedule', enabled: true, scheduleKind: 'interval', everyMs: schedule.everyMs, nextRunAt: due } },
         }, include: { triggers: true } });
-        const accepted = await create('Private GSC');
         const storage = await createBrokerTestDatabase();
-        const signingSeed = randomBytes(32);
         const { publicKey, secretKey: brokerPrivateKey } = await createXWingDraft11Recipient(randomBytes(32));
         let latestFinalDate: string | undefined;
         let closeBroker: (() => Promise<void>) | undefined;
         try {
             const broker = await createPrivateDeploymentBroker({
-                databaseUrl: storage.url, brokerId: binding.brokerId, submissionTokens: [{ homeId: binding.homeId, token }],
+                databaseUrl: storage.url, brokerId, submissionTokens: [{ homeId: serverId, token }],
                 key: { keyId: 'test-gsc-key', publicKey, privateKey: brokerPrivateKey },
-                gscOAuth: { redirectUri, client: { clientId: 'fixture-client', clientSecret: 'fixture-secret' } },
+                proofLifetimeMs: 55_000, oauthCallbackUrl: gscBrokerCallbackUrl, oauthAppCallbackUrl: gscAppCallbackUrl,
+                operatorApps: { [SEO_PLUGIN_ID]: { clientId: 'fixture-client', clientSecret: 'fixture-secret' } },
+                resolveProviderAddresses: async () => ['1.1.1.1'],
                 async fetchProvider(input, init) {
                     const url = new URL(String(input));
                     if (url.href === 'https://oauth2.googleapis.com/token') {
-                        const grant = new URLSearchParams(String(init?.body)).get('grant_type')!;
+                        const grant = new URLSearchParams(await new Response(init?.body).text()).get('grant_type')!;
                         grants.push(grant);
                         return Response.json({ access_token: 'fixture-bearer', refresh_token: 'fixture-refresh',
                             expires_in: 3600, token_type: 'Bearer', scope: GSC_OAUTH_SCOPE });
@@ -1580,30 +1580,20 @@ describe('Growth worker SQLite execution', () => {
                 },
             });
             closeBroker = broker.close;
-            const oauth = broker.gscOAuth!;
-            const auth = new URL(await oauth.beginEnrollment({ binding, connectedAccountId: target.connectedAccountId,
-                property: target.gscProperty, proofLifetimeMs: 60_000,
-                accountSigningPublicKey: encodeBrokerBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url') }));
-            const callback = await oauth.callback.inject({ url: new URL(redirectUri).pathname, method: 'GET',
-                query: { state: auth.searchParams.get('state')!, code: 'fixture-code' } });
-            expect(callback.statusCode, callback.body).toBe(200);
-            const approvedTrigger = accepted.triggers[0]!;
-            const issuedAt = Date.now();
-            const intent: PrivateGscOAuthIntent = { ...binding, operation: 'gsc.arm', operationId: randomUUID(), issuedAt,
-                expiresAt: issuedAt + 60_000, startsAt: due.getTime(), schedule, siteId, automationId: accepted.id,
-                triggerId: approvedTrigger.id, triggerRevision: approvedTrigger.revision, property: target.gscProperty,
-                connectedAccountId: target.connectedAccountId };
-            const signature = encodeBrokerBase64(await signAccountMlDsa65(
-                createPrivateGscOAuthSigningInput(intent), signingSeed, randomBytes), 'base64url');
-            const armed = await broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_GSC_EFFECT_PATH,
-                payload: { request: intent, signature }, headers: { authorization: `Bearer ${token}` } });
-            expect(armed.statusCode, armed.body).toBe(200);
+            const automationId = randomUUID();
+            const triggerId = randomUUID();
+            const { broker: permissionPin, due } = await enrollGscBrokerScheduleFixture({
+                broker, brokerId, homeId: serverId, accountId: requester.id, submitToken: token,
+                keyId: 'test-gsc-key', publicKey, property, connectedAccountId, automationId, triggerId,
+            });
+            const accepted = await create(automationId, triggerId, 'Private GSC', due,
+                { broker: permissionPin, siteId, jobKind: 'gsc_sync', gscProperty: property, connectedAccountId });
 
             const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
                 const url = new URL(String(request));
                 expect(url.origin).toBe(origin);
-                expect(url.pathname).toBe('/v1/private/growth/search-console/run');
-                const body = JSON.parse(String(init?.body));
+                expect(url.pathname).toBe(BROKER_JOBS_PATH_V1);
+                const body = BrokerScheduledJobV1Schema.parse(JSON.parse(String(init?.body)));
                 requests.push(body);
                 const result = await broker.app.inject({ method: 'POST', url: url.pathname + url.search, payload: JSON.stringify(body),
                     headers: Object.fromEntries(new Headers(init?.headers)) });
@@ -1615,21 +1605,20 @@ describe('Growth worker SQLite execution', () => {
             await vi.waitFor(async () => {
                 expect(await read(accepted.id)).toEqual({ state: 'succeeded', errorCode: null });
             }, { timeout: 10_000 });
-            const refused = await create('Private GSC refusal');
+            const refused = await create(randomUUID(), randomUUID(), 'Retired Search Console grant', due, legacy);
             expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
             await vi.waitFor(async () => {
                 expect(await read(refused.id)).toEqual({ state: 'failed', errorCode: 'gsc_rearm_required' });
             }, { timeout: 10_000 });
-            expect(requests).toEqual(expect.arrayContaining([accepted, refused].map(({ id, triggers }) => expect.objectContaining({
-                accountId: requester.id, resourceId, resourceRevision: 1, siteId, automationId: id,
-                triggerId: triggers[0]!.id, triggerRevision: triggers[0]!.revision,
-                property: target.gscProperty, connectedAccountId: target.connectedAccountId,
-                scheduledFor: due.getTime(),
-            }))));
-            if (scenario === 'finalized decline after a move') expect(requests[0]).toMatchObject({ latestFinalDate: previousFinalDate });
-            else expect(requests[0]).not.toHaveProperty('latestFinalDate');
-            expect(fetch).toHaveBeenCalledTimes(2);
-            expect(grants).toEqual(['authorization_code', 'refresh_token']);
+            expect(requests).toHaveLength(1);
+            expect(requests[0]).toMatchObject({
+                occurrence: { ownerAccountId: requester.id, permission: permissionPin.permission, scheduledFor: due.getTime() },
+                input: { property, accountId: connectedAccountId },
+            });
+            if (scenario === 'finalized decline after a move') expect(requests[0]?.runtime).toMatchObject({ latestFinalDate: previousFinalDate });
+            else expect(requests[0]?.runtime).not.toHaveProperty('latestFinalDate');
+            expect(fetch).toHaveBeenCalledTimes(1);
+            expect(grants).toEqual(['authorization_code']);
             expect(queries.sort()).toEqual(scenario === 'finalized decline after a move' ? ['date', 'date', 'page', 'query'] : ['date', 'page', 'query']);
             expect(latestFinalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
             expect((await store.readSiteRow(siteId, 'site', `gsc-sync-state:${property}`))?.value)
@@ -1662,16 +1651,14 @@ describe('Growth worker SQLite execution', () => {
                     }, { timeout: 10_000 });
                     expect(deployPageStarts.toSorted()).toEqual(expectedWindows);
                 }
-                expect(requests.filter(item => item && typeof item === 'object' && Reflect.get(item, 'automationId') === accepted.id))
-                    .toMatchObject([
-                        { scheduledFor: due.getTime() },
-                        { scheduledFor: nextTicks[0], latestFinalDate, deployDays: [expectedWindows[1]], coveredDeployPageStarts: [] },
-                        { scheduledFor: nextTicks[1], latestFinalDate, deployDays: [expectedWindows[1]], coveredDeployPageStarts: expectedWindows },
-                    ]);
+                expect(requests).toMatchObject([
+                    { occurrence: { scheduledFor: due.getTime() } },
+                    { occurrence: { scheduledFor: nextTicks[0] }, runtime: { latestFinalDate, deployDays: [expectedWindows[1]], coveredDeployPageStarts: [] } },
+                    { occurrence: { scheduledFor: nextTicks[1] }, runtime: { latestFinalDate, deployDays: [expectedWindows[1]], coveredDeployPageStarts: expectedWindows } },
+                ]);
             }
         } finally {
             if (scenario === 'initial sync') vi.useRealTimers();
-            signingSeed.fill(0);
             await closeBroker?.();
             await storage.close();
         }

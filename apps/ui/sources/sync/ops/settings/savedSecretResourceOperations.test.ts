@@ -939,16 +939,22 @@ describe('Saved Secret operations through their real Account and Action owners',
     });
 
     it.each([
-        { mode: 'plain', operation: 'create' }, { mode: 'e2ee', operation: 'create' },
-        { mode: 'plain', operation: 'rotate' }, { mode: 'e2ee', operation: 'rotate' },
-    ] as const)('does not send a deployment value from a $mode Account on $operation when the installed Broker Home is unconfirmed', async ({ mode, operation }) => {
+        { mode: 'plain', operation: 'create', purpose: 'api_deploy' },
+        { mode: 'e2ee', operation: 'create', purpose: 'api_deploy' },
+        { mode: 'plain', operation: 'rotate', purpose: 'api_deploy' },
+        { mode: 'e2ee', operation: 'rotate', purpose: 'api_deploy' },
+        { mode: 'plain', operation: 'create', purpose: 'data_view_query' },
+        { mode: 'e2ee', operation: 'rotate', purpose: 'data_view_query' },
+        { mode: 'e2ee', operation: 'create', purpose: 'telegram_automation_result' },
+        { mode: 'plain', operation: 'rotate', purpose: 'telegram_automation_result' },
+    ] as const)('does not send a $purpose value from a $mode Account on $operation when the installed Broker Home is unconfirmed', async ({ mode, operation, purpose }) => {
         const home = '_unconfirmed_deployment_broker';
         const requests: { path: string; body: BodyInit | null | undefined }[] = [];
         let observing = false;
         const account = await openAccount(mode, { home, observeRequest: (path, init) => {
             if (observing) requests.push({ path, body: init?.body });
         } });
-        const hostedWorkerConsents = [{ service: 'always_on', purpose: 'api_deploy' }] as const;
+        const hostedWorkerConsents = [{ service: 'always_on', purpose }] as const;
         const config = appConfig.loadAppConfig();
         const pin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: {
             v: 1, homeOrigin: `https://saved-secret-operations-${mode}${home}.test`, homeId: 'srv_unconfirmed_broker_home',

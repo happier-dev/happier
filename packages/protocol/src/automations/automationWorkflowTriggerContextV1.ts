@@ -6,8 +6,9 @@ import { WorkflowRoleOverridesV1Schema } from '../workflows/workflowRoleOverride
 import { WorkflowResolvedInputsV1Schema } from '../workflows/workflowReferenceV1.js';
 import { WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Schema } from '../workflows/workflowExecutionTargetV1.js';
 import { WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
-import { PrivateGscOAuthEnrollmentSchema, PrivateGscOAuthTriggerScopeSchema } from '../growth/privateGscOAuthEnrollment.js';
 import { PrivateProvisionBrokerArmReferenceV1Schema, WorkflowBrokerRentalArmReferenceV1Schema } from '../machines/managed/privateProvisionBrokerArmReferenceV1.js';
+import { BrokerPermissionRefV1Schema } from '../broker/brokerPermissionV1.js';
+import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
 
@@ -19,8 +20,13 @@ export const AutomationWorkflowTriggerContextV1Schema = lazyZodSchema(() => z.st
   display: z.optional(AutomationDefinitionDisplayV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   privateProvisionArm: z.optional(z.union([PrivateProvisionBrokerArmReferenceV1Schema, WorkflowBrokerRentalArmReferenceV1Schema])),
-  privateGscSchedule: z.optional(z.strictObject({ ...PrivateGscOAuthTriggerScopeSchema.shape,
-    enrollment: PrivateGscOAuthEnrollmentSchema })),
+  // Kept readable for existing development schedules that need to be allowed again.
+  privateGscSchedule: z.optional(z.unknown()),
+  brokerGscSchedule: z.optional(z.strictObject({
+    brokerId: z.string().check(z.minLength(1)),
+    permission: BrokerPermissionRefV1Schema,
+    stop: AutomationStoredContentEnvelopeV1Schema,
+  })),
   executionTarget: WorkflowRunExecutionTargetV1Schema,
   inputs: zMini.optional(WorkflowResolvedInputsV1Schema),
   visibleTeamId: visibleTeamIdSchema,

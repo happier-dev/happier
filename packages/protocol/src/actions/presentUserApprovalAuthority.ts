@@ -41,8 +41,9 @@ export function isPublicLinkCreationActionV1(actionId: string): boolean {
  */
 export function hasWorkflowTriggerArmingInputV1(actionId: string, input: unknown): boolean {
   if (actionId !== WORKFLOW_TRIGGER_ADD_ACTION_ID && actionId !== WORKFLOW_TRIGGER_UPDATE_ACTION_ID) return false;
-  const { armingCustody, termsAcceptance } = readRecord(input);
-  return armingCustody !== undefined || termsAcceptance !== undefined;
+  const { armingCustody, termsAcceptance, observationOnly, patch } = readRecord(input);
+  return armingCustody !== undefined || termsAcceptance !== undefined
+    || readRecord(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? observationOnly : patch).brokerDelivery !== undefined;
 }
 
 export function isPrivateSearchConsoleEnrollmentInputV1(actionId: string, input: unknown): boolean {
@@ -51,7 +52,7 @@ export function isPrivateSearchConsoleEnrollmentInputV1(actionId: string, input:
     : actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? readRecord(request.patch).cloudGrowth
     : undefined;
   const growth = readRecord(target);
-  return growth.jobKind === 'gsc_sync' && readRecord(growth.secret).issuer === 'private_broker';
+  return growth.jobKind === 'gsc_sync' && growth.secret === undefined;
 }
 
 type InputClause = (spec: Pick<ActionSpec, 'id' | 'requiredAuthority'>, input: unknown) => boolean;

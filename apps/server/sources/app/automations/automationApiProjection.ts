@@ -391,7 +391,9 @@ export function toAutomationDefinitionDetailApiDto(
     const gscTarget = item.cloudJobKind === 'gsc_sync' ? AutomationCloudGscTargetSchema.safeParse(item.cloudGrowthTarget) : undefined;
     const cloudGscSchedule = gscTarget?.success ? {
         siteId: gscTarget.data.siteId, property: gscTarget.data.gscProperty,
-        issuer: gscTarget.data.secret.issuer ?? 'home' as const,
+        connectedAccountId: gscTarget.data.connectedAccountId,
+        issuer: gscTarget.data.broker ? 'private_broker' as const : gscTarget.data.secret?.issuer ?? 'home' as const,
+        ...(gscTarget.data.broker ? { brokerPermission: gscTarget.data.broker.permission } : {}),
     } : undefined;
     const parsedTemplate = parseAutomationProjectionTemplateOnce(item.templateCiphertext);
     if (parsedTemplate.kind === "observationOnly") {

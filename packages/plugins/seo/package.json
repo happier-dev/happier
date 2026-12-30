@@ -6,7 +6,17 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "happier": {
+    "hostedBroker": {
+      "pluginId": "happier.seo",
+      "entry": "./hosted-broker",
+      "actions": { "gsc/sync": "read" },
+      "oauth": { "gsc": ["oauth"] },
+      "operatorApp": "gsc"
+    }
+  },
   "exports": {
+    "./hosted-broker": { "happier-source": "./src/hostedBroker.ts", "default": "./dist/hostedBroker.js" },
     "./happier-plugin-ui/connected-account-authentication": {
       "happier-source": "./src/bing.ts",
       "default": "./dist/bing.js"

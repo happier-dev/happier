@@ -1,12 +1,12 @@
 import { DeploymentHostedStopIntentV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
 
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, readBrokerSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { isPrivateBrokerEffectPendingV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -22,16 +22,15 @@ import { platformTargetSupportsRole, readPlatformDeploymentContributionKey, read
 import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, projectHostedDeploymentLifecycleOperands } from '../hostedDeploymentOperationContract';
 import { DeploymentHostedBrokerTargetReadV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
 import { lookupHostedNativePreviewCandidates } from '../hostedDeploymentPreviewLookup';
-import { openBrokerStoredEntrySecret, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
+import { brokerSavedSecretValue, openBrokerStoredEntrySecret, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import type { BrokerEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { admitBrokerPress, readBrokerSignedPressDigest } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
-const providerSecret = z.string().check(z.minLength(1));
-
 function matchesSavedSecretPin(entry: BrokerEntryRow | undefined, pin: { resourceId: string; resourceRevision: number }): entry is BrokerEntryRow {
     const ref = entry?.scope.ref;
-    return !!ref && 'savedSecret' in ref && ref.savedSecret === pin.resourceId;
+    return !!ref && 'savedSecret' in ref && ref.savedSecret === pin.resourceId
+        && readBrokerSavedSecretConsentV1(ref).purpose === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose;
 }
 
 type DeploymentJobSettings = Parameters<typeof admitBrokerPress>[0]['settings'] & BrokerEntryKeyring & Readonly<{
@@ -93,7 +92,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             preInvocationFailure: brokerUnavailable,
             run: async ([entry]) => {
                 if (!entry) return brokerUnavailable();
-                const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, providerSecret).catch(() => null);
+                const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null);
                 if (!secret || signal.aborted) return brokerUnavailable();
                 const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(target), secret, fetchProvider);
                 try {
@@ -174,7 +173,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         entry: BrokerEntryRow, role: 'observe' | 'cancel', signal: AbortSignal, fetchProvider: OutboundIdentityFetch['fetch'],
     ) {
         const { effect, operationId, providerDeploymentId } = accepted;
-        const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, providerSecret).catch(() => null);
+        const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null);
         if (!secret || signal.aborted) return brokerUnavailable();
         const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(effect.target), secret, fetchProvider);
         const operands = projectHostedDeploymentLifecycleOperands(effect,
@@ -207,7 +206,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (!key) return reply.code(403).send(brokerFailure('target_unavailable'));
         const { kind } = input.data;
         const signal = createRequestAbortSignal(reply);
-        const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, providerSecret).catch(() => null);
+        const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null);
         if (!secret || signal.aborted) return reply.code(403).send(brokerUnavailable());
 
         const operation = input.data.kind === 'options' ? { kind: 'options' as const, input: input.data.selection }
@@ -259,7 +258,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         }
 
         const secrets = new Map(await Promise.all(authority.entries.map(async entry => [
-            entry.entry_digest, await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, providerSecret).catch(() => null),
+            entry.entry_digest, await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null),
         ] as const)));
         const signal = createRequestAbortSignal(reply);
         const admitted = [];

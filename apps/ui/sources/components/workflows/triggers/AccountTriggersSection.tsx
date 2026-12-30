@@ -29,7 +29,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
 import type { AutomationDefinitionUnavailableRow } from '@/sync/domains/automations/automationTypes';
-import { usePrivateBrokerAvailable } from '@/sync/domains/plans/accountPlanResource';
+import { usePrivateBrokerAvailable, usePrivateBrokerConfigured } from '@/sync/domains/plans/accountPlanResource';
+import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -40,7 +41,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useGlobalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -56,7 +57,7 @@ import {
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, readCommittedHostedDataViewSchedule, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { newHostedDataViewAutomationDraft, readCommittedHostedDataViewSchedule, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -74,6 +75,7 @@ import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedData
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
 import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readTriggerThen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
+import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
 import { useWorkflowTriggerWriteReceipt } from './useWorkflowTriggerWriteReceipt';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
@@ -413,49 +415,53 @@ function AccountTriggerPopover(props: Readonly<{
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const searchConsole = set.cloudGscSchedule;
     const searchConsoleScheduleActive = set.enabled && savedTrigger?.enabled;
-    const eligibleForSearchConsoleAuthorization = props.refusal === undefined && Platform.OS !== 'web'
-        && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval'
-        && (searchConsoleScheduleActive ? searchConsole?.issuer === 'home' : searchConsole?.issuer === 'private_broker');
-    const brokerAvailable = usePrivateBrokerAvailable(props.accountLifetime?.scope.serverId,
-        eligibleForSearchConsoleAuthorization && props.accountLifetime !== null);
-    const canAuthorizeSearchConsole = eligibleForSearchConsoleAuthorization && brokerAvailable;
+    const canEditSearchConsole = props.refusal === undefined && searchConsole !== undefined
+        && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval';
+    const brokerConfigured = usePrivateBrokerConfigured(props.accountLifetime?.scope.serverId,
+        canEditSearchConsole && props.accountLifetime !== null);
+    const searchConsoleRuns = useWorkflowRunWindow(`trigger:${triggerId ?? ''}`, {
+        accountLifetime: props.accountLifetime,
+        enabled: Boolean(canEditSearchConsole && brokerConfigured && searchConsoleScheduleActive
+            && searchConsole?.brokerPermission && !props.pushedPage),
+        includeFailureDetails: false,
+    });
+    const latestSearchConsoleRun = searchConsoleRuns.rows.find(({ summary }) => {
+        if (summary?.origin.kind !== 'automation' || summary.origin.automationId !== set.automationId) return false;
+        const cause = summary.origin.cause;
+        return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' && cause.triggerId === triggerId
+            && cause.triggerRevision === savedTrigger?.revision;
+    })?.summary;
+    const searchConsoleNeedsConsent = latestSearchConsoleRun?.state === 'failed'
+        && hostedWorkflowNeedsNewBrokerConsent(latestSearchConsoleRun.errorCode);
+    const canAuthorizeSearchConsole = canEditSearchConsole && brokerConfigured
+        && (!searchConsoleScheduleActive || searchConsole.brokerPermission === undefined || searchConsoleNeedsConsent);
     const authorizeSearchConsole = async () => {
         if (!canAuthorizeSearchConsole || triggerId === null || !searchConsole) return;
         const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
         if (!accountLifetime?.isCurrent()) return;
-        const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
-            t('projects.deployments.platformLink.brokerPilot.packageBody'),
-            { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
-        if (packageText === null || !accountLifetime.isCurrent()) return;
         try {
-            const { PrivateGscOAuthEnrollmentSchema } = await import('@happier-dev/protocol/growth/privateGscOAuth');
-            let input: unknown;
-            try { input = JSON.parse(packageText); } catch { input = undefined; }
-            const enrollment = PrivateGscOAuthEnrollmentSchema.safeParse(input);
-            if (!enrollment.success || enrollment.data.binding.projectId !== searchConsole.siteId
-                || enrollment.data.property !== searchConsole.property) {
-                throw new WorkflowActionError({ rawCode: 'broker_scope_mismatch', message: 'broker_scope_mismatch' });
-            }
+            const { presentConnectSheet } = await import('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal');
+            if (!accountLifetime.isCurrent()) return;
+            const account = searchConsole.connectedAccountId ? { service: gscServiceRef, accountId: searchConsole.connectedAccountId } : undefined;
+            const selected = await presentConnectSheet({
+                scope: accountLifetime.scope,
+                service: gscServiceRef,
+                intent: searchConsole.brokerPermission ? 'link' : account ? 'reconnect' : 'add',
+                ...(account ? { account } : {}),
+            });
+            if (selected.kind === 'dismissed' || !accountLifetime.isCurrent()) return;
             const saved = await updateWorkflowTrigger({
                 automationId: set.automationId,
                 triggerId,
                 expectedRevision: set.revision,
-                privateGscEnrollment: enrollment.data,
                 patch: { cloudGrowth: {
                     siteId: searchConsole.siteId,
                     jobKind: 'gsc_sync',
                     gscProperty: searchConsole.property,
-                    connectedAccountId: enrollment.data.connectedAccountId,
-                    secret: {
-                        issuer: 'private_broker',
-                        resourceId: enrollment.data.binding.resourceId,
-                        revision: enrollment.data.binding.resourceRevision,
-                    },
+                    connectedAccountId: selected.account.accountId,
                 } },
             }, { accountLifetime });
-            if (!accountLifetime.isCurrent()) return;
-            publishWorkflowTriggerPostWriteFailure(saved);
-            props.onWritten(saved.set);
+            if (accountLifetime.isCurrent()) receipt.finish(saved);
         } catch (error) {
             if (accountLifetime.isCurrent()) Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
         }
@@ -552,8 +558,7 @@ function AccountTriggerPopover(props: Readonly<{
                     subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
                     subtitleLines={0} showChevron={false} /> : null}
                 {canAuthorizeSearchConsole && searchConsole ? <Item
-                    title={searchConsole.issuer === 'home' ? t('workflows.triggers.hosted.moveSearchConsoleToBroker')
-                        : t('workflows.triggers.hosted.resumeSearchConsole')}
+                    title={t('workflows.triggers.hosted.resumeSearchConsole')}
                     subtitle={searchConsole.property}
                     testID="workflows-column-trigger-search-console-broker"
                     onPress={authorizeSearchConsole} /> : null}
@@ -874,9 +879,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     if (!cloudDraft.current && delivery.outcome !== 'read') {
                         const { destination, credential, condition, outcome } = delivery;
                         if (!destination || !credential || (outcome === 'alert' && !condition)) return false;
-                        const selection = await prepareHostedDataViewDelivery(destination, credential, lifetime);
                         cloudDraft.current = newHostedDataViewAutomationDraft(view.artifactId, condition && outcome === 'alert'
-                            ? { kind: 'alert', condition, destination, selection } : { kind: 'digest', destination, selection });
+                            ? { kind: 'alert', condition, destination, credential } : { kind: 'digest', destination, credential });
                     }
                     const draft = cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId);
                     let created = false;

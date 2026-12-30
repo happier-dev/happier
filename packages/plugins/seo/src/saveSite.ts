@@ -33,7 +33,9 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const crawlAfterDeploy = input.crawlAfterDeploy ?? old?.crawlAfterDeploy;
     const syncGscDaily = input.syncGscDaily ?? old?.syncGscDaily;
     const gscConnectedAccountId = input.gscConnectedAccountId ?? null;
-    const cloudGscSecret = input.cloudGscSecret ?? (gscConnectedAccountId === old?.gscConnectedAccountId ? old?.cloudGscSecret : undefined);
+    const useBroker = input.gscCredential?.accountId === gscConnectedAccountId;
+    const cloudGscSecret = useBroker ? undefined
+        : input.cloudGscSecret ?? (gscConnectedAccountId === old?.gscConnectedAccountId ? old?.cloudGscSecret : undefined);
     const workspaceTarget = input.workspaceTarget === undefined ? old?.workspaceTarget : input.workspaceTarget;
     const sitemapPageLimit = input.sitemapPageLimit ?? old?.sitemapPageLimit;
     const checkPolicy = input.checkPolicy ?? old?.checkPolicy;
@@ -73,11 +75,11 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const placement = hasSiteTriggerWork(site, old?.workflowTriggers)
         ? (await readHistoryPlacement(site.id, context, 'write')).placement : null;
     const placementKind = placement?.placement.kind === 'cloud' ? 'cloud' : 'machine';
-    return reconcileSiteSettings(site, previous, context, placementKind, now);
+    return reconcileSiteSettings(site, previous, context, placementKind, now, useBroker);
 }
 
 async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<typeof readSite>> | null,
-    context: PluginInvocationContext, placementKind: 'cloud' | 'machine', now: number) {
+    context: PluginInvocationContext, placementKind: 'cloud' | 'machine', now: number, useBroker: boolean) {
     const old = previous?.value;
     const project = triggerProject(site);
     const refs: SiteTriggers = { ...old?.workflowTriggers };
@@ -110,7 +112,7 @@ async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<ty
             } catch (error) {
                 await cleanUpSiteTriggers(unreferencedTriggers(refs, old.workflowTriggers), context);
                 try {
-                    await enrollMissingSiteTriggers(old, surviving, context, placementKind, () => prepareDeployWatcher(old, context));
+                    await enrollMissingSiteTriggers(old, surviving, context, placementKind, () => prepareDeployWatcher(old, context), useBroker && !old.cloudGscSecret);
                 } catch (enrollError) {
                     context.services.logger.warn('SEO site trigger restore failed', {
                         siteId: site.id, code: isPluginError(enrollError) ? enrollError.code : 'unknown',
@@ -135,7 +137,7 @@ async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<ty
     }
 
     try {
-        await enrollMissingSiteTriggers(site, refs, context, placementKind, () => prepareDeployWatcher(site, context));
+        await enrollMissingSiteTriggers(site, refs, context, placementKind, () => prepareDeployWatcher(site, context), useBroker);
     } catch (error) {
         // Nothing is saved or removed yet: undoing the new enrollments leaves the site as it was.
         await cleanUpSiteTriggers(unreferencedTriggers(refs, old?.workflowTriggers), context);

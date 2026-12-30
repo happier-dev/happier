@@ -311,9 +311,7 @@ export function fetchHostedGscSync(input: {
     coveredDeployPageStarts?: readonly string[]; includeQueryPages?: boolean; http: Parameters<typeof createSearchClient>[2]; signal: AbortSignal;
 }): Promise<HostedGscSyncSnapshot> {
     const { latestFinalDate, gscProperty, accessToken, http, signal, deployDays, coveredDeployPageStarts, includeQueryPages } = input;
-    if (!gscProperty.trim() || (latestFinalDate !== undefined
-        && (!/^\d{4}-\d{2}-\d{2}$/.test(latestFinalDate) || !Number.isFinite(Date.parse(latestFinalDate))
-            || date(Date.parse(latestFinalDate)) !== latestFinalDate))) {
+    if (!gscProperty.trim() || (latestFinalDate !== undefined && !isSearchAnalyticsDate(latestFinalDate))) {
         throw new PluginError({ code: 'invalid_input' });
     }
     return fetchSearchRows(createSearchClient(gscProperty, { authorization: `Bearer ${accessToken}` }, http, signal),
@@ -641,8 +639,13 @@ export async function readCloudCannibalization(site: Site, service: CloudHistory
     return retainedKeywordFindings(site, rows, context);
 }
 
+export function isSearchAnalyticsDate(value: string): boolean {
+    const timestamp = Date.parse(value);
+    return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(timestamp) && date(timestamp) === value;
+}
+
 function searchDate(value: string | undefined) {
-    if (value !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || date(Date.parse(value)) !== value)) {
+    if (value !== undefined && !isSearchAnalyticsDate(value)) {
         throw new PluginError({ code: 'gsc_invalid_date' });
     }
     return value ?? null;

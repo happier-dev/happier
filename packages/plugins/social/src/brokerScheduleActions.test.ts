@@ -142,7 +142,7 @@ it('replaces the approval on a time-only edit and stops only after the current s
     await actions[SOCIAL_ACTIONS.scheduledUpdate].run({ scheduledPostId, account, scheduledAt: 3000 }, press);
     expect(review).toHaveBeenLastCalledWith({
         automationId: 'automation-1', triggerId: 'schedule-trigger', triggerRevision: 1, scheduledAt: 3000,
-        targets: [{ account, parts: [{ text: 'Ready to ship' }] }], replaces: original,
+        targets: [{ account, parts: [{ text: 'Ready to ship' }] }], replaces: original, predecessorStop: stop,
     });
     expect(fixture.cloudPosts.get(scheduledPostId)?.value.brokerPublication?.permission).toEqual(replacement);
     const cancel = stopAction();
@@ -347,7 +347,7 @@ it('stages a group without its stopped member and reuses the replacement when a 
     expect(review.mock.calls).toEqual([
         [expect.objectContaining({ targets: accounts.map(account => ({ account, parts })) })],
         [{ automationId: 'automation-1', triggerId: 'schedule-trigger', triggerRevision: 1, scheduledAt: 2000,
-            replaces: original, targets: accounts.slice(1).map(account => ({ account, parts })) }],
+            replaces: original, predecessorStop: stop, targets: accounts.slice(1).map(account => ({ account, parts })) }],
     ]);
     expect(fixture.active()).toMatchObject({
         triggerRevision: 1, cloudGrowth: { scheduledPostId: second, additionalScheduledPostIds: [third] },
@@ -360,7 +360,7 @@ it('stages a group without its stopped member and reuses the replacement when a 
     await actions[SOCIAL_ACTIONS.scheduledUpdate].run({ scheduledPostId: second!, scheduledAt: 3000 }, press);
     expect(review).toHaveBeenLastCalledWith({
         automationId: 'automation-1', triggerId: 'schedule-trigger', triggerRevision: 2, scheduledAt: 3000,
-        replaces: replacement, targets: accounts.slice(1).map(account => ({ account, parts })),
+        replaces: replacement, predecessorStop: stop, targets: accounts.slice(1).map(account => ({ account, parts })),
     });
     expect(fixture.active()).toMatchObject({
         triggerRevision: 2, cloudGrowth: { scheduledPostId: second, additionalScheduledPostIds: [third] },

@@ -564,8 +564,13 @@ export function registerAutomationV3Routes(
         return { clearedRuns: result.clearedRuns } satisfies z.infer<typeof AutomationV3ClearRunHistoryResponseSchema>;
     });
 
-    const preHandlerForAutomationArming = (request: FastifyRequest<{ Body?: { restrictedArmingGrant?: unknown; termsAcceptance?: unknown } | null }>, reply: FastifyReply) =>
+    const preHandlerForAutomationArming = (request: FastifyRequest<{ Body?: {
+        restrictedArmingGrant?: unknown;
+        termsAcceptance?: unknown;
+        observationOnly?: { brokerDelivery?: unknown };
+    } | null }>, reply: FastifyReply) =>
         request.body?.restrictedArmingGrant !== undefined || request.body?.termsAcceptance !== undefined
+            || request.body?.observationOnly?.brokerDelivery !== undefined
             ? requireNonMachinePresentUserSignIn(request, reply)
             : requirePresentUser(request, reply);
 

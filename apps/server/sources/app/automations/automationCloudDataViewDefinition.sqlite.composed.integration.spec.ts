@@ -114,6 +114,44 @@ describe('hosted Data View Automation definition', () => {
         }, { authentication: 'real' });
     });
 
+    it('admits a Broker delivery schedule only from the present Account sign-in', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const view = await db.dataView.create({ data: {
+            accountId: owner.id, viewArtifactId: randomUUID(), sourceKind: 'broker_delivery',
+            sourceRef: { kind: 'broker_delivery' }, revision: 1,
+            hostedSourceCiphertext: new Uint8Array(), rowLimit: 1000, outputBytesLimit: 65536,
+        } });
+        const [agentToken, personToken] = await Promise.all([
+            auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' }),
+            auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' }),
+        ]);
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const automationId = randomUUID();
+            const payload = {
+                automationId, name: 'Checkout', enabled: true, assignments: [],
+                cloudDataView: { dataViewId: view.id, revision: 1 },
+                observationOnly: { kind: 'observationOnly', templateVersion: 1, brokerDelivery: {
+                    brokerId: 'schedule-broker',
+                    permission: { permissionId: randomUUID(), permissionDigest: Buffer.alloc(32, 0xaa).toString('base64url') },
+                    input: { sealedOperand: { keyId: 'broker-key', ciphertext: 'YQ' } },
+                } },
+                triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
+                    kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 1_000_000 },
+                } }],
+            };
+            const save = (credential: string) => app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { authorization: `Bearer ${credential}` }, payload });
+            const refused = await save(agentToken);
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: 'present_user_required' });
+            expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
+
+            const created = await save(personToken);
+            expect(created.statusCode, created.body).toBe(200);
+            expect(created.json()).toMatchObject({ id: automationId, observationOnly: payload.observationOnly });
+        }, { authentication: 'real' });
+    });
+
     it('keeps the reviewed recurring start on Home create and re-enable', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const view = await db.dataView.create({ data: {

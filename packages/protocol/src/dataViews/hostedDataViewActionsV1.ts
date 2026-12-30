@@ -86,6 +86,17 @@ export const HostedDataViewPublishInputV1Schema = z.strictObject({
 export const HostedDataViewPublishInputV1ProtocolSchema = projectZodProtocolSchema(HostedDataViewPublishInputV1Schema);
 export type HostedDataViewPublishInputV1 = z.infer<typeof HostedDataViewPublishInputV1Schema>;
 
+export const HostedDataViewBrokerPublishInputV1Schema = z.strictObject({
+  id: HostedDataViewPublishInputV1Schema.shape.id,
+  viewArtifactId: HostedDataViewPublishInputV1Schema.shape.viewArtifactId,
+  viewRevision: HostedDataViewPublishInputV1Schema.shape.viewRevision,
+  expectedRevision: HostedDataViewPublishInputV1Schema.shape.expectedRevision,
+  source: z.strictObject({ kind: z.literal('broker_delivery') }),
+});
+export const HostedDataViewPublishRequestV1Schema = z.union([
+  HostedDataViewPublishInputV1Schema, HostedDataViewBrokerPublishInputV1Schema,
+]);
+
 export const HostedDataViewPublishFailureV1Schema = z.strictObject({ ok: z.literal(false), code: z.enum([
   'data_view_invalid_request', 'data_view_consent_required', 'data_view_access_denied',
   'needs_machine_or_cloud_delivery_consent',

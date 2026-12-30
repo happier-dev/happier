@@ -327,6 +327,23 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         outcome: { kind: 'failed', errorCode: delivery.code } });
                     return;
                 }
+                if (delivery.kind === 'broker') {
+                    const { runBrokerHostedDataViewDelivery } = await import('@/app/dataViews/runBrokerHostedDataViewDelivery');
+                    const result = await runBrokerHostedDataViewDelivery(claim, delivery, env, signal);
+                    if (signal.aborted) return;
+                    if (result.cleanupCode) {
+                        warn({ module: 'growth-worker', runId: claim.runId, code: result.cleanupCode },
+                            'Data View cleanup failed');
+                    }
+                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                        outcome: result.outcome, projection: result.projection });
+                    return;
+                }
+                if (view.sourceKind === 'broker_delivery') {
+                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                        outcome: { kind: 'failed', errorCode: 'data_view_rearm_required' } });
+                    return;
+                }
                 if (delivery.kind === 'ready' && delivery.retry) {
                     let outcome;
                     if (delivery.intent === 'alert') {
@@ -610,29 +627,37 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
     const target = claim.gscTarget;
     if (!target) return { ok: false, error: 'invalid_input' };
     const { siteId, requesterAccountId } = claim;
-    const { gscProperty, secret } = target;
+    const { gscProperty, secret, broker } = target;
+    const { hasPrivateDeploymentBrokerSubmission } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
+    if (!broker && (!secret || secret.issuer === 'private_broker' || hasPrivateDeploymentBrokerSubmission(env))) {
+        return { ok: false, error: 'gsc_rearm_required' };
+    }
     const [{ createHostedGrowthStore }, { reserveCloudGrowthOccurrenceUsage }, { selectVerifiedCloudGrowthJob }] = await Promise.all([
         import('@/app/growth/growthStore'),
         import('@/app/automations/automationCloudGrowthUsage'),
         import('@/app/growth/verifiedCloudGrowthJobs'),
     ]);
     const entry = selectVerifiedCloudGrowthJob('gsc_sync');
-    const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty, secret });
-    if (!parsed.success) return { ok: false, error: 'invalid_input' };
     const store = createHostedGrowthStore(requesterAccountId);
     const placement = await store.readPlacement(siteId);
     if (placement?.placement.kind !== 'cloud') return { ok: false, error: 'placement_conflict' };
-    const grant = secret.issuer === 'private_broker' ? null : await readHomeGscCredential(claim, secret);
-    if (grant && !grant.ok) return grant;
+    let sync: (basis: HostedGscSyncBasis) => Promise<GscSyncResult>;
+    if (broker) {
+        sync = basis => runBrokerGscSync(claim, target, broker, env, signal, basis);
+    } else {
+        const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty, secret });
+        if (!parsed.success) return { ok: false, error: 'invalid_input' };
+        const grant = await readHomeGscCredential(claim, parsed.data.secret);
+        if (!grant.ok) return grant;
+        sync = basis => runHomeGscSync(entry, parsed.data, target.connectedAccountId, grant.value, attempt.runId, env, signal, basis);
+    }
     const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, signal);
     if (!reservation.ok) return reservation;
     try {
         signal.throwIfAborted();
         const { queryPageDimensions, readHostedGscSyncBasis } = await import('@happier-dev/plugins-seo/hosted');
         const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, gscProperty, Date.now(), signal);
-        const result = grant
-            ? await runHomeGscSync(entry, parsed.data, target.connectedAccountId, grant.value, attempt.runId, env, signal, basis)
-            : await runBrokerGscSync(claim, target, env, signal, basis);
+        const result = await sync(basis);
         if (!result.ok) return result;
         const { value } = result;
         signal.throwIfAborted();
@@ -659,7 +684,7 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
 
 type GscTarget = NonNullable<GscSyncClaim['gscTarget']>;
 
-async function readHomeGscCredential(claim: GscSyncClaim, { resourceId }: GscTarget['secret']) {
+async function readHomeGscCredential(claim: GscSyncClaim, { resourceId }: NonNullable<GscTarget['secret']>) {
     const [{ mintGrowthWorkerSecretUseInTx }, { readHostedWorkerMaterialInTx }] = await Promise.all([
         import('@/app/account/savedSecrets/admittedSecretUse'),
         import('@/app/account/savedSecrets/savedSecretResourceService'),
@@ -729,26 +754,31 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
     return { ok: true, value: await entry.execute(job, accessToken, signal, basis) };
 }
 
-async function runBrokerGscSync(claim: GscSyncClaim, target: GscTarget, env: NodeJS.ProcessEnv,
-    signal: AbortSignal, { latestFinalDate, deployDays, coveredDeployPageStarts }: HostedGscSyncBasis): Promise<GscSyncResult> {
-    const [{ readCurrentServerIdentityId }, { submitPrivateBrokerRequest },
-        { PRIVATE_BROKER_GSC_RUN_PATH, PrivateGscScheduledRunSchema, PrivateGscSyncResultSchema }] = await Promise.all([
+async function runBrokerGscSync(claim: GscSyncClaim, target: GscTarget, broker: NonNullable<GscTarget['broker']>,
+    env: NodeJS.ProcessEnv, signal: AbortSignal,
+    { latestFinalDate, deployDays, coveredDeployPageStarts }: HostedGscSyncBasis): Promise<GscSyncResult> {
+    const [{ readCurrentServerIdentityId }, { submitPrivateBrokerRequest }, { hostedGscSyncSnapshotSchema },
+        { SEO_ACTION_IDS, seoActionId }, { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema }, { BrokerScheduledJobV1Schema }] = await Promise.all([
         import('@/app/serverIdentity/serverIdentity'),
         import('@/app/deployments/privateBroker/submitPrivateBrokerOperation'),
-        import('@/app/growth/privateGscScheduledContract'),
+        import('@happier-dev/plugins-seo/hosted'),
+        import('@happier-dev/plugins-seo/identity'),
+        import('@happier-dev/protocol/broker/brokerJobV1'),
+        import('@happier-dev/protocol/broker/brokerPermissionV1'),
     ]);
-    const input = PrivateGscScheduledRunSchema.safeParse({
-        homeId: await readCurrentServerIdentityId(env), accountId: claim.requesterAccountId,
-        resourceId: target.secret.resourceId, resourceRevision: target.secret.revision,
-        siteId: claim.siteId, automationId: claim.automationId, triggerId: claim.triggerId,
-        triggerRevision: claim.causeTriggerRevision, property: target.gscProperty, connectedAccountId: target.connectedAccountId,
-        scheduledFor: claim.causeScheduledFor, leaseExpiresAt: claim.leaseExpiresAt.getTime(), latestFinalDate,
-        ...(deployDays.length ? { deployDays, coveredDeployPageStarts } : {}),
+    const homeId = await readCurrentServerIdentityId(env);
+    if (!homeId) return { ok: false, error: 'broker_operation_unavailable' };
+    const input = BrokerScheduledJobV1Schema.parse({
+        occurrence: { v: 1, brokerId: broker.brokerId, homeId, kind: 'schedule', permission: broker.permission,
+            ownerAccountId: claim.requesterAccountId, actionId: seoActionId(SEO_ACTION_IDS.gscSync), scheduledFor: claim.causeScheduledFor },
+        input: { property: target.gscProperty, accountId: target.connectedAccountId },
+        runtime: {
+            ...(latestFinalDate ? { latestFinalDate } : {}),
+            ...(deployDays.length ? { deployDays, coveredDeployPageStarts } : {}),
+        },
     });
-    if (!input.success) return { ok: false, error: 'gsc_rearm_required' };
-    // Older brokers accept the same strict body and ignore the optional query parameter.
-    const query = new URLSearchParams({ includeQueryPages: '1' });
-    const answer = await submitPrivateBrokerRequest(PRIVATE_BROKER_GSC_RUN_PATH, input.data, PrivateGscSyncResultSchema, signal, undefined, query);
-    return answer.ok ? { ok: true, value: answer.snapshot }
-        : { ok: false, error: answer.errorCode ?? 'broker_operation_unavailable' };
+    const answer = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, input, BrokerJobSuccessV1Schema, signal, env);
+    if (!answer.ok) return { ok: false, error: answer.errorCode ?? 'broker_operation_unavailable' };
+    const snapshot = hostedGscSyncSnapshotSchema.safeParse(answer.result);
+    return snapshot.success ? { ok: true, value: snapshot.data } : { ok: false, error: 'gsc_invalid_response' };
 }

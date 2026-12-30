@@ -1243,93 +1243,109 @@ it('admits a Cloud Search Console interval without a Machine assignment', async 
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined, undefined);
 });
 
-it.each(['move', 'pause and renew'] as const)('can %s an existing Search Console trigger without replacing its identity', async lifecycle => {
+it.each([true, false])('allows a legacy Search Console schedule again when its enabled flag is %s', async enabled => {
   const f = fixture();
-  const legacyGrowth = { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
-    connectedAccountId: 'gsc-one', secret: { resourceId: 'saved-gsc', revision: 1 } } as const;
-  const initial = await f.actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth: legacyGrowth, trigger });
+  const cloudGrowth = { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+    connectedAccountId: 'new-google-account' } as const;
+  const initial = await f.actions.add({ target: { kind: 'inline', definition }, project,
+    cloudGrowth: { ...cloudGrowth, connectedAccountId: 'old-google-account', secret: { resourceId: 'saved-gsc', revision: 1 } }, trigger });
+  const automationId = initial.set.automationId;
   const triggerId = initial.set.triggers[0]!.id;
-  const cloudGrowth = { ...legacyGrowth, secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 2 } } as const;
-  const enrollment = { binding: { homeId: 'home', brokerId: 'broker', accountId: 'account-a', tenantId: 'tenant',
-    projectId: cloudGrowth.siteId, resourceId: cloudGrowth.secret.resourceId, resourceRevision: 2 }, property: cloudGrowth.gscProperty,
-    connectedAccountId: cloudGrowth.connectedAccountId, accountSigningPublicKey: 'A'.repeat(2603), proofLifetimeMs: 60_000 };
-  const startsAt = Date.now() + trigger.schedule.everyMs;
-  const preparePrivateGscSchedule = vi.fn(async () => ({ startsAt, enrollment }));
+  const original = f.rows.get(automationId)!;
+  f.rows.set(automationId, { ...original, enabled, triggers: original.triggers.map(item => ({ ...item, enabled })),
+    cloudGscSchedule: { siteId: cloudGrowth.siteId, property: cloudGrowth.gscProperty,
+      issuer: 'private_broker', connectedAccountId: 'old-google-account' } });
+  const firstOccurrence = Date.now() + trigger.schedule.everyMs;
+  const permission = { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43) };
+  const broker = { brokerId: 'broker', permission, stop: { t: 'encrypted' as const, c: 'private-stop' } };
+  const preparePrivateGscSchedule: WorkflowTriggerActionsDependencies['preparePrivateGscSchedule'] = async () =>
+    ({ startsAt: firstOccurrence, broker });
   const withdrawPrivateGscSchedule = vi.fn(async () => {});
   const reconcile = vi.fn<WorkflowTriggerActionsDependencies['automations']['reconcile']>(async (id, request) => {
     const saved = await f.deps.automations.reconcile(id, request);
-    if (request.cloudGrowth?.jobKind !== 'gsc_sync') return saved;
-    const projected = { ...saved, cloudGscSchedule: { siteId: request.cloudGrowth.siteId,
-      property: request.cloudGrowth.gscProperty, issuer: request.cloudGrowth.secret.issuer ?? 'home' as const } };
+    const growth = request.cloudGrowth;
+    if (growth?.jobKind !== 'gsc_sync' || !growth.broker) return saved;
+    const projected = { ...saved, cloudGscSchedule: { siteId: growth.siteId, property: growth.gscProperty,
+      connectedAccountId: growth.connectedAccountId, issuer: 'private_broker' as const, brokerPermission: growth.broker.permission } };
     f.rows.set(id, projected);
     return projected;
   });
-  const withdrawPrivateGscAccess = vi.fn(async (): Promise<void> => { throw new Error('broker away'); });
-  const actions = createWorkflowTriggerActions({ ...f.deps, preparePrivateGscSchedule, withdrawPrivateGscSchedule, withdrawPrivateGscAccess,
+  const actions = createWorkflowTriggerActions({ ...f.deps, preparePrivateGscSchedule, withdrawPrivateGscSchedule,
     automations: { ...f.deps.automations, reconcile } });
-  const input = { automationId: initial.set.automationId, triggerId, expectedRevision: initial.set.revision, patch: { cloudGrowth } };
+  const input = { automationId, triggerId, expectedRevision: initial.set.revision, patch: { cloudGrowth } };
   const installed = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
   await expect(actions.update(input, ownCaller)).rejects.toMatchObject({ code: 'present_user_required' });
-  expect(reconcile).not.toHaveBeenCalled();
   const written = await actions.update(input, installed);
-  expect(written.triggerId).toBe(triggerId);
-  expect(written.set.automationId).toBe(initial.set.automationId);
-  expect(preparePrivateGscSchedule).toHaveBeenCalledWith({ cloudGrowth, automationId: initial.set.automationId, triggerId,
-    triggerRevision: 1, schedule: trigger.schedule }, undefined);
-  expect(reconcile).toHaveBeenCalledWith(initial.set.automationId, expect.objectContaining({
-    cloudGrowth, assignments: [], triggers: [expect.objectContaining({ triggerId, enabled: true,
-      trigger: { kind: 'schedule', schedule: trigger.schedule, advanceRevision: true }, intervalStartsAt: startsAt })],
-  }), expect.anything(), undefined, undefined, installed);
-  if (lifecycle === 'move') return;
-
-  const paused = await actions.update({ automationId: written.set.automationId, triggerId,
-    expectedRevision: written.set.revision, patch: { enabled: false } }, installed);
-  expect(paused.set.triggers[0]).toMatchObject({ id: triggerId, enabled: false });
-  expect(withdrawPrivateGscSchedule).toHaveBeenCalledOnce();
-  const renew = { ...input, expectedRevision: paused.set.revision };
-  await expect(actions.update(renew, ownCaller)).rejects.toMatchObject({ code: 'present_user_required' });
-  await expect(actions.update(renew, installed)).resolves.toMatchObject({
-    set: { automationId: initial.set.automationId, enabled: true, triggers: [{ id: triggerId, enabled: true }] },
-  });
-  // Pausing keeps the access; removing the schedule ends it, and says so when that could not be confirmed.
-  expect(withdrawPrivateGscAccess).not.toHaveBeenCalled();
-  // A second schedule on the same access keeps it until the last one goes.
-  const second = await f.actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth: legacyGrowth, trigger });
-  await actions.update({ automationId: second.set.automationId, triggerId: second.set.triggers[0]!.id,
-    expectedRevision: second.set.revision, patch: { cloudGrowth } }, installed);
-  expect(await actions.remove({ automationId: second.set.automationId }, installed)).not.toHaveProperty('postWriteFailure');
-  expect(withdrawPrivateGscAccess).not.toHaveBeenCalled();
-  // Renewing with other access ends the access it replaces.
-  const renewed = { ...enrollment, binding: { ...enrollment.binding, resourceId: 'broker:other-gsc' } };
-  preparePrivateGscSchedule.mockResolvedValueOnce({ startsAt, enrollment: renewed });
-  const current = (await actions.list({ automationId: initial.set.automationId })).sets[0]!;
-  const again = await actions.update({ automationId: current.automationId, triggerId, expectedRevision: current.revision,
-    patch: { enabled: false } }, installed);
-  await expect(actions.update({ ...input, expectedRevision: again.set.revision,
-    patch: { cloudGrowth: { ...cloudGrowth, secret: { ...cloudGrowth.secret, resourceId: 'broker:other-gsc' } } } }, installed))
-    .resolves.toMatchObject({ postWriteFailure: { errorCode: 'gsc_access_withdrawal_unconfirmed' } });
-  expect(withdrawPrivateGscAccess).toHaveBeenLastCalledWith(enrollment, 'replaced', undefined);
-  await expect(actions.remove({ automationId: initial.set.automationId }, installed)).resolves.toMatchObject({
-    deleted: true, postWriteFailure: { errorCode: 'gsc_access_withdrawal_unconfirmed' },
-  });
-  expect(withdrawPrivateGscAccess).toHaveBeenLastCalledWith(renewed, 'removed', undefined);
-  expect(f.rows.has(initial.set.automationId)).toBe(false);
+  expect(written.set).toMatchObject({ automationId, enabled: true, cloudGscSchedule: {
+    connectedAccountId: 'new-google-account', brokerPermission: permission }, triggers: [{ id: triggerId, enabled: true }] });
+  await expect(actions.update({ automationId, triggerId, patch: { enabled: false } }, installed)).resolves
+    .toMatchObject({ set: { automationId, triggers: [{ id: triggerId, enabled: false }] } });
+  expect(withdrawPrivateGscSchedule).toHaveBeenCalledWith(broker, undefined);
 });
+
+
+it.each(['committed', 'refused', 'unconfirmed'] as const)(
+  'settles a Search Console replacement after a %s Home write', async outcome => {
+    const f = fixture();
+    const oldGrowth = { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+      connectedAccountId: 'old-google-account' } as const;
+    const cloudGrowth = { ...oldGrowth, connectedAccountId: 'new-google-account' };
+    const incumbent = { brokerId: 'broker', permission: { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d',
+      permissionDigest: 'A'.repeat(43) }, stop: { t: 'encrypted' as const, c: 'incumbent-stop' } };
+    const candidate = { ...incumbent, permission: { permissionId: '139de999-bfca-43d9-ba9a-410c7554cd9d',
+      permissionDigest: 'Q'.repeat(43) }, stop: { t: 'encrypted' as const, c: 'candidate-stop' } };
+    const firstOccurrence = Date.now() + trigger.schedule.everyMs;
+    const preparePrivateGscSchedule = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['preparePrivateGscSchedule']>>()
+      .mockResolvedValueOnce({ startsAt: firstOccurrence, broker: incumbent })
+      .mockResolvedValueOnce({ startsAt: firstOccurrence, broker: candidate });
+    const withdrawn: string[] = [];
+    const withdrawPrivateGscSchedule: NonNullable<WorkflowTriggerActionsDependencies['withdrawPrivateGscSchedule']> = async broker => {
+      withdrawn.push(broker.permission.permissionId);
+    };
+    const installed = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const actions = createWorkflowTriggerActions({ ...f.deps, preparePrivateGscSchedule, withdrawPrivateGscSchedule,
+      automations: { ...f.deps.automations, async reconcile(id, request) {
+        expect(withdrawn).toEqual([]);
+        if (outcome === 'refused') throw Object.assign(new Error('conflict'), { code: 'currentness_conflict' });
+        if (outcome === 'unconfirmed') throw Object.assign(new Error('lost response'), { code: 'workflow_outcome_unresolved' });
+        const saved = await f.deps.automations.reconcile(id, request);
+        f.rows.set(id, { ...saved, cloudGscSchedule: { issuer: 'private_broker', siteId: cloudGrowth.siteId,
+          property: cloudGrowth.gscProperty, connectedAccountId: cloudGrowth.connectedAccountId, brokerPermission: candidate.permission } });
+        throw Object.assign(new Error('lost response'), { code: 'workflow_outcome_unresolved' });
+      } },
+    });
+    const initial = await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth: oldGrowth, trigger }, installed);
+    const automationId = initial.set.automationId;
+    const triggerId = initial.set.triggers[0]!.id;
+    const row = f.rows.get(automationId)!;
+    f.rows.set(automationId, { ...row, cloudGscSchedule: { issuer: 'private_broker', siteId: oldGrowth.siteId,
+      property: oldGrowth.gscProperty, connectedAccountId: oldGrowth.connectedAccountId, brokerPermission: incumbent.permission } });
+
+    const update = actions.update({ automationId, triggerId, expectedRevision: initial.set.revision, patch: { cloudGrowth } }, installed);
+    if (outcome === 'committed') {
+      await expect(update).resolves.toMatchObject({ set: { cloudGscSchedule: { brokerPermission: candidate.permission } } });
+      expect(withdrawn).toEqual([incumbent.permission.permissionId]);
+    } else {
+      await expect(update).rejects.toMatchObject({ code: outcome === 'refused' ? 'currentness_conflict' : 'workflow_outcome_unresolved' });
+      expect(f.rows.get(automationId)?.cloudGscSchedule?.brokerPermission).toEqual(incumbent.permission);
+      expect(withdrawn).toEqual(outcome === 'refused' ? [candidate.permission.permissionId] : []);
+    }
+  },
+);
 
 it('requires installed consent and preserves the exact first Search Console occurrence', async () => {
   const f = fixture();
   const firstOccurrence = Date.now() + trigger.schedule.everyMs;
   const create = vi.fn(f.deps.automations.create);
   const cloudGrowth = { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com', connectedAccountId: 'gsc-one',
-    secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 1 } } as const;
+  } as const;
   const input = { target: { kind: 'inline' as const, definition }, project, cloudGrowth, trigger };
   const installed = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
   const withoutProof = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, create } });
   await expect(withoutProof.add(input, installed)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
-  const enrollment = { binding: { homeId: 'home', brokerId: 'broker', accountId: 'account-a', tenantId: 'tenant',
-    projectId: cloudGrowth.siteId, resourceId: cloudGrowth.secret.resourceId, resourceRevision: 1 }, property: cloudGrowth.gscProperty,
-    connectedAccountId: cloudGrowth.connectedAccountId, accountSigningPublicKey: 'A'.repeat(2603), proofLifetimeMs: 60_000 };
-  const preparePrivateGscSchedule = vi.fn(async () => ({ startsAt: firstOccurrence, enrollment }));
+  const broker = { brokerId: 'broker', permission: { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d',
+    permissionDigest: 'A'.repeat(43) }, stop: { t: 'encrypted' as const, c: 'private-stop' } };
+  const preparePrivateGscSchedule = vi.fn(async () => ({ startsAt: firstOccurrence, broker }));
   const actions = createWorkflowTriggerActions({ ...f.deps, preparePrivateGscSchedule, automations: { ...f.deps.automations, create } });
   await expect(actions.add(input, ownCaller)).rejects.toMatchObject({ code: 'present_user_required' });
   expect(create).not.toHaveBeenCalled();
@@ -1338,7 +1354,7 @@ it('requires installed consent and preserves the exact first Search Console occu
   const triggerId = written.set.triggers[0]?.id;
   expect(preparePrivateGscSchedule).toHaveBeenCalledWith({ cloudGrowth, automationId: written.set.automationId,
     triggerId, triggerRevision: 0, schedule: trigger.schedule }, undefined);
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [],
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth: { ...cloudGrowth, broker: { brokerId: broker.brokerId, permission: broker.permission } }, assignments: [],
     triggers: [{ triggerId, trigger, intervalStartsAt: firstOccurrence }] }), undefined, undefined, installed);
 });
 

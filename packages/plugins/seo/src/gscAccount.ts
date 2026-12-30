@@ -88,19 +88,36 @@ export function parseHostedGscCredential(value: string): Readonly<{
     return { kind: 'service-account', ...parseHostedGscServiceAccount(value) };
 }
 
+export function createGscAuthorizationUrl(
+    input: Parameters<typeof buildOAuthAuthorizationCodeUrl>[1],
+    client: Parameters<typeof buildOAuthAuthorizationCodeUrl>[2],
+) {
+    const authorizationUrl = buildOAuthAuthorizationCodeUrl(GSC_OAUTH_AUTHORIZE_URL, input, client, 'consent');
+    if (!authorizationUrl) return null;
+    const url = new URL(authorizationUrl);
+    url.searchParams.set('access_type', 'offline');
+    return url.href;
+}
+
+export function readGscOAuthCredentialValues(clientId: string, grant: {
+    refreshToken: string; accessToken: string; expiresAtMs: number;
+}) {
+    return { oauthClientId: clientId, refreshToken: grant.refreshToken, accessToken: grant.accessToken,
+        expiresAtMs: String(grant.expiresAtMs) };
+}
+
 const runtime: ConnectedAccountRuntime = {
     authentication: { modes: { [oauthMode]: { kind: 'oauthAuthorizationCode',
+        hostedAuthorizationOrigin: new URL(GSC_OAUTH_AUTHORIZE_URL).origin,
         async begin(input, context, options) {
             const signal = options?.signal ?? context.signal;
             const client = await context.configuration.getPublicOAuthClient?.({ signal });
             if (!client || !client.scopes.includes(GSC_OAUTH_SCOPE)) return publicOAuthClientUnavailable('Google', 'gsc_oauth_unavailable',
                 'This Home has no Google Search Console sign-in configured. Use a service account JSON key.');
-            const authorizationUrl = buildOAuthAuthorizationCodeUrl(GSC_OAUTH_AUTHORIZE_URL, input, client, 'consent');
+            const authorizationUrl = createGscAuthorizationUrl(input, client);
             if (!authorizationUrl) return { status: 'rejected', diagnostic: invalidCredentials };
-            const url = new URL(authorizationUrl);
-            url.searchParams.set('access_type', 'offline');
             await context.attemptCredentials.set('oauthClientId', client.clientId, { signal });
-            return { status: 'awaitingOAuthRedirect', authorizationUrl: url.href,
+            return { status: 'awaitingOAuthRedirect', authorizationUrl,
                 issuer: 'https://accounts.google.com' };
         },
         async complete(input, context, options) {
@@ -113,12 +130,8 @@ const runtime: ConnectedAccountRuntime = {
                 const grant = await context.configuration.exchangeConfidentialOAuth({ clientId,
                     grant: { kind: 'authorizationCode', code: input.code, verifier: input.pkceVerifier,
                         redirectUri: input.callbackUrl } }, { signal });
-                await Promise.all([
-                    context.attemptCredentials.set('oauthClientId', clientId, { signal }),
-                    context.attemptCredentials.set('refreshToken', grant.refreshToken, { signal }),
-                    context.attemptCredentials.set('accessToken', grant.accessToken, { signal }),
-                    context.attemptCredentials.set('expiresAtMs', String(grant.expiresAtMs), { signal }),
-                ]);
+                await Promise.all(Object.entries(readGscOAuthCredentialValues(clientId, grant))
+                    .map(([key, value]) => context.attemptCredentials.set(key, value, { signal })));
                 return { status: 'connected', displayName: 'Google Search Console', scopes: [GSC_OAUTH_SCOPE], expiresAt: grant.expiresAtMs };
             } catch (error) {
                 const code = error instanceof Error && 'code' in error && typeof error.code === 'string'

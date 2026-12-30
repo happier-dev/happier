@@ -114,7 +114,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
                 if (SavedSecretResourceMaterialSelectionV1Schema.safeParse({ resourceId: params.resourceId, expectedRevision }).success) {
                     try {
                         const entry = await readOwnedDeploymentSavedSecretBrokerEntry(context, {
-                            resourceId: params.resourceId, resourceRevision: expectedRevision,
+                            resourceId: params.resourceId, resourceRevision: expectedRevision, consent: null,
                         }, context.invocationSignal).catch((error: unknown) => {
                             context.invocationSignal?.throwIfAborted();
                             context.assertCurrent();

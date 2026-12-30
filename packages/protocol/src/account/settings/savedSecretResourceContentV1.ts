@@ -18,6 +18,9 @@ export {
   isHomeCloudSessionConsent,
   HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
   isHostedDeploymentSavedSecretConsentV1,
+  isBrokerHostedSavedSecretConsentV1,
+  readBrokerSavedSecretConsentV1,
+  type BrokerHostedSavedSecretConsentV1,
   type SavedSecretBrokerEntryV1,
   type HomeCloudSessionCredentialCopyV1,
   type HostedWorkerSecretServiceV1,
@@ -51,6 +54,8 @@ import {
   SavedSecretExternalSourceV1Schema,
   type SavedSecretExternalSourceV1,
   isHomeCloudSessionConsent,
+  projectSavedSecretBrokerMarkerV1,
+  matchesSavedSecretBrokerMarkerV1,
   type HomeCloudSessionCredentialCopyV1,
   type HostedWorkerSecretConsentV1,
   SavedSecretResourceSourceV1Schema,
@@ -193,7 +198,7 @@ export function sealSavedSecretResourceStoredContentV1(
   if (ref && (!('savedSecret' in ref) || ref.savedSecret !== params.resourceId)) {
     throw new Error('Broker entry is for another Saved Secret');
   }
-  const broker = entry ? { broker: { entryDigest: entry.entryDigest } } : {};
+  const broker = entry ? { broker: projectSavedSecretBrokerMarkerV1(entry) } : {};
   const ownerKey = params.ownerKeys?.[0];
   const ownerProof = ownerKey
     ? encodeBase64(hmac(sha256, ownerKey, savedSecretOwnerProofInput(params.resourceId, JSON.parse(JSON.stringify(content)))), 'base64url')
@@ -289,7 +294,7 @@ export function openSavedSecretResourceStoredContentV1(
     }
     if (recognized && !validSavedSecretOwnerProof(params.resourceId, decoded.content, payload.data.ownerProof, ownerKeys)) return null;
     const content = payload.data.content;
-    if (content.v === 4 || storedContent.data.broker?.entryDigest !== (content.v === 1 ? content.brokerEntry?.entryDigest : undefined)) {
+    if (content.v === 4 || !matchesSavedSecretBrokerMarkerV1(storedContent.data.broker, content.v === 1 ? content.brokerEntry : undefined)) {
       return null;
     }
     return content;

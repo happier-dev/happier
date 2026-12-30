@@ -4,7 +4,7 @@ import type { ItemRecipientAdmissionV1 } from '@happier-dev/protocol/teams/itemS
 import { readItemShareAdmissions } from '@/sync/ops/teams/shareRecordTransport';
 import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprintV1, nameNewSavedSecretsV1, SavedSecretCatalogEntryV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema, type SavedSecretGrantAutomationScopeV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, listSavedSecretReferenceCatalogRefsV1, promotePersonalSavedSecretReference, readSavedSecretTransferSourceV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { makeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, isHostedDeploymentSavedSecretConsentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceContentV1, type SavedSecretResourceSourceV1, type SavedSecretResourceStoredContentV1, type SavedSecretStorageRefusalV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { makeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, isBrokerHostedSavedSecretConsentV1, readBrokerSavedSecretConsentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceContentV1, type SavedSecretResourceSourceV1, type SavedSecretResourceStoredContentV1, type SavedSecretStorageRefusalV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, type SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -557,7 +557,7 @@ export async function prepareSavedSecretResourceCreateInContext(
     broker?: SavedSecretBroker | null,
 ): Promise<Readonly<{ input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
     resourceDataKey: Uint8Array | null; dispose(): void }>> {
-    const brokerConsent = broker && wantsDeploymentSavedSecretBroker(input.hostedWorkerConsents);
+    const brokerConsent = broker ? input.hostedWorkerConsents?.find(isBrokerHostedSavedSecretConsentV1) : undefined;
     const hostedWorkerConsents = !brokerConsent && input.hostedWorkerConsents?.length ? [...input.hostedWorkerConsents] : undefined;
     const linkedLogin = input.source?.kind === 'qualified-connected-account';
     if (accountMode === 'e2ee' && hostedWorkerConsents?.some(consent => !isHostedWorkerConsentAllowedOnE2eeAccount(consent, linkedLogin))) {
@@ -582,7 +582,7 @@ export async function prepareSavedSecretResourceCreateInContext(
         }
         const content = brokerConsent && broker && typeof input.value === 'string'
             ? await consentDeploymentSavedSecretWithBroker(broker, { mode, resourceId,
-                revision: 1, name, kind, value: input.value })
+                revision: 1, name, kind, value: input.value, consent: brokerConsent })
             : SavedSecretResourceContentV1Schema.parse(source?.kind === 'qualified-connected-account'
             ? { v: 3, name, kind, source, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}),
                 ...(input.cloudSessionCredential ? { cloudSessionCredential: input.cloudSessionCredential } : {}),
@@ -1433,19 +1433,20 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
     if (!resource.storedContent) return { ok: false, reason: 'unavailable' };
     const expectedRevision = params.expectedRevision ?? resource.entry.revision!;
     const stored = resource.storedContent;
-    const hasHomeDeploymentConsent = stored.t === 'plain' && (stored.v.v === 1 || stored.v.v === 3)
-        && wantsDeploymentSavedSecretBroker(stored.v.hostedWorkerConsents);
-    const changesDeploymentConsent = !!params.withdrawHostedWorkerConsent
-        && isHostedDeploymentSavedSecretConsentV1(params.withdrawHostedWorkerConsent);
-    const touchesDeploymentKey = (stored.broker || hasHomeDeploymentConsent)
-        && (params.nextValue !== undefined || changesDeploymentConsent);
-    const custody = touchesDeploymentKey
+    const homeConsents = stored.t === 'plain' && (stored.v.v === 1 || stored.v.v === 3) ? stored.v.hostedWorkerConsents : undefined;
+    const homeBrokerConsent = homeConsents?.find(isBrokerHostedSavedSecretConsentV1);
+    const brokerConsent = stored.broker ? readBrokerSavedSecretConsentV1(stored.broker) : homeBrokerConsent;
+    const withdraw = params.withdrawHostedWorkerConsent;
+    const withdrawsBrokerConsent = !!brokerConsent && withdraw?.service === brokerConsent.service && withdraw.purpose === brokerConsent.purpose;
+    const touchesBrokerKey = brokerConsent && (params.nextValue !== undefined || withdrawsBrokerConsent);
+    const custody = touchesBrokerKey
         ? (await import('../connectedAccounts/connectedAccountBroker')).resolveUiDeploymentBrokerCustody(context, context.invocationSignal)
         : undefined;
     if (custody?.kind === 'unbound') return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
     const broker = allowBrokerEffects && custody?.kind === 'bound' ? custody.broker : undefined;
-    const enrollsBroker = hasHomeDeploymentConsent && params.nextValue !== undefined && custody?.kind === 'bound';
-    if ((enrollsBroker || stored.broker && touchesDeploymentKey) && !broker) {
+    const enrollsBroker = !!homeBrokerConsent && params.nextValue !== undefined && custody?.kind === 'bound';
+    if (enrollsBroker && homeConsents?.length !== 1) return deploymentSavedSecretBrokerFailure('broker_operation_unavailable');
+    if ((enrollsBroker || stored.broker && touchesBrokerKey) && !broker) {
         return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
     }
 
@@ -1469,14 +1470,10 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
                 storedContent: resource.storedContent, resourceDataKey }) : null;
         const held = readSavedSecretBrokerEntry(current);
         if (resource.storedContent.broker && !held) return { ok: false, reason: 'unavailable' };
-        const endsBroker = !!held && changesDeploymentConsent;
+        const endsBroker = !!held && withdrawsBrokerConsent;
         const rotatesBroker = !!held && params.nextValue !== undefined;
         if ((endsBroker || rotatesBroker) && (params.nextSource || params.toMode || params.allowHomeUse
             || params.cloudSessionCredential || (endsBroker && rotatesBroker))) return { ok: false, reason: 'unavailable' };
-        const brokerWithdrawal = held && broker && (endsBroker || rotatesBroker)
-            ? await prepareDeploymentSavedSecretBrokerWithdrawal(broker, held) : null;
-        if ((endsBroker || rotatesBroker) && !brokerWithdrawal) return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
-
         const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
             resourceMode: resource.encryptionMode, accountMode, storedContent: resource.storedContent,
             resourceDataKey, ownerKeys,
@@ -1493,17 +1490,27 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
             const { brokerEntry: _entry, ...ended } = content;
             content = ended;
         }
-        if ((rotatesBroker || enrollsBroker) && broker && params.nextValue !== undefined) {
+        if ((rotatesBroker || enrollsBroker) && broker && brokerConsent && params.nextValue !== undefined) {
             if (allowHomeUse) return { ok: false, reason: 'unavailable' };
             if (enrollsBroker && params.toMode === undefined && nextMode !== resource.encryptionMode) {
                 params.refuseStorage?.('saved_secret_storage_choice_required');
             }
+            // Nothing new is sent when this App can't end the entry it replaces.
+            if (held && !await prepareDeploymentSavedSecretBrokerWithdrawal(broker, held)) {
+                return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
+            }
             const next = await consentDeploymentSavedSecretWithBroker(broker, {
                 mode: nextMode, name: content.name, kind: content.kind, resourceId: resource.resourceId,
-                revision: expectedRevision + 1, value: params.nextValue,
+                revision: expectedRevision + 1, value: params.nextValue, consent: brokerConsent,
             });
             content = { ...next, ...(content.createdByPlugin ? { createdByPlugin: content.createdByPlugin } : {}) };
         }
+        const replacementEntryDigest = rotatesBroker ? readSavedSecretBrokerEntry(content)?.entryDigest : undefined;
+        if (rotatesBroker && !replacementEntryDigest) return deploymentSavedSecretBrokerFailure('broker_operation_unavailable');
+        const brokerWithdrawal = held && broker && (endsBroker || rotatesBroker)
+            ? await prepareDeploymentSavedSecretBrokerWithdrawal(broker, held, replacementEntryDigest) : null;
+        if ((endsBroker || rotatesBroker) && !brokerWithdrawal) return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
+
         const encryption = nextMode === 'e2ee' && resource.encryptionMode === 'plain' ? accountEncryption : null;
         context.assertCurrent();
         if (nextMode === 'e2ee' && resource.encryptionMode === 'plain') {

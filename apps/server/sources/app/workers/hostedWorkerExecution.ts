@@ -2,7 +2,7 @@ import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol
 import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { decideHostedDataViewAlertObservation, retainHostedDataViewDeliveryInput, type ArmedHostedDataViewAlert, type ArmedHostedDataViewDigest,
     type CloudAutomationRunOutcome, type CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
-import { evaluateWorkflowMetricSeries, formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { projectHostedDeploymentLifecycleOperands } from '@/app/deployments/hostedDeploymentOperationContract';
@@ -20,16 +20,15 @@ import {
     type AdmittedSecretUse,
     type AdmittedDeploymentTargetCheckSecretUse,
 } from "@/app/account/savedSecrets/admittedSecretUse";
-import { isPluginError, PluginError } from "@happier-dev/cli-common/plugins/errors";
+import { isPluginError } from "@happier-dev/cli-common/plugins/errors";
 import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from "./hostedDeploymentTargetRead";
 import type { TelegramHostedStatusNotice } from "@happier-dev/plugins-channel-telegram/hosted";
-import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { inTx, type Tx } from "@/storage/inTx";
 import { warn } from '@/utils/logging/log';
 import type { HostedDataViewReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
-import { renderReportSnapshotHtml } from '@/app/reports/reportHtmlRenderer';
+import { hostedDeliveryCustodyRequired, sendHostedDataViewTelegram } from '@/app/dataViews/hostedDataViewTelegramDelivery';
 
 type ConnectionWorkerSecretPurpose = "webhook_ingress" | "channel_status_notice";
 type AlwaysOnSecretResult = HostedWorkerSavedSecretResult
@@ -150,8 +149,6 @@ type HostedDataViewDeliveryResult =
     | Extract<Awaited<ReturnType<typeof acquireHostedChannelsDelivery>>, { kind: 'refused' }>
     | Readonly<{ kind: 'noRetainedDelivery' }>;
 
-const hostedDeliveryCustodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' } as const;
-
 /** Deliver an admitted result for the original leased View Run, through Channels outward custody. */
 export async function runHostedDataViewDelivery(input: Readonly<{
     claim: CloudDataViewClaim;
@@ -168,10 +165,8 @@ fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryR
     const { claim, signal, resultId } = input;
     const grant = await acquireHostedChannelsDelivery(input, input);
     if (grant.kind === 'refused') return grant;
-    const [{ deliverHostedScheduledAutomationResult, reconcileConversationOutwardDeliveryAttempt, redriveConversationOutwardDelivery }, telegram] = await Promise.all([
-        import('@happier-dev/plugins-channels'),
-        import('@happier-dev/plugins-channel-telegram/hosted'),
-    ]);
+    const { deliverHostedScheduledAutomationResult, reconcileConversationOutwardDeliveryAttempt, redriveConversationOutwardDelivery }
+        = await import('@happier-dev/plugins-channels');
     const { runId, automationId } = claim;
     const { connection, destination, openCredential } = grant;
     const http = createFetchPluginHttpRuntime(fetchProvider);
@@ -203,6 +198,7 @@ fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryR
             }
             async function drawReport(report: HostedDataViewReportSnapshotV1) {
                 try {
+                    const { renderHostedDataViewAttachment } = await import('@/app/dataViews/hostedDataViewReport');
                     return await renderHostedDataViewAttachment(report);
                 } catch (error) {
                     // Nothing was sent. The next scheduled time draws a new report.
@@ -215,26 +211,10 @@ fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryR
                     input.report ? drawReport(input.report) : undefined,
                     readCredential(),
                 ]);
-                return await telegram.deliverLeasedTelegramMessage({
+                return await sendHostedDataViewTelegram({
                     ...connection, endpoint: obligation.endpoint, content: obligation.content,
                     deliveryKey: obligation.deliveryKey, linkPreviewPolicy: obligation.linkPreviewPolicy,
-                }, {
-                    signal: effectSignal,
-                    ...(report ? { report } : {}),
-                    services: {
-                        http,
-                        logger: { warn(message, details) { warn({ module: 'hosted-data-view-alert', ...details }, message); } },
-                        connectedAccounts: { async materialize(purpose, request, options) {
-                            if (purpose !== telegram.TELEGRAM_BOT_CREDENTIAL_PURPOSE || request.kind !== 'environment'
-                                || request.keys.length !== 1 || request.keys[0] !== telegram.TELEGRAM_BOT_TOKEN_ENVIRONMENT_KEY
-                                || !connection.credentialRef || !options?.expectedAccount
-                                || !sameQualifiedConnectedAccountRef(connection.credentialRef, options.expectedAccount)) {
-                                throw new PluginError({ code: custodyRequired.code, retryable: false });
-                            }
-                            return { kind: 'environment', env: { [telegram.TELEGRAM_BOT_TOKEN_ENVIRONMENT_KEY]: credential } };
-                        } },
-                    },
-                });
+                }, { signal: effectSignal, credential, http, report });
             } catch (error) {
                 if (error instanceof HostedDeliveryNotStarted) return error.delivery;
                 throw error;
@@ -316,8 +296,8 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
         if (decision.kind === 'recovery') return { kind: 'succeeded', alertObservation: decision.state };
         if (decision.kind === 'cooldown') return { kind: 'succeeded', deliveryOutcome: 'cooldown', alertObservation: decision.state };
         const latest = series.data.periods.at(-1)!;
-        const title = decision.kind === 'deliverRecovery' ? 'Back to normal' : 'Data View alert';
-        text = `${title} for ${formatWorkflowMetricAlertPeriod(decision.state.lastObservedPeriodTo, latest.value)}`;
+        const { formatHostedDataViewAlert } = await import('@/app/dataViews/hostedDataViewReport');
+        text = formatHostedDataViewAlert(decision.kind, decision.state.lastObservedPeriodTo, latest.value);
         observation = decision.state;
         if (alert.recoverCustody && !await retainHostedDataViewDeliveryInput({
             claim, workerId, templateVersion: alert.templateVersion, signal, alert: [observation, text],
@@ -340,17 +320,6 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
     }
     return outcome.kind === 'retry' && !alert.retry && !alert.recoverCustody
         ? { ...outcome, alertObservation: observation } : outcome;
-}
-
-async function renderHostedDataViewAttachment(snapshot: HostedDataViewReportSnapshotV1) {
-    const rendered = await renderReportSnapshotHtml(snapshot);
-    let html = rendered.html;
-    // The existing renderer returns mail CIDs. Telegram downloads one standalone document.
-    for (const attachment of rendered.attachments) {
-        html = html.replace(`src="cid:${attachment.cid}"`,
-            `src="data:${attachment.mime};base64,${Buffer.from(attachment.bytes).toString('base64')}"`);
-    }
-    return { filename: 'data-view-digest.html', mime: 'text/html', bytes: new TextEncoder().encode(html) };
 }
 
 export async function runArmedHostedDataViewDigest(input: Readonly<{

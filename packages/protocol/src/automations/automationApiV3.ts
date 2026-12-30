@@ -28,6 +28,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '../growth/growthPlacementV1.js';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerPressV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
+import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryV1.js';
 import { PrivateBrokerDataViewSeriesV1Schema } from '../dataViews/privateBrokerDataViewV1.js';
 
 import {
@@ -319,17 +320,24 @@ export const AutomationCloudGscCredentialSchema = z.strictObject({
   revision: z.number().check(z.int(), z.positive()),
   issuer: z.optional(z.literal('private_broker')),
 });
+export const AutomationCloudGscBrokerReferenceSchema = z.strictObject({
+  brokerId: z.string().check(z.minLength(1)),
+  permission: BrokerPermissionRefV1Schema,
+});
 export const AutomationCloudGscTargetSchema = z.strictObject({
   siteId: z.string().check(z.minLength(1)),
   jobKind: z.literal('gsc_sync'),
   gscProperty: z.string().check(z.trim(), z.minLength(1)),
   connectedAccountId: z.string().check(z.minLength(1)),
-  secret: AutomationCloudGscCredentialSchema,
+  secret: z.optional(AutomationCloudGscCredentialSchema),
+  broker: z.optional(AutomationCloudGscBrokerReferenceSchema),
 });
 export const AutomationCloudGscScheduleReviewSchema = z.strictObject({
   siteId: AutomationCloudGscTargetSchema.shape.siteId,
   property: AutomationCloudGscTargetSchema.shape.gscProperty,
   issuer: z.enum(['home', 'private_broker']),
+  connectedAccountId: z.optional(AutomationCloudGscTargetSchema.shape.connectedAccountId),
+  brokerPermission: z.optional(BrokerPermissionRefV1Schema),
 });
 export const AutomationCloudSeoCrawlTargetSchema = lazyZodSchema(() => z.strictObject({
   siteId: z.string().check(z.minLength(1)),
@@ -377,6 +385,11 @@ const HostedDataViewDeliveryReviewV1Schema = lazyZodSchema(() => z.discriminated
   z.strictObject({ kind: z.literal('unavailable') }),
   /** An alert or digest is bound to the View version it was created with. */
   z.strictObject({ kind: z.literal('view_changed') }),
+  z.strictObject({
+    kind: z.literal('broker_delivery'), target: AutomationCloudDataViewTargetSchema,
+    brokerDelivery: BrokerDataViewDeliveryPinV1Schema,
+    brokerDeliveryReview: z.string().check(z.minLength(1)),
+  }),
   z.strictObject({ kind: z.literal('delivery'), target: AutomationCloudDataViewTargetSchema, series: PrivateBrokerDataViewSeriesV1Schema }),
 ]));
 
