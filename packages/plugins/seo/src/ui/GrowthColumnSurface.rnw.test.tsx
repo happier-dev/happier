@@ -148,7 +148,45 @@ it.each(['the Growth column', 'the Keywords tab of a Site'])('reads Keywords aga
   await vi.waitFor(() => expect(shown()).toContain('Winter'));
 });
 
-it('keeps Site navigation available when the Social Action is unavailable', async () => {
+async function readmitMachine(page: MountedSeo) {
+  const setReady = (machineExecutionReady: boolean) => act(async () =>
+    page.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', machineExecutionReady })));
+  await setReady(false);
+  await setReady(true);
+}
+
+it.each([
+  { name: 'shows Social when the catalogue recovers before post history', catalogueFailed: true },
+  { name: 'restores the Queue count when post history recovers', catalogueFailed: false },
+])('$name on the mounted Growth column', async ({ catalogueFailed }) => {
+  const { readSitesResource } = await siteInventory([SITES[0]!]);
+  let recovered = false;
+  let catalogueReads = 0;
+  mounted = await mountSeoSurface(renderSurface, {
+    readSitesResource,
+    executeAction: ({ action }) => {
+      if (action === 'action.spec.get') {
+        catalogueReads++;
+        if (catalogueFailed && !recovered) throw new PluginError({ code: 'internal_error' });
+        return { id: 'happier.social/actions/scheduled-list' };
+      }
+      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.keywordsList) return { items: [], nextCursor: null };
+      expect(action).toEqual({ pluginId: 'happier.social', localId: 'scheduled-list' });
+      if (!recovered || catalogueFailed) throw new PluginError({ code: 'machine_target_unavailable' });
+      return { needYou: 2 };
+    },
+  }, undefined, undefined, true);
+  expect(catalogueReads).toBe(1);
+  if (catalogueFailed) expect(mounted.text()).not.toContain('Social');
+  else await mounted.getByRole('button', { name: 'Queue' });
+
+  recovered = true;
+  await readmitMachine(mounted);
+  await mounted.getByRole('button', { name: catalogueFailed ? 'Queue' : 'Queue, 2 need you' });
+  expect(catalogueReads).toBe(catalogueFailed ? 2 : 1);
+});
+
+it('keeps Site navigation available when the Home does not have Social', async () => {
   const openSurface = vi.fn();
   mounted = await mountSeoSurface(renderSurface, {
     executeAction: ({ action }) => {
@@ -157,7 +195,9 @@ it('keeps Site navigation available when the Social Action is unavailable', asyn
       throw new PluginError({ code: 'plugin_action_unavailable' });
     },
     openSurface,
-  });
+  }, undefined, undefined, true);
+  expect(mounted.text()).not.toContain('Social');
+  await readmitMachine(mounted);
   expect(mounted.text()).not.toContain('Queue');
   expect(mounted.text()).not.toContain('Social');
   await mounted.pressByName('docs.fathom.dev, Weekly crawl');
