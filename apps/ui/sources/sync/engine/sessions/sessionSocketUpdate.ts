@@ -527,9 +527,9 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
             const agentId = resolveAgentIdFromSessionMetadata(sessionForApply?.metadata);
             const raw = decrypted.content;
             // Keep a possible CLI shell row out of transcript dedupe until its Session can identify the Agent.
-            if (!agentId && raw?.role === 'user' && readClaudeRelayedShellRow({
-                text: raw.content.text, agentId: 'claude', sentFrom: raw.meta?.sentFrom,
-            })) {
+            if (!agentId && raw?.role === 'user' && raw.content?.type === 'text'
+                && typeof raw.content.text === 'string'
+                && readClaudeRelayedShellRow({ text: raw.content.text, agentId: 'claude', sentFrom: raw.meta?.sentFrom })) {
                 params.markSessionTranscriptStale?.(sessionId, {
                     updateType, seq: normalizedSeq ?? null, messageId: rawMessage.id,
                 });
