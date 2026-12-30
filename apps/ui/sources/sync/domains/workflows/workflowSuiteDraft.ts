@@ -24,14 +24,20 @@ export async function readSuiteTestInputs(workflowRef: string, place: Readonly<{
     project?: WorkflowProjectTargetV1;
 }>): Promise<WorkflowDefinitionV1['inputs']> {
     const ref = parseWorkflowDefinitionRefV1(workflowRef);
-    const scope = place.accountLifetime ? { accountLifetime: place.accountLifetime } : {};
-    if (ref?.kind === 'artifact') return (await getWorkflowDefinition({ definitionId: ref.artifactId, ...scope })).definition.inputs;
-    if (ref?.kind === 'repo' && place.project) return (await getRepositoryWorkflow({ project: place.project, workflow: workflowRef, ...scope })).document.definition.inputs;
+    const accountLifetime = place.accountLifetime ?? undefined;
+    if (ref?.kind === 'artifact') return (await getWorkflowDefinition({ definitionId: ref.artifactId, accountLifetime })).definition.inputs;
+    if (ref?.kind === 'repo' && place.project) return (await getRepositoryWorkflow({ project: place.project, workflow: workflowRef, accountLifetime })).document.definition.inputs;
     return ref?.kind === 'builtin' ? resolveBuiltinWorkflowDefinitionV1(workflowRef)?.definition.inputs ?? [] : [];
 }
 
 const mustBeAsked = (input: Input) => input.required && input.default === undefined && input.defaultFrom === undefined;
-const answerOf = ({ valueType, multiple = false, enum: choices = null, inputType = null, optionsSourceId = null }: Input) => ({ valueType, multiple, choices, inputType, optionsSourceId });
+const answerOf = (input: Input) => ({
+    valueType: input.valueType,
+    multiple: input.multiple ?? false,
+    choices: input.enum ?? null,
+    inputType: input.inputType ?? null,
+    optionsSourceId: input.optionsSourceId ?? null,
+});
 /** Tests that need the same thing, such as the app's address, share one question of the suite. */
 const answers = (own: Input, wanted: Input) => pluginJsonValuesEqual(answerOf(own), answerOf(wanted))
     && (own.required || own.default !== undefined || own.defaultFrom !== undefined);

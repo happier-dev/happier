@@ -40,7 +40,10 @@ export async function listRepositoryWorkflows({ project, ...operation }: Address
 
 export type RepositoryWorkflowRow = Awaited<ReturnType<typeof listRepositoryWorkflows>>['rows'][number];
 
-export async function getRepositoryWorkflow({ project, workflow, ...operation }: Address & Readonly<{ workflow: string }>) {
+export async function getRepositoryWorkflow({ project, workflow, ...operation }: Omit<Address, 'accountLifetime'> & Readonly<{
+    workflow: string;
+    accountLifetime?: ServerAccountScopeLifetime;
+}>) {
     return callWorkflowAction({ ...operation, actionId: 'workflow.definition.get',
         input: WorkflowActionInputSchemasV1['workflow.definition.get'].parse({ workflow }),
         context: machineContext(project),

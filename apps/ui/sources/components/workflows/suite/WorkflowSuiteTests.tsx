@@ -143,13 +143,13 @@ export function WorkflowSuiteTests(props: Readonly<{
     const [adding, setAdding] = React.useState(false);
     const shown = React.useRef(true);
     React.useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
-    const addTest = async ({ workflowRef, name }: Readonly<{ workflowRef: string; name: string }>) => {
+    const addTest = async ({ workflowRef, name }: Readonly<{ workflowRef: string; name?: string }>) => {
         setAdding(true);
         try {
             const inputs = await readSuiteTestInputs(workflowRef, { accountLifetime: props.accountLifetime, project: props.repository?.project });
             if (shown.current) props.onChange(addWorkflowSuiteTest(props.draftStore.get(), { workflowRef, name, inputs }));
         } catch (error) {
-            if (shown.current) void Modal.alert(name, formatWorkflowProblemMessage(error));
+            if (shown.current) void Modal.alert(name ?? t('workflowSuites.page.addTests'), formatWorkflowProblemMessage(error));
         } finally {
             if (shown.current) setAdding(false);
         }

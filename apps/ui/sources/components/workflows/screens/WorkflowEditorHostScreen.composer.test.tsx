@@ -1,5 +1,6 @@
 import { HappierInputField } from '@happier-dev/plugin-ui/presentation';
 import 'fake-indexeddb/auto';
+import type { WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -1040,7 +1041,7 @@ describe('editor workflow composer', () => {
 
 
     /** One Project's checkout whose Workflow files the machine lists, reads and writes. */
-    async function serveSuiteRepository(files: Map<string, import('@happier-dev/protocol/workflows/workflowDocumentV1').WorkflowDocumentV1>) {
+    async function serveSuiteRepository(files: Map<string, WorkflowDocumentV1>) {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const { serializeWorkflowDocumentYamlV1, parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
@@ -1108,7 +1109,7 @@ describe('editor workflow composer', () => {
     const asksForAddress = { app_url: { kind: 'input', name: 'app_url' } };
 
     it('creates a suite as a file of the Project its address names and opens that file again', async () => {
-        const files = new Map([[repositorySignIn, repositoryTest('Sign in')]]) as Parameters<typeof serveSuiteRepository>[0];
+        const files = new Map<string, WorkflowDocumentV1>([[repositorySignIn, repositoryTest('Sign in')]]);
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const { writes, address, open } = await serveSuiteRepository(files);
         const prefix = 'workflow-repository-editor';
@@ -1143,10 +1144,10 @@ describe('editor workflow composer', () => {
         const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const shop = 'repo:.happier/workflows/shop.yaml';
-        const files = new Map([[repositorySignIn, repositoryTest('Sign in')], [shop, { kind: 'happier.workflow', version: 1, title: 'Shop',
+        const files = new Map<string, WorkflowDocumentV1>([[repositorySignIn, repositoryTest('Sign in')], [shop, { kind: 'happier.workflow', version: 1, title: 'Shop',
             definition: WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', defaults: {}, blocks: [
                 { kind: 'workflow', id: 'orders', name: 'Orders', workflowRef: 'repo:.happier/workflows/orders.yaml', input: {} }] }) }],
-        ]) as Parameters<typeof serveSuiteRepository>[0];
+        ]);
         const { writes, address, open } = await serveSuiteRepository(files);
         const prefix = 'workflow-repository-editor';
         const added = { kind: 'workflow', workflowRef: repositorySignIn, name: 'Sign in', input: asksForAddress };
