@@ -1471,6 +1471,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         directoryKind: chosenDirectoryKind,
         authoredDirectoryIntent,
         directoryIntentFixed,
+        directoryStartSource,
         setDirectoryIntent,
         setDraftSelectedPath,
         getRequestedPath,
@@ -1748,6 +1749,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendTarget,
         authoredBackendTarget,
         configuredTargetUnavailable,
+        targetStartSource,
         isDeviceDefault: agentIsDeviceDefault,
         awaitsDefaultAgent,
         previewStart,
@@ -2115,6 +2117,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         modelSelectionForPersistence,
         modelIsManagedDefault,
         modelSource,
+        modelStartSource,
         teamCredentialModel: selectedTeamCredentialModel,
         teamCredentialModelIntent,
         teamCredentialModelRequirement,
@@ -3486,6 +3489,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         permissionModeLock,
         allowedPermissionModes,
         permissionModeSource,
+        permissionStartSource,
         handlePermissionModeChange,
     } = useNewSessionPermissionModeState({
         persistedPermissionModeExplicit: persistedDraft?.permissionModeExplicit,
@@ -3519,6 +3523,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         organization: managedSessionDefaults.read.context?.policyDefaults?.organization ?? null,
     }), [managedDefaultsTeamName, managedDefaultsProject?.source?.name, managedSessionDefaults.read.context?.policyDefaults?.organization]);
     const permissionModeAttribution = describeInheritedDefaultSource(permissionModeSource, inheritedSourceNames);
+    const plainCodeStart = selectedProfileId === null && selectedRoleId === null && selectedCrewId === null;
+    const sessionStartComposerSources = React.useMemo(() => plainCodeStart ? ({
+        target: targetStartSource,
+        model: modelStartSource,
+        permission: permissionStartSource,
+        directory: directoryStartSource,
+    }) : undefined, [plainCodeStart, targetStartSource, modelStartSource, permissionStartSource, directoryStartSource]);
 
     const selectProfile = React.useCallback((profileId: string) => {
         prepareSecretPromptForProfileSelection(selectedProfileId);
@@ -5241,6 +5252,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamCredentialPresentation,
         sharedModelConnection,
         managedDefaultsContext: creationDefaultsContext,
+        sessionStartComposerSources,
         managedDefaultsUnavailable: managedSessionDefaults.projectRead.data?.unavailableDefaults,
         managedDefaultsAuthoredChoices: {
             ...(placementForPersistence.placementExplicit === true && placementForPersistence.executionTarget?.kind === 'machine'
@@ -6363,7 +6375,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? { kind: 'existing' as const, name: formatPathRelativeToHome(checkout.path, displayedMachineHomeDir ?? undefined) } : undefined;
     }, [checkoutCreationDraft, checkoutChipModel, displayedMachineHomeDir]);
 
-    return { ...buildNewSessionScreenVariantModel({
+    return { sessionStartComposerSources, ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,
             inheritedConsequence: inheritedTeamVisibility?.notice },
         spaceMembership: organizationPlacementState.spaceMembership,

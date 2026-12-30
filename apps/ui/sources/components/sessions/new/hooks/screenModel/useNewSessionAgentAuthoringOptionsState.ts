@@ -259,6 +259,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     setModelSelectionForBackendTarget: (backendTargetKey: string, selection: SessionModelSelection | null) => void;
     /** The layer the model came from, for the picker row's provenance. */
     modelSource: ReturnType<typeof resolveManagedSessionDefaults>['model']['source'];
+    modelStartSource: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1['model'];
     acpSessionModeId: string | null;
     setAcpSessionModeId: React.Dispatch<React.SetStateAction<string | null>>;
     sessionConfigOptionOverrides: AcpConfigOptionOverridesV1 | null;
@@ -363,6 +364,10 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
             ? managedModel
             : currentModelState.modelSelection;
     const modelMode = managedModel?.ref.modelId ?? currentModelState.modelMode;
+    const rememberedModel = params.rememberedEngineSelection?.modelSelection;
+    const followsRememberedModel = modelSelection && rememberedModel
+        && modelSelection.ref.agentTargetKey === rememberedModel.ref.agentTargetKey
+        && modelSelection.ref.modelId === rememberedModel.ref.modelId;
     const teamRef = modelSelectionV2?.ref.source === 'team_resource' ? modelSelectionV2.ref : null;
     const teamCredentialModel = React.useMemo(() => teamRef
         ? projectSessionModelRefToExecutionModelSelection(teamRef).teamCredentialModel ?? null
@@ -609,6 +614,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         modelSelectionForPersistence,
         modelIsManagedDefault,
         modelSource: modelDecision.source,
+        modelStartSource: modelDecision.source === 'explicit' ? 'composer'
+            : modelDecision.source === 'none' && followsRememberedModel ? 'member' : modelDecision.source,
         teamCredentialModel: teamCredentialModelRequirement.ready ? teamCredentialModel : null,
         teamCredentialModelIntent: teamCredentialModel,
         teamCredentialModelRequirement,

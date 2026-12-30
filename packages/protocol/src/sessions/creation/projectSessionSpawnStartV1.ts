@@ -79,6 +79,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
   managed: ManagedSessionDefaultsContext;
   accountTarget?: SessionStartRoutingV1;
   deferredRouting?: boolean;
+  composerSources?: import('./sessionStartProvenanceV1.js').SessionStartComposerSourcesV1;
   setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
 }>) {
   const { preset: opened, row, role, crewId, parent } = facts.documents ?? {};
@@ -113,6 +114,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     },
     preset,
     presetSource: facts.documents?.presetSource,
+    composerSources: facts.composerSources,
     row,
     role: role && { ok: true, selection: role },
     parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory },

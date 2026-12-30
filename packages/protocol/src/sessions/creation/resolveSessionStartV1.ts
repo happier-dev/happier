@@ -31,7 +31,7 @@ import type { SessionSetupBodyV1, SessionPresetStartsAsV1Schema } from './sessio
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from './sessionPlacementSelectionV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
-import type { SessionStartProvenanceV1 } from './sessionStartProvenanceV1.js';
+import type { SessionStartComposerSourcesV1, SessionStartProvenanceV1 } from './sessionStartProvenanceV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 
 /** Computed by the caller's Agent catalog. key includes a configured definition when present. */
@@ -170,6 +170,7 @@ function fixedPlacement(setup: Setup | undefined): ManagedSessionPlacementV1 | u
 
 export type ResolveSessionStartV1Input = Readonly<{
   composer: StartChoicesV1;
+  composerSources?: SessionStartComposerSourcesV1;
   initialTriggers?: readonly SessionInitialTriggerV1[];
   suppressInheritedAutomations?: boolean;
   preset?: SessionStartPresetV1;
@@ -336,16 +337,19 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const startSource = (source: ManagedDefaultDecision<unknown>['source'] | StartSelectionSourceV1) =>
       source === 'request' ? 'composer' : source === 'crew-row' ? 'row'
         : source === 'preset' ? input.presetSource ?? source : source;
+    const submittedSource = (field: keyof SessionStartComposerSourcesV1, source: SessionStartProvenanceV1['target']) =>
+      source === 'composer' ? input.composerSources?.[field] ?? source : source;
     const provenance: SessionStartProvenanceV1 = {
       ...(preset ? { profileId: preset.id } : {}),
-      target: (active.agentTarget.value ? startSource(active.agentTarget.source) : undefined) ?? 'account',
-      model: active.model.value === undefined && account.modelSelection !== undefined ? 'account' : startSource(active.model.source),
-      permission: active.permissionMode.value === undefined && account.permissionMode !== undefined
-        ? 'account' : startSource(active.permissionMode.source),
+      target: submittedSource('target', (active.agentTarget.value ? startSource(active.agentTarget.source) : undefined) ?? 'account'),
+      model: submittedSource('model', active.model.value === undefined && account.modelSelection !== undefined
+        ? 'account' : startSource(active.model.source)),
+      permission: submittedSource('permission', active.permissionMode.value === undefined && account.permissionMode !== undefined
+        ? 'account' : startSource(active.permissionMode.source)),
       approval: active.approvalProfileId.value === undefined && account.approvalProfileId !== undefined
         ? 'account' : startSource(active.approvalProfileId.source),
       placement: startSource(active.placement.source),
-      ...(directory ? { directory: startSource(directory.source) } : {}),
+      ...(directory ? { directory: submittedSource('directory', startSource(directory.source)) } : {}),
       ...(configuration ? { configuration: startSource(configuration.source) } : {}),
     };
     const unset = { value: null, updatedAtMs: 0 };

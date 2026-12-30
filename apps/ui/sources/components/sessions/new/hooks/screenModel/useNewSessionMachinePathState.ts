@@ -303,6 +303,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     /** The intent the session is created with; `null` while a folder intent has no path yet. */
     directoryIntent: SessionDirectoryIntentV1 | null;
     authoredDirectoryIntent: SessionDirectoryIntentV1 | null;
+    directoryStartSource: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1['directory'];
     /** True when a surface fixed the intent; the folder and checkout controls render nothing. */
     directoryIntentFixed: boolean;
     /** The one directory-intent writer: every removal and restoration path calls it. */
@@ -1097,6 +1098,10 @@ export function useNewSessionMachinePathState(params: Readonly<{
         directoryIntent,
         authoredDirectoryIntent: fixedDirectoryIntent || hasAuthoredDirectory || directoryKind === 'managed'
             || Boolean(normalizePathParam(params.persistedPath)) ? directoryIntent : null,
+        directoryStartSource: fixedDirectoryIntent || (directoryKind === 'managed' && directoryKindState === 'managed')
+            || (directoryKind === 'path' && hasAuthoredDirectory) ? 'composer'
+            : directoryKind === 'path' && selectedPath && !isMachineHomeFolder(selectedPath, machineHomeDir)
+                && ownIsolation.status?.protection !== 'member_separated' ? 'member' : 'none',
         directoryIntentFixed: fixedDirectoryIntent !== null,
         setDirectoryIntent,
         setSelectedPath,

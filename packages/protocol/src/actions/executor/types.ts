@@ -1292,6 +1292,9 @@ export type ActionExecutorContext = Readonly<{
   /** Host-local presentation of this invocation's prepared choice; never Action/RPC input or authority. */
   onSessionCreationPrepared?: (selection: Readonly<Pick<SessionSpawnNewInputV2, 'agentTarget' | 'executionTarget'>>) => void;
 
+  /** Host-local sources of the values already chosen in New Session. Only settled provenance crosses the wire. */
+  sessionStartComposerSources?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartComposerSourcesV1;
+
   /** Requirements and Saved Secret references selected from the admitted Preset, without values. */
   admittedPresetSecretBindingsV1?: import('../../profiles/secretReferenceOverlayV1.js').AdmittedPresetSecretBindingsV1;
 

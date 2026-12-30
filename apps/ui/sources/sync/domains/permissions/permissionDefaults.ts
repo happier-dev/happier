@@ -79,7 +79,8 @@ export function resolveNewSessionDefaultPermissionModeDecision(params: NewSessio
     return {
         permissionMode: normalizePermissionModeForAgentType(mode, agentType, params.sessionModeDescriptor),
         lock: decision.permissionMode.lock,
-        source: decision.permissionMode.source,
+        source: decision.permissionMode.value === undefined && accountDefaults.byTargetKey[targetKey] !== undefined
+            ? 'member' : decision.permissionMode.source,
         nativeSandbox: decision.agentSandbox,
     };
 }

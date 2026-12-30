@@ -17,3 +17,7 @@ export const SessionStartProvenanceV1Schema = lazyZodSchema(() => z.strictObject
   configuration: z.optional(StartSourceV1Schema),
 }));
 export type SessionStartProvenanceV1 = z.infer<typeof SessionStartProvenanceV1Schema>;
+
+/** Where the composer got the already selected values it is submitting. */
+export type SessionStartComposerSourcesV1 = Readonly<Pick<SessionStartProvenanceV1, 'target'>
+  & Required<Pick<SessionStartProvenanceV1, 'model' | 'permission' | 'directory'>>>;

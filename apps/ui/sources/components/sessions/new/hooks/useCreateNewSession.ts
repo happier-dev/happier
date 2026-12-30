@@ -610,6 +610,8 @@ export function useCreateNewSession(params: Readonly<{
     /** `isHeldDraft` says whether the draft shown is still the one this Start submitted. */
     onHomeCloudConsentRequired?: (scope: ServerAccountScope, reason: string, isHeldDraft: () => boolean) => boolean;
     authoringDraft?: SessionAuthoringDraft | null;
+    /** Where the shown values came from. The values themselves are sent unchanged. */
+    sessionStartComposerSources?: ActionExecutorContext['sessionStartComposerSources'];
     /** Canonical creation context already read by the mounted authoring owner. */
     managedDefaultsContext?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['context'];
     managedDefaultsUnavailable?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
@@ -2802,6 +2804,8 @@ export function useCreateNewSession(params: Readonly<{
                             surface: 'ui',
                             ...(foregroundCreationSetup ? { foregroundCreationSetup } : {}),
                             ...(sessionCreationReview === undefined ? {} : { sessionCreationReview }),
+                            ...(!inheritsStartDefaults && resolvedInitialMessage?.kind === 'send' && current.sessionStartComposerSources
+                                ? { sessionStartComposerSources: current.sessionStartComposerSources } : {}),
                             ...(current.managedDefaultsContext ? { sessionCreationDefaults: {
                                 context: current.managedDefaultsContext,
                                 ...(current.managedDefaultsUnavailable ? { unavailableDefaults: current.managedDefaultsUnavailable } : {}),

@@ -84,7 +84,8 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(authoredPlacement ? { sessionPlacement: authoredPlacement } : {}),
             // A computer that is only sent along is nobody's choice, so the Project's own default goes first.
             executionTarget: authoredChoices.executionTarget,
-        }, { documents, managed: defaultsContext, routingFor: () => undefined, deferredRouting: true });
+        }, { documents, managed: defaultsContext, routingFor: () => undefined, deferredRouting: true,
+            composerSources: retained ? undefined : context.sessionStartComposerSources });
         if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
             error: selected.refusal.code, details: selected.refusal, effectAttempted: false });
         const placement = acquiredTarget ? { kind: 'machine' as const, target: acquiredTarget } : selected.placement.value;
