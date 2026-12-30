@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, it } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -45,13 +46,13 @@ it.each([
 ])('leaves an unavailable saved loan out when the Agent is $title', async ({ reported, settings, shouldReadDefault, peers = true }) => {
     const machine = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now() });
     rpc.state.machines.push(machine);
-    rpc.setResponse(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, {
+    rpc.setResponse(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
         protocolVersion: 1,
         projection: { v: 2, generation: 1, agentsById: {
             opencode: { id: 'opencode', identity: leader, providerOwnedEnvironmentKeys: [] },
             ...(reported ? { droid: { id: 'droid', identity: helper, providerOwnedEnvironmentKeys: [] } } : {}),
         } },
-    });
+    }));
     const homeId = 'srv_helper_loan_guest';
     const { serverId } = await account.restore({
         accountId: 'helper-loan-guest', currentAccount: true, serverIdentityId: homeId, settings, machines: [machine],
