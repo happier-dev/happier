@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { getGeneratedSessionEventNoticePrefix } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import type { SessionTranscriptObservationProvenanceV1, TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
 import type { AgentTranscriptSessionEventPublicationResult } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
@@ -14,7 +15,7 @@ export async function publishRuntimeSessionEvent(params: Readonly<{
 }>): Promise<AgentTranscriptSessionEventPublicationResult> {
   await commitRuntimeSessionEvent({
     ...params,
-    localId: randomUUID(),
+    localId: `${getGeneratedSessionEventNoticePrefix(params.event)}${randomUUID()}`,
   });
   return Object.freeze({ status: 'custodied' });
 }

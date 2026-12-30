@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { TranscriptSessionPort } from '../../transcriptPort';
 import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { readSessionCapabilityNoticeV1, SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { getGeneratedSessionEventNoticePrefix } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { projectUsageSessionMessageTimingV1, type UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import type {
@@ -74,7 +75,8 @@ export function prepareSessionEventMessageViaPort(
     // another publication ledger. A producer-supplied transition id takes
     // precedence so a failure returning after recovery is a fresh entry.
     const notice = readSessionCapabilityNoticeV1(transcriptEvent);
-    const noticeId = notice ? id ?? `capability-notice:${createHash('sha256').update(JSON.stringify(
+    const noticePrefix = getGeneratedSessionEventNoticePrefix(transcriptEvent);
+    const noticeId = notice ? id ?? `${SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX}${createHash('sha256').update(JSON.stringify(
         notice.items.map(item => JSON.stringify([item.kind, item.itemId ?? null, item.name, item.code, item.detail ?? null])).sort(),
     )).digest('hex')}` : null;
     const content = buildSessionEventContent(transcriptEvent, noticeId ?? id, meta);
@@ -93,7 +95,7 @@ export function prepareSessionEventMessageViaPort(
                 ? buildAgentEventLocalId(event.type, [event.composition.evidenceId])
                 : event.type === 'goal-changed' || event.type === 'worker-report'
                     ? buildAgentEventLocalId(event.type, [id ?? randomUUID()])
-                : randomUUID()),
+                    : `${noticePrefix}${randomUUID()}`),
         messageRole: resolveSessionEventMessageRole(),
         sessionEventType: event.type === 'ready' ? 'ready' : undefined,
     };

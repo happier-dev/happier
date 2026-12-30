@@ -33,7 +33,7 @@ import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { isSessionHappierToolsEnabled, readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { SESSION_RUN_PROMPT_READ_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import type { AccountSettings, ActionExecutorDeps, SessionCapabilitySelectionV1, SessionRunPromptReadActionIdV1 } from '@happier-dev/protocol';
 import { readLoadedMcpNativeServerNames, type McpServerIdentity } from './assignMcpWireNames';
 import { detectProviderMcpServers } from '../providerDetection/detectProviderMcpServers';
@@ -917,7 +917,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
           type: 'message',
           message: notice.items.map(item => `${item.name} couldn't start · ${item.detail ?? item.code}`).join('\n'),
           [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: notice,
-        }, persistNoticeTransitions ? `capability-notice:${randomUUID()}` : undefined, { awaitDelivery: false });
+        }, persistNoticeTransitions ? `${SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX}${randomUUID()}` : undefined, { awaitDelivery: false });
         if (!admitted.persisted) return;
       }
     }

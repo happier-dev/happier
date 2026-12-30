@@ -19,6 +19,7 @@ import {
 import { db } from "@/storage/db";
 import { decodeStoredSessionMessage, type StoredSessionMessageContent } from "@/storage/sessionMessageContent";
 import { isRawTranscriptEventRecord, readRawTranscriptEventPayload } from '@happier-dev/session-core/raw';
+import { isPublicLinkOmittedSessionEventLocalId } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 
@@ -1039,8 +1040,10 @@ export function buildShareableSessionMessagePublicationWhere(params: Readonly<{
 
 export function isPublicLinkSessionMessageVisible(row: Readonly<{
     content: PrismaJson.SessionMessageContent;
+    localId: string | null;
+    messageRole: string | null;
 }>): boolean {
-    // The viewer's own filter applies to encrypted rows.
+    if (row.messageRole === 'event' && isPublicLinkOmittedSessionEventLocalId(row.localId)) return false;
     if (row.content?.t !== "plain" || !isRawTranscriptEventRecord(row.content.v)) return true;
     const payload = readRawTranscriptEventPayload(row.content.v);
     if (!isRecord(payload)) return false;
@@ -1058,6 +1061,7 @@ export function isPublicLinkSessionMessageVisible(row: Readonly<{
 export async function readPublicLinkSessionMessagePage<Row extends StoredSessionMessageContent & {
     seq: number;
     messageRole: string | null;
+    localId: string | null;
 }>(params: Readonly<{
     sessionId: string;
     publication: object;

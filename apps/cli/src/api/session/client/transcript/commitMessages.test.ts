@@ -5,6 +5,8 @@ import { SessionTurnReasonMaxLengthV1 } from '@happier-dev/protocol/sessions/tur
 import { resolveTranscriptSessionBoardItemReferenceV1 } from '@happier-dev/protocol/sessions/board';
 import { API_TOKEN_FULL_GRANT_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol';
 import type { TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
+import { SESSION_MESSAGE_INVOCATION_SIDECAR_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
+import type { SessionEventMessage } from '../../sessionMessageTypes';
 import { commitRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { prepareSessionEventMessageViaPort } from './sendMessages';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
@@ -286,6 +288,31 @@ describe('commitMessages', () => {
     expect(prepared.localId).toMatch(new RegExp(`^${type}:`));
     expect(prepared.payload).toBe('sealed-original');
     expect(prepared.messageRole).toBe('event');
+  });
+
+  it.each([
+    { name: 'worker report', event: { type: 'worker-report', summary: 'Work complete' }, marked: false },
+    { name: 'worker update', event: { type: 'worker-update', update: { v: 1, workerKind: 'session', workerId: 'worker',
+      ownerState: 'settled', wake: 'finished', headline: 'Worker finished', result: 'Done', canInspect: true } }, marked: false },
+    ...(['wait', 'none'] as const).map(reply => ({
+      name: reply === 'wait' ? 'Ask' : 'Send', marked: false,
+      event: { type: 'message' as const, message: 'A coordination record', [SESSION_MESSAGE_INVOCATION_SIDECAR_V1]: {
+        v: 1, localId: 'request-1', reply, target: 'worker', targets: [
+          { target: { serverId: 'home', sessionId: 'worker' }, immediate: { status: 'accepted' } },
+        ],
+      } },
+    })),
+    { name: 'a notice with an invalid invocation', event: { type: 'message', message: 'A notice',
+      [SESSION_MESSAGE_INVOCATION_SIDECAR_V1]: { v: 1 } }, marked: true },
+  ] satisfies Array<{ name: string; event: SessionEventMessage; marked: boolean }>)('writes encrypted $name with the expected publication ID', ({ event, marked }) => {
+    const port = { ...createTranscriptSendPort(), buildOutboundSessionMessagePayload: (content: unknown) =>
+      buildOutboundSessionMessagePayload({ mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy' } }, content) };
+    for (const id of [undefined, 'source-id']) {
+      const prepared = prepareSessionEventMessageViaPort(port, event, id);
+      expect(typeof prepared.payload).toBe('string');
+      expect(prepared.messageRole).toBe('event');
+      expect(prepared.localId.startsWith('session-notice:')).toBe(marked);
+    }
   });
 
   it.each([

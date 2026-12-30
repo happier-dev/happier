@@ -1809,7 +1809,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
-    it.each(["plain", "e2ee"] as const)("pages public transcript records in %s mode and preserves participant reads", async mode => {
+    it.each(["plain", "e2ee"] as const)("keeps public pages full while leaving notices out in %s mode and preserves participant reads", async mode => {
         const owner = await db.account.create({ data: { encryptionMode: mode, ...(mode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
         const member = await db.account.create({ data: { encryptionMode: "plain" } });
         const key = new Uint8Array(32).fill(17);
@@ -1841,6 +1841,9 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
         const eventFixtures = [
             { event: workerReport, withheld: false }, { event: workerUpdate, withheld: false },
+            { event: { ...invocation, sessionMessageInvocationV1: {
+                ...invocation.sessionMessageInvocationV1, localId: "send-helper", reply: "none",
+            } }, withheld: false },
             ...workEvents,
             ...[
                 eventRecord, { type: "future-event" }, { ...invocation, sessionMessageInvocationV1: { v: 1 } },
@@ -1854,7 +1857,10 @@ describe("stored-content public share owner (real SQLite)", () => {
         ].flatMap(({ event, withheld }, index) => [
             { role: "agent", content: { type: "event", id: `notice-${index}`, data: event } },
             acpRow("event", { data: event }),
-        ].flatMap(value => [{ value, role: "event" as const, withheld }, { value, role: null, withheld }]));
+        ].flatMap((value, carrier) => [
+            { value, role: "event" as const, withheld, localId: withheld ? null : `coordination-${index}-${carrier}` },
+            { value, role: null, withheld, localId: null },
+        ]));
         const visible = [
             { value: prompt, role: "user" as const },
             ...Object.entries(acpRowFields).map(([type, fields]) => {
@@ -1865,10 +1871,30 @@ describe("stored-content public share owner (real SQLite)", () => {
                 return { value, role };
             }),
         ].flatMap(({ value, role }) => [{ value, role, withheld: false }, { value, role: null, withheld: false }]);
+        const markedNotices = [
+            ["session-notice:runtime", acpRow("event", { data: {
+                type: "runtime-config-outcome", runtime: "opencode-server", status: "unsupported", message: "Configuration unavailable.",
+            } })],
+            ["session-notice:draft", acpRow("event", { data: {
+                type: "terminal-composer-draft-blocked", reason: "idle_draft_guard", stateAtMs: 123, message: "Clear the terminal draft.",
+            } })],
+            ["session-work-event:work", directEvent],
+            [`capability-notice:${crypto.randomUUID()}`, directEvent],
+        ] as const;
+        const markedFixtures = markedNotices.map(([localId, value]) => ({
+            value: mode === "plain" ? notice : value,
+            role: "event" as const, withheld: true, localId,
+        }));
         const fixtures = [
-            { value: notice, role: "agent" as const, withheld: false },
+            { value: notice, role: "agent" as const, withheld: false, localId: "legacy-notice" },
+            { value: directEvent, role: "event" as const, withheld: true, localId: "legacy-event" },
             ...visible.slice(0, -3),
             ...eventFixtures,
+            ...markedFixtures,
+            { value: prompt, role: "user" as const, withheld: false, localId: "session-notice:user" },
+            { value: acpRow("message", { message: "An answer" }), role: "agent" as const, withheld: false, localId: "session-work-event:agent" },
+            { value: prompt, role: "user" as const, withheld: false, localId: "session-work-event:user" },
+            { value: acpRow("message", { message: "Another answer" }), role: "agent" as const, withheld: false, localId: "session-notice:agent" },
             ...visible.slice(-3),
         ];
         const session = await db.session.create({ data: {
@@ -1880,15 +1906,17 @@ describe("stored-content public share owner (real SQLite)", () => {
         await db.sessionGrant.create({ data: {
             principalKind: "account", sessionId: session.id, createdByAccountId: owner.id, accountId: member.id, accessLevel: "view",
         } });
-        const rows = await Promise.all(fixtures.map(async ({ value, role }, index) => ({
-            sessionId: session.id, seq: index + 1, messageRole: role,
-            content: mode === "plain" ? { t: "plain" as const, v: value }
-                : { t: "encrypted" as const, c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key)) },
+        const rows = await Promise.all(fixtures.map(async (fixture, index) => ({
+            sessionId: session.id, seq: index + 1, messageRole: fixture.role,
+            localId: "localId" in fixture ? fixture.localId : null,
+            content: mode === "plain" ? { t: "plain" as const, v: fixture.value }
+                : { t: "encrypted" as const, c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(fixture.value, key)) },
         })));
         await db.sessionMessage.createMany({ data: rows });
-        const expected = rows.filter((_, index) => mode === "e2ee" || !fixtures[index]!.withheld).reverse();
+        const expected = rows.filter((row, index) => !markedFixtures.some(notice => notice.localId === row.localId)
+            && (mode === "e2ee" || !fixtures[index]!.withheld)).reverse();
         const storedRows = await db.sessionMessage.findMany({
-            where: { sessionId: session.id }, select: { seq: true, content: true }, orderBy: { seq: "desc" },
+            where: { sessionId: session.id }, select: { seq: true, content: true, localId: true, messageRole: true }, orderBy: { seq: "desc" },
         });
         const visibleSeqs = storedRows.filter(isPublicLinkSessionMessageVisible).map(row => row.seq);
         const lookupId = crypto.randomUUID();
@@ -1927,6 +1955,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                     expect.soft(page, kind).toMatchObject({ hasMore: more, nextBeforeSeq: more ? cursor : null });
                     for (const row of pageRows) {
                         const actual = page.messages.find((message: { seq: number }) => message.seq === row.seq);
+                        if (row.localId !== null) expect.soft(actual?.localId, kind).toBe(row.localId);
                         if (mode === "plain" && fixtures[row.seq - 1]!.value === notice) {
                             expect.soft(actual?.content.v.meta.runtimeIssueV1, kind).toMatchObject({ code: "usage_limit", usageLimit: { resetAtMs: 1000 } });
                             for (const value of ["private-profile", "private-pool", "open_url"]) {
@@ -1946,7 +1975,8 @@ describe("stored-content public share owner (real SQLite)", () => {
                 const authenticated = await app.inject({ method: "GET", url: `/v1/sessions/${session.id}/messages?limit=${rows.length}`,
                     headers: { ...compatibilityHeaders, "x-test-user-id": accountId } });
                 expect(authenticated.statusCode, authenticated.body).toBe(200);
-                expect(authenticated.json().messages.map((row: { seq: number }) => row.seq)).toEqual(rows.map(row => row.seq).reverse());
+                expect(authenticated.json().messages).toEqual(rows.toReversed().map(row =>
+                    expect.objectContaining({ seq: row.seq, ...(row.localId === null ? {} : { localId: row.localId }) })));
             }
         });
     });
@@ -1976,7 +2006,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         const unpublished = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 4, content: await envelope({ text: 'Not published' }), surfaceItemReference: reference } });
         const sidechain = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 5, sidechainId: 'private', content: await envelope({ text: 'Private branch' }), surfaceItemReference: reference } });
         const thinking = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 2, messageRole: 'event', content: await envelope(acpRow('thinking', acpRowFields.thinking)) } });
-        const event = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, messageRole: 'event', content: await envelope(directEvent), surfaceItemReference: reference } });
+        const event = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, messageRole: 'event', localId: 'session-notice:visual', content: await envelope(acpRow('message', { message: 'A notice' })), surfaceItemReference: reference } });
         const lookupId = crypto.randomUUID();
         const previousDomain = process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN;
         const previousOptIn = process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH;
@@ -2007,7 +2037,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 },
             });
             if (page.status !== 'ready' || !page.messagesAccessToken) throw new Error('Expected the admitted Session page');
-            const admittedIds = mode === 'plain' ? [thinking.id, admitted.id] : [event.id, thinking.id, admitted.id];
+            const admittedIds = [thinking.id, admitted.id];
             expect.soft(page.messages?.map(message => message.id)).toEqual(admittedIds);
             const loadVisual = page.messages?.find(message => message.id === admitted.id)?.loadVisual;
             if (!loadVisual) throw new Error('Expected the admitted message to have a visual');
@@ -2034,7 +2064,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(visual.json().record).not.toHaveProperty('contentWrittenByViewer');
             expect(visual.json().record).not.toHaveProperty('contentWriterAccountId');
             const eventVisual = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/visual/${event.id}?consent=true`, headers: grantHeaders });
-            expect.soft(eventVisual.statusCode).toBe(mode === 'plain' ? 404 : 200);
+            expect.soft(eventVisual.statusCode).toBe(404);
             for (const denied of [unpublished.id, sidechain.id, 'arbitrary-item-id']) {
                 expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/visual/${denied}?consent=true`, headers: grantHeaders })).statusCode).toBe(404);
             }

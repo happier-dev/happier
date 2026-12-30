@@ -2,6 +2,8 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX } from './sessionCapabilityNoticeV1.js';
+import { readSessionMessageInvocationV1 } from './sessionMessageInvocationV1.js';
 
 /**
  * What a person did with a Session's helpers, as one line in the lead's own chat. It rides on the ordinary
@@ -10,6 +12,18 @@ import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 export const SESSION_WORK_EVENT_SIDECAR_KEY = 'sessionWorkEventV1';
 /** Starts the row's own id, so a Home that cannot open the row still knows what it is. */
 export const SESSION_WORK_EVENT_LOCAL_ID_PREFIX = 'session-work-event:';
+export const SESSION_NOTICE_LOCAL_ID_PREFIX = 'session-notice:';
+
+export function getGeneratedSessionEventNoticePrefix(event: Readonly<{ type: string }>): string {
+  if (event.type === 'worker-report' || event.type === 'worker-update' || event.type === 'ready') return '';
+  return readSessionMessageInvocationV1(event) === null ? SESSION_NOTICE_LOCAL_ID_PREFIX : '';
+}
+
+export function isPublicLinkOmittedSessionEventLocalId(localId: string | null): boolean {
+  return localId !== null && (localId.startsWith(SESSION_NOTICE_LOCAL_ID_PREFIX)
+    || localId.startsWith(SESSION_WORK_EVENT_LOCAL_ID_PREFIX)
+    || localId.startsWith(SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX));
+}
 
 export const SessionWorkEventV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
