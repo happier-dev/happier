@@ -311,7 +311,7 @@ export async function setSessionModel(params: Readonly<{
 
   /** A directly shared model reaches the Session's computer only together with its sealed value. */
   const prepareDirectCommit = async (requested: TeamCredentialProviderModelSelectionV1,
-    teamCredentialBindings: SessionTeamCredentialBindingIntentListV1, ownMachineId?: string | null) => {
+    teamCredentialBindings: SessionTeamCredentialBindingIntentListV1, ownMachineId: unknown) => {
     const machineId = params.externalAction?.context.externalActionExecutionAuthorization?.binding.machineId
       ?? sessionTarget.rawSession.computerMachineBinding?.machineId
       ?? ownMachineId;
