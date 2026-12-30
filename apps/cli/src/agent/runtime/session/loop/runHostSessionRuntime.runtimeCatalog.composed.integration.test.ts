@@ -1866,7 +1866,7 @@ describe('runHostSessionRuntime', () => {
     await pluginReloadController.shutdown({ timeoutMs: 5_000 });
   });
 
-  it.each(['create', 'resume', 'attached-empty-path', 'missing-skill', 'admitted-route', 'retired-during-skills', 'parallel-capabilities', 'parallel-capabilities-retired', 'capabilities-timing', 'parallel-startup-catalog', 'selected-role', 'selected-role-account-wake', 'selected-role-later-turn', 'selected-role-loading', 'selected-role-loading-unavailable', 'selected-role-parallel-return', 'selected-role-destination-read'] as const)(
+  it.each(['create', 'resume', 'attached-empty-path', 'missing-skill', 'admitted-route', 'retired-during-skills', 'parallel-capabilities', 'parallel-capabilities-retired', 'capabilities-timing', 'parallel-startup-catalog', 'selected-role', 'selected-role-account-wake', 'selected-role-later-turn', 'selected-role-loading', 'selected-role-loading-changed', 'selected-role-loading-unavailable', 'selected-role-parallel-return', 'selected-role-destination-read'] as const)(
     'starts the real host runner with a skipped optional MCP server once for %s', async scenario => {
       const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
       if (!runtimeRegistryLease) throw new Error('Missing runtime fixture');
@@ -2118,14 +2118,16 @@ describe('runHostSessionRuntime', () => {
             expect(commitActiveProfileCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
               catalog: profiles })).toBe(true);
           }
+          const skillRulesChanged = scenario === 'selected-role-loading-changed' && invalidatedDuringRoleInventory;
           return { status: 200, data: { status: 'listed',
-            rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: key === 'role-overrides' && settledTurns === 1 ? 2 : 1,
+            rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key,
+              revision: (key === 'role-overrides' && settledTurns === 1) || (key === 'skill-rules' && skillRulesChanged) ? 2 : 1,
               content: { t: 'plain', v: key === 'role-overrides' && settledTurns === 1
                 ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('ROLE_SECOND_CONTEXT') } } } }
                 : key === 'role-overrides' && (loadingRole || destinationRoleRead)
                   ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder',
                     instructionsOverride: roleInstructionsFromTextV1(destinationRoleRead ? 'ROLE_DESTINATION_CONTEXT' : 'ROLE_ACCOUNT_CONTEXT') } } } }
-                : key === 'skill-rules' ? skillRules : emptyPromptLibraryRecordV1(key) } })),
+                : key === 'skill-rules' && !skillRulesChanged ? skillRules : emptyPromptLibraryRecordV1(key) } })),
           } };
         }
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
@@ -2185,9 +2187,11 @@ describe('runHostSessionRuntime', () => {
       delete harness.deps.cleanupBackendRunResourcesFn;
       const createRuntime = harness.config.createSessionRuntime!;
       let opened = false;
+      let deliveredSkills: HostSessionRuntimeFactoryParams['skills'];
       const constructionDiagnostic = vi.spyOn(logger, 'infoFile');
       setSessionRuntimeFactory(harness.config, async params => {
         recaptureAccount = params.resolveAccountSettingsSnapshot;
+        deliveredSkills = params.skills;
         expect(params.mcpServers?.['optional_linear']).toBeUndefined();
         expect(params.mcpServers?.happier).toBeDefined();
         if (parallelNativeReturn) expect(params.strictNativeResumeIdentity).toBe(true);
@@ -2325,8 +2329,12 @@ describe('runHostSessionRuntime', () => {
         ]);
         if (observesSkillRead) expect(selectedSkillReadStarted).toBe(true);
         const skills = notices.flatMap(notice => notice?.items ?? []).filter(item => item.kind === 'skill');
-        const expectedSkillDetail = unreadableSkill ? 'content_unreadable' : scenario === 'selected-role-loading' ? 'skill_rules_changed' : null;
+        const expectedSkillDetail = unreadableSkill ? 'content_unreadable' : scenario === 'selected-role-loading-changed' ? 'skill_rules_changed' : null;
         expect(skills).toEqual(expectedSkillDetail ? [expect.objectContaining({ detail: expectedSkillDetail })] : []);
+        if (scenario === 'selected-role-loading') {
+          expect(deliveredSkills?.items.map(item => item.skillId)).toContain(skillId);
+        }
+        if (scenario === 'selected-role-loading-changed') expect(deliveredSkills).toBeUndefined();
       } finally {
         releaseMcpNotice.resolve();
         releaseMcpCatalog.resolve();
@@ -16838,7 +16846,8 @@ describe('runHostSessionRuntime', () => {
     expect(observed.map(prompt => prompt.includes(`${action} {"crewRowId":"builder"}`))).toEqual([true, true, true, true]);
   });
 
-  it('names whose Account pays for a guest Session\'s Run with a connected sign-in, without holding their Settings', async () => {
+  it('names the Account for a guest Session\'s source-bound Run model without reading their Settings', async () => {
+    const { ProviderBoundModelRefSchema } = await import('@happier-dev/protocol/providers');
     const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
     const { prepareExecutionRunRuntimeProviderLaunch } = await import('@/agent/runtime/bridges/executionRun/runtime/providerPreparation');
     const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
@@ -16863,27 +16872,31 @@ describe('runHostSessionRuntime', () => {
     harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
     const guestScopeKey = resolveAccountSettingsScopeKey(harness.opts.credentials);
     resetActiveAccountSettingsSnapshotForTests();
-    const asked: string[] = [];
+    const selection = ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:happier.agent.claude/claude',
+      providerConnectionId: 'pc_guest', modelId: 'guest-model' });
+    const asked: Array<{ scopeKey: string; selection: unknown }> = [];
     let settings: unknown;
     let foreign: unknown;
     const opened = new Error('native open reached');
     harness.config.createSessionRuntime = async params => {
-      const prepare = (resolveAccountSettingsSnapshot: typeof params.resolveAccountSettingsSnapshot) =>
+      const prepare = (resolveAccountSettingsSnapshot: typeof params.resolveAccountSettingsSnapshot, model?: typeof selection) =>
         prepareExecutionRunRuntimeProviderLaunch({ scope: 'session_owned', happyHomeDir: configuration.happyHomeDir,
           runId: 'guest-run', agentId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
           connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
             source: 'connected', selection: 'profile', profileId: 'guest-profile' } } },
-          resolveAccountSettingsSnapshot,
-          // The daemon that holds the guest's sign-in is the other process.
+          selection: model, resolveAccountSettingsSnapshot,
+          // The daemon that holds the guest's Provider connection is the other process.
           providerLaunch: { async prepareLaunch(input) {
-            asked.push(input.expectedAccountSettingsScopeKey);
+            asked.push({ scopeKey: input.expectedAccountSettingsScopeKey, selection: input.selection });
             return { environment: {}, unsetEnvKeys: [], sanitizeDiagnosticText: value => value,
               additionalRedactionValues: [], revalidateBeforeCommit: async () => ({ ok: true }), cleanupOnExit: null };
           } } });
       settings = await params.resolveAccountSettingsSnapshot?.();
+      // A native sign-in alone belongs to Connected Services and leaves this launch slot free.
       await prepare(params.resolveAccountSettingsSnapshot);
+      await prepare(params.resolveAccountSettingsSnapshot, selection);
       // Another person's Run never gets this Session's reader.
-      foreign = await prepare(undefined).catch((error: unknown) => error);
+      foreign = await prepare(undefined, selection).catch((error: unknown) => error);
       throw opened;
     };
     await runInHostedSessionScope({}, async () => {
@@ -16893,7 +16906,7 @@ describe('runHostSessionRuntime', () => {
       });
     });
     expect(settings).toBeNull();
-    expect(asked).toEqual([guestScopeKey]);
+    expect(asked).toEqual([{ scopeKey: guestScopeKey, selection }]);
     expect(foreign).toMatchObject({ code: 'provider_connection_not_found' });
   });
 
