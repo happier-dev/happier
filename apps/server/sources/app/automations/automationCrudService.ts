@@ -3749,7 +3749,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             values: runRows.map(row => row.id), bindingsPerValue: 1, fixedBindings: types.length,
         })) {
             const events = await params.tx.automationRunEvent.findMany({
-                where: { runId: { in: ids }, type: { in: types } },
+                where: { runId: { in: [...ids] }, type: { in: types } },
                 select: { id: true, payload: true },
             });
             const readingsUpdated = await updateRowsFromValuesInTx(params.tx, {

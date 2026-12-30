@@ -32,7 +32,7 @@ import {
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
-import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { z } from 'zod/mini';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { readHostedBrokerContributions, type HostedBrokerOperatorOptions } from '@/app/plugins/readHostedBrokerContributions';
@@ -567,14 +567,14 @@ export function registerPrivateBrokerJobRoutes(
         // Which facts the Broker may retain comes from the approved sealed operand.
         const project: ProjectSettlement = settlement => {
             if (mode === 'plain') return settlement;
-            function projectReading(value: unknown) {
+            function projectReading(value: unknown): JsonObject {
                 if (mode !== 'e2ee') return {};
                 const parsed = WorkflowCheckReadingV1Schema.safeParse(value);
                 return parsed.success ? { reading: projectBrokerDataViewReadingV1(parsed.data, mode) } : {};
             }
             if (settlement.ok) {
                 const result = settlement.result;
-                if (!isJsonObject(result) || !('decision' in result)) return settlement;
+                if (!isJsonObject(result) || result.decision === undefined) return settlement;
                 const { reading, facts, metricCurve, runProjection, ...other } = result;
                 const previous = mode === 'e2ee' ? {} : {
                     ...(facts === undefined ? {} : { facts }),
