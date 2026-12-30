@@ -71,7 +71,8 @@ function seats(overrides: Partial<TeamSeatsV1> = {}): TeamSeatsV1 {
     activeMemberCount: 7,
     activeGuestCount: 1,
     monthlyPrice: { amountMinor: 2400, currency: 'usd' },
-    checkoutAvailable: true,
+    // The Home offers its checkout only to a Team without a running plan.
+    checkoutAvailable: overrides.paidSeats === 0,
     autoApproveSeats: false,
     pendingRequests: [
       { id: 'seat-1', accountId: 'account-jun', requestedRole: 'member', status: 'pending_approval', createdAt: '2026-12-05T09:00:00.000Z', profile: accountDisplayProfileFixture('Jun') },
@@ -925,6 +926,78 @@ describe('Team seat review sheet', () => {
     ]);
     await refreshedFooter.unmount();
     await initialFooter.unmount();
+    await screen.unmount();
+  });
+
+  const planEnded = (overrides: Partial<TeamSeatsV1> = {}) => seats({
+    paidSeats: 0, activeMemberCount: 1, activeGuestCount: 0, checkoutAvailable: true, ...overrides,
+  });
+  const openRequestReview = async (serverId: string, value: TeamSeatsV1) => {
+    const setChrome = vi.fn();
+    const { TeamSection } = await import('../TeamSection');
+    const screen = await renderScreen(
+      <TeamSection serverId={serverId} teamId="team-1" title="Seats">
+        {(context) => (
+          <TeamSeatReviewSheet
+            context={context}
+            subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
+            seats={value}
+            onClose={vi.fn()}
+            setChrome={setChrome}
+          />
+        )}
+      </TeamSection>,
+    );
+    await vi.waitFor(() => expect(setChrome).toHaveBeenCalled());
+    const chrome = () => setChrome.mock.calls.at(-1)![0] as { footer: React.ReactElement; subtitle?: string };
+    const footer = async <T,>(read: (footer: Awaited<ReturnType<typeof renderScreen>>) => T | Promise<T>) => {
+      const rendered = await renderScreen(chrome().footer);
+      const result = await read(rendered);
+      await rendered.unmount();
+      return result;
+    };
+    return { screen, chrome, footer };
+  };
+
+  it('starts the Team plan a waiting seat needs, then asks for the yes once the plan runs', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: planEnded() });
+    const checkoutPath = '/v1/teams/team-1/billing/checkout';
+    harness.answer(serverId, `POST ${checkoutPath}`, { body: { url: 'https://checkout.example/team', checkoutId: 'c505e71d-4c29-4045-86aa-ec921383884a' } });
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    try {
+      const { screen, chrome, footer } = await openRequestReview(serverId, planEnded());
+      expect(chrome().subtitle).toBe('teams.billing.activePlanNeeded');
+      expect(await footer(ids)).not.toContain('team-seat-review-confirm');
+      expect(await footer(ids)).toContain('team-seat-review-decline');
+      await footer((rendered) => rendered.pressByTestIdAsync('team-seat-review-start-plan'));
+      await vi.waitFor(() => expect(open).toHaveBeenCalledWith('https://checkout.example/team', '_blank', 'noopener,noreferrer'));
+      await vi.waitFor(async () => expect(await footer(ids)).toContain('team-seat-review-check-again'));
+
+      harness.answer(serverId, SEATS_PATH, { body: planEnded({ paidSeats: 1, nextBillSeatCount: 1, nextSeatDueNowMinor: 2400, checkoutAvailable: false }) });
+      const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+      await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+      await vi.waitFor(async () => expect(await footer(ids)).toContain('team-seat-review-confirm'));
+      expect(chrome().subtitle).toBe('teams.billing.reviewLead');
+      expect(screen.getTextContent()).toContain('1 → 2');
+      expect(harness.requestsFor(DECIDE_PATH)).toHaveLength(0);
+      await screen.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says Beta full where a Team without a plan can start none', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const full = planEnded({ checkoutAvailable: false, full: true });
+    harness.answer(serverId, SEATS_PATH, { body: full });
+    const { screen, footer } = await openRequestReview(serverId, full);
+    const shown = await footer(ids);
+    expect(shown).toContain('team-seat-review-full');
+    expect(shown).not.toContain('team-seat-review-confirm');
+    expect(shown).not.toContain('team-seat-review-start-plan');
     await screen.unmount();
   });
 

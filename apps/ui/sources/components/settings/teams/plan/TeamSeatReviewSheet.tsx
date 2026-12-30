@@ -2,13 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
-import { isTeamSeatPriceConfirmationRequiredV1, type TeamRoleV1, type TeamSeatsV1 } from '@happier-dev/protocol/teams';
+import { isTeamActiveSubscriptionRequiredV1, isTeamSeatPriceConfirmationRequiredV1, type TeamRoleV1, type TeamSeatsV1 } from '@happier-dev/protocol/teams';
 import type { AccountDisplayProfileV1 } from '@happier-dev/protocol';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -21,6 +22,7 @@ import { reactivateTeamMember, setTeamMemberRole } from '@/sync/ops/teams/teamMe
 import { t } from '@/text';
 import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import { useTeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import { teamRoleDescription, teamRoleLabel } from '../teamLabels';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
@@ -98,7 +100,8 @@ type Phase =
  * Give a seat (lab `ts2Give-A/R/P/D`): the flow sheet for an owner's yes. A queued request approves as asked; a guest
  * chooses a seated role, or stays a guest; a suspended person comes back as they were. The receipt says what one more
  * seat costs from the next bill, the primary names the charge, and the answer stays in the sheet: added, still being
- * added by billing, or declined.
+ * added by billing, or declined. A Team without a running plan has nothing to add a seat to, so there the primary is the
+ * way into the Team checkout, and the yes follows once the plan runs.
  */
 export function TeamSeatReviewSheet(
   props: TeamSeatReviewProps & CustomModalInjectedProps,
@@ -134,6 +137,22 @@ export function TeamSeatReviewSheet(
     : null;
   const suspended = subject.kind === 'suspended';
   const charges = subject.kind !== 'guest' || role !== 'guest';
+  // The Home offers its Team checkout, or calls it full, only while no subscription runs. A waiting request can't be
+  // approved then; a role change may still fit the free places, so there the Home's own refusal decides.
+  const planMissing = quotedSeats.checkoutAvailable || quotedSeats.full === true;
+  const planRefused = failure !== null
+    && (failure.code === 'team_seats_required' || isTeamActiveSubscriptionRequiredV1(failure.code, failure.details));
+  const needsPlan = planMissing && charges && (request || planRefused);
+  const checkout = useTeamSeatsCheckout(context, reloadSeats);
+  const { awaitingPayment, busy: openingCheckout, feedback: checkoutFeedback } = checkout;
+  const continueCheckout = useEventCallback(() => void checkout.continueCheckout());
+  const dismissCheckout = useEventCallback(checkout.dismiss);
+  // The plan runs now: what the checkout and the refusal said is over, and the seat asks for its yes.
+  React.useEffect(() => {
+    if (planMissing || !awaitingPayment) return;
+    dismissCheckout();
+    setFailure(null);
+  }, [awaitingPayment, dismissCheckout, planMissing]);
 
   React.useEffect(() => {
     if (reviewEnded && (phase.kind === 'choose' || phase.kind === 'adding')) onClose();
@@ -159,7 +178,9 @@ export function TeamSeatReviewSheet(
     setPhase({ kind: 'choose' });
     setAgreedCost(null);
     setFailure(failure);
-    if (failure.code === 'provider_unavailable' || isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details)) {
+    if (failure.code === 'provider_unavailable' || failure.code === 'team_seats_required'
+      || isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details)
+      || isTeamActiveSubscriptionRequiredV1(failure.code, failure.details)) {
       reloadSeats();
     }
   }, [reloadSeats]);
@@ -254,7 +275,9 @@ export function TeamSeatReviewSheet(
             : suspended
               ? t('teams.members.reactivateTitle', { name: subject.name })
               : t('teams.billing.giveTitle', { name: subject.name });
-  const subtitle = needsPriceConfirmation ? message ?? undefined : recovering
+  const asksForPlan = needsPlan && !settled;
+  const subtitle = asksForPlan ? (planRefused ? message ?? undefined : t('teams.billing.activePlanNeeded'))
+    : needsPriceConfirmation ? message ?? undefined : recovering
     ? phase.kind === 'declined' ? t('teams.billing.declinedLead')
       : phase.kind === 'done' ? undefined : t('teams.billing.requestAdding')
     : phase.kind === 'done'
@@ -287,10 +310,12 @@ export function TeamSeatReviewSheet(
         style={styles.secondary}
         testID="team-seat-review-note"
       >
-        {t('teams.billing.billedMonthly')}
+        {!asksForPlan ? t('teams.billing.billedMonthly')
+          : awaitingPayment ? t('planSurface.checkoutPendingTitle')
+            : cost.monthlyRate ? t('teams.seats.checkoutHelp', { price: cost.monthlyRate }) : null}
       </Text>
     ),
-    [],
+    [asksForPlan, awaitingPayment, cost.monthlyRate],
   );
   React.useEffect(() => {
     setChrome?.({
@@ -310,6 +335,29 @@ export function TeamSeatReviewSheet(
             onPress={onClose}
             testID="team-seat-review-done"
           />
+        </ModalCardFooterActions>
+      ) : asksForPlan ? (
+        <ModalCardFooterActions {...(phoneSheet || quotedSeats.full ? {} : { lead: note })}>
+          <RoundButton
+            size="small"
+            display="inverted"
+            title={awaitingPayment ? t('planSurface.cancel') : request ? t('teams.billing.decline') : t('teams.billing.notNow')}
+            disabled={openingCheckout || phase.kind === 'busy'}
+            onPress={() => awaitingPayment ? dismissCheckout() : void decline()}
+            testID={awaitingPayment ? 'team-seat-review-checkout-cancel' : 'team-seat-review-decline'}
+          />
+          {quotedSeats.full && !awaitingPayment ? (
+            <Text variant="meta" emphasis="semiBold" testID="team-seat-review-full">{t('planSurface.planFull')}</Text>
+          ) : (
+            <RoundButton
+              size="small"
+              testID={awaitingPayment ? 'team-seat-review-check-again' : 'team-seat-review-start-plan'}
+              title={awaitingPayment ? t('planSurface.checkAgain') : t('teams.seats.moveToTeam')}
+              loading={openingCheckout}
+              disabled={phase.kind === 'busy'}
+              onPress={continueCheckout}
+            />
+          )}
         </ModalCardFooterActions>
       ) : (
         <ModalCardFooterActions
@@ -336,15 +384,21 @@ export function TeamSeatReviewSheet(
       ),
     });
   }, [
+    asksForPlan,
+    awaitingPayment,
     charges,
     confirm,
+    continueCheckout,
     decline,
+    dismissCheckout,
     needsPriceConfirmation,
     note,
     onClose,
+    openingCheckout,
     phase.kind,
     phoneSheet,
     primaryTitle,
+    quotedSeats.full,
     readingPrice,
     recovering,
     request,
@@ -436,7 +490,7 @@ export function TeamSeatReviewSheet(
             },
           ]}
         />
-      ) : (
+      ) : asksForPlan ? null : (
         receipt
       )}
       {renewsAgain && charges ? (
@@ -444,7 +498,13 @@ export function TeamSeatReviewSheet(
           {t('planSurface.renewsAgain')}
         </Text>
       ) : null}
-      {message && !needsPriceConfirmation ? (
+      {asksForPlan && checkoutFeedback ? (
+        <Text variant="body" style={checkoutFeedback.tone === 'danger' ? styles.error : styles.secondary}
+          accessibilityLiveRegion="polite" testID="team-seat-review-checkout-message">
+          {checkoutFeedback.message}
+        </Text>
+      ) : null}
+      {message && !needsPriceConfirmation && !(asksForPlan && planRefused) ? (
         <Text
           variant="body"
           style={styles.error}
@@ -453,7 +513,7 @@ export function TeamSeatReviewSheet(
           {message}
         </Text>
       ) : null}
-      {phoneSheet && charges ? note : null}
+      {phoneSheet && charges && !(asksForPlan && quotedSeats.full) ? note : null}
     </View>
   );
 }
