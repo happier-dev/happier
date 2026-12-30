@@ -365,6 +365,11 @@ describe('confidential approval human continuation', () => {
         const screen = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" />);
         expect(Boolean(screen.findByTestId('approvals.approve'))).toBe(false);
         await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(true));
+        // The person can check what they typed (lab request-type), and hide it again.
+        await screen.pressByTestIdAsync('approvals.secret-value.reveal');
+        expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(false);
+        await screen.pressByTestIdAsync('approvals.secret-value.reveal');
+        expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(true);
         expect(screen.findByTestId('approvals.secret-remember')?.props.value).toBe(false);
         await enterOnceValue(screen);
         await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false));
