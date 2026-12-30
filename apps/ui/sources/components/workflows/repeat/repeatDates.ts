@@ -1,12 +1,10 @@
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 
 import type { TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import type { RepeatWord } from '@/text/translations/repeatResultTranslations.shared';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 type ScheduleWhen = Extract<TriggerWhenValue, { kind: 'schedule' }>;
-
-/** What Repeats says, by the word every sentence of these windows turns on. */
-export type RepeatWord = 'month' | 'week' | 'day' | 'weekdays' | 'again' | 'schedule';
 
 export function readRepeatWord(when: ScheduleWhen): RepeatWord {
     switch (when.schedule?.repeat) {

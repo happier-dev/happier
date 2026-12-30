@@ -10,8 +10,9 @@ import { Text } from '@/components/ui/text/Text';
 import { DateLeaf } from '@/components/workflows/run/DateLeaf';
 import { useArtifact, useArtifactsLoaded } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import type { RepeatWord } from '@/text/translations/repeatResultTranslations.shared';
 import { isRepeatResultOn, pickRepeatResultSchedule, showRepeatResultSheet, useRepeatResultSchedules } from './RepeatResultSheet';
-import { describeRepeatEdition, readRepeatWord, type RepeatEdition, type RepeatWord } from './repeatDates';
+import { describeRepeatEdition, readRepeatWord, type RepeatEdition } from './repeatDates';
 import { readRepeatResultForm, type RepeatResultSchedule } from './repeatResult';
 import { useRepeatResultRow } from './useRepeatResultRow';
 

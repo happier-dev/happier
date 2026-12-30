@@ -1,4 +1,4 @@
-import type { RepeatWord } from '@/components/workflows/repeat/repeatDates';
+export type RepeatWord = 'month' | 'week' | 'day' | 'weekdays' | 'again' | 'schedule';
 
 type Words = Readonly<Record<RepeatWord, string>>;
 type Days = Readonly<{ days: string }>;
