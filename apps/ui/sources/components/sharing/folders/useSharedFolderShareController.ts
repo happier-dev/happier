@@ -8,7 +8,7 @@ import {
   type ArtifactSharedFolderPlacementPreviewV1Schema,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { ResourceAccessLevelV1, ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { hasResourceAccessLevelV1, type ResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import type { z } from 'zod/mini';
 import { Modal } from '@/modal';
@@ -381,9 +381,26 @@ export function useSharedFolderShareController(
         const { [key]: _done, ...next } = previous;
         return next;
       });
-      setLoad({
-        phase: 'ready',
-        value: { folder: result.value.folder, grants: result.value.grants },
+      const { folder: savedFolder, grants: savedGrants } = result.value;
+      const savedGrant = savedGrants.find((grant) => sessionAccessSubjectKey(grant.principal) === key);
+      setLoad((current) => {
+        if (current.phase !== 'ready' || !current.value.folder) return current;
+        if (!savedFolder) return { phase: 'ready', value: { folder: null, grants: [] } };
+        const { folder, grants } = current.value;
+        const nextGrants = [...grants];
+        const index = grants.findIndex((grant) => sessionAccessSubjectKey(grant.principal) === key);
+        if (index === -1) {
+          if (savedGrant) nextGrants.push(savedGrant);
+        } else if (savedGrant) {
+          nextGrants[index] = savedGrant;
+        } else {
+          nextGrants.splice(index, 1);
+        }
+        // A grant can reduce our access to this folder. Its snapshot cannot restore access or replace the folder's placement.
+        const nextFolder = hasResourceAccessLevelV1(savedFolder.access, folder.access)
+          ? folder
+          : { ...folder, access: savedFolder.access };
+        return { phase: 'ready', value: { folder: nextFolder, grants: nextGrants } };
       });
       // Access is granted; a key the device could not seal yet stays visible with its retry.
       showKeyPreparation(result.value.keyPreparation, () => {
