@@ -752,6 +752,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly onPublicStateUpdated: ((run: ExecutionRunPublicState) => void) | null;
   private readonly onDetachedRunTranscriptChanged?: (runId: string) => void;
   private readonly publishedBackendReadiness = new WeakMap<ExecutionRunBackendController, boolean | undefined>();
+  private readonly checkpointedHostWork = new WeakSet<ExecutionRunBackendController>();
   private readonly onVoiceAgentWelcomed: ((run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>) | null;
   private permissionResponseTargetStore: ExecutionRunPermissionRequestStore | null = null;
   private unregisterPermissionStoreHandlers: (() => void) | null = null;
@@ -1913,7 +1914,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // A Run that a still working turn starts after the refusal.
     if (this.homeRefused.signal.aborted && controller?.kind === 'backend') endExecutionRunHomeDeliveryWait(controller);
     const alreadyRetained = options && 'alreadyRetained' in options;
-    if (!transcriptSettled && !alreadyRetained) this.enqueueCurrentRunCheckpoint(runId);
+    // A checkpoint taken during transcript delivery can still count that work after it settles.
+    const checkpointBecameIdle = transcriptSettled && this.checkpointedHostWork.delete(transcriptSettled)
+      && readBackendExecutionRunTurnInFlight(transcriptSettled) === false;
+    if (!alreadyRetained && (!transcriptSettled || checkpointBecameIdle)) this.enqueueCurrentRunCheckpoint(runId);
     for (const waiter of this.runStateChangeWaiters) waiter(runId);
     // A detached Review's position is never retained, so no saved change tells its readers.
     const detached = alreadyRetained && controller?.kind === 'backend' && controller.reviewProgress ? this.runs.get(runId) : undefined;
@@ -3340,7 +3344,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private captureCheckpoint(runId: string): ExecutionRunState | null {
     const run = this.captureRetainedState(runId);
     const controller = this.controllers.get(runId);
-    if (run?.status !== 'running' || controller?.kind !== 'backend' || !controller.finishedAnswer) return run;
+    if (run?.status !== 'running' || controller?.kind !== 'backend') return run;
+    if (run.turnInFlight && controller.hostWorkPending) this.checkpointedHostWork.add(controller);
+    else this.checkpointedHostWork.delete(controller);
+    if (!controller.finishedAnswer) return run;
     // Another host of this computer may be the one that finds it, and a finding's place is read from the Run's own folder.
     return { ...run, launch: { ...run.launch, cwd: run.launch?.cwd ?? this.cwd }, ...controller.finishedAnswer.state };
   }

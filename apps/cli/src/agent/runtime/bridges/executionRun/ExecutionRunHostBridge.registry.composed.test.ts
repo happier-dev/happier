@@ -88,7 +88,11 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
   it.each(['session', 'detached'] as const)('counts a reported Claude command after the %s Run answers', async scope => {
+    let holdTranscriptAck = false;
+    let releaseTranscriptAck!: () => void;
+    const transcriptAck = new Promise<void>(resolve => { releaseTranscriptAck = resolve; });
     await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
+      beforeTranscriptAck: async () => { if (holdTranscriptAck) await transcriptAck; },
       machineRunAgentIsolation: requester => ({
         requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
         read: () => undefined,
@@ -112,7 +116,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           } },
         })));
         const { runId } = await fixture.start({ ...(scope === 'detached' ? { sessionId: null, intent: 'agent' } : {}), instructions: '',
-          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
           requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
         const openInventory = () => createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
         let inventory = openInventory();
@@ -127,9 +131,17 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         };
         let messageNumber = 0;
         const sendMessage = (message: string) => fixture.bridge!.send(runId, { message, localInputId: `message-${++messageNumber}` });
-        const startCommand = (taskId: string) => emit({
-          type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: `toolu_${taskId}`, task_type: 'local_bash',
-        });
+        const startCommand = async (taskId: string) => {
+          const toolUseId = `toolu_${taskId}`;
+          await emit({ type: 'assistant', uuid: `call-${taskId}`, message: { role: 'assistant', stop_reason: 'tool_use', content: [
+            { type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'sleep 120', run_in_background: true } },
+          ] } });
+          await emit({ type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: toolUseId,
+            task_type: 'local_bash', is_backgrounded: true });
+          await emit({ type: 'user', uuid: `launch-${taskId}`, message: { role: 'user', content: [
+            { type: 'tool_result', tool_use_id: toolUseId, content: 'Background command started.' },
+          ] }, tool_use_result: { backgroundTaskId: taskId, stdout: '', stderr: '', interrupted: false } });
+        };
         try {
           const first = await sendMessage('Answer without background work');
           expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
@@ -149,7 +161,21 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
 
           await expect(sendMessage('Answer again while it runs')).resolves.toMatchObject({ ok: true });
           await answer('Still running');
-          await emit({ type: 'system', subtype: 'task_notification', task_id: 'reported-command', tool_use_id: 'toolu_reported-command', status: 'completed' });
+          // The SDK announces command exit and a final tool result together. Home can acknowledge the result later.
+          holdTranscriptAck = scope === 'session';
+          await emit({ type: 'system', subtype: 'task_notification', uuid: 'command-completed',
+            task_id: 'reported-command', tool_use_id: 'toolu_reported-command', status: 'completed', summary: 'Command finished.' });
+          if (scope === 'session') {
+            await vi.waitFor(async () => {
+              const retained = (await readRetainedExecutionRunRecord(runId))?.state;
+              expect(retained).toBeDefined();
+              expect(retained?.nativeRuntimeActivity).toBeUndefined();
+            });
+          }
+          releaseTranscriptAck();
+          await vi.waitFor(async () => expect(await readRun(fixture, runId)).toMatchObject({
+            status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } },
+          }));
           await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
 
           await expect(sendMessage('Leave one more command running')).resolves.toMatchObject({ ok: true });
@@ -159,6 +185,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' });
           await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
         } finally {
+          releaseTranscriptAck();
           inventory.dispose();
           await stop(fixture, runId);
         }
