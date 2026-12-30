@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationConversationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationRunConversationTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunRecipeSchemaV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WorkflowActionFieldBindingV1Schema } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -857,6 +858,11 @@ describe('workflow input materialization', () => {
       .toEqual({ prUpdate });
     expect(seed).not.toHaveProperty('caller');
     expect(seed).not.toHaveProperty('bindingId');
+    const restrictedEvidence = AutomationRunConversationTriggerEvidenceV1Schema.parse({
+      ...evidence, observationReceivedAt: 2,
+    });
+    expect(resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: restrictedEvidence }))
+      .toEqual(seed);
     expect(() => resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: { ...evidence, input: undefined } }))
       .toThrowError('invalid_input');
   });

@@ -9,6 +9,7 @@ import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, 
 import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowSeriesCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationRunConversationTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunRecipeSchemaV1';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
 import type { WorkflowActionFieldBindingV1, WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
@@ -85,8 +86,11 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
   let evidence = params.openedEvidence;
   if (params.cause.kind === 'conversation' && evidence.kind === 'conversation') {
     const occurrence = AutomationConversationOccurrenceEvidenceV1Schema.safeParse(evidence);
-    if (!occurrence.success || !isWorkflowJsonObject(occurrence.data.input)) throw new WorkflowInputResolutionError('invalid_input');
-    evidence = occurrence.data.input;
+    const input = occurrence.success
+      ? occurrence.data.input
+      : AutomationRunConversationTriggerEvidenceV1Schema.safeParse(evidence).data?.input;
+    if (!isWorkflowJsonObject(input)) throw new WorkflowInputResolutionError('invalid_input');
+    evidence = input;
   }
   if (!isWorkflowJsonObject(evidence)) throw new WorkflowInputResolutionError('invalid_input');
   return params.cause.kind === 'trigger' || params.cause.triggerId !== undefined
