@@ -172,9 +172,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
           : 200;
         response = status === 409
           ? { status, data: { error: 'ownership_unproven' } }
-          : status === 404
-            ? { status, data: {} }
-            : { status: 200, data: {
+          : { status: 200, data: {
             source,
             recordId: snapshot.recordId,
             providerAccountId: snapshot.recordKey.accountSubjectId,
