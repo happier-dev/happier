@@ -33,6 +33,9 @@ export type WorkMapGraphLine = Readonly<{
   to: string;
 }>;
 
+/** Where the lines to one later card go through a column between the cards, so none runs behind a card it has nothing to do with. */
+type LinePass = Readonly<{ to: string; x: number; y: number; width: number }>;
+
 type WorkMapGraphLayout = Readonly<{
   cards: readonly WorkMapGraphCard[];
   lines: readonly WorkMapGraphLine[];
@@ -80,42 +83,75 @@ function layoutColumns(
   metrics: GraphMetrics,
 ) {
   const columns = new Map<number, GraphNode[]>();
+  const columnById = new Map<string, number>();
   for (const node of nodes) {
     const column = node.column ?? 0;
+    columnById.set(node.nodeId, column);
     const cards = columns.get(column) ?? [];
     cards.push(node);
     columns.set(column, cards);
   }
 
+  // Lines to the same card share one way through each column they skip.
+  const skipping = new Map<number, Map<string, Set<string>>>();
+  for (const [column, members] of columns) {
+    for (const { nodeId } of members) {
+      for (const predecessor of predecessors.get(nodeId) ?? []) {
+        const from = columnById.get(predecessor);
+        if (from === undefined) continue;
+        for (let between = from + 1; between < column; between++) {
+          if (!columns.has(between)) continue;
+          const passing = skipping.get(between) ?? new Map<string, Set<string>>();
+          passing.set(nodeId, (passing.get(nodeId) ?? new Set()).add(predecessor));
+          skipping.set(between, passing);
+        }
+      }
+    }
+  }
+
   const cards: WorkMapGraphCard[] = [];
+  const passes: LinePass[] = [];
   const precedingRows = new Map<string, number>();
   let width = 0;
   let height = 0;
   for (const [column, members] of [...columns].sort(([a], [b]) => a - b)) {
-    const ranked = members.map(({ nodeId }, index) => {
+    const rank = (before: Iterable<string>, index: number) => {
       let total = 0;
       let count = 0;
-      for (const predecessor of predecessors.get(nodeId) ?? []) {
+      for (const predecessor of before) {
         const row = precedingRows.get(predecessor);
         if (row === undefined) continue;
         total += row;
         count++;
       }
-      return { nodeId, rank: count ? total / count : index };
-    });
+      return count ? total / count : index;
+    };
+    const ranked = [
+      ...members.map(({ nodeId }, index) => ({ nodeId, passing: false, rank: rank(predecessors.get(nodeId) ?? [], index) })),
+      ...[...skipping.get(column) ?? []].map(([nodeId, before], index) =>
+        ({ nodeId, passing: true, rank: rank(before, members.length + index) })),
+    ];
     // ES stable sort preserves declaration order when the barycentres tie.
     ranked.sort((a, b) => a.rank - b.rank);
 
     const x = column * (metrics.cardWidth + metrics.columnGap);
-    ranked.forEach(({ nodeId }, row) => {
-      const y = row * (metrics.cardHeight + metrics.rowGap);
+    let y = 0;
+    ranked.forEach(({ nodeId, passing }, row) => {
+      if (passing) {
+        // Only the gap between two cards grows; a line needs no card's height.
+        passes.push({ to: nodeId, x, y, width: metrics.cardWidth });
+        height = Math.max(height, y);
+        y += metrics.rowGap;
+        return;
+      }
       cards.push({ nodeId, x, y, width: metrics.cardWidth, height: metrics.cardHeight });
       precedingRows.set(nodeId, row);
       height = Math.max(height, y + metrics.cardHeight);
+      y += metrics.cardHeight + metrics.rowGap;
     });
     width = x + metrics.cardWidth;
   }
-  return { cards, width, height };
+  return { cards, passes, width, height };
 }
 
 export function workMapGraphCurve(start: GraphPoint, end: GraphPoint, horizontal = true): string {
@@ -127,7 +163,7 @@ export function workMapGraphCurve(start: GraphPoint, end: GraphPoint, horizontal
   return `M${start.x} ${start.y}C${controls} ${end.x} ${end.y}`;
 }
 
-function lineBetween(from: WorkMapGraphCard, to: WorkMapGraphCard, horizontal: boolean) {
+function lineBetween(from: WorkMapGraphCard, to: WorkMapGraphCard, horizontal: boolean, passes: readonly LinePass[]) {
   const forward = horizontal ? from.x < to.x : from.y <= to.y;
   const start = horizontal
     ? { x: from.x + (forward ? from.width : 0), y: from.y + from.height / 2 }
@@ -135,12 +171,27 @@ function lineBetween(from: WorkMapGraphCard, to: WorkMapGraphCard, horizontal: b
   const end = horizontal
     ? { x: to.x + (forward ? 0 : to.width), y: to.y + to.height / 2 }
     : { x: to.x + to.width / 2, y: to.y + (forward ? 0 : to.height) };
+  if (horizontal && forward) {
+    const between = passes.filter((pass) => pass.x > from.x && pass.x < to.x);
+    if (between.length > 0) {
+      let path = '';
+      let last: GraphPoint = start;
+      for (const pass of between) {
+        path += `${workMapGraphCurve(last, pass)}H${pass.x + pass.width}`;
+        last = { x: pass.x + pass.width, y: pass.y };
+      }
+      // Its own stretch, before it meets the other lines to the same card.
+      const first = between[0]!;
+      return { path: path + workMapGraphCurve(last, end), middle: { x: (start.x + first.x) / 2, y: (start.y + first.y) / 2 } };
+    }
+  }
   const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
   return { path: workMapGraphCurve(start, end, horizontal), middle };
 }
 
 type Section = Readonly<{
   cards: readonly WorkMapGraphCard[];
+  passes: readonly LinePass[];
   groups: readonly Readonly<{ nodeId: string; top: number; bottom: number; body: Section | null }>[];
   width: number;
   height: number;
@@ -183,12 +234,13 @@ export function layoutWorkMapGraph(
       width = Math.max(width, metrics.groupWidth, body?.width ?? 0);
       return { nodeId, top, bottom: height, body };
     });
-    return { cards: columns.cards, groups, width, height };
+    return { cards: columns.cards, passes: columns.passes, groups, width, height };
   }
 
   const root = measureSection(null);
   const cards: WorkMapGraphCard[] = [];
   const cardsById = new Map<string, WorkMapGraphCard>();
+  const passesByTarget = new Map<string, LinePass[]>();
   const spine: string[] = [];
   const align = (width: number, inner: number) =>
     Math.max(0, (Math.min(width, metrics.visibleWidth ?? width) - inner) / 2);
@@ -200,6 +252,11 @@ export function layoutWorkMapGraph(
 
   function placeSection(section: Section, x: number, y: number) {
     for (const card of section.cards) placeCard({ ...card, x: x + card.x, y: y + card.y });
+    for (const pass of section.passes) {
+      const placed = passesByTarget.get(pass.to) ?? [];
+      placed.push({ ...pass, x: x + pass.x, y: y + pass.y });
+      passesByTarget.set(pass.to, placed);
+    }
 
     const groupX = x + align(section.width, metrics.groupWidth);
     const spineX = groupX + metrics.groupWidth / 2;
@@ -224,7 +281,7 @@ export function layoutWorkMapGraph(
     const target = cardsById.get(to);
     if (!source || !target) continue;
     const horizontal = source.x !== target.x && !groups.has(from) && !groups.has(to) && sectionById.get(from) === sectionById.get(to);
-    lines.push({ edge, from, to, ...lineBetween(source, target, horizontal) });
+    lines.push({ edge, from, to, ...lineBetween(source, target, horizontal, passesByTarget.get(to) ?? []) });
   }
 
   return { cards, lines, visibleIdByNodeId, spinePath: spine.join(''), width: root.width, height: root.height };

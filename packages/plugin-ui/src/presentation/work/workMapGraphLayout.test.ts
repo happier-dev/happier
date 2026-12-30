@@ -64,6 +64,32 @@ describe('layoutWorkMapGraph', () => {
     });
   });
 
+  it('leads a line past the cards of a column it skips, so it never seems to belong to one of them', () => {
+    const graph = layoutWorkMapGraph([
+      { nodeId: 'checkout', parentNodeId: null, column: 0 },
+      { nodeId: 'email', parentNodeId: null, column: 0 },
+      { nodeId: 'page', parentNodeId: null, column: 0 },
+      { nodeId: 'buyers', parentNodeId: null, column: 1 },
+      { nodeId: 'shop', parentNodeId: null, column: 2 },
+    ], [
+      { from: 'email', to: 'buyers' }, { from: 'checkout', to: 'shop' },
+      { from: 'page', to: 'shop' }, { from: 'buyers', to: 'shop' },
+    ], new Set(), metrics);
+    const buyers = graph.cards.find(({ nodeId }) => nodeId === 'buyers')!;
+    const heightsOverBuyers = (from: string) => [...graph.lines.find(line => line.from === from && line.to === 'shop')!.path
+      .matchAll(/(-?[\d.]+) (-?[\d.]+)H([\d.]+)/g)]
+      .filter(([, x, , end]) => Number(x) <= buyers.x && Number(end) >= buyers.x + buyers.width).map(([, , y]) => Number(y));
+
+    for (const from of ['checkout', 'page']) {
+      const [y] = heightsOverBuyers(from);
+      expect(y).toBeDefined();
+      expect(y! < buyers.y || y! > buyers.y + buyers.height).toBe(true);
+    }
+    // Each line keeps a place of its own to be taken away at.
+    const middles = graph.lines.map(({ middle }) => `${middle.x} ${middle.y}`);
+    expect(new Set(middles).size).toBe(middles.length);
+  });
+
   it('places closed phases on a vertical spine and projects only the cross-phase dependency to their headers', () => {
     const anotherCrossing = { from: 'compare', to: 'implement' };
     const graph = layoutWorkMapGraph(phases, [insideDecide, betweenPhases, anotherCrossing], new Set(), metrics);
