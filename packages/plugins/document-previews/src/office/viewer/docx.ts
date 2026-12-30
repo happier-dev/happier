@@ -114,7 +114,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let edition: AbortController | undefined;
     let disposed = false;
     let selection: OfficeSelection | null = null;
-    let screenPage: ReturnType<typeof wordScreenPage> = null;
+    let screenPage: Awaited<ReturnType<typeof wordScreenPage>> = null;
     let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook> } = {
         sessionId: null, place: null, marks: [],
     };
@@ -274,8 +274,9 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             ]);
             opening.throwIfAborted();
             const phone = container.clientWidth <= phoneWidth;
-            const page = wordScreenPage(bytes, phone ? { width: container.clientWidth, margin: 24 }
+            const page = await wordScreenPage(bytes, phone ? { width: container.clientWidth, margin: 24 }
                 : { width: container.clientWidth - 2 * paneSide, margin: 48 });
+            opening.throwIfAborted();
             // Drawn for white like a sheet (office.css); a letter with a picture stays light.
             container.toggleAttribute('data-pictures', new TextDecoder('latin1').decode(bytes).includes('word/media/'));
             fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
