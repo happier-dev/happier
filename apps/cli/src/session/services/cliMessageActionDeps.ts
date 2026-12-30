@@ -973,7 +973,8 @@ export function createCliMessageActionDeps(
         && !sessionInputSource && (!actionCaller || actionCaller.kind === 'host');
       if (bringsChoices && recipient?.kind === 'execution_run' && executionRunLocalId) {
         const reopened = await reopenRunForTerminalMessage?.(sessionId, recipient.runId, context);
-        if (reopened && !reopened.ok) {
+        if (reopened && !reopened.ok
+          && !(reopened.errorCode === 'execution_run_input_required' && requestedAction?.kind === 'recover_execution_run')) {
           const cause = reopened.errorCode;
           if (cause !== 'execution_run_not_running' && cause !== 'execution_run_resume_required' && cause !== 'execution_run_input_required') return reopened;
           const { refuseFinishedExecutionRunInput } = await import('@/session/services/sendSessionMessage');

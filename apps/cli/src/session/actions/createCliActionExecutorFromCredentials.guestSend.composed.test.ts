@@ -608,6 +608,7 @@ it.each(['account', 'terminal'] as const)(
       let computerOff: boolean | 'after the start was signed' = false, custodian = 'owner', mintRefusal: object | undefined;
       let keptRunResult = keptRun;
       const keptAtHome: unknown[] = [];
+      const keptRunInputs: unknown[] = [];
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(String(url), home);
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
@@ -659,6 +660,10 @@ it.each(['account', 'terminal'] as const)(
             execution: computerOff ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
               details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } : refusal ?? { ok: true, result: { status: 'opened', sessionId, serverId: serverIdentityId } } } };
         }
+        if (pathname === `/v2/sessions/${sessionId}/execution-runs/${runId}/pending`) {
+          keptRunInputs.push(body);
+          return { status: 200, data: { didWrite: true, terminal: false } };
+        }
         if (pathname === `/v2/sessions/${sessionId}/pending`) {
           keptAtHome.push(body);
           return { status: 200, data: { didWrite: true, terminal: false,
@@ -698,6 +703,23 @@ it.each(['account', 'terminal'] as const)(
         requestId: 'person-stop', requestedAtMs: 1 });
       if (hold.kind !== 'hold') throw new Error('Expected this person\'s own Stop');
       if (signIn === 'account') {
+        const recovery = { v: 2, kind: 'recover_execution_run' } as const;
+        const followUp = { sessionId, localId: 'run-follow-up', message: 'One more thing', reply: 'none',
+          recipient: { kind: 'execution_run', runId } } as const;
+        keptRunResult = ExecutionRunGetResponseSchema.parse({ run: {
+          ...keptRun.run, status: 'succeeded', runClass: 'bounded', ioMode: 'request_response',
+          lifecycle: { v: 1, state: 'recoverable_with_input' },
+        } });
+        const ordinary = await executor.execute('session.message.send', followUp, person);
+        expect.soft(ordinary).toMatchObject({ ok: true, result: { status: 'rejected',
+          failureCause: { errorCode: 'execution_run_input_required' } } });
+        expect.soft(keptRunInputs).toEqual([]);
+        expect.soft(session.active).toBe(false);
+
+        const recovered = await executor.execute('session.message.send', { ...followUp, requestedAction: recovery }, person);
+        expect.soft(recovered, JSON.stringify(recovered)).toMatchObject({ ok: true, result: { status: 'accepted', localId: followUp.localId } });
+        expect.soft(keptRunInputs).toEqual([expect.objectContaining({ localId: followUp.localId, requestedAction: recovery })]);
+
         const stoppedWithoutCheckpoint = ExecutionRunGetResponseSchema.parse({ run: projectExecutionRunPublicState(keptRunState) });
         for (const [run, errorCode] of [[keptRun, 'execution_run_resume_required'],
           [stoppedWithoutCheckpoint, 'execution_run_not_running']] as const) {
@@ -708,6 +730,8 @@ it.each(['account', 'terminal'] as const)(
             recipient: { kind: 'execution_run', runId } }, person);
           expect.soft(send).toMatchObject({ ok: true, result: { status: 'rejected', failureCause: { errorCode } } });
           expect.soft(asked).toEqual(keptRunReadPaths);
+          const explicitlyRecovering = await executor.execute('session.message.send', { ...followUp, requestedAction: recovery }, person);
+          expect.soft(explicitlyRecovering).toMatchObject({ ok: true, result: { status: 'rejected', failureCause: { errorCode } } });
           const ensured = await executor.execute(EXECUTION_RUN_ENSURE_ACTION_ID_V1, { sessionId, runId, resume: true },
             { ...person, actionRequestId: randomUUID() });
           expect.soft(ensured).toMatchObject(run === keptRun ? hostAnswer : { ok: false, errorCode: 'execution_run_not_running' });
