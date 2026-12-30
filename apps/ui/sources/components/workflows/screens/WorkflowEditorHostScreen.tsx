@@ -1729,7 +1729,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // The Home starts this Run itself and the page's own line says so, with Stop: the review would only lie over that.
     const startStandsOnPage = useWorkflowRunsStartingComputer(
         saved && runNow.pendingComputer ? activeAccountScope?.serverId : null, saved?.definitionId,
-    ).some(run => run.runId === pendingRunId && run.state === 'queued');
+    ).some(run => run.runId === (runNow.pendingComputer?.replacementRunId ?? pendingRunId) && run.state === 'queued');
     React.useEffect(() => {
         if (startStandsOnPage) setInputSheetOpen(false);
     }, [startStandsOnPage]);

@@ -285,7 +285,8 @@ export async function settleEarlierManagedCreation(
     acquisition: Pick<ManagedMachineAcquisitionDraft, 'requestId' | 'managedId' | 'operation'> & Readonly<{ selection: Readonly<{ homeId: string }> }>,
     context: ManagedMachineReadContext,
     workflowRunId?: string,
-): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'leftover' | 'installation' | 'continues'; managedId: string; machine?: ManagedMachineReadSnapshotV1 }>
+): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'leftover' | 'installation' | 'continues'; managedId: string; machine?: ManagedMachineReadSnapshotV1 }>
+    | Readonly<{ kind: 'ended'; managedId: string; workflowRunId?: string }>
     | Readonly<{ kind: 'start'; managedId: string; refused: boolean }>> {
     const { homeId } = acquisition.selection;
     let machine: ManagedCreationRead | null;
@@ -299,11 +300,9 @@ export async function settleEarlierManagedCreation(
     }
     if (!machine) return { kind: 'none' };
     const managedId = machine.id;
-    if (workflowRunId !== undefined && machine.workflowRunId === workflowRunId) {
-        if (isManagedMachineGone(machine)) throw new ManagedMachineReadError('managed_not_found');
-        return { kind: 'continues', managedId, machine };
-    }
-    if (isManagedMachineGone(machine)) return { kind: 'ended', managedId };
+    const isRunComputer = workflowRunId !== undefined && machine.workflowRunId === workflowRunId;
+    if (isManagedMachineGone(machine)) return { kind: 'ended', managedId, ...(isRunComputer ? { workflowRunId } : {}) };
+    if (isRunComputer) return { kind: 'continues', managedId, machine };
     // Retry removes only a computer that was made for this person.
     const own = (machine.enrollmentAccountId ?? machine.custodianAccountId) === context.expectedAccountId;
     if (isManagedMachineCreationEnded(machine)) return { kind: own ? 'leftover' : 'continues', managedId };

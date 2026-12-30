@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { bindManagedRunStartV1, ManagedAcquireRunStartV1Schema } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -105,6 +106,24 @@ let savedDefinitions: ReturnType<typeof createArtifactStoreBoundary> | null = nu
 let connection:
   | Awaited<ReturnType<typeof restoreServerAccountForTest>>
   | undefined;
+
+function serveWorkflowStart(machineId: string) {
+  return createExternalActionAccountHttpBoundary({
+    serverUrl: 'https://workflow-a.test',
+    serverIdentityId: 'srv_workflow_a',
+    accountId: 'account-a',
+    machineId,
+    actionId: 'workflow.run.start',
+    tokenEpoch: 0,
+    execute: (input, { target, invocation }) =>
+      executeMock({ actionId: 'workflow.run.start', input, target, confirmed: invocation?.presentUserConfirmation !== undefined }),
+    failure: (result) => {
+      const parsed = ActionExecuteFailureSchema.safeParse(result);
+      return parsed.success ? parsed.data : null;
+    },
+  });
+}
+let workflowStartActions: Awaited<ReturnType<typeof serveWorkflowStart>>;
 
 function startInput(index = 0) {
   return WorkflowRunStartRequestV1Schema.parse(
@@ -721,7 +740,7 @@ describe('useWorkflowRunNowController', () => {
     await hook.unmount();
   });
   /** A Home that makes one computer per request from the setups its Pools name. */
-  async function openHomeThatMakesComputers() {
+  async function openHomeThatMakesComputers(ownsRunComputer = false) {
     const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
     const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     const homeId = 'srv_workflow_a';
@@ -742,15 +761,20 @@ describe('useWorkflowRunNowController', () => {
     const answer = (row: Row) => ({ body: { machine: ManagedMachineV1Schema.parse(row),
       presetContent: { content: presets.find(preset => preset.id === row.preset.id)!.content, recipientEnvelope: null } } });
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { select: (value) => {
-      const { requestId, input, originalActionEnvelope } = value as { requestId: string; input: { selection: { id: string } };
-        originalActionEnvelope?: { input: { agentStart?: unknown } } };
+      const { requestId, input, originalActionEnvelope } = value as { requestId: string; input: { selection: { id: string }; workflowRunId?: string };
+        originalActionEnvelope?: { input: { agentStart?: unknown; workflowRunId?: string } } };
+      const workflowRunId = ownsRunComputer ? input.workflowRunId ?? originalActionEnvelope?.input.workflowRunId : undefined;
+      if (ownsRunComputer && (!workflowRunId || requestId !== deriveWorkflowReplacementId([
+        'workflow.run.computer', workflowRunId, JSON.stringify(['preset', homeId, input.selection.id]),
+      ]))) return { status: 409, body: { code: 'request_conflict' } };
       let entry = made.find(item => item.requestId === requestId);
       if (!entry) {
         const id = `made-${made.length + 1}`;
         const row: Row = { id, homeId, custodianAccountId: 'account-a', enrolledMachineId: `machine-${made.length + 1}`,
           preset: { id: input.selection.id, revision: 3, contentEncryptionMode: 'plain' }, homePower: true, homeCreation: {}, allocation: 'bound',
           creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
-          wakeOnAcceptedMessage: true, observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } };
+          wakeOnAcceptedMessage: true, observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
+          ...(workflowRunId ? { workflowRunId } : {}) };
         entry = { requestId, agentStart: originalActionEnvelope?.input.agentStart, row, answer: () => answer(row) };
         made.push(entry);
       }
@@ -764,13 +788,26 @@ describe('useWorkflowRunNowController', () => {
     } });
     homes.answer(homeA, '/v1/machines/managed/actions/birth.get', { body: { source: null } });
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
-    const hook = await renderHook(() => useWorkflowRunNowController());
+    const open = () => renderHook(() => useWorkflowRunNowController());
+    let hook = await open();
     const poolPlace = (poolId: string) => ({ kind: 'pool' as const, homeId, poolId });
-    return { made, hook, poolA: poolPlace(poolA), poolB: poolPlace(poolB), setup: { kind: 'preset' as const, homeId, presetId: 'setup-a' },
+    return { made, get hook() { return hook; }, poolA: poolPlace(poolA), poolB: poolPlace(poolB), setup: { kind: 'preset' as const, homeId, presetId: 'setup-a' },
+      async reopen() {
+        await hook.unmount();
+        await act(async () => retireActiveServerAccountScopeLifetime());
+        hook = await open();
+      },
       /** One press and the computer it went to: the one that took the Run, or the one its refusal leads to. */
       press: async (sessionPlacement: ReturnType<typeof poolPlace> | { kind: 'preset'; homeId: string; presetId: string }, ends: 'refused' | 'starts', runId?: string) => {
         executeMock.mockReset();
-        executeMock.mockResolvedValueOnce(ends === 'starts' ? admitted('created') : { ok: false, errorCode: 'target_unavailable', error: 'refused' });
+        executeMock.mockImplementationOnce(async ({ input, target }) => {
+          if (ends === 'refused') return { ok: false, errorCode: 'target_unavailable', error: 'refused' };
+          if (!ownsRunComputer) return admitted('created');
+          const runId = WorkflowRunStartRequestV1Schema.parse(input).runId;
+          return { ...admitted('created'), run: createWorkflowRunSummaryFixture({
+            ...admitted('created').run, id: runId, machineId: target.kind === 'machine' ? target.machineId : undefined,
+          }) };
+        });
         const project = WorkflowRunsOnTargetV1Schema.parse({ directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement });
         await act(async () => { await hook.getCurrent().runNow({ ...(runId ? { runId } : {}), source, refusal: 'inline', project }); });
         const target = hook.getCurrent().refusal?.machineLink?.target;
@@ -814,6 +851,38 @@ describe('useWorkflowRunNowController', () => {
     expect(await press(poolA, 'refused', RUN_ID), JSON.stringify(hook.getCurrent().refusal)).toBe('machine-2');
     expect(removed).toHaveLength(removals);
     await hook.unmount();
+  });
+  it.each([false, true])('reopens an unrecorded Start after a lost computer answer (computer deleted: %s)', async (deleted) => {
+    const home = await openHomeThatMakesComputers(true);
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: value => 'creationRequestId' in (value as object)
+      ? { status: 404, body: { code: 'managed_not_found' } } : { status: 503, body: { code: 'admission_unavailable' } } });
+    expect(await home.press(home.setup, 'starts', RUN_ID)).toBeNull();
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(home.made).toHaveLength(1);
+    expect(home.made[0]!.row.workflowRunId).toBe(RUN_ID);
+    if (deleted) {
+      Object.assign(home.made[0]!.row, gone);
+      workflowStartActions = await serveWorkflowStart('machine-2');
+    }
+
+    await home.reopen();
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: value => {
+      const query = value as { managedId?: string; creationRequestId?: string };
+      return home.made.find(item => item.row.id === query.managedId || item.requestId === query.creationRequestId)?.answer()
+        ?? { status: 404, body: { code: 'managed_not_found' } };
+    } });
+    const machineId = await home.press(home.setup, 'starts', RUN_ID);
+    expect(executeMock, JSON.stringify(home.hook.getCurrent().refusal)).toHaveBeenCalledTimes(1);
+    expect(machineId).toBe(deleted ? 'machine-2' : 'machine-1');
+    expect(home.made).toHaveLength(deleted ? 2 : 1);
+    const latest = home.made.at(-1)!;
+    const run = startInput();
+    expect(run.runId).toBe(latest.row.workflowRunId);
+    expect(run.managedCreation).toMatchObject({ managedId: latest.row.id });
+    expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.runId)]?.summary).toMatchObject({ id: run.runId, machineId });
+    if (deleted) expect(run.runId).not.toBe(RUN_ID);
+    else expect(run.runId).toBe(RUN_ID);
+    await home.hook.unmount();
   });
   it('says that a computer is still being made, and goes on with it at the next press', async () => {
     const { press, made, poolA, hook } = await openHomeThatMakesComputers();
@@ -1226,20 +1295,7 @@ describe('useWorkflowRunNowController', () => {
         features: { workflows: { enabled: true } },
       }),
     });
-    const actions = await createExternalActionAccountHttpBoundary({
-      serverUrl: 'https://workflow-a.test',
-      serverIdentityId: 'srv_workflow_a',
-      accountId: 'account-a',
-      machineId: 'machine-1',
-      actionId: 'workflow.run.start',
-      tokenEpoch: 0,
-      execute: (input, { target, invocation }) =>
-        executeMock({ actionId: 'workflow.run.start', input, target, confirmed: invocation?.presentUserConfirmation !== undefined }),
-      failure: (result) => {
-        const parsed = ActionExecuteFailureSchema.safeParse(result);
-        return parsed.success ? parsed.data : null;
-      },
-    });
+    workflowStartActions = await serveWorkflowStart('machine-1');
     connection = await restoreServerAccountForTest({
       serverUrl: 'https://workflow-a.test',
       accountId: 'account-a',
@@ -1251,7 +1307,7 @@ describe('useWorkflowRunNowController', () => {
       },
       request: async (url, init) =>
         (await savedDefinitions?.handle(new URL(String(url)).pathname + new URL(String(url)).search, init)) ??
-        (await actions.handle(new URL(String(url)), init)) ??
+        (await workflowStartActions.handle(new URL(String(url)), init)) ??
         homes.request(url, init),
     });
     setAccountScope({ serverId: 'server-a', accountId: 'account-a' });
