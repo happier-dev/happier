@@ -54,7 +54,7 @@ import {
     type PrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
-import { createSavedSecretResourceInTx, withdrawHomeCloudCredentialCopiesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, updateSavedSecretResourceInTx, withdrawHomeCloudCredentialCopiesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealHeldRunSignIns } from '@/app/automations/heldRunSignIns';
@@ -95,7 +95,7 @@ import { areHostedSandboxHoursUsedUpInTx, recordSandboxCreditEntryInTx } from '@
 import { sweepHomeBrokerRentalLeases } from '@/app/deployments/privateBroker/homeBrokerRentalLifecycle';
 import { readBrokerComputersOfEndedRuns, startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -1436,21 +1436,38 @@ describe('a Broker-made computer\'s first start', () => {
                 if (written.status !== 'written') throw new Error(`Expected the sign-in: ${written.status}`);
                 return written.credentialRevision;
             };
+            const copy = (ref: typeof work, credentialRevision: string, key: string) => ({
+                accountId, displayName: 'Cursor', kind: 'token' as const, homeCloudCredentialConsentByOwner: true as const,
+                termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                storedContent: { t: 'plain' as const, v: {
+                    v: 3 as const, name: 'Cursor', kind: 'token' as const, source: { kind: 'qualified-connected-account' as const, ref },
+                    hostedWorkerConsents: [{ service: 'always_on' as const, purpose: 'cloud_session' as const }],
+                    cloudSessionCredential: { credentialRevision, values: { apiKey: key } },
+                } },
+            });
             const allow = async (ref: typeof work, credentialRevision: string, key: string) => {
-                const resourceId = randomUUID();
-                const allowed = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId, resourceId, displayName: 'Cursor', kind: 'token',
-                    encryptionMode: 'plain', homeCloudCredentialConsentByOwner: true, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION }, storedContent: { t: 'plain', v: {
-                        v: 3, name: 'Cursor', kind: 'token', source: { kind: 'qualified-connected-account', ref },
-                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
-                        cloudSessionCredential: { credentialRevision, values: { apiKey: key } } } } }));
+                const allowed = await inTx(tx => createSavedSecretResourceInTx(tx, {
+                    ...copy(ref, credentialRevision, key), resourceId: randomUUID(), encryptionMode: 'plain',
+                }));
                 if (!allowed.ok) throw new Error(`Expected the Allow: ${allowed.error}`);
+                return allowed.value.resourceId;
             };
             const workRevision = await signIn(work, null);
             await allow(work, workRevision, 'made-up-work-key');
             const before = await signIn(renewed, null);
-            await allow(renewed, before, 'made-up-old-key');
+            const permissionId = await allow(renewed, before, 'made-up-old-key');
             const renewedRevision = await signIn(renewed, before);
-            await allow(renewed, renewedRevision, 'made-up-new-key');
+            const { resources } = await inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
+                ref: renewed, purpose: 'cloud_session', requesterAccountId: accountId,
+            }));
+            expect(resources).toEqual([expect.objectContaining({ resourceId: permissionId, source: 'qualified_connected_account' })]);
+            const [permission] = resources;
+            if (!permission) throw new Error('Expected the retained Cursor Cloud permission');
+            const refreshed = await inTx(tx => updateSavedSecretResourceInTx(tx, {
+                ...copy(renewed, renewedRevision, 'made-up-new-key'), resourceId: permission.resourceId,
+                expectedRevision: permission.revision, toMode: 'plain',
+            }));
+            expect(refreshed).toMatchObject({ ok: true });
             await allow(withdrawn, await signIn(withdrawn, null), 'made-up-withdrawn-key');
             await inTx(tx => withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: accountId, ref: withdrawn }));
             await signIn(neverAllowed, null);
