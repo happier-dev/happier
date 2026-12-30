@@ -150,7 +150,7 @@ function Card({ kind, line, small, children }: Readonly<{ kind: string; line: Re
 }
 
 /** Under the file while somebody types, and what became of a save. It never covers the file. */
-export function OfficeTypingSeat({ typing, state, narrow }: Props & Readonly<{ narrow: boolean }>) {
+export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props & Readonly<{ narrow: boolean; localControls: boolean }>) {
     const copy = useDocumentPreviewCopy();
     const hint = useHint(state, narrow);
     const { phase } = state;
@@ -197,7 +197,7 @@ export function OfficeTypingSeat({ typing, state, narrow }: Props & Readonly<{ n
     return <section className="office-typing-seat" data-testid="office-typing-seat">
         {line}
         {editable?.ok ? <UnderThumb key={JSON.stringify(state.editing.place)} typing={typing} state={state} editable={editable} /> : null}
-        <div className="office-typing-row"><CancelAndSave typing={typing} state={state} saving={phase.kind === 'saving'} /></div>
+        {localControls ? <div className="office-typing-row"><CancelAndSave typing={typing} state={state} saving={phase.kind === 'saving'} /></div> : null}
     </section>;
 }
 

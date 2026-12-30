@@ -16,6 +16,7 @@ import { OfficeSelectionBar } from './OfficeSelectionBar.js';
 import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingSeat } from './OfficeTyping.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 import { officePlaceWords, paragraphWords } from './placeWords.js';
+import { useOfficeHead } from './useOfficeHead.js';
 
 export type OfficePageProps = Readonly<{
     context: RenderContext;
@@ -97,6 +98,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     const earlierInCopy = keptFrom !== undefined && review?.change?.before.sha256 !== keptFrom.sha256;
     const typed = useOfficeTypingState(ready && !review ? office.typing : null);
     const { typing } = office;
+    const hostedHead = useOfficeHead(context.hostApi, typing, typed, review !== null);
+    const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
     // On a phone everything is typed under the file: a cell drawn that small has letters too small to type in.
@@ -167,9 +170,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
         }) : copy(password || unsupported ? 'handoff' : 'retryOrMenu')}
         onRetry={tooLarge || password || unsupported ? undefined : () => { void office.checkReview(); }} /> : null;
     return <div className="office-page" data-testid="office-page" data-format={file.format} data-theme={colorScheme} data-viewer={viewer.status}>
-        {ready && (parts && parts.labels.length > 0 || typed) ? <div className="office-top">
+        {ready && (parts && parts.labels.length > 0 || localTyping) ? <div className="office-top">
             {parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
-            {typed && typing ? <OfficeTypingActions typing={typing} state={typed} narrow={narrow} /> : null}
+            {localTyping ? <OfficeTypingActions {...localTyping} narrow={narrow} /> : null}
         </div> : null}
         <div className="office-document">
             {/* The viewer starts behind today's preview and takes its place in one step. */}
@@ -201,7 +204,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                 ? copy('officePage.font', { font: missingFonts[0]! })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</span></p> : null}
         {file.format === 'docx' && !paragraph && office.earlierVersionGone ? <p className="office-note">{copy('word.gone')}</p> : null}
-        {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} /> : null}
+        {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={!hostedHead} /> : null}
         {review ? <OfficeChangeCard key={review.change?.changeId} review={review}
             head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : undefined}
             notes={paragraph ? [

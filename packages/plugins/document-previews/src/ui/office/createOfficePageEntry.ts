@@ -49,7 +49,7 @@ export function createOfficePageEntry(format: HostedOfficeFormat, loadAdapter: (
         const container = document.getElementById('office');
         if (!container) return;
         try {
-            const context = await createPluginUiRenderContext();
+            const context = await createPluginUiRenderContext({ preferFileHead: true });
             if (context.signal.aborted) return;
             applyPageTheme(context.surface);
             const root = createRoot(container);
