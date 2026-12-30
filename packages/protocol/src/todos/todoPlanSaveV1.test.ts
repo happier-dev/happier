@@ -1,10 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { InternalTaskCreateOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
+import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import type { TaskResourceClientOptionsV1 } from './taskResourceClientV1.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvMutation } from './todoActionOperationsV1.js';
+import { planTodoRemovalV1 } from './todoRemovalV1.js';
 import { createTodoItemV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
-type PlanTask = { id: string; title: string; details?: string; blockedBy?: string[]; baseFromTaskId?: string };
+type PlanTask = { id: string; title: string; details?: string; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown };
+const workSource = { kind: 'session_work', id: 'oldest-part' };
+const working = { sessionId: 'worker', runId: 'working-run' };
+const returned = { sessionId: 'finished-worker', runId: 'returned-run' };
+const returnedWork = { state: 'returned', attempt: returned, report: 'Found the cause', branch: 'worker/fix',
+  results: [{ artifactId: 'kept-result', bodyVersion: 1 }] };
+const underway = (prefix: string): PlanTask[] => [
+  { id: `${prefix}-open`, title: 'Verify the fix' },
+  { id: `${prefix}-working`, title: 'Write the fix', blockedBy: [`${prefix}-open`], work: { state: 'working', attempt: working } },
+  { id: `${prefix}-returned`, title: 'Find the cause', blockedBy: [`${prefix}-open`], work: returnedWork },
+];
 const scope = { serverId: 'home', accountId: 'owner' };
 const source = { kind: 'plan_run', id: 'run' };
 const plan = (prefix: string, change: Partial<PlanTask> = {}): PlanTask[] => [
@@ -59,8 +70,9 @@ function planHome(options: { ownKey?: Set<string> } = {}) {
       sealAccount: async () => { throw new Error('plain'); }, openKey: async () => null,
       open: async () => { throw new Error('plain'); }, seal: async () => { throw new Error('plain'); } },
   };
-  const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) => executeInternalTaskAction({
-    actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant: { sessionId: 'worker' },
+  const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown,
+    claimant = { sessionId: 'worker' } as { sessionId: string; runId?: string }) => executeInternalTaskAction({
+    actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant,
   });
   const input = (tasks: PlanTask[], fields: Record<string, unknown> = {}) => ({ plan: { source, sessionId: 'lead', tasks, ...fields } });
   const save = async (tasks: PlanTask[], fields?: Record<string, unknown>) =>
@@ -79,6 +91,183 @@ function planHome(options: { ownKey?: Set<string> } = {}) {
   const todo = (id: string) => rows.get(`todo.${id}`)!.value as TodoItemV1;
   return Object.assign(home, { port, run, save, check, saved, remove, todo });
 }
+
+describe('Saving work underway', () => {
+  it('commits the three real states together and offers only the open part to Ready Automation', async () => {
+    const home = planHome();
+    const { jobTaskId, tasks } = await home.saved(underway('a'), { source: workSource });
+    const [open, inProgress, finished] = tasks.map(({ taskId }) => taskId);
+    expect(home.writes).toHaveLength(1);
+    expect(home.writes[0]?.map(({ key }) => key)).toEqual([jobTaskId, open, inProgress, finished, 'index'].map(id => `todo.${id}`));
+    expect(home.todo(inProgress!)).toMatchObject({ state: 'started', attemptBinding: working,
+      assignee: { kind: 'session', sessionId: working.sessionId }, claimedAt: expect.any(Number), blockedBy: [open] });
+    expect(home.todo(finished!)).toMatchObject({ state: 'ready_for_review', settledClaim: { attempt: returned },
+      assignee: { kind: 'session', sessionId: returned.sessionId }, runLink: returned, report: returnedWork.report,
+      branch: returnedWork.branch, results: returnedWork.results, blockedBy: [open] });
+    expect(home.todo(finished!).settledClaim).toEqual({ attempt: returned });
+    for (const field of ['attemptBinding', 'claimedAt', 'takeReceipt', 'handoff']) expect(home.todo(finished!)).not.toHaveProperty(field);
+    expect(await home.run('tasks.internal.list', { ready: true })).toMatchObject({ status: 'ok', todos: [{ id: open }],
+      notReadyTasks: expect.arrayContaining([{ taskId: jobTaskId, ownerAccountId: scope.accountId, reason: 'task_group' }]) });
+  });
+
+  it('keeps an open part blocked until its Save-recorded result is completed', async () => {
+    const home = planHome();
+    const saved = await home.saved([
+      { id: 'returned', title: 'Find the cause', work: returnedWork },
+      { id: 'open', title: 'Verify the fix', blockedBy: ['returned'] },
+    ], { source: workSource });
+    const [blocker, waiting] = saved.tasks.map(task => task.taskId);
+    expect(await home.run('tasks.internal.list', { ready: true })).toMatchObject({
+      status: 'ok', todos: [], notReadyTasks: expect.arrayContaining([
+        { taskId: waiting, ownerAccountId: scope.accountId, reason: 'blocker_not_terminal' },
+      ]),
+    });
+    expect(await home.run('tasks.internal.transition', { taskId: blocker, expectedVersion: 0, state: 'completed' }))
+      .toMatchObject({ status: 'applied', todo: { state: 'completed' } });
+    expect(await home.run('tasks.internal.list', { ready: true }))
+      .toMatchObject({ status: 'ok', todos: [{ id: waiting }] });
+  });
+
+  it('finds the same saved work after a lost reply and after the working helper returns', async () => {
+    const home = planHome();
+    const fields = { source: workSource };
+    home.dropReply = true;
+    expect(await home.save(underway('a'), fields)).toMatchObject({ status: 'uncertain' });
+    const found = await home.check(underway('b'), fields);
+    if (found.status !== 'plan_applied') throw new Error(JSON.stringify(found));
+    expect(found.tasks.map(task => task.planTaskId)).toEqual(underway('b').map(task => task.id));
+    expect(await home.save(underway('b'), fields)).toEqual(found);
+    expect(home.writes).toHaveLength(1);
+    const taskId = found.tasks[1]!.taskId;
+    expect(await home.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'ready_for_review',
+      claim: { kind: 'result', report: 'Fixed' } }, working)).toMatchObject({ status: 'applied', todo: {
+      state: 'ready_for_review', lastReturned: { by: working, version: 1 }, report: 'Fixed', runLink: working,
+    } });
+    const savedResultId = found.tasks[2]!.taskId;
+    const listed = InternalTaskListOutputSchema.parse(await home.run('tasks.internal.list', {}));
+    if (listed.status !== 'ok') throw new Error('Expected the saved plan in the Task list');
+    expect(listed.todos.find(todo => todo.id === taskId)?.lastReturned).toEqual({ by: working, version: 1 });
+    expect(listed.todos.find(todo => todo.id === savedResultId)?.lastReturned).toEqual({
+      by: returned, version: 0, addedAtSave: true,
+    });
+    for (const [id, lastReturned] of [
+      [taskId, { by: working, version: 1 }],
+      [savedResultId, { by: returned, version: 0, addedAtSave: true }],
+    ] as const) {
+      const read = InternalTaskReadOutputSchema.parse(await home.run('tasks.internal.read', { taskId: id }));
+      if (read.status !== 'applied') throw new Error('Expected an exact Task read');
+      expect(read.todo.lastReturned).toEqual(lastReturned);
+    }
+    const next = underway('c');
+    next[1]!.work = { state: 'returned', attempt: working, report: 'Fixed' };
+    const same = { ...found, tasks: found.tasks.map((task, position) => ({ ...task, planTaskId: next[position]!.id })) };
+    expect(await home.check(next, fields)).toEqual(same);
+    expect(await home.save(next, fields)).toEqual(same);
+    expect(home.todo(taskId)).not.toHaveProperty('attemptBinding');
+    expect(home.writes).toHaveLength(2);
+  });
+
+  it('reopens work underway after a 0.2 title edit, done toggles and reorder', async () => {
+    const home = planHome();
+    const { jobTaskId, tasks } = await home.saved(underway('a'), { source: workSource });
+    const [open, inProgress, finished] = tasks.map(({ taskId }) => taskId);
+    // 0.2 spreads the latest stored Task, edits only title or done/timestamps, and reorders the index separately.
+    const legacyRow = (id: string, fields: Partial<TodoItemV1>) => ({
+      ...home.rows.get(`todo.${id}`)!,
+      value: JSON.parse(JSON.stringify({ ...home.todo(id), ...fields })),
+    });
+    const read = async (taskId: string) => InternalTaskReadOutputSchema.parse(await home.run('tasks.internal.read', { taskId }));
+    const write = async (...mutations: AccountJsonKvMutation[]) => expect((await home.port.mutate(mutations)).success).toBe(true);
+    const order = (undoneOrder: (string | undefined)[], completedOrder: string[] = []) => ({
+      ...home.rows.get('todo.index')!, value: { undoneOrder, completedOrder },
+    });
+    await write(legacyRow(finished!, { title: 'Edited by the old App', updatedAt: 2 }));
+    await write(legacyRow(inProgress!, { done: true, updatedAt: 3, completedAt: 3 }),
+      order([jobTaskId, open, finished], [inProgress!]));
+    expect(await read(inProgress!)).toMatchObject({ status: 'applied', todo: { state: 'completed', parentId: jobTaskId, attemptBinding: working } });
+    await write(legacyRow(inProgress!, { done: false, updatedAt: 4, completedAt: undefined }),
+      order([jobTaskId, open, finished, inProgress]));
+    await write(order([open, jobTaskId, finished, inProgress]));
+    expect(await read(inProgress!)).toMatchObject({ status: 'applied', todo: { state: 'started', parentId: jobTaskId, attemptBinding: working } });
+    expect(await read(finished!)).toMatchObject({ status: 'applied', todo: { title: 'Edited by the old App',
+      state: 'ready_for_review', parentId: jobTaskId, report: returnedWork.report, lastReturned: { by: returned, version: 0 } } });
+    expect(home.todo(finished!).settledClaim).toEqual({ attempt: returned });
+    expect(await read(jobTaskId!)).toMatchObject({ status: 'applied', todo: { group: true } });
+  });
+
+  it('joins a taken Task once across two devices and keeps the original offer and Task intact', async () => {
+    const home = planHome();
+    const first = [{ id: 'solo', title: 'Original work' }];
+    const original = await home.saved(first);
+    const joins = original.tasks[0]!.taskId;
+    await home.run('tasks.internal.transition', { taskId: joins, expectedVersion: 0, state: 'started', claim: { kind: 'take' } });
+    await home.run('tasks.internal.edit', { taskId: joins, fields: { title: 'Edited title', notes: 'Keep my notes' } });
+    const row = home.rows.get(`todo.${joins}`)!;
+    const before = { ...home.todo(joins), future: { label: 'Keep this too' } };
+    row.value = before;
+    const fields = { joins, source: workSource, sessionId: 'new-lead' };
+    let other;
+    home.beforeWrite = async () => { other = await home.saved([{ id: 'other', title: 'Second part' }], fields); };
+    const joined = await home.saved([{ id: 'mine', title: 'Second part' }], fields);
+    const { jobTaskId, tasks } = joined;
+    expect(jobTaskId).toBeDefined();
+    expect(other).toEqual({ ...joined, tasks: [{ planTaskId: 'other', taskId: tasks[0]!.taskId }] });
+    expect(home.rows.get(`todo.${joins}`)).toEqual({ ...row, version: row.version + 1, value: { ...before, parentId: jobTaskId } });
+    expect(home.todo(jobTaskId!)).toMatchObject({ group: true, planOrigin: { sessionId: 'lead', source } });
+    expect(home.todo(tasks[0]!.taskId)).toMatchObject({ parentId: jobTaskId });
+    expect(home.rows.get('todo.index')?.value).toEqual({ undoneOrder: [jobTaskId, joins, tasks[0]!.taskId], completedOrder: [] });
+    expect(home.rows.size).toBe(4);
+    expect(await home.check(first)).toEqual(original);
+    const count = home.writes.length;
+    expect(await home.save(first)).toEqual(original);
+    expect(await home.check([{ id: 'check', title: 'Second part' }], fields)).toEqual({
+      ...joined, tasks: [{ planTaskId: 'check', taskId: tasks[0]!.taskId }],
+    });
+    expect(home.writes).toHaveLength(count);
+  });
+
+  it('does not rejoin the surviving parts of a deleted job', async () => {
+    const home = planHome();
+    const original = await home.saved([{ id: 'solo', title: 'Original work' }]);
+    const joins = original.tasks[0]!.taskId;
+    const offer = [{ id: 'more', title: 'Second part' }];
+    const fields = { joins, source: workSource };
+    const { jobTaskId, tasks } = await home.saved(offer, fields);
+    const partId = tasks[0]!.taskId;
+    const ids = [jobTaskId!, joins, partId];
+    const inventory = ids.map(id => ({ todo: home.todo(id), version: home.rows.get(`todo.${id}`)!.version }));
+    const { changes } = await planTodoRemovalV1(scope.accountId, inventory, inventory[0]!, []);
+    expect(await home.port.mutate([
+      ...changes.map(({ todo, version }) => ({ key: `todo.${todo.id}`, version, value: todo })),
+      { key: `todo.${jobTaskId}`, version: inventory[0]!.version, value: null },
+    ])).toMatchObject({ success: true });
+    expect(home.todo(joins)).not.toHaveProperty('parentId');
+    expect(home.todo(partId)).not.toHaveProperty('parentId');
+    const before = structuredClone(home.rows);
+    const count = home.writes.length;
+    const deleted = { status: 'refused', reason: 'task_plan_deleted' };
+    expect(await home.check(offer, fields)).toEqual(deleted);
+    expect(await home.save(offer, fields)).toEqual(deleted);
+    expect(home.writes).toHaveLength(count);
+    expect(home.rows).toEqual(before);
+  });
+
+  it.each([
+    ['deleted', null, 'task_join_deleted'],
+    ['already part of a job', { parentId: 'existing-job' }, 'task_join_already_parented'],
+    ['already a job', { group: true }, 'task_join_group'],
+  ] as const)('refuses to join a Task that is %s', async (_label, fields, reason) => {
+    const home = planHome();
+    home.rows.set('todo.solo', { key: 'todo.solo', version: 0,
+      value: createTodoItemV1({ id: 'solo', title: 'First part', ...fields }, 1) });
+    if (fields === null) home.remove('solo');
+    const offer = [{ id: 'new', title: 'Second part' }];
+    const options = { joins: 'solo' };
+    expect(await home.check(offer, options)).toEqual({ status: 'refused', reason });
+    expect(await home.save(offer, options)).toEqual({ status: 'refused', reason });
+    expect(home.writes).toHaveLength(0);
+  });
+});
 
 describe('Saving a proposed plan', () => {
   it('writes the job, its Tasks and their order at once, and finds them again after a lost reply', async () => {

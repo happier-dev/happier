@@ -751,6 +751,30 @@ describe('Internal Task Action revisions', () => {
     expect(replacedRow.value).toHaveProperty('attemptBinding', nextSession);
   });
 
+  it('refuses a late return and hands over a Task created with a settled result at revision zero', async () => {
+    const { port, rows } = planGraphFixture();
+    const attempt = { sessionId: 'previous-worker', runId: 'finished-run' };
+    const replacement = { sessionId: 'next-worker' };
+    const taskId = 'returned';
+    const stored = { ...createTodoItemV1({ id: taskId, title: 'Finished', state: 'ready_for_review' }, 1),
+      assignee: { kind: 'session', sessionId: attempt.sessionId }, settledClaim: { attempt },
+      report: 'Already fixed', branch: 'worker/fix', runLink: attempt };
+    rows.set(`todo.${taskId}`, { key: `todo.${taskId}`, version: 0, value: stored });
+    const base = { port, scope: { serverId: 'home', accountId: 'account' }, requireCurrent() {}, createId: () => 'unused' };
+    await expect(executeInternalTaskAction({ ...base, actionId: 'tasks.internal.read', input: { taskId } }))
+      .resolves.toMatchObject({ status: 'applied', todo: { lastReturned: { by: attempt, version: 0 } } });
+    await expect(executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition', claimant: attempt,
+      input: { taskId, expectedVersion: 0, state: 'ready_for_review', claim: { kind: 'result', report: stored.report, branch: stored.branch } },
+    })).resolves.toEqual({ status: 'refused', reason: 'task_claim_lost' });
+    await expect(executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition', claimant: replacement,
+      input: { taskId, expectedVersion: 0, state: 'started', claim: { kind: 'take', replaceAttempt: attempt } },
+    })).resolves.toMatchObject({ status: 'applied', todo: {
+      state: 'started', attemptBinding: replacement, lastReturned: { by: attempt, version: 0 },
+      report: stored.report, branch: stored.branch, runLink: attempt,
+    } });
+    expect(rows.get(`todo.${taskId}`)?.value).toMatchObject({ settledClaim: { attempt } });
+  });
+
   it('reads a 0.2 Task with a bare Session link and no handoff fields', async () => {
     const row = { id: 'legacy', title: 'Existing task', done: true, createdAt: 1, updatedAt: 2, completedAt: 2,
       linkedSessions: { 'old-session': { title: 'Previous Session', linkedAt: 1 } } };

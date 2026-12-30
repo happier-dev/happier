@@ -140,7 +140,7 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export const TodoItemV1Schema = lazyZodSchema(() => z.extend(TodoItemBodyV1Schema, {
   settledClaim: z.optional(z.strictObject({
-    attempt: todoClaimAttempt, expectedVersion: TaskResourceVersionV1Schema,
+    attempt: todoClaimAttempt, expectedVersion: z.optional(TaskResourceVersionV1Schema),
     returnReceipt: z.optional(z.strictObject({
       state: TodoStateV1Schema, claim: asProtocolZod(taskReturnClaim), todo: TodoItemBodyV1Schema,
     })),
@@ -286,6 +286,12 @@ export function deriveTodoClaimReleaseV1(claim: Pick<TodoItemV1, 'attemptBinding
   return null;
 }
 
+/** Bind work that has already been admitted to a Session attempt. */
+export function bindTodoClaimV1(todo: TodoItemV1, attemptBinding: TodoClaimAttemptBindingV1, now: number): TodoItemV1 {
+  return { ...transitionTodoItemV1(todo, 'started', now), attemptBinding, claimedAt: now,
+    assignee: { kind: 'session', sessionId: attemptBinding.sessionId } };
+}
+
 /** Take and release keep the last published result. A new result replaces it whole, so two attempts' facts never mix. */
 export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   claim: Extract<TodoClaimMutationV1, { kind: 'take' | 'release' | 'result' }>,
@@ -305,11 +311,9 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
         && (['task_claimed', 'on_hold'] as readonly string[]).includes(reason)) return { ok: false, reason };
       return { ok: false, reason: 'task_not_ready' };
     }
-    const updated = transitionTodoItemV1(todo, state, now);
+    const updated = bindTodoClaimV1(todo, attemptBinding, now);
     delete updated.takeReceipt;
-    return { ok: true, todo: { ...updated, attemptBinding, claimedAt: now,
-      assignee: { kind: 'session', sessionId: attemptBinding.sessionId },
-    } };
+    return { ok: true, todo: updated };
   }
   if (claim.kind === 'result') {
     if (state !== 'ready_for_review' && state !== 'completed') return { ok: false, reason: 'invalid_input' };

@@ -7,6 +7,11 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, expect, it } from 'vitest';
 
+import type { TriageDataActionContext } from '../../actions/dataContext.js';
+import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { buildTriageTaskHandoverFactsV1 } from '../../internalTasks/handover.js';
+import { getInternalTask, INTERNAL_TASK_DRAFT_V1, type TaskList } from '../../internalTasks/source.js';
+
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './taskActionControl.test-support.js';
 import { TriageTaskStory } from './taskStory.js';
@@ -113,6 +118,47 @@ it('leads a Ready for review Task with the agent’s Run report and Mark complet
   transitions.length = 0;
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Mark completed' })); });
   expect(transitions).toHaveLength(1);
+});
+
+it('attributes a Run report to Save only when the result was recorded at Save', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const { source, ...localRef } = HAPPIER_TASK;
+  const instance = { ...INTERNAL_TASK_DRAFT_V1, v: 1 as const,
+    instance: { source, sourceInstanceId: '6a741117-c35d-47ee-9060-efb56c6ea275' } };
+  const caption = 'Result added when this was saved as a task';
+
+  for (const [runId, version, addedAtSave] of [['ordinary', 5, false], ['saved', 0, true]] as const) {
+    const runLink = { sessionId: 'worker', runId };
+    const lastReturned = { by: runLink, version, ...(addedAtSave ? { addedAtSave: true as const } : {}) };
+    const todo = { id: localRef.entryId, title: 'Review the work', version: 6, state: 'ready_for_review', done: false,
+      createdAt: 1, updatedAt: 2, runLink, lastReturned } satisfies TaskList['todos'][number];
+    const result = await getInternalTask({ v: 1, instance, localRef }, {
+      accountScope: scope, signal: new AbortController().signal,
+      services: { actions: { execute: async (id: string) => id === 'tasks.internal.read'
+        ? { status: 'applied', scope, todo }
+        : { status: 'ok', scope, todos: [], undoneOrder: [], completedOrder: [] } } },
+    } as unknown as TriageDataActionContext);
+    if (result.kind !== 'present' || !result.taskFields) throw new Error('Expected the opened Task and its request');
+    const review = readInternalTaskDetailDataV1(result.detailData);
+    const fixture = await mountStory(HAPPIER_TASK, true, { review }, { ...placement(true), complete: COMPLETE });
+    expect(await fixture.getByRole('group', { name: `Run report ${runId}` })).toBeTruthy();
+    expect(await fixture.getByRole('button', { name: 'Mark completed' })).toBeTruthy();
+    if (addedAtSave) {
+      expect(await fixture.queryByText(caption)).toBeTruthy();
+      const children = [...document.querySelector('[data-testid="triage-task-review"]')!.children];
+      const report = document.querySelector(`[role="group"][aria-label="Run report ${runId}"]`);
+      const card = children.findIndex(child => report !== null && child.contains(report));
+      expect(card).toBeGreaterThanOrEqual(0);
+      expect(children[card + 1]?.textContent).toBe(caption);
+    } else {
+      expect(await fixture.queryByText(caption)).toBeUndefined();
+    }
+    const handover = buildTriageTaskHandoverFactsV1(result.taskFields, review?.earlierResult, []);
+    if (addedAtSave) expect(handover.earlierResult).toHaveProperty('addedAtSave', true);
+    else expect(handover.earlierResult).not.toHaveProperty('addedAtSave');
+    await fixture.dispose();
+    mounted.splice(mounted.indexOf(fixture), 1);
+  }
 });
 
 it('keeps the report but offers no Mark completed outside Ready for review', async () => {

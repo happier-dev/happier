@@ -1,6 +1,6 @@
 import {
   ResourceCallerAccessV1ProtocolSchema, TodoAssigneeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema,
-  WorkerKeptArtifactAddressV1ProtocolSchema, defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString,
+  WorkerKeptArtifactAddressV1ProtocolSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import { TriageSourceReadSessionLinksResultV1Schema, type TriageEntryRefV1, type TriageSourceSessionLinksSliceV1 } from '@happier-dev/triage-protocol/v1';
@@ -19,6 +19,7 @@ type InternalTaskDetailAccessV1 = ReturnType<typeof ResourceCallerAccessV1Protoc
 const earlierResultSchema = defineProtocolObject({
   by: TodoClaimAttemptBindingV1ProtocolSchema,
   version: defineProtocolNumber({ integer: true, minimum: 0 }),
+  addedAtSave: defineProtocolLiteral(true).optional(),
   report: defineProtocolString().optional(),
   branch: defineProtocolString({ minLength: 1 }).optional(),
   runLink: defineProtocolObject({

@@ -22,7 +22,7 @@ export const InternalTaskScopeSchema = lazyZodSchema(() => z.strictObject({ serv
 export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true }), { state: TodoStateV1Schema,
   version: z.optional(TaskResourceV1Schema.shape.version),
   lastReturned: z.optional(z.strictObject({ by: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
-    version: TaskResourceV1Schema.shape.version })),
+    version: TaskResourceV1Schema.shape.version, addedAtSave: z.optional(z.literal(true)) })),
   readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
   ownerAccountId: z.optional(z.string().check(z.minLength(1))), access: z.optional(ResourceCallerAccessV1Schema),
   ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName, sharedByName: TaskResourceV1Schema.shape.sharedByName,
@@ -48,11 +48,23 @@ const taskParent = z.union([z.string().check(z.minLength(1)), asProtocolZod(Tria
 const singleTaskCreate = lazyZodSchema(() => z.strictObject({ fields: z.extend(z.omit(TodoCreateInputV1Schema, { id: true }), {
   parentId: z.optional(taskParent),
 }) }));
+const planTaskWork = lazyZodSchema(() => z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('working'), attempt: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema) }),
+  z.strictObject({ state: z.literal('returned'), attempt: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
+    report: TodoItemV1Schema.shape.report, branch: TodoItemV1Schema.shape.branch, results: TodoItemV1Schema.shape.results }),
+]));
+const planTasksToSave = lazyZodSchema(() => {
+  const { element, checks } = PlanOutputTasksV1Schema.def;
+  const tasks = z.array(z.extend(element, { work: z.optional(planTaskWork) }));
+  return z.core.clone(tasks, { ...tasks.def, checks });
+});
 export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObject({ plan: z.strictObject({
-  source: z.strictObject({ kind: z.enum(['plan_run', 'native_exit_plan']), id: z.string().check(z.minLength(1)) }),
+  source: z.strictObject({ kind: z.enum(['plan_run', 'native_exit_plan', 'session_work']), id: z.string().check(z.minLength(1)) }),
   sessionId: z.string().check(z.minLength(1)),
-  tasks: PlanOutputTasksV1Schema,
-  /** Names the job when the plan has several Tasks. */
+  tasks: planTasksToSave,
+  /** A standalone Task to keep as the first part of the new job. */
+  joins: z.optional(taskAddress.taskId),
+  /** Names the job that contains the Tasks. */
   title: z.optional(z.string().check(z.minLength(1))),
   /** Saves these Tasks once more beside a job that changed or was deleted. */
   copy: z.optional(z.literal(true)),

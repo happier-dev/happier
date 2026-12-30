@@ -32,9 +32,10 @@ export function buildTriageTaskHandoverFactsV1(
 ) {
   const original = { title: request.title, body: request.body };
   if (earlier === undefined) return { request: original };
-  const { by, version, report, branch } = earlier;
+  const { by, version, addedAtSave, report, branch } = earlier;
   return { request: original, earlierResult: {
     by, version,
+    ...(addedAtSave === undefined ? {} : { addedAtSave }),
     ...(report === undefined ? {} : { report }),
     ...(branch === undefined ? {} : { branch }),
     links: openableLinks,

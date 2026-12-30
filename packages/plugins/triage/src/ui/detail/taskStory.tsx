@@ -108,7 +108,12 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const complete = readyForReview ? task.complete ?? null : null;
   const hero = runLink === undefined && complete === null ? null : (
     <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
-      {runLink === undefined ? null : <WorkerUpdateCard run={runLink} />}
+      {runLink === undefined ? null : <>
+        <WorkerUpdateCard run={runLink} />
+        {props.review?.earlierResult?.addedAtSave === true ? (
+          <Text variant="meta" tone="muted" value={text('plugins.triage.tasks.review.addedAtSave', 'Result added when this was saved as a task')} />
+        ) : null}
+      </>}
       {complete === null ? null : (
         <Row gap="small" align="center">
           <Action.Control action={complete.action} controller={complete.controller} variant="primary"

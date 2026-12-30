@@ -617,6 +617,7 @@
   "plugins.triage.tasks.taskTitle": "Titre",
   "plugins.triage.tasks.activity": "Activité",
   "plugins.triage.tasks.markCompleted": "Marquer comme terminée",
+  "plugins.triage.tasks.review.addedAtSave": "Résultat ajouté lors de l’enregistrement comme tâche",
   "plugins.triage.tasks.released.title": "Libérée",
   "plugins.triage.tasks.released.hostLost": "La Machine de l’agent s’est déconnectée : cette tâche peut être reprise. Rien de ce qu’il a déjà fait n’est perdu.",
   "plugins.triage.tasks.released.runEnded": "Le Run de l’agent s’est arrêté avant la fin : cette tâche peut être reprise. Rien de ce qu’il a déjà fait n’est perdu.",

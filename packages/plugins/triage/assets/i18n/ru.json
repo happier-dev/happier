@@ -619,6 +619,7 @@
   "plugins.triage.tasks.taskTitle": "Название",
   "plugins.triage.tasks.activity": "Активность",
   "plugins.triage.tasks.markCompleted": "Отметить как выполненную",
+  "plugins.triage.tasks.review.addedAtSave": "Результат добавлен при сохранении как задачи",
   "plugins.triage.tasks.released.title": "Освобождена",
   "plugins.triage.tasks.released.hostLost": "Machine агента отключилась, поэтому эту задачу можно взять снова. Ничего из уже сделанного не потеряно.",
   "plugins.triage.tasks.released.runEnded": "Запуск агента завершился раньше времени, поэтому эту задачу можно взять снова. Ничего из уже сделанного не потеряно.",

@@ -617,6 +617,7 @@
   "plugins.triage.tasks.taskTitle": "Titolo",
   "plugins.triage.tasks.activity": "Attività",
   "plugins.triage.tasks.markCompleted": "Segna come completata",
+  "plugins.triage.tasks.review.addedAtSave": "Risultato aggiunto al salvataggio come attività",
   "plugins.triage.tasks.released.title": "Rilasciata",
   "plugins.triage.tasks.released.hostLost": "La Machine dell’agente è andata offline, quindi questa attività può essere ripresa. Nulla di ciò che ha già fatto va perso.",
   "plugins.triage.tasks.released.runEnded": "Il Run dell’agente è terminato prima della fine, quindi questa attività può essere ripresa. Nulla di ciò che ha già fatto va perso.",

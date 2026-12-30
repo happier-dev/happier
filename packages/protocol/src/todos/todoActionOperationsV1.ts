@@ -45,7 +45,13 @@ const project = ({ settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOri
     ...(responsible === undefined ? {} : { owner: responsible }),
     ...(assignee === undefined || assignee.kind === 'person' ? {} : { assignee }),
     ...(returnedRun === undefined ? {} : { runLink: returnedRun }),
-    ...(settledClaim === undefined ? {} : { lastReturned: { by: settledClaim.attempt, version: settledClaim.expectedVersion + 1 } }) };
+    ...(settledClaim === undefined ? {} : { lastReturned: {
+      by: settledClaim.attempt,
+      // Save records existing work before the Task has a predecessor revision.
+      ...(settledClaim.expectedVersion === undefined
+        ? { version: 0, addedAtSave: true as const }
+        : { version: settledClaim.expectedVersion + 1 }),
+    } }) };
 };
 const includeVisibleParent = <T extends TodoItemV1>(todo: T, visible: boolean) => {
   if (visible || todo.parentId === undefined) return todo;
@@ -380,7 +386,10 @@ export async function executeInternalTaskAction(args: Readonly<{
     }
     const executePlan = (plan: Parameters<typeof executeTodoPlanSaveV1>[0]['plan'], lookUpOnly: boolean) => executeTodoPlanSaveV1({
       plan, lookUpOnly, scope: args.scope, port: args.port, resources, requireCurrent: args.requireCurrent,
-      validate: rows => validateTodoGraph([], rows.map(todo => ({ ownerAccountId: args.scope.accountId, todo }))),
+      validate: (rows, joined) => {
+        const owned = (todo: TodoItemV1) => ({ ownerAccountId: args.scope.accountId, todo });
+        return validateTodoGraph(joined ? [owned(joined)] : [], rows.map(owned));
+      },
       mutate: async mutations => {
         args.requireCurrent();
         writing = true;
