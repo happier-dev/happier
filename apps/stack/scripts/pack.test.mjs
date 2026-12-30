@@ -527,10 +527,20 @@ test('exportPackSandboxTarball publishes shipped examples with the exact publish
     await mkdir(sandboxExampleDir, { recursive: true });
     await mkdir(sourceExampleDir, { recursive: true });
     await mkdir(destinationDir);
+    const internalExampleDir = join(sandboxPackDir, 'examples', 'action-contract-consumer');
+    await mkdir(internalExampleDir);
+    await writeFile(join(internalExampleDir, 'package.json'), JSON.stringify({
+      name: '@example/action-contract-consumer',
+      dependencies: { '@happier-dev/triage-protocol': '0.0.0' },
+    }));
     const sourceManifest = {
       name: '@happier-dev/plugin-sdk',
       version: '0.0.0',
       private: true,
+      files: [
+        'examples/operation-only-channel-provider/package.json',
+        'examples/operation-only-channel-provider/README.md',
+      ],
       happier: {
         publicSdkRelease: {
           posture: 'prepublish_hold',

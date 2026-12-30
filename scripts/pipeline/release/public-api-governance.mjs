@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -8,6 +8,7 @@ import { extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/a
 
 import { readPackedPublicApiRecords } from '../../api-governance/apiGovernance.mjs';
 import { classifyDeclarationDiff, renderDeclarationDiffSample } from '../../api-governance/declarationDiff.mjs';
+import { pluginSdkPreparedScriptEnv } from '../../workspaces/pluginSdkPreparedScriptEnv.mjs';
 import { resolveWindowsCommandInvocation } from '../lib/windows/resolveWindowsCommandInvocation.mjs';
 import { resolvePackedTarball } from '../npm/resolvePackedTarball.mjs';
 import {
@@ -351,13 +352,29 @@ async function downloadPublishedTarball({ packageName, version, destinationDir, 
   return tgzPath;
 }
 
-async function runRepositoryApiGovernance({ repositoryRoot, options }) {
-  const ownerPath = join(resolve(repositoryRoot), 'scripts', 'api-governance', 'apiGovernance.mjs');
-  const owner = await import(pathToFileURL(ownerPath).href);
-  if (typeof owner.runApiGovernance !== 'function') {
-    throw new Error(`Public API governance owner is unavailable: ${ownerPath}`);
+const API_GOVERNANCE_CHILD = `
+  const { runApiGovernance } = await import(process.argv[1]);
+  process.stdout.write(JSON.stringify(await runApiGovernance(JSON.parse(process.argv[2]))));
+`;
+
+/**
+ * Runs the repository's API governance owner in a process of its own: a full
+ * declaration graph needs more memory than the release process has, and packing
+ * stages packages that the release process may already have looked up in vain.
+ */
+export async function runRepositoryApiGovernance({ repositoryRoot, options, env = process.env }) {
+  const cwd = resolve(repositoryRoot);
+  const ownerUrl = pathToFileURL(join(cwd, 'scripts', 'api-governance', 'apiGovernance.mjs')).href;
+  const { status, signal, stdout, stderr, error } = spawnSync(
+    process.execPath,
+    ['--input-type=module', '--eval', API_GOVERNANCE_CHILD, ownerUrl, JSON.stringify(options)],
+    { cwd, env: pluginSdkPreparedScriptEnv(env), encoding: 'utf8', maxBuffer: Infinity },
+  );
+  if (error) throw error;
+  if (status !== 0) {
+    throw new Error(`Public API governance failed (${signal ?? `exit ${status}`}): ${stderr.trim()}`);
   }
-  return owner.runApiGovernance(options);
+  return JSON.parse(stdout);
 }
 
 /**
@@ -530,7 +547,7 @@ export async function analyzeCurrentPublicApiForEditorial({
   if (!governanceInput.profileId) throw new Error('Public API governance profile id is required');
   const governanceReport = runApiGovernanceImpl
     ? await runApiGovernanceImpl(governanceInput)
-    : await runRepositoryApiGovernance({ repositoryRoot, options: governanceInput });
+    : await runRepositoryApiGovernance({ repositoryRoot, options: governanceInput, env });
   if (!isRecord(governanceReport)) {
     throw new Error(`Public API governance returned no report for ${packageName}`);
   }
@@ -597,7 +614,7 @@ export async function preparePublicApiGovernance({
     if (runApiGovernanceImpl) {
       await runApiGovernanceImpl(governanceInput);
     } else {
-      await runRepositoryApiGovernance({ repositoryRoot, options: governanceInput });
+      await runRepositoryApiGovernance({ repositoryRoot, options: governanceInput, env });
     }
     return await compareCandidateWithBaseline({
       packageName, version: candidateVersion, packageRoot: resolvedPackageRoot, baseline,

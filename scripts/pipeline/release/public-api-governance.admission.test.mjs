@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 import {
   analyzeCurrentPublicApiForEditorial,
   preparePublicApiGovernance,
+  runRepositoryApiGovernance,
   resolvePreviousPublishedApiInventory,
 } from './public-api-governance.mjs';
 
@@ -87,6 +89,48 @@ test('release preparation derives the exact candidate channel and passes only a 
       assert.deepEqual(report.facts.addedSymbols, ['.:Alpha']);
     }
     assert.equal(cleanupCalls, 3);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the API check runs in a process of its own, with its memory budget and the packages staged by then', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'public-api-governance-staged-'));
+  try {
+    const packageRoot = join(root, 'package');
+    const dependency = join(packageRoot, 'node_modules', '@fixture', 'protocol');
+    const ownerDir = join(root, 'scripts', 'api-governance');
+    await mkdir(dependency, { recursive: true });
+    await mkdir(ownerDir, { recursive: true });
+    await writeFile(join(packageRoot, 'candidate.mjs'), `
+      export const prime = () => import('@fixture/protocol/earlier');
+      export const staged = () => import('@fixture/protocol/current');
+    `);
+    // The packing process has looked the package up before its files were staged.
+    const { prime } = await import(pathToFileURL(join(packageRoot, 'candidate.mjs')).href);
+    await assert.rejects(prime, { code: 'ERR_MODULE_NOT_FOUND' });
+    await writeFile(join(dependency, 'package.json'), JSON.stringify({ exports: { './*': './dist/*.mjs' } }));
+    await mkdir(join(dependency, 'dist'));
+    await writeFile(join(dependency, 'dist', 'current.mjs'), 'export const name = "Alpha";');
+    await writeFile(join(ownerDir, 'apiGovernance.mjs'), `
+      import { getHeapStatistics } from 'node:v8';
+      import { staged } from '../../package/candidate.mjs';
+      export async function runApiGovernance(options) {
+        if (options.fail) throw new Error('declaration graph is broken');
+        const { name } = await staged();
+        return { status: 'drift', name, options, heapGiB: getHeapStatistics().heap_size_limit / 2 ** 30 };
+      }
+    `);
+    const options = { profileId: 'example', packageRoot, check: true };
+    const report = await runRepositoryApiGovernance({ repositoryRoot: root, options });
+    assert.equal(report.status, 'drift');
+    assert.equal(report.name, 'Alpha');
+    assert.deepEqual(report.options, options);
+    assert.ok(report.heapGiB >= 8, `heap limit is ${report.heapGiB} GiB`);
+    await assert.rejects(
+      async () => runRepositoryApiGovernance({ repositoryRoot: root, options: { ...options, fail: true } }),
+      /declaration graph is broken/u,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

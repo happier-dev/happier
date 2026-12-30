@@ -1344,15 +1344,20 @@ async function applyPublicationPackSandboxTransform({
       `${JSON.stringify({ ...workspaceManifest, version: dependencyVersion }, null, 2)}\n`,
     );
   }
-  await rewritePublishedExampleInputs({ sandboxPackDir, config, packageVersion });
+  await rewritePublishedExampleInputs({ sandboxPackDir, config, packageVersion, packageFiles: manifest.files });
   await removePackSandboxTestFiles(sandboxPackDir);
 }
 
-async function rewritePublishedExampleInputs({ sandboxPackDir, config, packageVersion }) {
+async function rewritePublishedExampleInputs({ sandboxPackDir, config, packageVersion, packageFiles }) {
   const exampleRoot = join(sandboxPackDir, 'examples');
   if (!(await pathExists(exampleRoot))) return;
   for (const entry of await readdir(exampleRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
+    // Examples the manifest doesn't publish may use packages that nobody outside can install.
+    const examplePath = `examples/${entry.name}`;
+    if (Array.isArray(packageFiles) && !packageFiles.some((file) => (
+      file === 'examples' || file === examplePath || file.startsWith(`${examplePath}/`)
+    ))) continue;
     const exampleDir = join(exampleRoot, entry.name);
     const manifestPath = join(exampleDir, 'package.json');
     if (await pathExists(manifestPath)) {
@@ -1446,15 +1451,20 @@ async function validatePublicationApiGovernance({
       env,
     });
     const packageRoot = join(extractionRoot, 'package');
-    const { runApiGovernance, renderApiGovernanceSummary } = await import(
-      '../../../scripts/api-governance/apiGovernance.mjs'
+    const { renderApiGovernanceSummary } = await import('../../../scripts/api-governance/apiGovernance.mjs');
+    const { runRepositoryApiGovernance } = await import(
+      '../../../scripts/pipeline/release/public-api-governance.mjs'
     );
-    const report = await runApiGovernance({
-      profileId,
-      packageRoot,
-      packageRootKind: 'extracted-final-candidate',
-      governanceRecordsRoot: sandboxPackDir,
-      check: true,
+    const report = await runRepositoryApiGovernance({
+      repositoryRoot: fileURLToPath(new URL('../../../', import.meta.url)),
+      options: {
+        profileId,
+        packageRoot,
+        packageRootKind: 'extracted-final-candidate',
+        governanceRecordsRoot: sandboxPackDir,
+        check: true,
+      },
+      env,
     });
     if (!isPlainRecord(report) || report.status !== 'current') {
       const summary = isPlainRecord(report)
