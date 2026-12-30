@@ -18020,7 +18020,7 @@ const sessionAccessTranslations = { "it": {
         moreRecipients: "Mostra altre persone",
         recipientPlainAccount: "Account senza cifratura",
         pendingBody: "Questa sessione è cifrata. L’Happier di chi possiede la sessione ti consegnerà la chiave la prossima volta che sarà online, poi la sessione si aprirà qui.",
-        setupBody: "Completa la configurazione della cifratura su questo account, poi chi amministra potrà preparare il tuo accesso a questa sessione.",
+        setupBody: "Questa sessione è cifrata. Configura la cifratura sul tuo account per leggerla. Poi l’Happier di chi possiede la sessione ti consegnerà la chiave la prossima volta che sarà online.",
         setupFinishingBody: "Happier sta completando la configurazione della cifratura su questo dispositivo. Poi l’Happier di chi possiede la sessione ti consegnerà la chiave la prossima volta che sarà online.",
         setupAction: "Configura la cifratura",
         repairBody: "La chiave consegnata per questa sessione non si è aperta su questo dispositivo. Riprova oppure chiedi a chi amministra la sessione di preparare di nuovo l’accesso.",

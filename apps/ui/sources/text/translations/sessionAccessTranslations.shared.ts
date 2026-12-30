@@ -96,7 +96,7 @@ export const sessionAccessTranslationsEnglish = { "en": {
         moreRecipients: "Show more people",
         recipientPlainAccount: "Account without encryption",
         pendingBody: "This session is encrypted. The session owner’s Happier delivers your key the next time it’s online, then the session opens here.",
-        setupBody: "Finish encryption setup on this Account, then a manager can prepare your access to this session.",
+        setupBody: "This session is encrypted. Set up encryption on your Account to read it. The session owner’s Happier then delivers your key the next time it’s online.",
         setupFinishingBody: "Happier is finishing encryption setup on this device. The session owner’s Happier then delivers your key the next time it’s online.",
         setupAction: "Set up encryption",
         repairBody: "The key delivered for this session could not be opened on this device. Try again, or ask a session manager to prepare access again.",

@@ -17901,7 +17901,7 @@ const sessionAccessTranslations = { "zh-Hans": {
         moreRecipients: "显示更多",
         recipientPlainAccount: "未启用加密的账户",
         pendingBody: "该会话已加密。会话所有者的 Happier 下次联网时会送达你的密钥，之后即可在这里打开。",
-        setupBody: "先在此账户完成加密设置，管理员随后即可为你准备该会话的访问权限。",
+        setupBody: "该会话已加密。在你的账户中设置加密后即可阅读。之后，会话所有者的 Happier 会在下次联网时送达你的密钥。",
         setupFinishingBody: "Happier 正在此设备上完成加密设置。之后，会话所有者的 Happier 会在下次联网时送达你的密钥。",
         setupAction: "设置加密",
         repairBody: "本设备无法打开为该会话下发的密钥。请重试，或请会话管理员重新准备访问权限。",

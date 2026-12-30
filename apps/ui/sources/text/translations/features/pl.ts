@@ -18043,7 +18043,7 @@ const sessionAccessTranslations = { "pl": {
         moreRecipients: "Pokaż więcej osób",
         recipientPlainAccount: "Konto bez szyfrowania",
         pendingBody: "Ta sesja jest zaszyfrowana. Happier właściciela sesji dostarczy Twój klucz, gdy następnym razem będzie online, a wtedy sesja otworzy się tutaj.",
-        setupBody: "Dokończ konfigurację szyfrowania na tym koncie, a potem osoba zarządzająca przygotuje Twój dostęp do tej sesji.",
+        setupBody: "Ta sesja jest zaszyfrowana. Skonfiguruj szyfrowanie na swoim koncie, aby ją przeczytać. Potem Happier właściciela sesji dostarczy Twój klucz, gdy następnym razem będzie online.",
         setupFinishingBody: "Happier kończy konfigurację szyfrowania na tym urządzeniu. Potem Happier właściciela sesji dostarczy Twój klucz, gdy następnym razem będzie online.",
         setupAction: "Skonfiguruj szyfrowanie",
         repairBody: "Klucza dostarczonego dla tej sesji nie udało się otworzyć na tym urządzeniu. Spróbuj ponownie albo poproś osobę zarządzającą sesją o ponowne przygotowanie dostępu.",

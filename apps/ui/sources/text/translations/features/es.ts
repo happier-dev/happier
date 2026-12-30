@@ -17911,7 +17911,7 @@ const sessionAccessTranslations = { "es": {
         moreRecipients: "Mostrar más personas",
         recipientPlainAccount: "Cuenta sin cifrado",
         pendingBody: "Esta sesión está cifrada. El Happier de la persona propietaria de la sesión te entregará la clave la próxima vez que esté en línea y entonces se abrirá aquí.",
-        setupBody: "Termina la configuración del cifrado en esta cuenta y después alguien con administración podrá preparar tu acceso a esta sesión.",
+        setupBody: "Esta sesión está cifrada. Configura el cifrado en tu cuenta para leerla. Después, el Happier de la persona propietaria de la sesión te entregará la clave la próxima vez que esté en línea.",
         setupFinishingBody: "Happier está terminando la configuración del cifrado en este dispositivo. Después, el Happier de la persona propietaria de la sesión te entregará la clave la próxima vez que esté en línea.",
         setupAction: "Configurar el cifrado",
         repairBody: "La clave entregada para esta sesión no se pudo abrir en este dispositivo. Vuelve a intentarlo o pide a quien administra la sesión que prepare el acceso otra vez.",

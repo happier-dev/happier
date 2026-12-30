@@ -17922,7 +17922,7 @@ const sessionAccessTranslations = { "zh-Hant": {
         moreRecipients: "顯示更多",
         recipientPlainAccount: "未啟用加密的帳戶",
         pendingBody: "這個工作階段已加密。工作階段擁有者的 Happier 下次連線時會送達你的金鑰，之後即可在這裡開啟。",
-        setupBody: "先在此帳戶完成加密設定，管理者隨後即可為你準備這個工作階段的存取權限。",
+        setupBody: "這個工作階段已加密。在你的帳戶中設定加密後即可閱讀。之後，工作階段擁有者的 Happier 會在下次連線時送達你的金鑰。",
         setupFinishingBody: "Happier 正在這部裝置上完成加密設定。之後，工作階段擁有者的 Happier 會在下次連線時送達你的金鑰。",
         setupAction: "設定加密",
         repairBody: "本裝置無法開啟為這個工作階段下發的金鑰。請重試，或請工作階段管理者重新準備存取權限。",

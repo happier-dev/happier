@@ -18013,7 +18013,7 @@ const sessionAccessTranslations = { "de": {
         moreRecipients: "Mehr Personen anzeigen",
         recipientPlainAccount: "Konto ohne Verschlüsselung",
         pendingBody: "Diese Session ist verschlüsselt. Das Happier der Person, der die Session gehört, liefert deinen Schlüssel, sobald es das nächste Mal online ist. Danach öffnet sich die Session hier.",
-        setupBody: "Schließe die Verschlüsselungseinrichtung für dieses Konto ab, danach kann eine verwaltende Person deinen Zugriff auf diese Session vorbereiten.",
+        setupBody: "Diese Session ist verschlüsselt. Richte für dein Konto die Verschlüsselung ein, um sie zu lesen. Danach liefert das Happier der Person, der die Session gehört, deinen Schlüssel, sobald es das nächste Mal online ist.",
         setupFinishingBody: "Happier schließt die Verschlüsselungseinrichtung auf diesem Gerät ab. Danach liefert das Happier der Person, der die Session gehört, deinen Schlüssel, sobald es das nächste Mal online ist.",
         setupAction: "Verschlüsselung einrichten",
         repairBody: "Der für diese Session gelieferte Schlüssel ließ sich auf diesem Gerät nicht öffnen. Versuche es erneut oder bitte eine verwaltende Person, den Zugriff erneut vorzubereiten.",

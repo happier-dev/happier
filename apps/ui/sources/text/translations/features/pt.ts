@@ -18006,7 +18006,7 @@ const sessionAccessTranslations = { "pt": {
         moreRecipients: "Mostrar mais pessoas",
         recipientPlainAccount: "Conta sem criptografia",
         pendingBody: "Esta sessão é criptografada. O Happier de quem é dono da sessão vai entregar sua chave na próxima vez que estiver online, e então ela abrirá aqui.",
-        setupBody: "Conclua a configuração de criptografia nesta conta e depois quem administra poderá preparar seu acesso a esta sessão.",
+        setupBody: "Esta sessão é criptografada. Configure a criptografia na sua conta para lê-la. Depois, o Happier de quem é dono da sessão vai entregar sua chave na próxima vez que estiver online.",
         setupFinishingBody: "O Happier está concluindo a configuração de criptografia neste dispositivo. Depois, o Happier de quem é dono da sessão vai entregar sua chave na próxima vez que estiver online.",
         setupAction: "Configurar criptografia",
         repairBody: "A chave entregue para esta sessão não pôde ser aberta neste dispositivo. Tente novamente ou peça a quem administra a sessão para preparar o acesso outra vez.",

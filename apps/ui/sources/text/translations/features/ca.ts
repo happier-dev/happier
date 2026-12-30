@@ -18012,7 +18012,7 @@ const sessionAccessTranslations = { "ca": {
         moreRecipients: "Mostra més persones",
         recipientPlainAccount: "Compte sense xifratge",
         pendingBody: "Aquesta sessió és xifrada. El Happier de qui és propietari de la sessió t’enviarà la clau la propera vegada que estigui en línia i llavors s’obrirà aquí.",
-        setupBody: "Acaba la configuració del xifratge en aquest compte i després qui l’administra podrà preparar el teu accés a aquesta sessió.",
+        setupBody: "Aquesta sessió és xifrada. Configura el xifratge al teu compte per llegir-la. Després, el Happier de qui és propietari de la sessió t’enviarà la clau la propera vegada que estigui en línia.",
         setupFinishingBody: "Happier està acabant la configuració del xifratge en aquest dispositiu. Després, el Happier de qui és propietari de la sessió t’enviarà la clau la propera vegada que estigui en línia.",
         setupAction: "Configura el xifratge",
         repairBody: "La clau lliurada per a aquesta sessió no s’ha pogut obrir en aquest dispositiu. Torna-ho a provar o demana a qui administra la sessió que prepari l’accés una altra vegada.",

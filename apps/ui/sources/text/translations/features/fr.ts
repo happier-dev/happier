@@ -18048,7 +18048,7 @@ const sessionAccessTranslations = { "fr": {
         moreRecipients: "Afficher plus de personnes",
         recipientPlainAccount: "Compte sans chiffrement",
         pendingBody: "Cette session est chiffrée. Le Happier de la personne propriétaire de la session te transmettra ta clé la prochaine fois qu’il sera en ligne, puis elle s’ouvrira ici.",
-        setupBody: "Termine la configuration du chiffrement sur ce compte, puis un responsable pourra préparer ton accès à cette session.",
+        setupBody: "Cette session est chiffrée. Configure le chiffrement sur ton compte pour la lire. Ensuite, le Happier de la personne propriétaire de la session te transmettra ta clé la prochaine fois qu’il sera en ligne.",
         setupFinishingBody: "Happier termine la configuration du chiffrement sur cet appareil. Ensuite, le Happier de la personne propriétaire de la session te transmettra ta clé la prochaine fois qu’il sera en ligne.",
         setupAction: "Configurer le chiffrement",
         repairBody: "La clé livrée pour cette session n’a pas pu être ouverte sur cet appareil. Réessaie ou demande à un responsable de la session de préparer à nouveau l’accès.",
