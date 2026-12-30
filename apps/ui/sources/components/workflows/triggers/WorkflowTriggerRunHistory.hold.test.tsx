@@ -1462,6 +1462,66 @@ it('distinguishes locked, absent and readable generic Event content in expanded 
   });
 });
 
+it.each([true, false])('adds an admitted event to open History without a summary hint (materialized: %s)', async materialized => {
+  const { buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+  const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
+  const { refreshWorkflowRunsByIds } = await import('@/sync/engine/workflows/refreshWorkflowRun');
+  const makeArrival = (id: string, savedTriggerId: typeof triggerId, observedAt: number) => {
+    const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1,
+      sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurredAt: observedAt, occurrenceId: id,
+      payload: { relativePath: `${id}.pdf`, sizeBytes: 42 } });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1,
+      triggerId: savedTriggerId, occurredAt: evidence.occurredAt,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: savedTriggerId, evidence }),
+      evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+    const run = createWorkflowRunSummaryFixture({ id: `run-${id}`, ownerAccountId: 'account-a', state: 'succeeded',
+      origin: { kind: 'automation', automationId: 'hourly', cause } });
+    const disposition: AutomationTriggerDispositionEntryV1 = { v: 1, id, triggerId: savedTriggerId, automationId: 'hourly',
+      disposition: 'admitted_ran', observedAt, runId: run.id, contentLocked: true };
+    return { run, disposition };
+  };
+  const first = makeArrival('first', triggerId, 1_000);
+  const next = makeArrival('next', triggerId, 2_000);
+  const unrelated = makeArrival('unrelated', AutomationTriggerIdSchema.parse('other-trigger'), 3_000);
+  let arrivals = [first];
+  const readListRequest = (input: unknown) => {
+    const direct = input as { request?: unknown };
+    return (direct.request ?? direct) as { triggerId?: string; runIds?: string[]; includeTriggerDispositions?: boolean };
+  };
+  home.answer(serverId, route, { select: input => {
+    const request = readListRequest(input);
+    const matching = arrivals.filter(({ run, disposition }) => (!request.triggerId || request.triggerId === disposition.triggerId)
+      && (!request.runIds || request.runIds.includes(run.id)));
+    return { body: { runs: matching.map(({ run }) => run), acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
+      ...(request.includeTriggerDispositions ? { triggerDispositions: matching.map(({ disposition }) => disposition) } : {}) } };
+  } });
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const row = (id: string) => screen.findByTestId(`session-work-trigger-history:hourly-disposition:${id}`);
+  await waitForHomeGovernance(() => expect(row('first')).not.toBeNull());
+  expect(row('next')).toBeNull();
+  arrivals = [unrelated, next, first];
+  const wake = async (id: string) => {
+    if (materialized) {
+      await act(async () => refreshWorkflowRunsByIds([id]));
+      expect(storage.getState().workflowRunsById[workflowRunStoreKey(id, { serverId, accountId: 'account-a' })]?.summary?.state)
+        .toBe('succeeded');
+    }
+    await act(async () => publishHomeAccountChange(serverId, [`workflow-run:${id}`],
+      materialized ? { workflowRunsMaterialized: true } : {}));
+  };
+  const triggerReads = () => home.requestsFor(route).filter(({ input }) => readListRequest(input).triggerId === triggerId);
+  const beforeNext = triggerReads().length;
+  await wake(next.run.id);
+  await waitForHomeGovernance(() => expect(row('next')).not.toBeNull());
+  expect(row('first')).not.toBeNull();
+  expect(triggerReads()).toHaveLength(beforeNext + (materialized ? 1 : 2));
+  const beforeUnrelated = triggerReads().length;
+  await wake(unrelated.run.id);
+  expect(row('unrelated')).toBeNull();
+  expect(triggerReads()).toHaveLength(beforeUnrelated + (materialized ? 0 : 1));
+});
+
 it('says which file each arrival brought and opens it once across refreshes', async () => {
   const { buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
   const { AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');

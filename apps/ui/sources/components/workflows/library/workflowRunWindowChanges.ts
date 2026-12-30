@@ -15,6 +15,11 @@ export function assertWorkflowRunWindowScope(windowId: WorkflowRunListWindowId, 
     }
 }
 
+function readPluginEventTriggerId(run: WorkflowRunSummaryV1): string | undefined {
+    const cause = run.origin.kind === 'automation' ? run.origin.cause : undefined;
+    return cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent' ? cause.triggerId : undefined;
+}
+
 /** Refresh changed rows through the same server filter that owns this window's membership. */
 export async function refreshWorkflowRunWindowChanges(
     windowId: Exclude<WorkflowRunListWindowId, 'automationAttention' | 'automationLatest'>,
@@ -32,6 +37,8 @@ export async function refreshWorkflowRunWindowChanges(
     const windowRunIdSet = new Set(window.runIds);
     const filter = buildWorkflowRunListFilter(windowId);
     const filterKeys = Object.keys(filter);
+    const dispositionTriggerId = projection === undefined ? filter.triggerId : undefined;
+    let refreshDispositions = false;
     const attentionOnly = filter.attention === 'required' && filterKeys.every(key => key === 'attention');
     const failureNewsRunIds = new Set(window.failureNewsRunIds);
     // A Run can stay in the attention window while its claim changes: a held Run that then fails is only news.
@@ -52,6 +59,12 @@ export async function refreshWorkflowRunWindowChanges(
             const row = before.workflowRunsById[workflowRunStoreKey(id, lifetime.scope)];
             const summary = row?.summary;
             if (!summary) return false;
+            // Linked dispositions wake through the Run even when the feed has no usable hint.
+            const eventTriggerId = dispositionTriggerId === undefined ? undefined : readPluginEventTriggerId(summary);
+            if (eventTriggerId !== undefined) {
+                refreshDispositions = eventTriggerId === dispositionTriggerId;
+                return !refreshDispositions;
+            }
             const inWindow = windowRunIdSet.has(id);
             if (filter.originSessionId !== undefined && summary.origin.originSessionId !== filter.originSessionId) return true;
             if (attentionOnly) return summary.attentionRequired === inWindow && (!inWindow || sameClaim(summary));
@@ -73,6 +86,7 @@ export async function refreshWorkflowRunWindowChanges(
             return inWindow && (filter.originSessionId !== undefined
                 || filterKeys.every(key => key === 'runIds' || key === 'targetSessionId'));
         });
+        if (refreshDispositions) return 'changed';
         if (current) {
             if (clearedWaitRunIds.size > 0 && window.activeWaits?.length) {
                 const activeWaits = window.activeWaits.filter(wait => !clearedWaitRunIds.has(wait.index.runId));
@@ -120,6 +134,9 @@ export async function refreshWorkflowRunWindowChanges(
         for (const page of pages!) {
             for (const wait of page.activeWaits ?? []) fetchedWaits?.set(wait.index.id, wait);
             for (const run of page.runs) {
+                if (dispositionTriggerId !== undefined && readPluginEventTriggerId(run) === dispositionTriggerId) {
+                    refreshDispositions = true;
+                }
                 const row = workflowRunRowFromSummary(run, page.metadataByRunId[run.id] ?? null,
                     page.supportsAnotherRoundByRunId?.[run.id], page.callerAccessByRunId?.[run.id]);
                 observedRows?.push(row);
@@ -131,6 +148,7 @@ export async function refreshWorkflowRunWindowChanges(
         }
     }
     if (observedRows?.length) getStorage().getState().upsertWorkflowRuns(observedRows, lifetime.scope);
+    if (refreshDispositions) return 'changed';
     const waitFacts = fetchedWaits ? [
         ...(window.activeWaits ?? []).filter(wait => !previousIds.has(wait.index.runId)),
         ...[...fetchedWaits.values()].filter(wait => currentIds.has(wait.index.runId)),
