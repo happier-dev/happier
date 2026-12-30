@@ -13,7 +13,7 @@ import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifa
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readDeploymentConfigurationDefaultsAdmission } from '@/app/deployments/deploymentConfigurationDefaultsAdmission';
 import { readArtifactForCallerInTx, resolveArtifactAudienceInTx } from '@/app/artifacts/artifactAccessService';
-import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { markAccountChangesBatch } from '@/app/changes/markAccountChanged';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
@@ -159,8 +159,11 @@ async function updateExistingDefaultsInTx(tx: Tx, projectSourceId: string,
 }
 
 async function publishDefaultsChangeInTx(tx: Tx, projectSourceId: string, revision: number, audience: readonly string[]) {
-    await markAccountsChanged(tx, { accountIds: audience, entityId: `projects:${projectSourceId}:deploymentDefaults`,
-        hint: { projectSourceId, key: 'deploymentDefaults', revision } satisfies ProjectDeploymentDefaultsChangeHintV1 });
+    await markAccountChangesBatch(tx, [{
+        accountIds: audience,
+        entityId: `projects:${projectSourceId}:deploymentDefaults`,
+        hint: { projectSourceId, key: 'deploymentDefaults', revision } satisfies ProjectDeploymentDefaultsChangeHintV1,
+    }]);
 }
 
 /** Clear only the retired Artifact and keep the surviving Project's revision history. */

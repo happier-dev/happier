@@ -20,6 +20,7 @@ import { createProjectSourceInTx } from './sources/projectSourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { exerciseProjectDefaultsStorage } from './projectDeploymentDefaults.testkit';
+import { setProjectDeploymentDefaultsInTx } from './projectDeploymentDefaultsService';
 
 describe('shared Project deployment defaults real storage', () => {
     const serverId = `srv_${'a'.repeat(32)}`;
@@ -193,5 +194,97 @@ describe('shared Project deployment defaults real storage', () => {
                 expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: configured.id } })).toEqual(configured);
             } finally { stop(); }
         });
+    });
+
+    it('publishes deployment defaults change hints in O(1) batched SQL statements across audience size', async () => {
+        const measureAudienceWrite = async (audienceSize: number) => {
+            const accounts = await Promise.all(Array.from({ length: audienceSize }, () =>
+                db.account.create({ data: { encryptionMode: 'plain' } })));
+            const [owner, ...members] = accounts;
+            await makeShareEligibleForTest(owner.id, members[0]!.id);
+            const team = await db.team.create({ data: { name: `Batched defaults team ${audienceSize}` } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                ...members.map(member => ({ teamId: team.id, accountId: member.id, role: 'member' as const })),
+            ] });
+            const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId,
+                requestKey: randomUUID(),
+                name: `Batched defaults ${audienceSize}`,
+                owner: { kind: 'team', teamId: team.id },
+                // Duplicate one member via an explicit share so deduplication is exercised on the same audience.
+                audience: [{ principal: { kind: 'account', accountId: members[0]!.id }, level: 'view' }],
+                repository: {
+                    provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                    repository: { nameWithOwner: 'acme/batched-defaults', cloneUrl: 'https://github.com/acme/batched-defaults.git' },
+                    protocol: 'https',
+                },
+            }));
+            if (!created.ok) throw new Error(created.error);
+            const makeArtifact = async () => {
+                const artifact = await createArtifact({
+                    actorUserId: owner.id,
+                    artifactId: randomUUID(),
+                    header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'project-deployment-defaults.v1', title: 'Defaults' })),
+                    body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ projectSourceId: created.source.id, deploymentDefaults: { retainPreviousDeployments: 0 } }) })),
+                    dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                });
+                if (!artifact.ok) throw new Error(artifact.error);
+                await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.artifact.id, teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
+                return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            };
+            const firstContent = await makeArtifact();
+            const secondContent = await makeArtifact();
+            const entityId = `projects:${created.source.id}:deploymentDefaults`;
+            const accountIds = accounts.map(account => account.id).sort();
+            const initialCursors = new Map((await db.account.findMany({ where: { id: { in: accountIds } }, select: { id: true, seq: true } }))
+                .map(row => [row.id, row.seq]));
+
+            const runMeasuredSet = async (expectedRevision: number, content: typeof firstContent) => {
+                let statements = 0;
+                const stop = observeSqliteRequests({
+                    before: () => { statements += 1; },
+                });
+                const startedAt = performance.now();
+                try {
+                    const saved = await inTx(tx => setProjectDeploymentDefaultsInTx(tx, owner.id, {
+                        serverId,
+                        projectSourceId: created.source.id,
+                        expectedSourceRevision: created.source.revision,
+                        expectedRevision,
+                        content,
+                    }), { isolationLevel: 'Serializable' });
+                    return { saved, statements, elapsedMs: performance.now() - startedAt };
+                } finally { stop(); }
+            };
+
+            const first = await runMeasuredSet(0, firstContent);
+            expect(first.saved).toMatchObject({ ok: true, revision: 1, content: firstContent });
+            const firstChanges = await db.accountChange.findMany({ where: { entityId }, orderBy: { accountId: 'asc' } });
+            expect(firstChanges.map(row => row.accountId)).toEqual(accountIds);
+            expect(firstChanges.map(row => row.hint)).toEqual(accountIds.map(() => ({
+                projectSourceId: created.source.id, key: 'deploymentDefaults', revision: 1,
+            })));
+            for (const row of firstChanges) {
+                expect(row.cursor).toBe((initialCursors.get(row.accountId) ?? 0) + 1);
+            }
+
+            const second = await runMeasuredSet(1, secondContent);
+            expect(second.saved).toMatchObject({ ok: true, revision: 2, content: secondContent });
+            const secondChanges = await db.accountChange.findMany({ where: { entityId }, orderBy: { accountId: 'asc' } });
+            expect(secondChanges.map(row => row.accountId)).toEqual(accountIds);
+            expect(secondChanges.map(row => row.hint)).toEqual(accountIds.map(() => ({
+                projectSourceId: created.source.id, key: 'deploymentDefaults', revision: 2,
+            })));
+            for (const row of secondChanges) {
+                expect(row.cursor).toBe((initialCursors.get(row.accountId) ?? 0) + 2);
+            }
+            return { first, second };
+        };
+
+        const small = await measureAudienceWrite(2);
+        const large = await measureAudienceWrite(20);
+        expect(large.first.statements - small.first.statements).toBe(0);
+        expect(large.second.statements - small.second.statements).toBe(0);
     });
 });
