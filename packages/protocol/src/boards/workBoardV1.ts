@@ -587,7 +587,10 @@ function applyWorkBoardWidgetIntentV1(boards: WorkBoardsV1, intent: WorkBoardWid
             remaining.splice(at, 0, key); itemOrder = remaining;
         };
         if (intent.kind === 'widget_add') {
-            if (current) throw new WorkBoardWidgetMutationErrorV1('widget_instance_already_exists');
+            // The Board fixes the Home: devices may name it differently, and one instance still stands here once.
+            if (widgets.some(item => item.ref.surface.accountId === intent.ref.surface.accountId && item.instance.id === intent.ref.instanceId)) {
+                throw new WorkBoardWidgetMutationErrorV1('widget_instance_already_exists');
+            }
             if (intent.instance.id !== intent.ref.instanceId) throw new WorkBoardWidgetMutationErrorV1('widget_placement_unsupported');
             const issue = options.shared ? getWidgetSharedInputIssuesV1(intent.instance)[0] : undefined;
             if (issue) throw new WorkBoardWidgetMutationErrorV1(issue.reasonCode);
