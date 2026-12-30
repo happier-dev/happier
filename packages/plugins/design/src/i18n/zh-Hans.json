@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "图层",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "设计的版本不可用。发送前请重新打开此设计。",
   "plugins.design.ui.theMarkupCouldNotBe": "无法发送标记。",
+  "plugins.design.ui.drawingNotLoaded": "无法加载你的绘图。",
   "plugins.design.ui.thisDesignFrameCouldNot": "无法将此设计画框发送到会话。",
   "plugins.design.ui.refreshingCheckout": "正在刷新检出目录…",
   "plugins.design.ui.refreshCheckout": "刷新检出目录",

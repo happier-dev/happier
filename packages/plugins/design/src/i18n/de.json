@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "Ebene",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "Die Version des Designs ist nicht verfügbar. Öffne dieses Design vor dem Senden erneut.",
   "plugins.design.ui.theMarkupCouldNotBe": "Das Markup konnte nicht gesendet werden.",
+  "plugins.design.ui.drawingNotLoaded": "Deine Zeichnung konnte nicht geladen werden.",
   "plugins.design.ui.thisDesignFrameCouldNot": "Dieser Design-Frame konnte nicht an die Session gesendet werden.",
   "plugins.design.ui.refreshingCheckout": "Checkout wird aktualisiert…",
   "plugins.design.ui.refreshCheckout": "Checkout aktualisieren",

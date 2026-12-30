@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "Layer",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "This version is unavailable. Reopen this design before sending.",
   "plugins.design.ui.theMarkupCouldNotBe": "The markup could not be sent.",
+  "plugins.design.ui.drawingNotLoaded": "Your drawing couldn’t be loaded.",
   "plugins.design.ui.thisDesignFrameCouldNot": "This Design frame could not be sent to the Session.",
   "plugins.design.ui.refreshingCheckout": "Refreshing checkout…",
   "plugins.design.ui.refreshCheckout": "Refresh checkout",

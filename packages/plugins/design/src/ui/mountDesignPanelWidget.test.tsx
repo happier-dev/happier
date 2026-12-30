@@ -3952,6 +3952,7 @@ describe('Design Panel journeys from the mounted card', () => {
             expect.soft(prematureSend?.disabled ?? true).toBe(true);
             expect.soft(savedDrawing()).toEqual(original);
             expect.soft(details.element.querySelector('.dce-markbar [role="alert"]')).toBeTruthy();
+            expect.soft(details.element.querySelector('.dce-markbar [role="alert"]')?.textContent).not.toMatch(/sent/i);
 
             await details.click('Retry', drawingControls());
             expect(noteInput()?.value).toBe('Give this more room');

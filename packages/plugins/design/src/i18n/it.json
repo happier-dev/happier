@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "Livello",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "La versione del design non è disponibile. Riapri questo design prima di inviare.",
   "plugins.design.ui.theMarkupCouldNotBe": "Impossibile inviare le annotazioni.",
+  "plugins.design.ui.drawingNotLoaded": "Non è stato possibile caricare il tuo disegno.",
   "plugins.design.ui.thisDesignFrameCouldNot": "Impossibile inviare questo frame di design alla sessione.",
   "plugins.design.ui.refreshingCheckout": "Aggiornamento della copia di lavoro…",
   "plugins.design.ui.refreshCheckout": "Aggiorna copia di lavoro",

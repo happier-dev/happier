@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "圖層",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "設計的版本無法使用。傳送前請重新開啟此設計。",
   "plugins.design.ui.theMarkupCouldNotBe": "無法傳送標記。",
+  "plugins.design.ui.drawingNotLoaded": "無法載入你的繪圖。",
   "plugins.design.ui.thisDesignFrameCouldNot": "無法將此設計畫框傳送到工作階段。",
   "plugins.design.ui.refreshingCheckout": "正在重新整理簽出目錄…",
   "plugins.design.ui.refreshCheckout": "重新整理簽出目錄",

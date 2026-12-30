@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "Calque",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "La version du design est indisponible. Rouvre ce design avant l’envoi.",
   "plugins.design.ui.theMarkupCouldNotBe": "Impossible d’envoyer les annotations.",
+  "plugins.design.ui.drawingNotLoaded": "Ton dessin n’a pas pu être chargé.",
   "plugins.design.ui.thisDesignFrameCouldNot": "Impossible d’envoyer ce cadre de design à la session.",
   "plugins.design.ui.refreshingCheckout": "Actualisation de la copie locale…",
   "plugins.design.ui.refreshCheckout": "Actualiser la copie locale",

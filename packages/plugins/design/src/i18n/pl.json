@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "Warstwa",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "Wersja projektu jest niedostępna. Przed wysłaniem otwórz ten projekt ponownie.",
   "plugins.design.ui.theMarkupCouldNotBe": "Nie udało się wysłać oznaczeń.",
+  "plugins.design.ui.drawingNotLoaded": "Nie udało się wczytać Twojego rysunku.",
   "plugins.design.ui.thisDesignFrameCouldNot": "Nie udało się wysłać tej ramki Design do sesji.",
   "plugins.design.ui.refreshingCheckout": "Odświeżanie kopii roboczej…",
   "plugins.design.ui.refreshCheckout": "Odśwież kopię roboczą",

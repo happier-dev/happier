@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "Capa",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "La versión del diseño no está disponible. Vuelve a abrir este diseño antes de enviar.",
   "plugins.design.ui.theMarkupCouldNotBe": "No se pudo enviar el marcado.",
+  "plugins.design.ui.drawingNotLoaded": "No se pudo cargar tu dibujo.",
   "plugins.design.ui.thisDesignFrameCouldNot": "No se pudo enviar este marco de diseño a la sesión.",
   "plugins.design.ui.refreshingCheckout": "Actualizando la copia local…",
   "plugins.design.ui.refreshCheckout": "Actualizar la copia local",

@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "Camada",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "A versão do design não está disponível. Reabra este design antes de enviar.",
   "plugins.design.ui.theMarkupCouldNotBe": "Não foi possível enviar as marcações.",
+  "plugins.design.ui.drawingNotLoaded": "Não foi possível carregar seu desenho.",
   "plugins.design.ui.thisDesignFrameCouldNot": "Não foi possível enviar este quadro de design para a sessão.",
   "plugins.design.ui.refreshingCheckout": "Atualizando o checkout…",
   "plugins.design.ui.refreshCheckout": "Atualizar checkout",

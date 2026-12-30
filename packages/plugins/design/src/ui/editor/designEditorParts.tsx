@@ -1208,7 +1208,7 @@ export function DesignMarkupBar(props: {
 }) {
   const readable = props.readStatus === 'ready';
   const unavailable = props.readStatus === 'unavailable';
-  const failure = unavailable ? say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.') : props.failure;
+  const failure = unavailable ? say('plugins.design.ui.drawingNotLoaded', 'Your drawing couldn’t be loaded.') : props.failure;
   const actionLabel = unavailable ? say('plugins.design.ui.retry', 'Retry')
     : props.pending ? say('plugins.design.ui.sending', 'Sending…')
       : props.waitingForApproval ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval')

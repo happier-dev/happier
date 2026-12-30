@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "Слой",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "Версия дизайна недоступна. Перед отправкой откройте этот дизайн заново.",
   "plugins.design.ui.theMarkupCouldNotBe": "Не удалось отправить пометки.",
+  "plugins.design.ui.drawingNotLoaded": "Не удалось загрузить ваш рисунок.",
   "plugins.design.ui.thisDesignFrameCouldNot": "Не удалось отправить этот фрейм Design в сессию.",
   "plugins.design.ui.refreshingCheckout": "Обновление рабочей копии…",
   "plugins.design.ui.refreshCheckout": "Обновить рабочую копию",

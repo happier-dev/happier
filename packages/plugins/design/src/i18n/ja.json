@@ -458,6 +458,7 @@
   "plugins.design.ui.layer": "レイヤー",
   "plugins.design.ui.theWorkRevisionIsUnavailable": "デザインのバージョンを利用できません。送信する前に、このデザインを開き直してください。",
   "plugins.design.ui.theMarkupCouldNotBe": "書き込みを送信できませんでした。",
+  "plugins.design.ui.drawingNotLoaded": "描画を読み込めませんでした。",
   "plugins.design.ui.thisDesignFrameCouldNot": "このデザインフレームをセッションに送信できませんでした。",
   "plugins.design.ui.refreshingCheckout": "チェックアウトを更新中…",
   "plugins.design.ui.refreshCheckout": "チェックアウトを更新",
