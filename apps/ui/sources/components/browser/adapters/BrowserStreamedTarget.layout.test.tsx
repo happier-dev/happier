@@ -277,6 +277,28 @@ describe('BrowserStreamedTarget page placement', () => {
     expect(rects.filter(Boolean).at(-1)).toMatchObject({ x: 104, y: 130, width: 390, height: 500 });
   });
 
+  it('takes the page once when the page editor opens, and leaves it to a viewer who takes it later', async () => {
+    const runtime = watchedRuntime();
+    const sendInput = vi.fn();
+    const watched = (controlEpoch: number, controlling: boolean): BrowserStreamedSurfaceRuntime => ({ ...runtime, input: { ...runtime.input!,
+      viewerInput: { controlling, controlEpoch } as NonNullable<NonNullable<BrowserStreamedSurfaceRuntime['input']>['viewerInput']>, sendInput } });
+    const page = (takesPage: boolean, next: BrowserStreamedSurfaceRuntime) => <BrowserStreamedTarget runtime={next} humanInControl agentName="Agent" takesPage={takesPage} testID="stream" />;
+    const screen = await renderScreen(page(false, watched(0, false)));
+    await act(async () => {
+      screen.findHostByTestId('stream-live')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 770, height: 660 } } });
+    });
+    expect(sendInput).not.toHaveBeenCalled();
+    await screen.update(page(true, watched(0, false)));
+    expect(sendInput.mock.calls).toEqual([[expect.objectContaining({ kind: 'viewport', width: 770, height: 660 })]]);
+    await screen.update(page(true, watched(1, true)));
+    // The editor around the page already says whose it is.
+    expect(screen.findByTestId('stream-control-ring')).toBeNull();
+    sendInput.mockClear();
+    await screen.update(page(true, watched(2, false)));
+    expect(sendInput).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
   it('sizes a controlled page to the whole stage under the finger\'s floating control bar', async () => {
     pointer.coarse = true;
     const rects: (BrowserStreamedPageRect | null)[] = [];

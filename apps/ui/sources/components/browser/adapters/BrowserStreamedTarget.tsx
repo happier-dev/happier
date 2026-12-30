@@ -446,6 +446,8 @@ export function BrowserStreamedTarget(props: Readonly<{
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     /** Takes presses in picture pixels while the page editor is picking. */
     onPagePress?: PageEditorPress;
+    /** The page editor is open: the page fits this viewer before its first press. */
+    takesPage?: boolean;
     /** The page's host for the page's own dialogs ("localhost:5173 says"). */
     pageHost?: string | null;
     /** A person is driving the page; when that is not this viewer, another viewer answers the page. */
@@ -488,6 +490,7 @@ export function BrowserStreamedTarget(props: Readonly<{
     // The controlling viewer's screen sets the page's size; everyone else letterboxes it.
     useBrowserViewerViewport({
         controlling: controlling && Boolean(sendInput),
+        takesPage: props.takesPage && Boolean(sendInput),
         viewport: viewport ? { width: Math.round(viewport.width), height: Math.round(viewport.height), deviceScaleFactor: PixelRatio.get() } : null,
         sendViewport: next => sendInput?.({ kind: 'viewport', ...next }),
     });
@@ -628,7 +631,7 @@ export function BrowserStreamedTarget(props: Readonly<{
             </StreamedPicture>
             {letterboxed && pageRect ? <View style={[stylesheet.letterboxEdge, {left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height}]}
                 testID={`${props.testID}-letterbox`} /> : null}
-            {props.humanInControl === true && !otherViewerControls && surfaceState === 'live' ? (
+            {props.humanInControl === true && !props.takesPage && !otherViewerControls && surfaceState === 'live' ? (
                 <View style={[stylesheet.controlRing, letterboxed && pageRect ? { right: undefined, bottom: undefined,
                     left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height } : null]}
                     testID={`${props.testID}-control-ring`} />

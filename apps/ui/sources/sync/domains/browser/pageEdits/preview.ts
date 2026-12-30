@@ -454,7 +454,15 @@ export function createPageEditorPreview({
             return () => { listeners.delete(listener); };
         },
         apply,
-        picker: { pick, selectedRect, hoveredPart, watchHover, pointer(inside: boolean) { pointerInside = inside; updateHover(); }, clearSelection, write, pressWhileWriting },
+        picker: {
+            pick, selectedRect, hoveredPart, watchHover, clearSelection, write, pressWhileWriting,
+            pointer(inside: boolean) {
+                pointerInside = inside;
+                updateHover();
+                // A dropped connection ends the wait in the page; the pointer coming back starts it again.
+                if (inside) void watchHover();
+            },
+        },
         tryEvent,
         async picture() {
             const current = revision;

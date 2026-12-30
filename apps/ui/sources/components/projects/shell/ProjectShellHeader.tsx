@@ -51,6 +51,7 @@ import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { useClaimedStackHeaderActions, useLentHeaderMenuRows, useLentHeaderPrimary } from '@/components/navigation/stackHeaderActions';
 import type { PluginRightSidebarLabelledCount } from '@/components/appShell/rightSidebar/rightSidebarPluginCount';
 
+import { usePaneMainBodyPresentation } from '@/components/ui/panels/paneMainComposerAnchor';
 import { useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { useAtmospherePictureShown } from '@/components/atmosphere/atmosphereStage';
 import { checkoutPlaceCategoryTitles } from './projectCheckoutPlace';
@@ -204,6 +205,9 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
     },
     [atmosphereBoundary],
   );
+  const hidden = usePaneMainBodyPresentation().presented === false;
+  const onHiddenChange = atmosphereBoundary?.onHiddenChange;
+  React.useEffect(() => onHiddenChange?.(hidden), [hidden, onHiddenChange]);
   const renderTab = React.useCallback(
     (page: ProjectShellPage): SegmentedTab<string> => ({
         id: page.id,

@@ -32,7 +32,8 @@ import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/
 import { findVisibleRepoWorktreeByPath } from '@/components/workspaces/scm/worktrees/repoWorktreeIdentity';
 import { acceptProjectWorktreeCheckout } from './detail/acceptProjectWorktreeCheckout';
 import { buildProjectPaneScopeId } from './detail/projectPaneScope';
-import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { readPageEditorOpening, useShowProjectForAddressedPage } from '@/components/browser/pageEditor/openPageEditor';
+import { useDestinationPaneScopeId, useDestinationParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { PROJECT_ROUTE_ROOT_SENTINEL, type ProjectPageV1, type ProjectMobileSurface, type ProjectAttachedDashboardSelection } from './detail/projectRouteState';
 import { ProjectCockpitShell } from '@/components/workspaceCockpit/project/ProjectCockpitShell';
 import { WorkspaceDetailsPanel } from '@/components/projects/panes/WorkspaceDetailsPanel';
@@ -112,6 +113,7 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
     const workspaceRef = props.workspaceResolution.kind === 'resolved' ? props.workspaceResolution.ref : null;
     const destinationScopeId = useDestinationPaneScopeId(buildProjectPaneScopeId(props.workspaceRefId, workspaceRef?.serverId ?? props.serverId));
     const scopeId = props.paneScopeId ?? destinationScopeId;
+    useShowProjectForAddressedPage(scopeId, useDestinationParamsSelector(readPageEditorOpening));
     const mainSurface = deviceType === 'phone' ? props.surface ?? props.page ?? 'overview' : props.page ?? 'overview';
     const pane = useAppPaneScope(scopeId, scope => ({
         checkoutPaneOpen: scope?.right.isOpen === true || scope?.bottom.isOpen === true || scope?.details.overlay != null,

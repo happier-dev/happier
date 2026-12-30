@@ -278,6 +278,7 @@ function StreamedBrowserView(props: Readonly<{
     agent: BrowserShellAgentPresence | null;
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     onPagePress?: React.ComponentProps<typeof BrowserStreamedTarget>['onPagePress'];
+    takesPage?: boolean;
     onOpenPageHere?: () => void;
     onClosePage?: () => void;
     pageHost: string | null;
@@ -288,7 +289,7 @@ function StreamedBrowserView(props: Readonly<{
     const identity = useBrowserSessionAgentIdentity(props.agent);
     const runtime = useBrowserStreamedPicture(props.runtime);
     return <BrowserStreamedTarget runtime={runtime} agentName={identity.name} agentless={identity.agentless} onPageRectChange={props.onPageRectChange}
-        onPagePress={props.onPagePress} onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} pageHost={props.pageHost}
+        onPagePress={props.onPagePress} takesPage={props.takesPage} onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} pageHost={props.pageHost}
         humanInControl={props.humanInControl} chromeTabEnd={props.chromeTabEnd} testID={props.testID} />;
 }
 
@@ -457,6 +458,7 @@ export function BrowserViewHost(props: Readonly<{
     /** Where a streamed view's page is drawn inside this host, for the agent cursor. */
     onStreamedPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     onPagePress?: React.ComponentProps<typeof BrowserStreamedTarget>['onPagePress'];
+    takesPage?: boolean;
     onOpenStreamedPageHere?: () => void;
     /** The shown Chrome tab ended: what it says, over its last picture. */
     chromeTabEnd?: React.ComponentProps<typeof BrowserStreamedTarget>['chromeTabEnd'];
@@ -568,6 +570,7 @@ export function BrowserViewHost(props: Readonly<{
                     agent={props.agent ?? null}
                     onPageRectChange={props.onStreamedPageRectChange}
                     onPagePress={props.onPagePress}
+                    takesPage={props.takesPage}
                     onOpenPageHere={props.onOpenStreamedPageHere}
                     onClosePage={props.onClosePage}
                     pageHost={readBrowserPageHost(view?.currentUrl ?? null)}

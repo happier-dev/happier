@@ -67,11 +67,12 @@ export function AtmosphereSurfaceFrame(props: Readonly<{
     const [geometry, setGeometry] = React.useState<AtmosphereStageGeometry | null>(null);
     // Where the page column starts inside this frame, which is larger than it when a route spans the window.
     const [columnOrigin, setColumnOrigin] = React.useState<AtmosphereOrigin>(NO_ORIGIN);
+    const [columnHidden, setColumnHidden] = React.useState(false);
     const request = React.useRef(0);
     const writing = React.useRef(false);
     const onLayout = React.useCallback(() => {
         const id = ++request.current;
-        void Promise.all([measure(column?.current ?? paneRef.current), measure(bandRef.current),
+        void Promise.all([measure((columnHidden ? null : column?.current) ?? paneRef.current), columnHidden ? null : measure(bandRef.current),
             column?.current ? measure(paneRef.current) : null]).then(([pane, tabs, frame]) => {
             if (!pane || id !== request.current) return;
             const origin = frame ? { x: pane.x - frame.x, y: pane.y - frame.y, frame: { width: frame.width, height: frame.height } } : NO_ORIGIN;
@@ -100,7 +101,7 @@ export function AtmosphereSurfaceFrame(props: Readonly<{
                 return { rect: pane, band, horizonAt: 0.86, focus: { x: focusX, y: focusY } };
             });
         });
-    }, [props.session, column]);
+    }, [props.session, column, columnHidden]);
     React.useEffect(() => {
         if (!visible) return;
         onLayout();
@@ -118,7 +119,7 @@ export function AtmosphereSurfaceFrame(props: Readonly<{
         && (atmosphere.source === 'picture' || atmosphere.fallbackReason === 'picture-unavailable');
     // The surface's planet (SurfacePlanet) is drawn behind its band, including a chosen picture's stand-in.
     const planet = atmosphere.shown && atmosphere.source === 'planet' && !props.session;
-    const boundary = React.useMemo(() => ({ ref: bandRef, onLayout, onFocusChange, pictureRoom, planet, backdrop }), [onLayout, onFocusChange, pictureRoom, planet, backdrop]);
+    const boundary = React.useMemo(() => ({ ref: bandRef, onLayout, onFocusChange, onHiddenChange: setColumnHidden, pictureRoom, planet, backdrop }), [onLayout, onFocusChange, pictureRoom, planet, backdrop]);
     // A frame without a planet (a Session's) draws nothing from visibility inside its glass: the coat and its
     // content keep their element, so a tab switch renders only this frame and its hold.
     const planetGeometry = visible && planet ? geometry : null;

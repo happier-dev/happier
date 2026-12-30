@@ -18,8 +18,12 @@ import { ProjectExperimentsBody } from '@/components/projects/experiments/Projec
 import { ProjectMemoryBody } from '@/components/projects/memory/ProjectMemoryBody';
 import { ProjectSessionDefaultsBody } from '@/components/projects/sessionDefaults/ProjectSessionDefaultsBody';
 import { ProjectDeploymentsBody } from '@/components/projects/deployments/ProjectDeploymentsBody';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { presentPageEditorOpening } from '@/components/projects/deployments/versions/presentPageEditorOpening';
 import { workspaceScopeFromAddress, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
+import { readPageEditorOpening, useOpenAddressedPage } from '@/components/browser/pageEditor/openPageEditor';
 import { useOpenBrowserTargetInWorkspace } from '@/components/browser/surfaces/useOpenBrowserTargetInWorkspace';
 import { resolveBrowserSurfacePlatform } from '@/components/browser/surfaces/useBrowserSurfaceHostProps';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -96,6 +100,16 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
         },
         localServiceAddressScope: { machineId: checkoutScope.machineId, scope: 'workspace', workspaceRoot: checkoutScope.rootPath },
     });
+    const openPage = useDestinationParamsSelector(readPageEditorOpening);
+    const dispatchPane = useAppPaneContext(value => value.dispatch);
+    const { requestApproval } = useActionApprovalContinuation({ scopeKey: `${props.scopeId}:open-page`,
+        serverId: props.workspaceRef.serverId, onExecuted: () => {} });
+    useOpenAddressedPage({ scopeId: props.scopeId, lifetime: accountLifetime, token: openPage,
+        onSettled: result => {
+            // The person came for the page, not for the Project beside it; closing the page brings the Project back.
+            if (result.kind === 'ok' && !isPhone) dispatchPane({ type: 'setMainHidden', scopeId: props.scopeId, hidden: true });
+            presentPageEditorOpening(result, requestApproval);
+        } });
     useProjectRouteSurfaceSync({
         scopeId: props.scopeId,
         workspaceRef: props.workspaceRef,

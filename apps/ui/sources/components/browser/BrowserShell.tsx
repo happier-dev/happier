@@ -1157,7 +1157,7 @@ export function BrowserShell(props: Readonly<{
             {pageEditorView ? <PageEditorMount slot={pageEditorSlot} handleRef={pageEditorRef} onEditingChange={onEditingPage} view={pageEditorView} lifetime={pageEditorLifetime}
                 title={pageEditorView.title ?? null} compact={phone} {...pageEditorRuntime} /> : null}
             {editingPage && !phone ? <PageEditorChrome slot={pageEditorSlot} address={null} /> : null}
-            {!inViewer && props.headerAccessory ? (
+            {!inViewer && !editingPage && props.headerAccessory ? (
                 <View testID={`${testID}-header-accessory`} style={stylesheet.headerAccessory}>
                     {props.headerAccessory}
                 </View>
@@ -1202,6 +1202,7 @@ export function BrowserShell(props: Readonly<{
                         streamedBrowserRuntime={props.streamedBrowserRuntime}
                         onStreamedPageRectChange={setStreamedPageRect}
                         onPagePress={workingOnPage ? pressPage : undefined}
+                        takesPage={editingPage}
                         onOpenStreamedPageHere={recoveredPage && props.onNavigateInPlace ? openStreamedPageHere : undefined}
                         onClosePage={closePage}
                         chromeTabEnd={chromeTabEndOverPicture}
@@ -1229,7 +1230,8 @@ export function BrowserShell(props: Readonly<{
                     <BrowserAnnotatorStage annotator={annotator} session={annotatorSession} phone={phone} control={annotatorControl} />
                 ) : pageEditorView ? <PageEditorOverPage slot={pageEditorSlot} /> : null}
                 </View>
-                {activeView && (isDaemonAuthoritativeBrowserView(activeView)
+                {/* Whoever changes the page has it; there is no agent on it to hand it back to. */}
+                {activeView && !(editingPage && streamedChrome?.viewerControlling) && (isDaemonAuthoritativeBrowserView(activeView)
                     || (props.browserAutomation && props.browserAutomation.enabled !== false)) ? (
                     <BrowserShellPresence
                         viewerNavigation={viewerNavigation}

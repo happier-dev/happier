@@ -5,6 +5,8 @@ type Boundary = Readonly<{
     ref: React.RefObject<View | null> | undefined;
     onLayout: (event?: LayoutChangeEvent) => void;
     onFocusChange: (focused: boolean) => void;
+    /** The band's column is hidden behind its editor, which then has the page to itself. */
+    onHiddenChange?: (hidden: boolean) => void;
     /**
      * The surface will show a picture here (chosen, whether or not it has arrived yet), so a band that
      * opens a picture band above itself reserves that room from its first paint and nothing moves on arrival.

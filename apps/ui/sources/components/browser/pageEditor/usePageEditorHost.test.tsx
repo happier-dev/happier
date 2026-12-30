@@ -11,6 +11,7 @@ import { expect, it, vi } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
+import { registerBrowserRuntimeWorkspaceOpeningAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { createPageEditorRecord, type PageEditorRecordDraft, type PageEditorRecordSnapshot } from '@/sync/domains/browser/pageEdits/record';
 import type { PageEditorEventRule, PageEditorPart } from '@/sync/domains/browser/pageEdits/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -105,6 +106,71 @@ it('opens the requested event draft in its exact view and leaves the editor on e
         browser = view;
         await hook.rerender();
         expect(hook.getCurrent().active).toBeNull();
+    } finally { await hook.unmount(); }
+});
+
+it('keeps the opened change while its new view has no address yet, and leaves it on a page of another kind', async () => {
+    const target = { kind: 'browserStream', sourceId: 'shop-stream' } as const;
+    let browser: PageEditorHostInput['view'] = { ...view, target, currentUrl: null };
+    await show({ address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser }));
+    try {
+        browser = { ...view, target, navigationGeneration: 2 };
+        await hook.rerender();
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'change', request: { address: request.address } });
+        browser = { ...view, target, currentUrl: 'about:blank', navigationGeneration: 3 };
+        await hook.rerender();
+        expect(hook.getCurrent().active).toBeNull();
+    } finally { await hook.unmount(); }
+});
+
+it('gives the unpublished changes back when the person returns to the page, and starts anew after publishing', async () => {
+    const page = { address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId, key: 'returning' };
+    const put = { kind: 'put', entry: { id: 'headline', hidden: false, device: 'both', partKind: 'button', partName: 'Buy',
+        payload: { kind: 'text', target, text: 'Buy now' } } } as const;
+    const revisions: (number | null)[] = [];
+    let reopened = 0;
+    const binding: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async () => { reopened++; return { ok: true, result: { revision: 3, publication: { audience: 'onlyUs', revision: 3 }, draft: {
+                name: 'Teapot', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'a', entries: [] }] } } }; },
+            publish: async ({ expectedRevision }) => { revisions.push(expectedRevision);
+                return { ok: true, result: { revision: 4, publication: { audience: 'onlyUs', revision: 4 } } }; },
+        }),
+    });
+    const rules: unknown[] = [];
+    // Each visit of the page has its own reader of the Account.
+    const visit = () => { const reader = { ...lifetime, accountLifetime: lifetime };
+        return renderHook(() => usePageEditorHost({ lifetime: reader, view, record: binding })); };
+    const open = (address: OpenPageEditorRequest) => act(async () => { await openPageEditor(address, { lifetime, open: async (_target, { onOpened }) => {
+        onOpened({ ...view, setLiveRequestRules: async next => { rules.push(next); return { ok: true, changed: true }; }, reload: async () => null });
+        return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
+    } }); });
+    let hook = await visit();
+    try {
+        await open(page);
+        await act(async () => { hook.getCurrent().active?.editor.change(put); });
+        // Pressed again while the page is still open: it comes forward, and what it shows is not taken away.
+        await open(page);
+        expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'headline' }]);
+        expect(rules).toEqual([]);
+
+        await hook.unmount();
+        hook = await visit();
+        await open(page);
+        expect(hook.getCurrent().active?.editor).toMatchObject({ draft: { entries: [{ id: 'headline' }] }, publishState: { changedSince: true }, canUndo: true });
+        expect(reopened).toBe(1);
+        await act(async () => { await hook.getCurrent().active?.editor.publish({ audience: 'onlyUs', compareWithToday: false, name: 'Teapot', share: null }); });
+        expect(revisions).toEqual([3]);
+
+        await open(page);
+        expect(reopened).toBe(2);
+        await act(async () => { hook.getCurrent().active?.editor.change(put); });
+        // Closing the editor puts the change away.
+        await act(async () => { hook.getCurrent().active?.close(); });
+        await open(page);
+        expect(hook.getCurrent().active?.editor.draft.entries).toEqual([]);
+        await act(async () => { hook.getCurrent().active?.close(); });
     } finally { await hook.unmount(); }
 });
 
@@ -275,6 +341,8 @@ it('opens the current connected Chrome page in managed Browser after same-site n
         useLayoutEffect(() => { dispatch({ type: 'activateScope', scopeId: 'site-workspace' }); }, [dispatch]);
         return children;
     }
+    const unregister = registerBrowserRuntimeWorkspaceOpeningAdapter({ scopeId: 'site-workspace', accountLifetime: lifetime,
+        open: async () => ({ ok: false, errorCode: 'not_available', error: 'not_available' }) });
     let browser: PageEditorHostInput['view'] = { ...view, adapterKind: 'userBrowserExtension' };
     const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser }), {
         wrapper: ({ children }) => <AppPaneProvider><ActivateWorkspace>{children}</ActivateWorkspace></AppPaneProvider>,
@@ -292,7 +360,7 @@ it('opens the current connected Chrome page in managed Browser after same-site n
         expect(transport.execute).toHaveBeenCalledWith('browser.workspace.open', expect.objectContaining({
             target: expect.objectContaining({ kind: 'externalUrl', url: 'https://site.test/cart' }), engineOverride: 'managed',
         }), expect.anything());
-    } finally { await hook.unmount(); }
+    } finally { await hook.unmount(); unregister(); }
 });
 
 it('answers while discovering the Environment and lets the person dismiss a missing Environment', async () => {

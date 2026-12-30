@@ -61,8 +61,10 @@ function Composer(props: { sending: boolean }) {
     </View>;
 }
 
-function ProjectHeader() {
+function ProjectHeader(props: { hidden?: boolean }) {
     const boundary = useAtmosphereBandBoundary();
+    const onHiddenChange = boundary?.onHiddenChange;
+    React.useEffect(() => onHiddenChange?.(props.hidden === true), [onHiddenChange, props.hidden]);
     return <View testID="project-header" ref={boundary?.ref} onLayout={boundary?.onLayout} />;
 }
 
@@ -352,10 +354,10 @@ describe('New Session atmosphere at the real stage and focus boundary', () => {
     // RU2 F-3 (2026-11-11): on Project Services with the Browser open, the planet re-composed into the ~460 px column
     // and its dither ran under the service rows, illegible in dark.
     describe('a Project planet behind its tab pages', () => {
-        function Scene() {
+        function Scene(props: { hidden?: boolean }) {
             const column = React.useRef<View>(null);
             return <AtmosphereSurfaceFrame surface={{ project: { serverId: 'srv', projectKey: 'p1' } }} column={column} focused visible>
-                <View testID="project-column" ref={column}><ProjectHeader /><View testID="project-page-content" /></View>
+                <View testID="project-column" ref={column}><ProjectHeader hidden={props.hidden} /><View testID="project-page-content" /></View>
             </AtmosphereSurfaceFrame>;
         }
         // The Browser pane is open beside the Project: the column is 460 of the frame's 1060.
@@ -373,6 +375,20 @@ describe('New Session atmosphere at the real stage and focus boundary', () => {
                 const planet = screen.findByType(GlyphSurface);
                 expect(planet.props.width).toBe(1060);
                 expect(flattenTestStyle(screen.findByTestId('surface-planet')!.props.style)).toMatchObject({ width: 460, overflow: 'hidden' });
+            } finally {
+                await screen.unmount();
+            }
+        });
+        it('gives the whole page to the editor the Project hides behind, and takes its column back', async () => {
+            const screen = await renderScreen(<Scene />, mock);
+            const page = () => atmosphereStageStore.get().panes[0]?.geometry;
+            try {
+                await vi.waitFor(() => expect(page()).toMatchObject({ rect: { x: 928, width: 460 }, band: expect.any(Number) }));
+                const { band } = page()!;
+                await screen.update(<Scene hidden />);
+                await vi.waitFor(() => expect(page()).toMatchObject({ rect: { x: 328, width: 1060 }, band: 0 }));
+                await screen.update(<Scene />);
+                await vi.waitFor(() => expect(page()).toMatchObject({ rect: { x: 928, width: 460 }, band }));
             } finally {
                 await screen.unmount();
             }

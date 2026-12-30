@@ -18,12 +18,12 @@ import { emptyPageEditorRequestRules } from '@/sync/domains/browser/pageEdits/pr
 import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { subscribePageEditorRequest, takePageEditorRequest, useOpenPageEditor, type OpenedPageEditorRequest, type OpenPageEditorRequest } from './openPageEditor';
 import type { PageEditorNewSessionAuthoring } from './PageEditorNewSessionAuthoring';
 import { usePageEditor, type PageEditorBinding } from './usePageEditor';
-import type { PageEditorRecordBinding } from './usePageEditorRecord';
+import { readPageEditorDraftState, type PageEditorRecordBinding } from './usePageEditorRecord';
 import { usePageEditorRecordSource } from './usePageEditorRecordSource';
 import { usePageEditorSay, type PageEditorNewSession, type PageEditorSayAgent, type PageEditorSayBrowserContext } from './usePageEditorSay';
 
@@ -90,6 +90,8 @@ type OpenDraft = ActiveView & Readonly<{
     request: OpenPageEditorRequest & { key: string };
     deliveryControl?: OpenedPageEditorRequest['deliveryControl'];
     source: ReturnType<typeof createPageEditorVersions>;
+    /** What the draft was opened with. */
+    asked: OpenPageEditorRequest;
     reopen: boolean;
 }>;
 
@@ -114,7 +116,26 @@ function openDraft(active: ActiveView, { deliveryControl, ...request }: OpenedPa
     const savedKey = request.event?.key ?? request.key;
     const source = createPageEditorVersions();
     source.addVersion();
-    return { ...active, request: { ...request, key: savedKey ?? randomUUID() }, reopen: savedKey !== undefined, source, deliveryControl };
+    return { ...active, request: { ...request, key: savedKey ?? randomUUID() }, reopen: savedKey !== undefined, asked: request, source, deliveryControl };
+}
+
+/** Leaving the page ends its view, not the change: the draft waits here until its editor is closed or the Account goes. */
+const waitingDrafts = new Map<OpenDraft['source'], OpenDraft>();
+
+function keepWaiting(draft: OpenDraft): void {
+    const { source, lifetime } = draft;
+    if (!waitingDrafts.has(source)) readServerAccountScopeOwnerLifetime(lifetime).onRetire(() => waitingDrafts.delete(source));
+    waitingDrafts.set(source, draft);
+}
+
+/** What the person changed on this page and the Home doesn't have. A change it doesn't have at all has no key to ask for. */
+function readWaitingDraft(lifetime: ServerAccountScopeLifetime, { projectSourceId, environmentId, address, key, from }: OpenPageEditorRequest): OpenDraft | undefined {
+    return [...waitingDrafts.values()].findLast(({ request, source, asked, lifetime: { scope } }) => {
+        if (!areServerAccountScopesEqual(scope, lifetime.scope) || request.projectSourceId !== projectSourceId
+            || request.environmentId !== environmentId || request.address !== address) return false;
+        const { saved, changed } = readPageEditorDraftState(source);
+        return changed && (key ? request.key === key : !saved && !asked.key && asked.from?.key === from?.key && asked.from?.versionId === from?.versionId);
+    });
 }
 
 export function readCountedPagePart(
@@ -141,19 +162,25 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const browserSessionId = view?.browserSessionId;
     const viewId = view?.viewId;
     const currentUrl = view?.currentUrl ?? null;
-    const origin = webOrigin(view?.pendingUrl ?? currentUrl ?? (view?.target.kind === 'externalUrl' ? view.target.url : null));
+    const address = view?.pendingUrl ?? currentUrl ?? (view?.target.kind === 'externalUrl' ? view.target.url : null);
+    const origin = webOrigin(address);
     const [opening, setOpening] = useState<OpenIntent | null>(null);
     const [failedOpen, setFailedOpen] = useState<OpenIntent | null>(null);
     const [draft, setDraft] = useState<OpenDraft | null>(null);
     const openInWorkspace = useOpenPageEditor(lifetime);
+    // A view that has just opened has no address yet; that is not another page.
     const isSameView = (owner: OpenIntent) => owner.lifetime === lifetime
-        && owner.browserSessionId === browserSessionId && owner.viewId === viewId && owner.origin === origin;
+        && owner.browserSessionId === browserSessionId && owner.viewId === viewId && (address === null || owner.origin === origin);
     const pending = opening && isSameView(opening) ? opening : null;
     const active = draft && lifetime?.isCurrent() && isSameView(draft) ? draft : null;
 
-    const close = useEventCallback(() => {
+    const leave = useEventCallback(() => {
         setOpening(null);
         setDraft(null);
+    });
+    const close = useEventCallback(() => {
+        if (draft) waitingDrafts.delete(draft.source);
+        leave();
     });
     const start = useEventCallback((mode: PageEditorMode) => {
         setDraft(null);
@@ -165,9 +192,10 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         if (opening && !pending) setOpening(null);
     }, [active, draft, opening, pending]);
     useEffect(() => {
-        const retirement = lifetime?.onRetire(close);
+        const retirement = lifetime?.onRetire(leave);
         return () => retirement?.dispose();
-    }, [lifetime, close]);
+    }, [lifetime, leave]);
+    useEffect(() => { if (active?.mode === 'change') keepWaiting(active); }, [active]);
 
     useLayoutEffect(() => {
         if (!lifetime || !browserSessionId || !viewId) return;
@@ -177,7 +205,12 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
             const origin = request && webOrigin(request.address);
             if (!request || !origin) return;
             setOpening(null);
-            setDraft(openDraft({ ...identity, lifetime, origin, mode: request.event ? 'count' : request.look ? 'look' : 'change' }, request));
+            const owner = { ...identity, lifetime, origin, mode: request.event ? 'count' : request.look ? 'look' : 'change' } as const;
+            const waiting = owner.mode === 'change' ? readWaitingDraft(lifetime, request) : undefined;
+            const next = waiting ? { ...waiting, ...owner, request: { ...waiting.request, from: undefined }, reopen: false,
+                deliveryControl: request.deliveryControl } : openDraft(owner, request);
+            // The same page still open here only comes forward, with what it shows.
+            setDraft(current => current && waiting?.source === current.source && current.lifetime === lifetime && current.browserSessionId === browserSessionId && current.viewId === viewId ? current : next);
         };
         const release = subscribePageEditorRequest(lifetime, identity, receive);
         receive();

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useReducer } from 'react';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { PageEditorRecord, PageEditorRecordDraft } from '@/sync/domains/browser/pageEdits/record';
@@ -22,21 +22,31 @@ const unavailable = { kind: 'unavailable' } as const;
 const thisPage = 'thisPage' as const;
 const noNames: readonly string[] = [];
 
+type HeldRecord = Readonly<{ revision: number; name: string | null; draft: Pick<PageEditorRecordDraft, 'versions' | 'where'>; publication: Publication | null }>;
+type Held = Readonly<{ where: PageEditorWhere; record: HeldRecord | null }>;
+/** What the Home knows of a draft stands with the draft, so it is still there when the person comes back to it. */
+const heldBySource = new WeakMap<DraftSource, Held>();
+const nothingHeld: Held = { where: thisPage, record: null };
+
+/** Whether the Home has this draft under its key, and whether it lacks something of it. */
+export function readPageEditorDraftState(source: DraftSource): Readonly<{ saved: boolean; changed: boolean }> {
+    const { where, record } = heldBySource.get(source) ?? nothingHeld;
+    const { versions, canUndo } = source.getSnapshot();
+    return record ? { saved: true, changed: versions !== record.draft.versions || !isSameWhere(where, record.draft.where) }
+        : { saved: false, changed: canUndo || versions.some(version => version.entries.length > 0) };
+}
+
 function isSameWhere(a: PageEditorWhere, b: PageEditorWhere): boolean {
     return a === thisPage || b === thisPage ? a === b : a.pattern === b.pattern;
 }
 
 export function usePageEditorRecord(source: DraftSource | undefined, binding: PageEditorRecordBinding | undefined) {
-    const [whereState, setWhereState] = useState<{ source: DraftSource; where: PageEditorWhere } | null>(null);
-    const where = whereState && whereState.source === source ? whereState.where : thisPage;
-    const [record, setRecord] = useState<{
-        source: DraftSource;
-        owner: PageEditorRecord;
-        revision: number;
-        name: string | null;
-        publication: Publication | null;
-    } | null>(null);
-    const current = record && record.source === source && record.owner === binding?.owner ? record : null;
+    const [, redraw] = useReducer((count: number) => count + 1, 0);
+    const { where, record: current } = (source && heldBySource.get(source)) ?? nothingHeld;
+    const hold = (draft: DraftSource, next: Partial<Held>) => {
+        heldBySource.set(draft, { ...(heldBySource.get(draft) ?? nothingHeld), ...next });
+        redraw();
+    };
     const isCurrent = useEventCallback((draft: DraftSource, owner: PageEditorRecord) =>
         draft === source && owner === binding?.owner);
     const publishState = binding && source && current?.publication ? {
@@ -49,16 +59,15 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
     } : 'never' as const;
 
     const setWhere = useEventCallback((next: PageEditorWhere) => {
-        if (source) setWhereState({ source, where: next });
+        if (source) hold(source, { where: next });
     });
     const save = useEventCallback(async (): Promise<PageEditorOperationResult> => {
         if (!binding || !source) return unavailable;
         const name = current?.name ?? null;
-        const result = await binding.owner.save(current?.revision ?? null, {
-            name, where, pageAddress: binding.pageAddress, versions: source.getSnapshot().versions,
-        });
+        const { versions } = source.getSnapshot();
+        const result = await binding.owner.save(current?.revision ?? null, { name, where, pageAddress: binding.pageAddress, versions });
         if (result.kind === 'ok' && isCurrent(source, binding.owner)) {
-            setRecord({ source, owner: binding.owner, revision: result.value.revision, name, publication: current?.publication ?? null });
+            hold(source, { record: { revision: result.value.revision, name, draft: { versions, where }, publication: current?.publication ?? null } });
         }
         return result;
     });
@@ -67,16 +76,13 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
         const result = await binding.owner.reopen();
         if (result.kind !== 'ok' || !isCurrent(source, binding.owner)) return result;
         if (!result.value) {
-            setRecord(null);
+            hold(source, { record: null });
             return result;
         }
         const { revision, draft, publication } = result.value;
         source.replaceVersions(draft.versions);
-        setWhereState({ source, where: draft.where });
-        setRecord({
-            source, owner: binding.owner, revision, name: draft.name,
-            publication: publication && { ...publication, where: draft.where, versions: publication.revision === revision ? draft.versions : null },
-        });
+        hold(source, { where: draft.where, record: { revision, name: draft.name, draft,
+            publication: publication && { ...publication, where: draft.where, versions: publication.revision === revision ? draft.versions : null } } });
         return result;
     });
     const publish = useEventCallback(async (input: PageEditorPublishInput): Promise<PageEditorOperationResult> => {
@@ -88,18 +94,15 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
         if (result.kind !== 'ok') return result;
         const { revision, publication } = result.value;
         if (isCurrent(source, binding.owner)) {
-            setRecord({
-                source, owner: binding.owner, revision, name: input.name,
-                publication: publication ? { ...publication, versions, where } : null,
-            });
+            hold(source, { record: { revision, name: input.name, draft, publication: publication ? { ...publication, versions, where } : null } });
         }
         return input.compareWithToday ? { kind: 'ok', key: binding.key, revision } : { kind: 'ok' };
     });
     const turnOff = useEventCallback(async (): Promise<PageEditorOperationResult> => {
-        if (!binding || !current) return unavailable;
+        if (!binding || !source || !current) return unavailable;
         const result = await binding.owner.turnOff(current.revision);
-        if (result.kind === 'ok' && isCurrent(current.source, binding.owner)) {
-            setRecord({ ...current, revision: result.value.revision, publication: null });
+        if (result.kind === 'ok' && isCurrent(source, binding.owner)) {
+            hold(source, { record: { ...current, revision: result.value.revision, publication: null } });
         }
         return result;
     });

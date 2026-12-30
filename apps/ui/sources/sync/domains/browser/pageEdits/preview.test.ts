@@ -66,6 +66,31 @@ describe('managed page preview', () => {
         expect(opened).toBe(2);
     });
 
+    it('shows the part under the pointer again when the pointer comes back after the connection dropped', async () => {
+        const part = { kind: 'button', tag: 'button', partName: 'Checkout',
+            target: { kind: 'selector', selector: '#checkout', matchCount: 1 }, words: 'Checkout', styles: {},
+            rect: { x: 10, y: 20, width: 40, height: 30 }, fallback: null, matchCount: 1, parents: [], previous: null, next: null,
+            pageColors: [], linkAddress: null, imageAddress: null, sameParts: 1 };
+        const waits: PromiseWithResolvers<string>[] = [];
+        const execute = async (_id: string, raw: unknown) => {
+            const wait = Promise.withResolvers<string>();
+            waits.push(wait);
+            return completed(raw as BrowserDiagnosticsEvalRequestV1, await wait.promise);
+        };
+        const { picker } = createPageEditorPreview({ view, execute, loaderSource: 'const createPreview = () => ({})' });
+        const watch = picker.watchHover();
+        await vi.waitFor(() => expect(waits).toHaveLength(1));
+        waits[0]!.reject(new Error('The connection to the Home was lost'));
+        await watch;
+        expect(waits).toHaveLength(1);
+
+        picker.pointer(false);
+        picker.pointer(true);
+        await vi.waitFor(() => expect(waits).toHaveLength(2));
+        waits[1]!.resolve(JSON.stringify({ kind: 'picked', part }));
+        await vi.waitFor(() => expect(picker.hoveredPart.getSnapshot()).toMatchObject({ partName: 'Checkout' }));
+    });
+
     it('sends only ordered visual changes and names an unverified script without a CSP finding', async () => {
         const execute = vi.fn(async (_id: string, raw: unknown) => completed(raw as BrowserDiagnosticsEvalRequestV1, '{"kind":"applied"}'));
         const preview = createPageEditorPreview({ view, execute, loaderSource: 'const createPreview = () => ({})' });

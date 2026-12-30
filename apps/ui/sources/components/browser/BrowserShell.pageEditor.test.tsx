@@ -2,6 +2,7 @@ import { BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalReques
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import type { DeploymentReadTransportV1 } from '@happier-dev/deployments';
 import * as React from 'react';
+import { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen } from '@/dev/testkit';
@@ -11,6 +12,7 @@ import { createBrowserAnnotationCaptureProvider, createBrowserContextState } fro
 import * as reducer from '@/sync/domains/browser/control/reducer';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import type { BrowserStreamedSurfaceRuntime } from './adapters/BrowserStreamedTarget';
 import { BrowserShell } from './BrowserShell';
 import { BrowserViewHost } from './BrowserViewHost';
 import { createBrowserDiagnosticsUiStore } from '@/sync/domains/browser/diagnostics/store';
@@ -35,14 +37,18 @@ vi.mock('@/components/projects/deployments/deploymentReadTransport', () => ({ cr
 const address = 'https://site.test/shop';
 const lifetime: ServerAccountScopeLifetime = { scope: { serverId: 'home', accountId: 'nora' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 
-function managedPage() {
+function managedPage(controlled = false) {
     const events: readonly BrowserEventV1[] = [{ kind: 'sessionCreated', eventId: 'e1', browserSessionId: 'browser', profileId: 'profile', occurredAt: 1 }, {
         kind: 'viewOpened', eventId: 'e2', browserSessionId: 'browser', viewId: 'shop', target: { kind: 'externalUrl', targetId: 'page', url: address },
         platform: 'web', currentUrl: address, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
         adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 2,
-    }, { kind: 'viewFocused', eventId: 'e3', browserSessionId: 'browser', viewId: 'shop', occurredAt: 3 }];
+    }, { kind: 'viewFocused', eventId: 'e3', browserSessionId: 'browser', viewId: 'shop', occurredAt: 3 }, ...(controlled ? [{ kind: 'controllerChanged' as const, eventId: 'e4', browserSessionId: 'browser', viewId: 'shop', occurredAt: 4,
+        navigationGeneration: 0, state: { browserSessionId: 'browser', viewId: 'shop', controller: 'human' as const, controlEpoch: 1 } }] : [])];
     return events.reduce((state, event) => reducer.applyBrowserControlEvent(state, event), reducer.createBrowserControlState());
 }
+
+const held: BrowserStreamedSurfaceRuntime = { machineName: null, playerState: null, input: { sourceId: 'shop', streamId: 'nora', send: () => {},
+    viewport: { width: 1280, height: 800, deviceScaleFactor: 1 }, viewerInput: { controlling: true, controlEpoch: 1 } } };
 
 type BrowserProps = Partial<React.ComponentProps<typeof BrowserShell>>;
 
@@ -52,7 +58,7 @@ function Browser(props: BrowserProps) {
     latest.current = context;
     const capture = React.useMemo(() => createBrowserAnnotationCaptureProvider({ captureScreenshot: async () => ({ ok: true,
         snapshot: { bytes: new Uint8Array([1]), mimeType: 'image/png', width: 40, height: 30, sizeBytes: 1 } }) }), []);
-    return <BrowserShell browserSessionId="browser" platform="web" state={managedPage()} accountLifetime={lifetime} onCommand={() => {}} testID="browser-shell" {...props} browserContext={{
+    return <BrowserShell browserSessionId="browser" platform="web" state={managedPage()} headerAccessory={<View testID="which-browser" />} accountLifetime={lifetime} onCommand={() => {}} testID="browser-shell" {...props} browserContext={{
         state: context, readState: () => latest.current, onStateChange: setContext, attachmentsUploadsEnabled: true, annotationCaptureProvider: capture, accountScope: lifetime.scope,
         contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserPageReference', 'browserAnnotation'], supportedAdapterKinds: ['chromiumSidecar'],
             screenshot: { supported: true, requiresAttachmentUploads: true }, text: { maxSelectionChars: 2048, maxSummaryChars: 8192 }, disabledReasons: [], policyDeniedReasons: [] },
@@ -147,6 +153,17 @@ describe('changing a page in the Browser', () => {
         await vi.waitFor(() => expect(press.writing).toBe(true));
         await act(async () => { page.leave('Buy now'); });
         await vi.waitFor(() => expect(press.writing).toBe(false));
+    });
+
+    it('leaves only the editor over a page the person has: no choice of browser and nobody to hand it back to', async () => {
+        windowSize.width = 1440;
+        const screen = await browser({ state: managedPage(true), streamedBrowserRuntime: held });
+        const around = () => ['which-browser', 'browser-shell-presence'].map(id => Boolean(screen.findByTestId(id)));
+        expect(around()).toEqual([true, true]);
+        await openEditor();
+        expect(around()).toEqual([false, false]);
+        await screen.pressByTestIdAsync('page-editor.close');
+        expect(around()).toEqual([true, true]);
     });
 
     it('stops changing the page when somebody marks it up', async () => {
