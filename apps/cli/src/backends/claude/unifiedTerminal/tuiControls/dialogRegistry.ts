@@ -431,23 +431,35 @@ function normalizeChoiceToken(value: string): string {
   return value.trim().toLowerCase().replace(/[\s-]+/gu, '_');
 }
 
-export function buildClaudeUnifiedDialogQuestionInput(
+export function buildClaudeUnifiedDialogQuestion(
   dialog: ClaudeUnifiedVisibleDialog,
-): Readonly<Record<string, unknown>> {
+): Readonly<{
+  input: Readonly<Record<string, unknown>>;
+  options: readonly ClaudeUnifiedDialogOption[];
+}> {
+  const options = dialog.kind === 'recognized'
+    ? dialog.options.filter((option) => option.answer.kind !== 'unavailable')
+    : dialog.options;
+  if (dialog.kind === 'recognized' && options.length === 0) {
+    return buildClaudeUnifiedDialogQuestion(CLAUDE_UNIFIED_UNRECOGNIZED_DIALOG_NOTICE);
+  }
   if (dialog.kind === 'native' && dialog.dialogId === 'ask_user_question') {
     return {
-      happierDialog: { kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal' },
-      questions: dialog.questions,
+      input: {
+        happierDialog: { kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal' },
+        questions: dialog.questions,
+      },
+      options,
     };
   }
   const feedback = dialog.kind === 'native' ? dialog.permissionPresentation?.feedback : undefined;
-  const options = dialog.options.filter((_, index) => index !== feedback?.optionIndex).map((entryOption) => ({
+  const questionOptions = options.filter((_, index) => index !== feedback?.optionIndex).map((entryOption) => ({
     choice: entryOption.choice,
     label: entryOption.label,
     description: entryOption.description,
     ...(entryOption.settingMutation ? { settingMutation: entryOption.settingMutation } : {}),
   }));
-  return {
+  const input = {
     happierDialog: dialog.kind === 'unrecognized'
       ? dialog.mode === 'generic'
         ? {
@@ -464,10 +476,11 @@ export function buildClaudeUnifiedDialogQuestionInput(
       header: dialog.header,
       question: dialog.question,
       multiSelect: false,
-      options,
+      options: questionOptions,
       ...(feedback ? { freeform: { multiline: true } } : {}),
     }],
   };
+  return { input, options };
 }
 
 /** Full visible identity used for request replacement and the final pre-byte recapture guard. */
