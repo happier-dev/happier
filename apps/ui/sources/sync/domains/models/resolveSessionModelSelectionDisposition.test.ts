@@ -9,6 +9,7 @@ import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol
 import { createProviderBindingSecurityFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { presentSessionRouteChip, resolveSessionRoutePresentation } from '@/providers/session/resolveSessionRoutePresentation';
 import { t } from '@/text';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { resolveSessionModelSelectionDisposition } from './resolveSessionModelSelectionDisposition';
@@ -41,6 +42,29 @@ function appliedConnectedClaudeMetadata() {
 }
 
 describe('resolveSessionModelSelectionDisposition', () => {
+    it('shows the signed Session model as the running native route without granting transition authority', () => {
+        const native = { label: 'OpenCode · Work B', authSource: 'connected' as const, connectedCount: 1 };
+        const shared = { v: 1 as const, agentPresentation: { agentId: 'opencode', modelId: 'vendor/actual' } };
+        const metadata = MetadataSchema.parse(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: { v: 1 } }));
+        const params = {
+            metadata, agentId: 'opencode', agentTargetKey: 'agent:happier.agent.opencode/opencode',
+            sessionActive: true, currentRunnerProcessIdentity: { pid: 44, processStartTimeMs: 100 },
+        };
+        const disposition = resolveSessionModelSelectionDisposition(params);
+        expect(disposition).toMatchObject({ activeRouteSelection: null, contextRouteSelection: null,
+            reportedSelection: { providerConnectionId: null, modelId: 'vendor/actual' } });
+        const route = resolveSessionRoutePresentation({ phase: 'running', native, selection: null,
+            appliedSelection: disposition.activeRouteSelection, reportedSelection: disposition.reportedSelection });
+        expect(presentSessionRouteChip(route, native)?.label).toBe(t('connectedServices.authChip.runsThrough', { source: native.label }));
+        expect(resolveSessionModelSelectionDisposition({ ...params, agentId: 'codex' }).reportedSelection).toBeNull();
+        const owner = MetadataSchema.parse({ ...metadata, modelSelectionIntentV2: { v: 2, updatedAt: 50, ref: {
+            source: 'native', agentTargetKey: params.agentTargetKey, modelId: 'another-model',
+        } } });
+        expect(resolveSessionModelSelectionDisposition({ ...params, metadata: owner })).toMatchObject({
+            selectionTransitionPending: false, activeRouteSelection: null, contextRouteSelection: null,
+        });
+    });
+
     it('keeps a Connected Account selection qualified in a retained Session', () => {
         const ref = {
             source: 'connected_account', purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },

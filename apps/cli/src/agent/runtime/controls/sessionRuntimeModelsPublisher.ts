@@ -5,6 +5,7 @@ import type {
   AgentSessionModelsSource,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionMetadataAgentVocabularyWriteCompatibilityV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol';
 import { areConnectedAccountSessionModelRefsEqual, type SessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -240,6 +241,10 @@ function applyRuntimeReasoningEffort(
   };
 }
 
+export function readObservedRuntimeModelId(snapshot: AgentSessionModelsSnapshot | undefined): string | null {
+  return snapshot?.currentModelEvidence === 'request_ack' ? null : readNonBlankOpaqueIdentifier(snapshot?.currentModelId);
+}
+
 export function createSessionRuntimeModelsPublisher(params: Readonly<{
   agentId: string;
   agentTargetKey?: string;
@@ -252,6 +257,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   applyInitialMetadata?: (metadata: Metadata) => Metadata;
   session: ModelPublisherSession;
   source: AgentSessionModelsSource;
+  publishSharedModelPresentation?: (modelId: string) => Promise<void>;
 }>): Readonly<{
   publishActiveSelection(input: Readonly<{
     selection: ProviderBoundModelRef;
@@ -308,6 +314,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
     initialMetadata?.acpSessionModelsV1 ?? null,
   );
   let lastPublished: SessionModelsState | null = null;
+  let lastSharedModelId: string | null = null;
   let pending: Promise<void> = Promise.resolve();
   let terminalError: unknown = null;
   // The last save the Home didn't answer. It stops nothing: the next one writes what is current by then.
@@ -330,7 +337,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
     if (stopped) return;
     stopped = true;
     unsubscribe.dispose();
-    params.session.off('metadata-updated', onMetadataUpdated);
+    if (!params.publishSharedModelPresentation) params.session.off('metadata-updated', onMetadataUpdated);
   };
 
   const retainTerminalError = (error: unknown): void => {
@@ -371,6 +378,14 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
     const operation = pending.then(async () => {
       throwTerminalError();
       if (stopped) return;
+      if (params.publishSharedModelPresentation) {
+        const modelId = readObservedRuntimeModelId(runtime);
+        if (modelId && modelId !== lastSharedModelId) {
+          // Only a name to show: a failed write never stops the Session. The next report tries again.
+          await params.publishSharedModelPresentation(modelId).then(() => { lastSharedModelId = modelId; }, () => {});
+        }
+        return;
+      }
       const startupTarget = initialActiveTarget;
       const observedMetadata = params.session.getMetadataSnapshot();
       const metadata = startupTarget && observedMetadata
@@ -427,9 +442,14 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
     }
     publish();
   };
-  params.session.on('metadata-updated', onMetadataUpdated);
+  if (!params.publishSharedModelPresentation) params.session.on('metadata-updated', onMetadataUpdated);
   const unsubscribe = params.source.subscribe((snapshot) => {
     if (stopped) return;
+    if (params.publishSharedModelPresentation) {
+      runtime = snapshot;
+      publish();
+      return;
+    }
     const fingerprint = catalogFingerprint(snapshot);
     // The observation time dates the catalog, not each re-observation: a repeated identical
     // catalog keeps its time so an unchanged Turn publishes nothing. Zero (static/current-only

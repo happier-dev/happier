@@ -12,7 +12,7 @@ import { EMPTY_INPUT_OPTIONS, INPUT_OPTIONS_LOADING, type InputFieldOptionsState
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
-import { connectedAccountRouteLabel, presentArmedSessionRouteSource, presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, resolveSessionRoutePresentation, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
+import { connectedAccountRouteLabel, presentArmedSessionRouteSource, presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, readRunningRoute, resolveSessionRoutePresentation, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
 import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -1351,7 +1351,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     optimisticBindingsByServiceId[serviceId], metadataBindingsByServiceId[serviceId])),
             connectedCount: label.connectedCount,
             authSource,
-            popoverContent: (args: AgentInputContentPopoverRenderArgs) => popoverContent(args, armedNote, routePresentation?.applied),
+            popoverContent: (args: AgentInputContentPopoverRenderArgs) => popoverContent(
+                args, armedNote, routePresentation ? readRunningRoute(routePresentation) : undefined,
+            ),
             agentId: params.agentId,
             testID: 'session-connected-services-auth-chip',
         });

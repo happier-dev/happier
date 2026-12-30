@@ -3,6 +3,8 @@ import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
+import type { AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
@@ -220,6 +222,53 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(guest.openAgentState(patch!.sharedMetadata.ciphertext ?? '')).toEqual({ ...SHARED, gitIdentityKeyV1 });
         await client.publishGitIdentityKey();
         expect(tuplePatches()).toHaveLength(1);
+    });
+
+    it.each(cases)('publishes the reported model with only the exact Session key for $name', async guest => {
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches, getAccountEncryptionCurrentness } = createGuestClient(guest, [
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
+        ]);
+        let snapshot: AgentSessionModelsSnapshot = { models: null };
+        let observe: ((value: AgentSessionModelsSnapshot) => void) | undefined;
+        const publisher = createSessionRuntimeModelsPublisher({
+            agentId: 'opencode', session: client,
+            source: {
+                read: () => snapshot,
+                subscribe: listener => {
+                    observe = listener;
+                    return { dispose() { observe = undefined; } };
+                },
+            },
+            publishSharedModelPresentation: modelId => client.publishObservedModelPresentation('opencode', modelId),
+        });
+        onTestFinished(() => publisher.dispose());
+
+        snapshot = { models: null, currentModelId: 'requested-model', currentModelEvidence: 'request_ack' };
+        observe?.(snapshot);
+        await publisher.flush();
+        expect(tuplePatches()).toEqual([]);
+
+        snapshot = { models: [{ id: 'private-catalog-row', name: 'Private catalog row' }],
+            currentModelId: 'actual-model', currentModelEvidence: 'provider_observed' };
+        observe?.(snapshot);
+        await publisher.flush();
+        observe?.({ ...snapshot, models: [{ id: 'new-private-row', name: 'New private row' }] });
+        await publisher.flush();
+        const [patch, ...extra] = tuplePatches();
+        expect(patch?.mode).toBe('owner');
+        if (patch?.mode !== 'owner') throw new Error('expected the exact Session-key tuple');
+        expect(extra).toEqual([]);
+        expect(guest.openAgentState(patch.sharedMetadata.ciphertext ?? '')).toEqual({
+            ...SHARED, agentPresentation: { agentId: 'opencode', modelId: 'actual-model' },
+        });
+        expect(patch.ownerMetadata).toEqual(guest.ownerEnvelope);
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({
+            token: MACHINE_BEARER, sessionId: SESSION_ID, sessionDetailProof: DETAIL_PROOF,
+        }));
+        expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
+        expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+        expect(getAccountEncryptionCurrentness).not.toHaveBeenCalled();
     });
 
     it('ends a long first message at a whole word', async () => {

@@ -254,7 +254,7 @@ import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtim
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { resolveInitialHostSessionModelSelection } from '@/agent/runtime/session/loop/resolveInitialModelSelection';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
-import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
+import { createSessionRuntimeModelsPublisher, readObservedRuntimeModelId } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { applySessionRuntimeModes, createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { HostCurrentSessionPresentationService } from '@/agent/runtime/state/currentSessionUiTypes';
@@ -4188,10 +4188,6 @@ async function runHostedSessionRuntime(
       publishToDaemon: publishOwnerRuntimeFacts,
     });
   };
-  const readObservedModelId = (snapshot: AgentSessionModelsSnapshot | undefined): string | null =>
-    snapshot?.currentModelEvidence === 'request_ack'
-      ? null
-      : readNonBlankOpaqueIdentifier(snapshot?.currentModelId);
   const recordTeamCredentialBinding = (ref: SessionModelRef): void => {
     modelTransitionMetadataSession.recordAcceptedTeamCredentialBinding('source' in ref
       ? sessionModelSelectionV2TeamBindingIntent({ v: 2, ref, updatedAt: 0 })
@@ -4321,7 +4317,7 @@ async function runHostedSessionRuntime(
       const publishActive = () => writeActiveModelFacts(target, activeSelectionV1);
       let unansweredSave: Readonly<{ error: unknown }> | null = null;
       try {
-        if (runtimeModelsPublisher) {
+        if (runtimeModelsPublisher && modelTransitionMetadataSession.canWriteOwnerMetadata()) {
           await runtimeModelsPublisher.publishActiveSelection({
             selection: target.selection,
             activeSelectionV1,
@@ -4376,7 +4372,7 @@ async function runHostedSessionRuntime(
       if (revokesPublishedSelection) {
         latestExactActiveSelectionFact = null;
       }
-      if (runtimeModelsPublisher) {
+      if (runtimeModelsPublisher && modelTransitionMetadataSession.canWriteOwnerMetadata()) {
         await runtimeModelsPublisher.releaseActiveSelectionAuthority({
           selection,
         });
@@ -4430,7 +4426,7 @@ async function runHostedSessionRuntime(
       modelTransitionAdmissionFenced = false;
       return result;
     },
-    readRuntimeModelId: () => readObservedModelId(hookRuntime.models?.read()),
+    readRuntimeModelId: () => readObservedRuntimeModelId(hookRuntime.models?.read()),
     ...(hookRuntime.models
       ? {
           subscribeRuntimeModelChanges: (
@@ -4438,7 +4434,7 @@ async function runHostedSessionRuntime(
           ) =>
             {
               const observe = (snapshot: AgentSessionModelsSnapshot): void => {
-                const modelId = readObservedModelId(snapshot);
+                const modelId = readObservedRuntimeModelId(snapshot);
                 handler(modelId, snapshot.currentModelEvidence === 'provider_selection_committed'
                   || (unavailableSavedModel !== undefined && modelId === unavailableSavedModel.activeModelId));
               };
@@ -4557,7 +4553,7 @@ async function runHostedSessionRuntime(
               logger.infoFile(`${config.uiLogPrefix} Startup model intent refused`, {
                 sessionId: claimedSession.sessionId,
                 requestedModelId: selection.modelId,
-                observedModelId: readObservedModelId(hookRuntime.models?.read()),
+                observedModelId: readObservedRuntimeModelId(hookRuntime.models?.read()),
                 status: result.status,
                 code,
               });
@@ -4602,10 +4598,6 @@ async function runHostedSessionRuntime(
             () => claimedSession.updateMetadataAsCurrentPublisher((current) =>
               applyInitialMetadata(applyActiveModelFacts(current, activeTarget, policyAgentId, null))));
         }
-        if (runtimeModelsPublisher) {
-          const publisher = runtimeModelsPublisher;
-          await traceStartupAuthority('models_publication', claimedSession, () => publisher.flush());
-        }
       } else if (publishOwnerRuntimeFacts && initialActiveTarget.sessionBindingMetadata
         && modelTransitionCoordinator!.readActiveTarget() === initialActiveTarget
         && latestExactActiveSelectionFact === null) {
@@ -4613,6 +4605,19 @@ async function runHostedSessionRuntime(
         // coordinator confirms an applied model.
         await traceStartupAuthority('active_model_facts', claimedSession, () =>
           writeActiveModelFacts(initialActiveTarget, null));
+      }
+      if (runtimeModelsPublisher && writesOwnerMetadata) {
+        const publisher = runtimeModelsPublisher;
+        await traceStartupAuthority('models_publication', claimedSession, () => publisher.flush());
+      }
+      if (!runtimeModelsPublisher && hookRuntime.models && !writesOwnerMetadata) {
+        runtimeModelsPublisher = createSessionRuntimeModelsPublisher({
+          agentId: config.policyAgentId,
+          session: currentLifecycleSession,
+          source: hookRuntime.models,
+          publishSharedModelPresentation: modelId =>
+            currentLifecycleSession.publishObservedModelPresentation(config.policyAgentId, modelId),
+        });
       }
       if (!runtimeModesPublisher && hookRuntime.modes && (writesOwnerMetadata
         || (publishOwnerRuntimeFacts && claimedSession.hasOwnerMetadataAuthority()))) {

@@ -94,6 +94,8 @@ import { readSessionOwnerTupleBasis, shouldSyncSessionSnapshotOnConnect, type Ap
     type OpenedSessionStateSnapshot, type OpenedSessionStateVersions } from './snapshotSync';
 import { createSessionTranscriptStoredContentUnavailableError } from './sessionTranscriptStoredContentUnavailable';
 import { TranscriptOpenedAgentStateV1Schema, TranscriptOpenedSharedMetadataV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import { SessionSharedAgentPresentationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { TranscriptOpenedSharedMetadataV1 } from '@happier-dev/protocol';
 import { isExecutionRunActive, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -4511,6 +4513,21 @@ export class ApiSessionClient extends EventEmitter {
         // The protected host can publish shared facts with its Session key.
         await (this.hasOwnerMetadataAuthority() && !this.canWriteOwnerMetadata()
             ? this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)) : this.updateMetadata(update));
+    }
+
+    /** Project only the observed model into the exact Session's shared metadata. */
+    async publishObservedModelPresentation(agentId: string, modelId: string): Promise<void> {
+        if (this.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
+            || this.readSessionSnapshotMetadataAuthority() !== 'shared_editor') return;
+        await this.metadataLock.inLock(() => this.updateSharedMetadataLocked(metadata => {
+            const previous = SessionSharedAgentPresentationV1Schema.safeParse(metadata.agentPresentation);
+            const sameAgent = previous.success
+                && normalizeBundledAgentRoutingId(previous.data.agentId) === normalizeBundledAgentRoutingId(agentId);
+            const presentation = SessionSharedAgentPresentationV1Schema.safeParse({
+                ...(sameAgent ? previous.data : { agentId }), modelId,
+            });
+            return presentation.success ? { ...metadata, agentPresentation: presentation.data } : metadata;
+        }));
     }
 
     updateMetadataAsCurrentPublisher(

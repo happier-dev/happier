@@ -49,7 +49,8 @@ import {
 } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { applyConnectedAccountCatalogSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
-import { buildNewSessionConnectedServicesSelectionListModel, foldUnavailableSelectionRows, type ConnectedServicesSelectionOptionAvailability } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
+import { SelectionList } from '@/components/ui/selectionList';
+import { buildNewSessionConnectedServicesSelectionListModel, createConnectedServiceOptionId, foldUnavailableSelectionRows, type ConnectedServicesSelectionOptionAvailability } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
 
 const useFeatureEnabledMock = vi.hoisted(() => vi.fn());
 const setSessionConnectedServiceAuthBindingMock = vi.hoisted(() => vi.fn());
@@ -1635,6 +1636,41 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(routerPushMock).not.toHaveBeenCalled();
         expect(hook.getCurrent().statusBadges).toEqual([]);
         expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
+    });
+
+    it('checks the retained guest account when the runner reports a native model', async () => {
+        seedCodexProfile();
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            applyBinding: setSessionConnectedServiceAuthBindingMock,
+            guestAccountPicker: true,
+            sessionId: 'session-shared-native',
+            sessionActive: true,
+            agentId: 'codex',
+            agentTitle: 'Codex',
+            nativeAgentTargetKey: agentTargetKey,
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            connectedAccounts: CODEX_CONNECTED_ACCOUNTS,
+            sessionMetadata: { connectedServices: { v: 2, bindingsByServiceId: {
+                [CODEX_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: 'happier' },
+            } } },
+            settings: { connectedServicesDefaultProfileByServiceId: {} },
+            switchingDisabledReason: null,
+            route: { phase: 'running', selection: null, appliedSelection: null,
+                reportedSelection: { agentTargetKey, providerConnectionId: null, modelId: 'reported-model' } },
+        }));
+        try {
+            const chip = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover;
+            expect(chip?.label).toBe(t('connectedServices.authChip.runsThrough', { source: 'Codex · Happier' }));
+            const content = chip?.renderContent?.({ requestClose: vi.fn(), maxHeight: 320 });
+            if (!React.isValidElement(content)) throw new Error('Expected the account picker');
+            const picker = await renderScreen(<InjectedAuthProvider credentials={null}>{content}</InjectedAuthProvider>);
+            try {
+                expect(picker.findByType(SelectionList).props.selectedOptionId)
+                    .toBe(createConnectedServiceOptionId(CODEX_SERVICE_KEY, 'happier'));
+            } finally { await picker.unmount(); }
+        } finally { await hook.unmount(); }
     });
 
     it('says a guest needs a new Session without sending them to their connected services', async () => {

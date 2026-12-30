@@ -142,7 +142,7 @@ function isSameRouteSource(left: SessionRoute, right: SessionRoute): boolean {
 }
 
 /** The applied route, or while it is unreadable the last reported one; never a guess from the selection. */
-function readRunningRoute(presentation: Readonly<{ applied: SessionRoute; reported?: SessionRoute }>): SessionRoute {
+export function readRunningRoute(presentation: Readonly<{ applied: SessionRoute; reported?: SessionRoute }>): SessionRoute {
     return presentation.applied.kind === 'unknown' ? presentation.reported ?? presentation.applied : presentation.applied;
 }
 

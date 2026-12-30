@@ -109,6 +109,30 @@ function sessionRunnerRuntime(
 }
 
 describe('createSessionRuntimeModelsPublisher', () => {
+  it('goes on after the shared model name could not be written', async () => {
+    const source = createSource();
+    const written: string[] = [];
+    let refused = true;
+    const publisher = createSessionRuntimeModelsPublisher({
+      agentId: 'opencode',
+      session: createSession(createTestMetadata()),
+      source,
+      publishSharedModelPresentation: async modelId => {
+        if (refused) throw Object.assign(new Error('forbidden'), { status: 403, code: 'forbidden' });
+        written.push(modelId);
+      },
+    });
+
+    source.publish({ models: null, currentModelId: 'first' });
+    await publisher.flush();
+    refused = false;
+    source.publish({ models: null, currentModelId: 'second' });
+    await publisher.flush();
+    await publisher.stopAndDrain();
+
+    expect(written).toEqual(['second']);
+  });
+
   it('publishes the Provider-bound Pi state effort over the catalog default', async () => {
     const connectionId = ProviderConnectionIdSchema.parse('pc_pi_effort');
     const model = { id: 'vendor/reasoner', name: 'Reasoner', modelOptions: [{
