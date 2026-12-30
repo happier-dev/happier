@@ -1634,7 +1634,14 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   assert.deepEqual(compiled, ['alpha', 'beta']);
   assert.equal(sharedInputEnumerations, 0,
     'unused workspace dependencies must not enumerate source membership');
-  const firstPaths = resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1);
+  const { nativeBundledPluginUiInventoryPath } = await import('../../../ui/scripts/bundledPluginUiInventoryPaths.cjs');
+  const nativeInventory = nativeBundledPluginUiInventoryPath(outputPath);
+  const readArtifactPaths = () => {
+    const inputs = resolveBundledPluginUiArtifactsInputPaths(outputPath);
+    assert.ok(inputs.includes(nativeInventory));
+    return inputs.filter(path => path !== outputPath && path !== nativeInventory);
+  };
+  const firstPaths = readArtifactPaths();
   assert.ok(firstPaths.every(path => path.startsWith(`${artifactStoreDir}${sep}`)),
     'published source assets must be independent of disposable preparation paths');
   const firstStats = await Promise.all(firstPaths.map(path => stat(path)));
@@ -1664,7 +1671,7 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   await prepare();
   assert.deepEqual(compiled, [], 'an install marker change alone is not a plugin UI input');
   compiled.length = 0;
-  assert.deepEqual(resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1), firstPaths);
+  assert.deepEqual(readArtifactPaths(), firstPaths);
   assert.deepEqual((await Promise.all(firstPaths.map(path => stat(path)))).map(value => value.mtimeMs), firstStats.map(value => value.mtimeMs),
     'reusing identical content must not rewrite served files or invalidate Metro');
   await mkdir(join(repoRoot, 'apps/cli/src'), { recursive: true });
@@ -1681,14 +1688,14 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   await prepare();
   console.error(`[reload-cost] scenario=backend-only-plugin-edit elapsedMs=${Math.round(performance.now() - backendPreparationStarted)} compilers=${compiled.length}`);
   assert.deepEqual(compiled, [], 'an unconsumed plugin source addition must compile zero unchanged UI graphs');
-  assert.deepEqual(resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1), firstPaths,
+  assert.deepEqual(readArtifactPaths(), firstPaths,
     'recompiled identical byte graphs must reuse their content paths');
   assert.deepEqual((await Promise.all(firstPaths.map(path => stat(path)))).map(value => value.mtimeMs), firstStats.map(value => value.mtimeMs));
   compiled.length = 0;
   await writeFile(join(repoRoot, 'packages/plugins/alpha/src/value.ts'), 'export const value = "v2";');
   await prepare();
   assert.deepEqual(compiled, ['alpha']);
-  const nextPaths = resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1);
+  const nextPaths = readArtifactPaths();
   assert.notEqual(nextPaths.find(path => path.includes(`${sep}alpha${sep}`)), firstPaths.find(path => path.includes(`${sep}alpha${sep}`)));
   assert.equal(nextPaths.find(path => path.includes(`${sep}beta${sep}`)), firstPaths.find(path => path.includes(`${sep}beta${sep}`)));
   compiled.length = 0;
@@ -1696,7 +1703,7 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   await prepare();
   assert.deepEqual(compiled, ['beta'], 'a bundled build dependency is an input even when declared as a development dependency');
   compiled.length = 0;
-  const currentBeta = resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1).find(path => path.includes(`${sep}beta${sep}`));
+  const currentBeta = readArtifactPaths().find(path => path.includes(`${sep}beta${sep}`));
   await setBundleReadOnly(join(dirname(currentBeta), '../..'), false);
   await rm(currentBeta);
   await prepare();
