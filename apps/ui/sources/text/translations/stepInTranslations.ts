@@ -144,7 +144,7 @@ const en = {
     againFor: ({ count }: Count) => `Try again for ${count}`,
     each: 'Each one',
     closeList: 'Close the list',
-    stays: ({ count }: Count) => count === 1 ? 'It stays as it is. You can take it back any time.' : 'They stay as they are. You can take them back any time.',
+    stays: ({ count }: Count): string => count === 1 ? 'It stays as it is. You can take it back any time.' : 'They stay as they are. You can take them back any time.',
     isBack: 'Back',
     notBack: 'Not back',
     countBack: ({ count }: Count) => `${count} back`,
