@@ -12,7 +12,7 @@ const SLABS = [
   { what: 'Stripe’s gift card field', why: 'No card data on our side', who: 'You', at: 'Mon 09:06' },
   { what: 'Round refunds half-up', why: 'Half-even was a cent off', who: 'Corrected by you', at: 'Mon 09:11', was: 'Round refunds half-even' },
   { what: 'Balances in the cart’s currency', why: 'One total, one currency', who: 'You', at: 'Mon 09:08' },
-  { what: 'New names like cartTotal', why: 'Your rule for names', who: 'The lead', at: 'Mon 08:40', robot: true },
+  { what: '“Sold out”, not “unavailable”', why: 'Your words for the shop', who: 'The lead', at: 'Mon 08:40', robot: true },
 ];
 const mark = (s) => `<div class="ce__m">${s.robot ? GRIP : HAND}<p><b>${s.what}</b><span>${s.why}</span><small>${s.who}, ${s.at}</small></p></div>`;
 const TROWEL = '<svg viewBox="0 0 130 90" aria-hidden="true"><path d="M4 62l80-22 22 22-22 22z" fill="#c3c9d2"/><path d="M4 62l80-22 22 22z" fill="#e3e7ec"/><path d="M80 60q16-34 30-34" fill="none" stroke="#8b94a6" stroke-width="7"/><path d="M100 30l22-16" stroke="#a5552f" stroke-width="15" stroke-linecap="round"/></svg>';
@@ -22,7 +22,7 @@ export const html = `<div class="ce" data-s="read"><div class="ce__s"><i class="
     ${['codex', 'claude', 'antigravity'].map((id, i) => `<div class="ce__a" data-w="${i}" aria-hidden="true"><i>${robot(id)}</i><p></p></div>`).join('')}<i class="ce__t" aria-hidden="true">${TROWEL}</i><i class="ce__h" aria-hidden="true">${HAND}</i></div>
   <p class="ce__go"><button type="button" class="go"><span class="ed-reserve"><span>${KEY[0]}</span>${reserveHTML(KEY)}</span></button></p><p class="dc-t ed-reserve"><span aria-live="polite">${SAY.read}</span>${reserveHTML(Object.values(SAY))}</p></div>`;
 
-const THINKS = ['Clear it. Good.', 'Stripe’s, then.', 'Half-up. Good to know.', 'The cart’s currency.', 'cartTotal it is.'];
+const THINKS = ['Clear it. Good.', 'Stripe’s, then.', 'Half-up. Good to know.', 'The cart’s currency.', '“Sold out” it is.'];
 export function mount(host) {
   const el = host.querySelector('.ce'), $ = (s) => el.querySelector(s), slabs = [...el.querySelectorAll('li')], mid = slabs[MID].firstElementChild, walkers = [...el.querySelectorAll('.ce__a')].map((n, i) => ({ n, bot: n.querySelector('i'), legs: n.querySelectorAll('.ao-r__l'), says: n.querySelector('p'), i })), trowel = $('.ce__t'), hand = $('.ce__h'), key = $('button'), label = key.querySelector('span > span'), told = $('.dc-t span');
   let state = 'read', since = 0, held = false, empty = false, xs = null, wide = 0, size = 0, spot = [];

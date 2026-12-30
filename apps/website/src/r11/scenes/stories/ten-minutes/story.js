@@ -61,7 +61,7 @@ export default {
   open: { focus: [250, 420, 900, 300], phone: [250, 400, 560, 330] },
   intro: { focus: [250, 170, 1000, 550], phone: [250, 400, 560, 330] },
   steps: [
-    { at: '1:00 pm', focus: [250, 170, 1000, 550], phone: [260, 370, 560, 360], says: 'Mina has just dropped off, and Daniel’s foot has to go on rocking. Three helpers stopped to ask. One went ahead in violet and says so. All of it in a whisper.', shot: { crop: [664, 500, 872, 430] } },
+    { at: '1:00 pm', focus: [250, 170, 1000, 550], phone: [260, 370, 560, 360], says: 'Mina has just dropped off, and Daniel’s foot has to go on rocking. Three helpers stopped to ask. One went ahead in violet and says so. All of it in a whisper.' },
     { at: '1:04 pm', focus: [250, 170, 1360, 550], phone: [660, 250, 960, 460], says: 'Small questions, short answers. Pick yours, and send them together.' },
     { at: '1:08 pm', focus: [1180, 170, 1000, 550], phone: [1380, 180, 640, 540], says: 'One he can’t judge from here: does it fit under the washing line? So he sends somebody who can measure.' },
     { at: '1:10 pm', focus: [250, 170, 1160, 550], phone: [820, 190, 560, 480], says: 'The ten minutes are over, and now nobody may ring. Tommy on the first floor hasn’t heard yet. The helpers just go on.' },

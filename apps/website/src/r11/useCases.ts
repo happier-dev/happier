@@ -5843,24 +5843,24 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'See what waits, and what doesn’t',
-                detail: 'Open the Inbox on your phone. Questions that hold up work come first. Below them is what went ahead: the agent took the answer it suggested, kept working, and tells you what rests on it. You can keep that or change it. If you like, sort by the oldest question instead.',
+                detail: 'Open the Inbox on your phone. Questions that hold up work come first. Below them is what went ahead: the agent took the answer it suggested, kept working, and tells you what it assumed. You can keep that or change it. If you like, sort by the oldest question instead.',
                 featureSlug: '/features/decisions',
                 featureLabel: 'Decisions',
-                shot: { kind: 'media', id: 'decisions/devbox', size: [2880, 1800], crop: [664, 480, 872, 460], alt: 'The Inbox: two questions waiting for you because the agent stopped to ask, and one where it went ahead.' },
+                shot: { kind: 'media', id: 'decisions/carried-on-phone', size: [780, 886], crop: [0, 40, 780, 530], alt: 'The Inbox on a phone: one question waits for your answer, and one agent carried on with its suggested answer and says why.' },
             },
             {
                 title: 'Answer the short ones in one go',
-                detail: 'Press Answer questions and go from one to the next. Skip what isn’t clear. Or say one sentence for all of them: Happier proposes an answer for each, and you change what doesn’t fit. Then you see the whole list once more and send it. Each answer goes to the one who asked.',
+                detail: 'Press Answer questions and go from one to the next. Skip what isn’t clear. Or say it in one go: each answer is filled in from your sentence, and you change what doesn’t fit. Then you see the whole list once more and send it. What you leave out stays open. Each answer goes to the one who asked.',
                 featureSlug: '/features/decisions',
                 featureLabel: 'Decisions',
                 shot: { kind: 'demo', id: 'minutes/together', ar: 1.05, w: 460, alt: 'Check your answers: seven of eight are ready to send, each to the agent who asked.' },
             },
             {
                 title: 'Give one to somebody who can judge it',
-                detail: 'Not sure? Press Help me decide and pick who looks into it: an agent, one of your sessions, a Bot or a person. You see what they get to read before they start. What comes back is a draft for you, and nothing is sent. Or put the question on Later.',
+                detail: 'Not sure? Choose Ask somebody and pick who looks at it: an agent, one of your sessions, a Bot or a person. You see what they get to read before you ask. What comes back is filled in for you, and nothing is sent. Or let a session, a Bot or a person answer for you. Or put the question on Later.',
                 featureSlug: '/features/discussions',
                 featureLabel: 'Discussions',
-                shot: { kind: 'media', id: 'decisions/advice', size: [2880, 1800], crop: [1980, 130, 850, 760], alt: 'Help me decide: your draft stays where it is, and the adviser suggests an answer you can use.' },
+                shot: { kind: 'media', id: 'decisions/advice', size: [2880, 1800], crop: [1980, 130, 850, 760], alt: 'Asked for advice: your draft stays where it is, and the adviser suggests an answer you can use.' },
             },
             {
                 title: 'Let the phone sleep, too',
@@ -5891,8 +5891,8 @@ export const USE_CASES: UseCaseRecord[] = [
         ],
         faq: [
             { q: 'What if I don’t answer at all?', a: 'An agent that stopped to ask keeps waiting, and its question stays in your Inbox. One that went ahead with its own suggestion goes on, and you can still change that answer later; only what rested on it is done again.' },
-            { q: 'Can somebody answer the small ones for me?', a: 'Yes. You can let a lead session or a Workflow answer chosen kinds of question. You see every answer that was given for you and can correct it. Permission to run something is never part of it: those requests come to you.' },
-            { q: 'Do my computers have to stay on overnight?', a: 'The one an agent works on does. If you’d rather switch yours off, let the work run on a cloud computer or on one that stays on anyway. An answer can’t reach a computer that is off; Happier tells you, keeps the answer, and you send it again later.' },
+            { q: 'Can somebody answer the small ones for me?', a: 'Yes. You can let your lead answer questions about wording or pictures, in the projects you choose. You see every answer that was given for you and can correct it. Money, messages to customers and permission to run something are never part of it: those come to you.' },
+            { q: 'Do my computers have to stay on overnight?', a: 'The one an agent works on does. If you’d rather switch yours off, let the work run on a cloud computer or on one that stays on anyway. You can answer all the same: an answer for a computer that is off waits, and arrives by itself when the computer is back.' },
             { q: 'What if I’ve answered on my phone and somebody opens the laptop?', a: 'The first answer counts. The other device shows that the question has been answered, and by whom.' },
         ],
     },

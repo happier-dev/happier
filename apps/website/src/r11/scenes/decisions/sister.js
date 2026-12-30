@@ -1,14 +1,14 @@
 // At home in the evening. The little ones have questions, one after another. They ask their big sister, the lead session, and she answers what
-// the rules let her answer. For the big one she points at the sofa, and only then do you look up from your newspaper.
+// your rule lets her answer. For the big one she points at the sofa, and only then do you look up from your newspaper.
 import { reserveHTML } from '../../engines/reserve.js';
 import { STILL, clamp, press, set, timeline } from '../scene.js';
 import { person } from '../teams/people.js';
 import { keys, robot } from './parts.js';
 
 const KIDS = [
-  { by: 'claude', key: 'A name', ask: 'May I call it cartTotal?', says: 'Yes. Like the others.', line: 'The lead answers. It rests on your rule for names.' },
-  { by: 'antigravity', key: 'A test', ask: 'Do I test the empty cart, too?', says: 'Always. Every state.', line: 'The lead answers. It rests on your rule for tests.' },
-  { by: 'codex', key: 'Customer data', ask: 'May I delete the old carts?', says: 'That one isn’t mine.', you: 'No. Archive them.', line: 'Outside the rules, so it comes to you.' },
+  { by: 'claude', key: 'Wording', ask: 'Do I write “unavailable”?', says: 'Say “sold out”. As always.', line: 'The lead answers. It’s wording, and your rule covers wording.' },
+  { by: 'antigravity', key: 'A picture', ask: 'Which photo goes first?', says: 'The one with the bread.', line: 'The lead answers. Your rule covers pictures, too.' },
+  { by: 'codex', key: 'Money', ask: 'May I refund it all?', says: 'That one isn’t mine.', you: 'Yes. All of it.', line: 'It’s about money, so it comes to you. Every time.' },
 ];
 const SOFA = '<svg class="si-sofa" viewBox="0 0 330 190" aria-hidden="true"><path d="M44 178v12M286 178v12" stroke="#4b2f22" stroke-width="12" stroke-linecap="round"/><path d="M38 110V48c0-26 18-40 44-40h166c26 0 44 14 44 40v62z" fill="#c8584a"/><path d="M165 12v98" stroke="#8f3429" stroke-width="3"/><path d="M44 104h242v66H44z" fill="#d96b5c"/><path d="M165 106v60" stroke="#8f3429" stroke-width="3"/><path d="M12 92c0-24 40-24 40 0v88H22q-10 0-10-10zM318 92c0-24-40-24-40 0v88h30q10 0 10-10z" fill="#b84b3e"/></svg>';
 const PAPER = `<svg viewBox="0 0 150 110" aria-hidden="true"><path d="M4 8l68 8v92L4 98zM146 8l-68 8v92l68-10z" fill="#f7f3ea"/><path d="M72 16v92h6V16z" fill="#d9d2c4"/><text transform="translate(12 30) rotate(6)" font-size="15" font-weight="700" fill="#2a2724" font-family="Georgia,serif">Evening</text><path d="M12 42l54 6M12 52l54 6M12 62l54 6M12 72l40 5M84 26l54-7M84 60l54-7M84 70l54-7M84 80l40-5" stroke="#b5ad9f" stroke-width="3"/><path d="M84 34l54-7v18l-54 7z" fill="#cfc7b8"/></svg>`;
