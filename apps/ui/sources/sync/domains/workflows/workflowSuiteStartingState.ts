@@ -1,0 +1,642 @@
+import {
+    BROWSER_REQUEST_RULES_ACTION_IDS_V1,
+    BROWSER_VIEW_OPEN_ACTION_ID_V1 as OPEN,
+} from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 as SCRIPT } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { BrowserRequestRulesV1Schema, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import {
+    collectWorkflowBlockIds,
+    createWorkflowBlockId,
+    getWorkflowBlockList,
+    insertWorkflowBlock,
+    moveWorkflowBlockToSlot,
+    removeWorkflowBlock,
+    rewriteWorkflowBlockReferences,
+    updateWorkflowBlock,
+    walkWorkflowBlocks,
+    type WorkflowBlockListRef,
+} from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowActionLeafV1, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+
+import type { WorkflowEditorDraft } from './workflowEditorDraft';
+import {
+    insertSuiteTestStep,
+    readSuiteTestRows,
+    sharedSuiteTestSteps,
+    updateSuiteTestRows,
+    type PerTestMoment,
+} from './workflowSuiteTestGroups';
+
+export { addSuiteTest, moveSuiteTest, removeSuiteTest } from './workflowSuiteTestGroups';
+
+type Binding = WorkflowActionLeafV1['input'][string];
+
+/** The Project place, when no authored Project step already supplies its workspace. */
+export type SuiteStartingStateContext = Readonly<{
+    workspace?: Binding;
+}>;
+
+export type SuiteDatabaseLink = Readonly<{
+    environmentId: string;
+    targetLinkId: string;
+    copy: 'schema' | 'data';
+}>;
+
+export type SuiteTestData =
+    | Readonly<{ kind: 'app' }>
+    | Readonly<{ kind: 'script'; when: 'once' | 'each'; script: string }>
+    | Readonly<{ kind: 'branch'; link: SuiteDatabaseLink; scripts: readonly string[] }>;
+
+export type SuiteTestDataWriteResult = Readonly<{ kind: 'updated'; draft: WorkflowEditorDraft }>
+    | Readonly<{
+        kind: 'unavailable';
+        draft: WorkflowEditorDraft;
+        reason: 'missing_app_launch' | 'ambiguous_app_launch' | 'app_environment_already_bound' |
+            'missing_project_workspace' | 'unsupported_data_layout';
+    }>;
+
+export type SuiteOutsideServices = Readonly<BrowserRequestRulesV1['services']>;
+export type SuiteSignIn = string | null;
+
+export type SuiteMoment = 'beforeAll' | 'beforeEach' | 'afterEach' | 'afterAll';
+
+export type SuiteMomentStep = Readonly<{
+    moment: SuiteMoment;
+    block: WorkflowBlock;
+}>;
+
+export type SuiteStartingState = Readonly<{
+    data: SuiteTestData;
+    signedInAs: SuiteSignIn;
+    services: SuiteOutsideServices;
+    moments: readonly SuiteMomentStep[];
+    availableMoments: readonly SuiteMoment[];
+    stepIds: ReadonlySet<string>;
+}>;
+
+type Action = WorkflowActionLeafV1;
+type Group = Extract<WorkflowBlock, { kind: 'group' }>;
+
+type Place = Readonly<{ list: WorkflowBlockListRef; index: number }>;
+type PlacedBlock = Place & Readonly<{ block: WorkflowBlock }>;
+
+const ROOT = { kind: 'root' } as const;
+const END = { kind: 'alwaysAtEnd' } as const;
+const LAUNCH = 'localServices.launcher.start';
+const RULES = BROWSER_REQUEST_RULES_ACTION_IDS_V1.set;
+const DATA_SCRIPT_NAME = 'Prepare test data';
+
+const literal = (value: Extract<Binding, { kind: 'literal' }>['value']): Binding => ({ kind: 'literal', value });
+const valueOf = (binding: Binding | undefined) => binding?.kind === 'literal' ? binding.value : undefined;
+const asAction = (block: WorkflowBlock, actionId: string): Action | undefined =>
+    block.kind === 'action' && block.actionId === actionId ? block : undefined;
+const groupBody = (group: Group): WorkflowBlockListRef => ({ kind: 'groupBody', groupId: group.id });
+const isSetup = (block: WorkflowBlock): block is Group => block.kind === 'group' && block.purpose === 'setup';
+const placed = (blocks: readonly WorkflowBlock[], list: WorkflowBlockListRef): PlacedBlock[] =>
+    blocks.map((block, index) => ({ block, list, index }));
+
+function namedScript(block: WorkflowBlock): string | undefined {
+    const selection = valueOf(asAction(block, SCRIPT)?.input.selection);
+    if (selection === null || typeof selection !== 'object' || Array.isArray(selection)) return undefined;
+    return 'kind' in selection && selection.kind === 'named' && 'name' in selection && typeof selection.name === 'string'
+        ? selection.name : undefined;
+}
+
+function containsTest(block: WorkflowBlock): boolean {
+    return listWorkflowSuiteTestsV1({ blocks: [block] }).length > 0;
+}
+
+function suiteLayout(draft: WorkflowEditorDraft) {
+    const firstTest = draft.blocks.findIndex(containsTest);
+    const before = draft.blocks.slice(0, firstTest < 0 ? draft.blocks.length : firstTest);
+    const setup = before.find((block): block is Group => isSetup(block) && block.onlyWhen === undefined);
+    const early = placed(before, ROOT).flatMap(entry => isSetup(entry.block) && entry.block.onlyWhen === undefined
+        ? placed(entry.block.body, groupBody(entry.block)) : [entry]);
+    const testContainers = draft.blocks.filter(containsTest);
+    const loop = testContainers.length === 1 && testContainers[0]?.kind === 'loop' ? testContainers[0] : undefined;
+    const repeating = loop?.repetition.kind === 'items' && loop.repetition.execution === 'sequential' && loop.onlyWhen === undefined;
+    const container = repeating ? loop.body.filter(containsTest) : [];
+    const rowGroup = container.length === 1 && container[0]?.kind === 'group' &&
+        container[0].purpose === undefined && container[0].onlyWhen === undefined ? container[0] : undefined;
+    const rowBody = repeating ? rowGroup?.body ?? loop.body : [];
+    const rowTestIndex = rowBody.findIndex(block => block.kind === 'workflow' && containsTest(block));
+    const row = rowTestIndex >= 0 && rowBody.filter(containsTest).length === 1 && loop
+        ? { entries: placed(rowBody, rowGroup ? groupBody(rowGroup) : { kind: 'loopBody', loopId: loop.id }), rowTestIndex, rowGroup } : undefined;
+    const eachSetup = row?.entries.slice(0, row.rowTestIndex)
+        .map(entry => entry.block).find((block): block is Group => isSetup(block) && block.onlyWhen === undefined);
+    const perTest = row?.entries.slice(0, row.rowTestIndex).flatMap(entry => isSetup(entry.block) && entry.block.onlyWhen === undefined
+        ? placed(entry.block.body, groupBody(entry.block)) : [entry]) ?? [];
+    const eachEnd = row?.rowGroup ? placed(row.rowGroup.always ?? [], { kind: 'groupAlways', groupId: row.rowGroup.id }) : [];
+    const end = placed(draft.alwaysAtEnd ?? [], END);
+    const testRows = readSuiteTestRows(draft);
+    return { before, early, setup, row, eachSetup, perTest, eachEnd, end, testRows, shared: sharedSuiteTestSteps(testRows.rows) };
+}
+
+function browserSetup(draft: WorkflowEditorDraft, layout: ReturnType<typeof suiteLayout>) {
+    const opens = layout.early.flatMap(entry => {
+        const action = asAction(entry.block, OPEN);
+        return action ? [{ ...entry, action }] : [];
+    });
+    const first = opens[0];
+    if (!first) return undefined;
+    const session = first.action.input.browserSessionId;
+    const sharesSession = (action: Action) => action.input.browserSessionId === session ||
+        pluginJsonValuesEqual(action.input.browserSessionId, session);
+    if (opens.some(({ action }) => !sharesSession(action))) return undefined;
+
+    return { opens, first, session };
+}
+
+function suiteBrowserRules(draft: WorkflowEditorDraft, layout: ReturnType<typeof suiteLayout>) {
+    const browser = browserSetup(draft, layout);
+    const calledTests = listWorkflowSuiteTestsV1(draft).length > 0;
+    const setters = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).filter(block => asAction(block, RULES));
+    const firstOpen = layout.early.findIndex(({ block }) => asAction(block, OPEN) !== undefined);
+    const prior = firstOpen < 0 ? layout.early : layout.early.slice(0, firstOpen);
+    const entry = setters.length === 1 ? prior.find(({ block }) => block.id === setters[0]?.id) : undefined;
+    const candidate = entry && asAction(entry.block, RULES);
+    const session = candidate?.input.browserSessionId;
+    const setter = candidate && ((calledTests && session === undefined) ||
+        (browser && pluginJsonValuesEqual(session, browser.session))) ? candidate : undefined;
+    const rules = BrowserRequestRulesV1Schema.safeParse(valueOf(setter?.input.rules));
+    const canSetRules = Boolean(calledTests || browser) &&
+        (setters.length === 0 || Boolean(setter && (rules.success || valueOf(setter.input.rules) === null)));
+    return { browser, calledTests, entry, setter, rules, canSetRules };
+}
+
+function suiteScripts(layout: ReturnType<typeof suiteLayout>) {
+    const representative = layout.testRows.rows[0]?.setup;
+    const wrapped = layout.shared && representative ? placed(layout.shared.beforeEach, groupBody(representative)) : [];
+    return [
+        ...layout.early.map(entry => ({ ...entry, when: 'once' as const })),
+        ...[...layout.perTest, ...wrapped].map(entry => ({ ...entry, when: 'each' as const })),
+    ].flatMap(entry => {
+        if (entry.list.kind !== 'groupBody' || entry.block.kind !== 'action' || entry.block.input.environmentBindings) return [];
+        const script = namedScript(entry.block);
+        return script !== undefined ? [{ ...entry, action: entry.block, script }] : [];
+    });
+}
+
+function setupPlace(draft: WorkflowEditorDraft, moment: 'beforeAll' | 'beforeEach'): Readonly<{ draft: WorkflowEditorDraft; list: WorkflowBlockListRef }> | undefined {
+    const layout = suiteLayout(draft);
+    const existing = moment === 'beforeAll' ? layout.setup : layout.eachSetup;
+    if (existing) return { draft, list: groupBody(existing) };
+    const placement = moment === 'beforeAll' ? { list: ROOT, index: layout.before.length }
+        : layout.row?.entries[layout.row.rowTestIndex];
+    if (!placement) return undefined;
+    const group: Group = { kind: 'group', id: newId(draft, 'setup'), purpose: 'setup', body: [] };
+    return { draft: insertWorkflowBlock(draft, { list: placement.list, index: placement.index, block: group }), list: groupBody(group) };
+}
+
+function newId(draft: WorkflowEditorDraft, prefix: string): string {
+    return createWorkflowBlockId(prefix, collectWorkflowBlockIds(draft));
+}
+
+function patchAction(draft: WorkflowEditorDraft, action: Action, input: Action['input']): WorkflowEditorDraft {
+    return updateWorkflowBlock(draft, action.id, () => ({ ...action, input }));
+}
+
+export function readSuiteStartingState(draft: WorkflowEditorDraft): SuiteStartingState {
+    const layout = suiteLayout(draft);
+    const services = suiteBrowserRules(draft, layout);
+    const { browser } = services;
+    const scripts = suiteScripts(layout);
+    const script = scripts.length === 1 ? scripts[0] : undefined;
+    const branch = readBranchSelection(layout);
+    const data: SuiteTestData = branch?.choice
+        ?? (script ? { kind: 'script', when: script.when, script: script.script } : { kind: 'app' });
+    const profile = valueOf(browser?.first.action.input.profileId);
+    const signedInAs = typeof profile === 'string' &&
+        browser?.opens.every(({ action }) => valueOf(action.input.profileId) === profile) ? profile : null;
+    const signInIds = signedInAs === null ? [] : browser?.opens.map(({ block }) => block.id) ?? [];
+    const hidden = new Set([script?.action.id, services.rules.success ? services.setter?.id : undefined, ...signInIds, ...branchOwnedIds(branch)]);
+    const wrappedMoments = (['beforeEach', 'afterEach'] as const).flatMap(moment =>
+        (layout.shared?.[moment] ?? layout.testRows.rows.flatMap(({ steps }) => steps[moment])).map(block => ({ moment, block })));
+    const beforeIds = new Set(layout.before.map(block => block.id));
+    const remaining = draft.blocks.filter(block => !beforeIds.has(block.id) && !containsTest(block));
+    const represented = [
+        ...layout.early.map(({ block }) => ({ moment: 'beforeAll' as const, block })),
+        ...layout.perTest.map(({ block }) => ({ moment: 'beforeEach' as const, block })),
+        ...(layout.row?.entries.slice(layout.row.rowTestIndex + 1).map(({ block }) => ({ moment: 'afterEach' as const, block })) ?? []),
+        ...layout.eachEnd.map(({ block }) => ({ moment: 'afterEach' as const, block })),
+        ...wrappedMoments,
+        ...remaining.map(block => ({ moment: 'afterAll' as const, block })),
+        ...(draft.onRunFailure ?? []).map(block => ({ moment: 'afterAll' as const, block })),
+        ...layout.end.map(({ block }) => ({ moment: 'afterAll' as const, block })),
+    ];
+    const stepIds = new Set(walkWorkflowBlocks([
+        ...represented.map(({ block }) => block),
+        ...layout.testRows.rows.flatMap(({ steps }) => [...steps.beforeEach, ...steps.afterEach]),
+    ]).map(block => block.id));
+    for (const block of [
+        ...layout.before.filter(block => isSetup(block) && block.onlyWhen === undefined),
+        ...(layout.row?.entries.slice(0, layout.row.rowTestIndex)
+            .map(({ block }) => block).filter(block => isSetup(block) && block.onlyWhen === undefined) ?? []),
+        layout.row?.rowGroup,
+        ...layout.testRows.rows.flatMap(({ group, setup }) => [group, setup]),
+    ]) {
+        if (block) stepIds.add(block.id);
+    }
+    const availableMoments: SuiteMoment[] = ['beforeAll'];
+    const editableRows = layout.testRows.plain && layout.shared;
+    if (layout.row || editableRows) availableMoments.push('beforeEach');
+    if (layout.row?.rowGroup || editableRows) availableMoments.push('afterEach');
+    availableMoments.push('afterAll');
+    return {
+        data, signedInAs, services: services.rules.success ? services.rules.data.services : [],
+        moments: represented.filter(({ block }) => !hidden.has(block.id)), availableMoments, stepIds,
+    };
+}
+
+/** A missing workspace or an unsupported test layout leaves the draft unchanged. */
+export function setSuiteTestData(draft: WorkflowEditorDraft, choice: SuiteTestData, context?: SuiteStartingStateContext): WorkflowEditorDraft {
+    return trySetSuiteTestData(draft, choice, context).draft;
+}
+
+/** Use when the caller presents the reason a data choice is unavailable. */
+export function trySetSuiteTestData(draft: WorkflowEditorDraft, choice: SuiteTestData, context?: SuiteStartingStateContext): SuiteTestDataWriteResult {
+    if (choice.kind === 'branch') return writeBranchSelection(draft, choice, context);
+    const next = writeNonBranchData(draft, choice, context);
+    if (next === draft && choice.kind === 'script') return { kind: 'unavailable', reason: 'unsupported_data_layout', draft };
+    return { kind: 'updated', draft: next };
+}
+
+function writeNonBranchData(draft: WorkflowEditorDraft, choice: Exclude<SuiteTestData, { kind: 'branch' }>, context?: SuiteStartingStateContext): WorkflowEditorDraft {
+    const layout = suiteLayout(draft);
+    const scripts = suiteScripts(layout);
+    const script = scripts.length === 1 ? scripts[0] : undefined;
+    const branch = readBranchSelection(layout);
+    if (choice.kind === 'app') {
+        return removeDataScript(removeBranchSelection(draft, branch), script);
+    }
+
+    const workspace = script?.action.input.workspace ?? branch?.app.input.workspace
+        ?? layout.early.map(({ block }) => asAction(block, LAUNCH)?.input.workspace ?? asAction(block, SCRIPT)?.input.workspace)
+            .find(binding => binding !== undefined)
+        ?? context?.workspace;
+    if (!workspace || scripts.length > 1 || (choice.when === 'each' && !layout.row && !layout.shared)) return draft;
+
+    const next = removeBranchSelection(draft, branch);
+    const input = {
+        ...script?.action.input,
+        workspace,
+        selection: literal({ kind: 'named', name: choice.script }),
+    };
+    if (layout.testRows.plain && layout.shared && (choice.when === 'each' || script?.when === 'each')) {
+        const rowIndex = layout.shared.beforeEach.findIndex(block => block.id === script?.action.id);
+        if (choice.when === 'each' && rowIndex >= 0) {
+            return updateSuiteTestRows(next, layout.testRows.rows, steps => ({
+                ...steps,
+                beforeEach: steps.beforeEach.map((block, index) => index === rowIndex && block.kind === 'action'
+                    ? { ...block, input: { ...block.input, selection: input.selection } } : block),
+            }));
+        }
+        const block: Action = script
+            ? { ...script.action, input }
+            : { kind: 'action', id: newId(next, 'test-data'), name: DATA_SCRIPT_NAME, actionId: SCRIPT, input };
+        return addSuiteMomentStep(removeDataScript(next, script), choice.when === 'each' ? 'beforeEach' : 'beforeAll', block, 0);
+    }
+    if (script?.when === choice.when) return patchAction(next, script.action, input);
+
+    const destination = setupPlace(next, choice.when === 'each' ? 'beforeEach' : 'beforeAll');
+    if (!destination) return draft;
+    if (script) {
+        const moved = moveWorkflowBlockToSlot(destination.draft, script.action.id, { list: destination.list, index: 0 });
+        if (moved === destination.draft) return draft;
+        return patchAction(moved, script.action, input);
+    }
+    const block: Action = { kind: 'action', id: newId(next, 'test-data'), name: DATA_SCRIPT_NAME, actionId: SCRIPT, input };
+    return insertWorkflowBlock(destination.draft, { list: destination.list, index: 0, block });
+}
+
+function removeDataScript(draft: WorkflowEditorDraft, script: ReturnType<typeof suiteScripts>[number] | undefined): WorkflowEditorDraft {
+    if (!script) return draft;
+    return editWrappedMoment(draft, script.action.id) ?? removeMomentBlock(draft, script.action.id);
+}
+
+function removeMomentBlock(draft: WorkflowEditorDraft, blockId: string): WorkflowEditorDraft {
+    const setup = draft.blocks.find(block => isSetup(block) && block.body.length === 1 && block.body[0]?.id === blockId &&
+        !block.name && !block.onlyWhen && !block.always?.length);
+    return removeWorkflowBlock(draft, setup?.id ?? blockId).draft;
+}
+
+/** Called tests get one suite Setup rule; a standalone Browser keeps its authored session. */
+export function setSuiteOutsideServices(draft: WorkflowEditorDraft, services: SuiteOutsideServices): WorkflowEditorDraft {
+    const layout = suiteLayout(draft);
+    const { browser, calledTests, entry, setter, canSetRules } = suiteBrowserRules(draft, layout);
+    if (!canSetRules) return draft;
+    if (services.length === 0) return setter ? removeMomentBlock(draft, setter.id) : draft;
+    const rules = BrowserRequestRulesV1Schema.safeParse({ v: 1, services });
+    if (!rules.success) return draft;
+    const { browserSessionId: _session, ...previous } = setter?.input ?? {};
+    const input = {
+        ...previous,
+        ...(!calledTests && browser?.session ? { browserSessionId: browser.session } : {}),
+        rules: literal(rules.data),
+    };
+    const block: Action = setter ? { ...setter, input }
+        : { kind: 'action', id: newId(draft, 'outside-services'), actionId: RULES, input };
+    if (setter && (!calledTests || entry?.list.kind === 'groupBody')) return patchAction(draft, setter, input);
+    if (!calledTests && browser) {
+        return insertWorkflowBlock(draft, { list: browser.first.list, index: browser.first.index, block });
+    }
+    const next = setter ? removeWorkflowBlock(draft, setter.id).draft : draft;
+    const nextLayout = suiteLayout(next);
+    const firstOpen = nextLayout.early.find(({ block: step }) => asAction(step, OPEN));
+    const suiteSetup = nextLayout.setup;
+    const firstOpenRoot = firstOpen && next.blocks.findIndex(step =>
+        step.id === (firstOpen.list.kind === 'groupBody' ? firstOpen.list.groupId : firstOpen.block.id));
+    if (firstOpenRoot !== undefined &&
+        (!suiteSetup || next.blocks.findIndex(step => step.id === suiteSetup.id) > firstOpenRoot)) {
+        const setup: Group = { kind: 'group', purpose: 'setup', id: newId(next, 'setup'), body: [block] };
+        return insertWorkflowBlock(next, { list: ROOT, index: firstOpenRoot, block: setup });
+    }
+    const place = setupPlace(next, 'beforeAll');
+    return place ? insertWorkflowBlock(place.draft, { list: place.list, index: 0, block }) : draft;
+}
+
+/** Update authored opens without replacing a profile bound to a runtime expression. */
+export function setSuiteSignIn(draft: WorkflowEditorDraft, profile: SuiteSignIn): WorkflowEditorDraft {
+    const browser = browserSetup(draft, suiteLayout(draft));
+    if (!browser || browser.opens.some(({ action }) =>
+        (action.input.profileId && action.input.profileId.kind !== 'literal') ||
+        ['embedded', 'userBrowser'].some(engine => valueOf(action.input.engineOverride) === engine))) return draft;
+    return browser.opens.reduce((next, { action }) => {
+        const { profileId: _profileId, ...input } = action.input;
+        return patchAction(next, action, profile === null ? input : { ...input, profileId: literal(profile) });
+    }, draft);
+}
+
+function momentPlace(draft: WorkflowEditorDraft, moment: SuiteMoment, index: number | undefined) {
+    if (moment === 'beforeAll' || moment === 'beforeEach') {
+        const setup = setupPlace(draft, moment);
+        if (!setup) return undefined;
+        return { ...setup, index: index ?? getWorkflowBlockList(setup.draft, setup.list)?.length ?? 0 };
+    }
+    const rowGroup = moment === 'afterEach' ? suiteLayout(draft).row?.rowGroup : undefined;
+    if (moment === 'afterEach' && !rowGroup) return undefined;
+    const list: WorkflowBlockListRef = rowGroup ? { kind: 'groupAlways', groupId: rowGroup.id } : END;
+    return { draft, list, index: index ?? getWorkflowBlockList(draft, list)?.length ?? 0 };
+}
+
+export function addSuiteMomentStep(draft: WorkflowEditorDraft, moment: SuiteMoment, block: WorkflowBlock, index?: number): WorkflowEditorDraft {
+    const ids = collectWorkflowBlockIds(draft);
+    if ([...collectWorkflowBlockIds({ ...draft, onRunFailure: [], alwaysAtEnd: [], blocks: [block] })].some(id => ids.has(id))) return draft;
+    if (isPerTestMoment(moment)) {
+        const { rows, plain } = readSuiteTestRows(draft);
+        if (plain && sharedSuiteTestSteps(rows)) return insertSuiteTestStep(draft, rows, moment, block, index);
+    }
+    const place = momentPlace(draft, moment, index);
+    return place ? insertWorkflowBlock(place.draft, { list: place.list, index: place.index, block }) : draft;
+}
+
+export function moveSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string, moment: SuiteMoment, index?: number): WorkflowEditorDraft {
+    const entry = readSuiteStartingState(draft).moments.find(({ block }) => block.id === blockId);
+    if (!entry) return draft;
+    const wrapped = editWrappedMoment(draft, blockId, isPerTestMoment(moment) ? { moment, index } : undefined);
+    if (wrapped) return isPerTestMoment(moment) ? wrapped : addSuiteMomentStep(wrapped, moment, entry.block, index);
+    const { rows, plain } = readSuiteTestRows(draft);
+    if (isPerTestMoment(moment) && plain && sharedSuiteTestSteps(rows)) {
+        return addSuiteMomentStep(removeMomentBlock(draft, blockId), moment, entry.block, index);
+    }
+    const place = momentPlace(draft, moment, index);
+    if (!place) return draft;
+    const moved = moveWorkflowBlockToSlot(place.draft, blockId, place);
+    return moved === place.draft ? draft : moved;
+}
+
+export function removeSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string): WorkflowEditorDraft {
+    return readSuiteStartingState(draft).moments.some(({ block }) => block.id === blockId)
+        ? editWrappedMoment(draft, blockId) ?? removeMomentBlock(draft, blockId) : draft;
+}
+
+function isPerTestMoment(moment: SuiteMoment): moment is PerTestMoment {
+    return moment === 'beforeEach' || moment === 'afterEach';
+}
+
+function editWrappedMoment(
+    draft: WorkflowEditorDraft,
+    blockId: string,
+    destination?: Readonly<{ moment: PerTestMoment; index?: number }>,
+): WorkflowEditorDraft | undefined {
+    const { rows } = readSuiteTestRows(draft);
+    const owner = rows.find(({ steps }) => [...steps.beforeEach, ...steps.afterEach].some(block => block.id === blockId));
+    if (!owner) return undefined;
+    const from = owner.steps.beforeEach.some(block => block.id === blockId) ? 'beforeEach' : 'afterEach';
+    const index = owner.steps[from].findIndex(block => block.id === blockId);
+    return updateSuiteTestRows(draft, sharedSuiteTestSteps(rows) ? rows : [owner], steps => {
+        const block = steps[from][index]!;
+        const next = { ...steps, [from]: steps[from].filter((_, position) => position !== index) };
+        if (!destination) return next;
+        const to = next[destination.moment];
+        const at = Math.max(0, Math.min(destination.index ?? to.length, to.length));
+        return { ...next, [destination.moment]: [...to.slice(0, at), block, ...to.slice(at)] };
+    });
+}
+
+const CREATE_BRANCH = 'happier.deploy.neon/actions/branches-create';
+const REMOVE_BRANCH = 'happier.deploy.neon/actions/branches-delete';
+
+const result = (blockId: string, ...path: string[]) => ({
+    kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path,
+});
+
+function readBranchSelection(layout: ReturnType<typeof suiteLayout>) {
+    const creates = layout.early.flatMap(({ block, list }) => {
+        const action = asAction(block, CREATE_BRANCH);
+        return action && list.kind === 'groupBody' ? [{ action, list }] : [];
+    });
+    const [first] = creates;
+    if (!first || creates.length !== 1) return undefined;
+    const { action: create, list } = first;
+    const environmentId = valueOf(create.input.environmentId);
+    const targetLinkId = valueOf(create.input.targetLinkId);
+    const initialization = valueOf(create.input.initialization);
+    if (typeof environmentId !== 'string' || typeof targetLinkId !== 'string' ||
+        (create.input.initialization && initialization !== 'parent-schema' && initialization !== 'parent-data')) return undefined;
+
+    const short = Object.keys(create.input).length === 4 && valueOf(create.input.v) === 1 && initialization !== undefined;
+    const correlation = result(list.groupId, create.id, 'correlation');
+    const removals = layout.end.flatMap(({ block }) => {
+        const remove = asAction(block, REMOVE_BRANCH);
+        if (!remove || !pluginJsonValuesEqual(remove.input.correlation, correlation)) return [];
+        const paired = short
+            ? Object.keys(remove.input).length === 2 && valueOf(remove.input.v) === 1 &&
+                pluginJsonValuesEqual(remove.onlyWhen, { kind: 'exists', value: correlation })
+            : pluginJsonValuesEqual(remove.input.branchId, result(list.groupId, create.id, 'branchId')) &&
+                pluginJsonValuesEqual(remove.input.environmentId, create.input.environmentId) &&
+                pluginJsonValuesEqual(remove.input.targetLinkId, create.input.targetLinkId);
+        return paired ? [remove] : [];
+    });
+    const [remove] = removals;
+    if (!remove || removals.length !== 1) return undefined;
+
+    const bindings = result(create.id, 'environmentBindings');
+    const consumers = layout.early.filter(entry => entry.list.kind === 'groupBody' && entry.list.groupId === list.groupId &&
+        entry.block.kind === 'action' && pluginJsonValuesEqual(entry.block.input.environmentBindings, bindings));
+    const apps = consumers.flatMap(({ block }) => asAction(block, LAUNCH) ?? []);
+    const scripts = consumers.flatMap(({ block }) => {
+        const name = namedScript(block);
+        return name !== undefined && block.kind === 'action' ? [{ action: block, name }] : [];
+    });
+    const [app] = apps;
+    if (!app || apps.length !== 1 || consumers.length !== scripts.length + 1 ||
+        (short && consumers.at(-1)?.block.id !== app.id)) return undefined;
+
+    const choice: Extract<SuiteTestData, { kind: 'branch' }> = {
+        kind: 'branch',
+        link: { environmentId, targetLinkId, copy: initialization === 'parent-data' ? 'data' : 'schema' },
+        scripts: scripts.map(({ name }) => name),
+    };
+    return { choice, create, remove, app, scripts, list, bindings, short };
+}
+
+type BranchSelection = ReturnType<typeof readBranchSelection>;
+
+function branchOwnedIds(branch: BranchSelection): readonly string[] {
+    return branch ? [branch.create.id, branch.remove.id, branch.app.id, ...branch.scripts.map(({ action }) => action.id)] : [];
+}
+
+function removeBranchSelection(draft: WorkflowEditorDraft, branch: BranchSelection): WorkflowEditorDraft {
+    if (!branch) return draft;
+    const { environmentBindings: _branchBindings, ...appInput } = branch.app.input;
+    return [branch.create, branch.remove, ...branch.scripts.map(({ action }) => action)].reduce(
+        (next, action) => removeWorkflowBlock(next, action.id).draft,
+        patchAction(draft, branch.app, appInput),
+    );
+}
+
+function shortBranchInput(link: SuiteDatabaseLink): Action['input'] {
+    return {
+        v: literal(1), environmentId: literal(link.environmentId), targetLinkId: literal(link.targetLinkId),
+        initialization: literal(link.copy === 'data' ? 'parent-data' : 'parent-schema'),
+    };
+}
+
+function branchSeed(draft: WorkflowEditorDraft, workspace: Binding, environmentBindings: Binding, name: string): Action {
+    return {
+        kind: 'action', id: newId(draft, 'seed-data'), actionId: SCRIPT,
+        input: { workspace, environmentBindings, selection: literal({ kind: 'named', name }) },
+    };
+}
+
+function writeBranchSelection(
+    draft: WorkflowEditorDraft,
+    choice: Extract<SuiteTestData, { kind: 'branch' }>,
+    context?: SuiteStartingStateContext,
+): SuiteTestDataWriteResult {
+    const unavailable = (reason: Extract<SuiteTestDataWriteResult, { kind: 'unavailable' }>['reason']): SuiteTestDataWriteResult =>
+        ({ kind: 'unavailable', draft, reason });
+    const layout = suiteLayout(draft);
+    const branch = readBranchSelection(layout);
+    const invocations = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft));
+    const launches = invocations.flatMap(block => asAction(block, LAUNCH) ?? []);
+    const apps = layout.early.flatMap(entry => {
+        const app = asAction(entry.block, LAUNCH);
+        return app ? [{ ...entry, app }] : [];
+    });
+    if (!branch && launches.length === 0) return unavailable('missing_app_launch');
+    if (!branch && apps.length > 1) return unavailable('ambiguous_app_launch');
+    const [launch] = apps;
+    if (!branch && (!launch || invocations.some(block => asAction(block, CREATE_BRANCH) || asAction(block, REMOVE_BRANCH)))) {
+        return unavailable('unsupported_data_layout');
+    }
+    if (!branch && launch?.app.input.environmentBindings) return unavailable('app_environment_already_bound');
+    const app = branch?.app ?? launch!.app;
+    const authoredScripts = branch ? [] : suiteScripts(layout);
+    if (authoredScripts.length > 1) return unavailable('unsupported_data_layout');
+    const workspace = app.input.workspace ?? authoredScripts[0]?.action.input.workspace ?? context?.workspace;
+    if (choice.scripts.length > (branch?.scripts.length ?? 0) && !workspace) return unavailable('missing_project_workspace');
+
+    let next = removeDataScript(draft, authoredScripts[0]);
+    const short = shortBranchInput(choice.link);
+    if (branch) {
+        const changedLink = choice.link.environmentId !== branch.choice.link.environmentId ||
+            choice.link.targetLinkId !== branch.choice.link.targetLinkId;
+        next = patchAction(next, branch.create, branch.short || changedLink ? short : {
+            ...branch.create.input, initialization: short.initialization!,
+        });
+        if (changedLink && !branch.short) {
+            const correlation = result(branch.list.groupId, branch.create.id, 'correlation');
+            next = updateWorkflowBlock(next, branch.remove.id, () => ({
+                ...branch.remove, input: { v: literal(1), correlation }, onlyWhen: { kind: 'exists', value: correlation },
+            }));
+        }
+        next = updateBranchScripts(next, branch.list, app, branch.bindings, workspace, branch.scripts, choice.scripts);
+        return { kind: 'updated', draft: next };
+    }
+
+    // Keep creation, scripts and launch in the same scope so the app receives the private connection.
+    const appPlace = launch!.list;
+    const needsSetup = appPlace.kind === 'root';
+    if (needsSetup && readsSuiteResult(draft, invocations, app.id)) return unavailable('unsupported_data_layout');
+    const groupId = appPlace.kind === 'groupBody' ? appPlace.groupId : newId(next, 'setup');
+    const list = { kind: 'groupBody', groupId } as const;
+    if (needsSetup) {
+        next = updateWorkflowBlock(next, app.id, () => ({ kind: 'group', id: groupId, purpose: 'setup', body: [app] }));
+    }
+    const create: Action = {
+        kind: 'action', id: newId(next, 'create-database'), name: 'Create a database for this run',
+        actionId: CREATE_BRANCH, input: short,
+    };
+    const index = getWorkflowBlockList(next, list)?.findIndex(block => block.id === app.id) ?? -1;
+    if (index < 0) return unavailable('unsupported_data_layout');
+    next = insertWorkflowBlock(next, { list, index, block: create });
+    const bindings = result(create.id, 'environmentBindings');
+    next = patchAction(next, app, { ...app.input, environmentBindings: bindings });
+    next = updateBranchScripts(next, list, app, bindings, workspace, [], choice.scripts);
+    const correlation = result(groupId, create.id, 'correlation');
+    next = insertWorkflowBlock(next, { list: END, block: {
+        kind: 'action', id: newId(next, 'remove-database'), name: "Remove the run's database", actionId: REMOVE_BRANCH,
+        onlyWhen: { kind: 'exists', value: correlation }, input: { v: literal(1), correlation },
+    } });
+    return { kind: 'updated', draft: next };
+}
+
+function readsSuiteResult(draft: WorkflowEditorDraft, blocks: readonly WorkflowBlock[], producerId: string): boolean {
+    const reads = (ref: { blockId: string }) => ref.blockId === producerId;
+    if (draft.finalOutput && reads(draft.finalOutput.producer)) return true;
+    const observation = draft.observationFingerprint;
+    if (observation && 'producer' in observation && reads(observation.producer)) return true;
+    return blocks.some(block => {
+        let found = false;
+        rewriteWorkflowBlockReferences(block, {
+            child: child => child,
+            inputName: name => name,
+            producer: ref => {
+                if (reads(ref)) found = true;
+                return ref;
+            },
+            reference: ref => {
+                if ('producer' in ref && reads(ref.producer)) found = true;
+                return ref;
+            },
+        });
+        return found;
+    });
+}
+
+function updateBranchScripts(
+    draft: WorkflowEditorDraft,
+    list: WorkflowBlockListRef,
+    app: Action,
+    bindings: Binding,
+    workspace: Binding | undefined,
+    existing: readonly Readonly<{ action: Action }>[],
+    scripts: readonly string[],
+): WorkflowEditorDraft {
+    let next = draft;
+    for (const [index, name] of scripts.entries()) {
+        const previous = existing[index]?.action;
+        if (previous) {
+            next = patchAction(next, previous, { ...previous.input, selection: literal({ kind: 'named', name }) });
+        } else if (workspace) {
+            const block = branchSeed(next, workspace, bindings, name);
+            const appIndex = getWorkflowBlockList(next, list)?.findIndex(entry => entry.id === app.id) ?? -1;
+            next = insertWorkflowBlock(next, { list, index: appIndex, block });
+        }
+    }
+    return existing.slice(scripts.length).reduce((out, { action }) => removeWorkflowBlock(out, action.id).draft, next);
+}
