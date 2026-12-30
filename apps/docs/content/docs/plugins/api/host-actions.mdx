@@ -33632,7 +33632,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.trigger.add`
 
-**Add workflow trigger** — Save a trigger for a Workflow. For a Bot’s Look around weekly upkeep, list its trigger sets with workflow.trigger.list using lifetimeSession.sessionId. Find the set with the inline memory-upkeep-in-session definition from workflow.starters.list. To turn an existing schedule on or off, use workflow.trigger.update with its automationId, triggerId, current expectedRevision, and patch.enabled. To turn it on when absent, save the starter’s inline definition and schedule with lifetimeSession.sessionId set to the Bot. When the person asks you to draft an Automation in chat, set trigger.enabled to false. Use the returned trigger set for review. The person can turn on the reviewed trigger with workflow.trigger.update using its current revision.
+**Add workflow trigger** — Save a trigger for a Workflow. For a Bot’s weekly Memory upkeep, list its trigger sets with workflow.trigger.list using lifetimeSession.sessionId. Find the set with the inline memory-upkeep-in-session definition from workflow.starters.list. To turn an existing schedule on or off, use workflow.trigger.update with its automationId, triggerId, current expectedRevision, and patch.enabled. To turn it on when absent, save the starter’s inline definition and schedule with lifetimeSession.sessionId set to the Bot. When the person asks you to draft an Automation in chat, set trigger.enabled to false. Use the returned trigger set for review. The person can turn on the reviewed trigger with workflow.trigger.update using its current revision.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `optional` result; `deferred` flow.
