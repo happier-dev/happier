@@ -284,11 +284,11 @@ test('the shared CLI passes one generic publication provenance contract to every
   );
 });
 
-test('the SDK profile projects identical declaration bytes from repo and package working directories', async () => {
-  const packageRoot = join(REPOSITORY_ROOT, 'packages', 'sdk');
+test('prepared SDK declarations project identical bytes from repo and package working directories', async t => {
+  const { root, packageRoot } = await createBundledDeclarationFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
   const projectionModuleUrl = new URL('./emittedDeclarationSurface.mjs', import.meta.url).href;
   const projectionScript = [
-    "import { createHash } from 'node:crypto';",
     "import { readFile } from 'node:fs/promises';",
     `import { projectPreparedDeclarationSurface } from ${JSON.stringify(projectionModuleUrl)};`,
     `const packageRoot = ${JSON.stringify(packageRoot)};`,
@@ -299,7 +299,7 @@ test('the SDK profile projects identical declaration bytes from repo and package
     "  title: 'SDK public declaration report',",
     '  bundledDependencies: packageJson.bundledDependencies ?? [],',
     '}).declarationReport;',
-    "process.stdout.write(createHash('sha256').update(declarationReport).digest('hex'));",
+    'process.stdout.write(declarationReport);',
   ].join('\n');
   const projectFrom = (cwd) => {
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', projectionScript], {
@@ -311,7 +311,10 @@ test('the SDK profile projects identical declaration bytes from repo and package
     return result.stdout;
   };
 
-  assert.equal(projectFrom(REPOSITORY_ROOT), projectFrom(packageRoot));
+  const fromRepository = projectFrom(REPOSITORY_ROOT);
+  assert.match(fromRepository, /Declared by `node_modules\/@fixture\/protocol\/dist\/index\.d\.ts` as `PublicActionInputById`\./u);
+  assert.match(fromRepository, /`@fixture\/external#Nested`/u);
+  assert.equal(fromRepository, projectFrom(packageRoot));
 });
 
 test('consumer typechecks leave generated surface publication to its owning input changes', async () => {
