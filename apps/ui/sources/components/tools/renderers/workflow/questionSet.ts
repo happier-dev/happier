@@ -190,6 +190,17 @@ function markFormAnswered(row: Row): void {
     row.form.update(current => current.outcome === 'answered' ? current : { ...current, outcome: 'answered' });
 }
 
+/** The settled question says whether the unconfirmed answer is the one that settled it. */
+function settleUnconfirmed(set: OpenSet, row: Row, snapshot: NonNullable<ReturnType<typeof readRegisteredStorageState>>): void {
+    const { member } = row.entry;
+    const session = selectHomeQualifiedSession(snapshot, member.address.sessionId, member.address.serverId,
+        snapshot.sessionLocalStateScope?.serverId);
+    const completion = session && readSessionPresentationRequestCompletion(session, occurrenceFor(set, member));
+    if (!completion) return;
+    clearPermissionAnswerUnconfirmed(answerKey(set, member));
+    recordOutcome(set, row, completion === 'approved' ? 'sent' : 'replaced');
+}
+
 function readDelivery(set: OpenSet, row: Row, snapshot: NonNullable<ReturnType<typeof readRegisteredStorageState>>): void {
     const { address, request } = row.entry.member;
     const scope = set.lifetime.scope;
@@ -200,6 +211,8 @@ function readDelivery(set: OpenSet, row: Row, snapshot: NonNullable<ReturnType<t
         const outcome = readRetainedSessionAnswerOutcome(pending?.discarded, row.retainedLocalId, scope, completed);
         if (outcome) recordOutcome(set, row, outcome === 'applied' ? 'sent'
             : readQuestionSendFailure({ code: outcome }, answerKey(set, row.entry.member)));
+    } else if (row.entry.outcome === 'unconfirmed') {
+        settleUnconfirmed(set, row, snapshot);
     } else if (row.entry.outcome === null || typeof row.entry.outcome === 'object') {
         const waiting = readWaitingSessionAnswerMessage(pending?.messages, request, scope);
         if (waiting) {
@@ -318,10 +331,12 @@ export const questionSet: QuestionSet = {
             areServerProfileIdentifiersEquivalent(member.address.serverId, set.lifetime.scope.serverId))
             .map(member => [member.key, member]));
         for (const row of set.rows.values()) {
-            const { member, outcome } = row.entry;
+            const { member, outcome, sending } = row.entry;
+            // An answer on its way, or not confirmed yet, may be the very reason that its question is gone.
+            if (sending) continue;
             const candidate = open.get(row.entry.key);
             if ((!candidate || !matchesPendingRequestOccurrence(occurrenceFor(set, member), occurrenceFor(set, candidate)))
-                && (outcome === null || outcome === 'unconfirmed' || typeof outcome === 'object')) {
+                && (outcome === null || typeof outcome === 'object')) {
                 recordOutcome(set, row, 'replaced');
             }
         }
@@ -397,13 +412,7 @@ export const questionSet: QuestionSet = {
             if (!set.lifetime.isCurrent() || set.rows.get(key) !== row || row.entry.outcome !== 'unconfirmed') return;
             if (result === 'settled') {
                 const state = readRegisteredStorageState();
-                const session = state && selectHomeQualifiedSession(state, member.address.sessionId, member.address.serverId,
-                    state.sessionLocalStateScope?.serverId);
-                const completion = session && readSessionPresentationRequestCompletion(session, occurrenceFor(set, member));
-                if (completion) {
-                    clearPermissionAnswerUnconfirmed(requestKey);
-                    recordOutcome(set, row, completion === 'approved' ? 'sent' : 'replaced');
-                }
+                if (state) settleUnconfirmed(set, row, state);
             } else {
                 clearPermissionAnswerUnconfirmedAfterPendingRead(requestKey);
                 if (!isPermissionAnswerUnconfirmed(requestKey)) update(set, row, { outcome: null });

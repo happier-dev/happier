@@ -95,9 +95,13 @@ it('sends independent answers from ten held drafts, retries only the refusal, an
     });
     await questionSet.send([first.key, second.key, asleep.key]);
     expect(row(first)?.sending).toBe(true);
+    // The asker took the answer, so its question left the open list before its own reply came back.
+    questionSet.syncOpen([...members.filter(item => item !== replaced && item !== first), updated]);
+    expect(row(first)).toMatchObject({ sending: true, outcome: null });
     finishFirst(success);
     await sending;
 
+    expect(row(first)?.outcome).toBe('sent');
     expect(row(refused)?.outcome).toEqual({ failure: expect.any(String) });
     expect(execute.mock.calls).toEqual(members.filter(item => item !== replaced).map(item => [
         SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
@@ -129,4 +133,26 @@ it('sends independent answers from ten held drafts, retries only the refusal, an
     questionSet.start([updated, replaced], replaced.key);
     expect(row(updated)?.words).toEqual(['']);
     expect(row(replaced)?.words).toEqual(['Draft 4']);
+});
+
+it('says that an unconfirmed answer arrived once its question is settled with it, and never that it stayed here', async () => {
+    captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+    const [item, other] = [member(21), member(22)];
+    const { retainQuestionForm } = await import('./useQuestionForm');
+    questionSet.start([item, other]);
+    for (const { address, request } of [item, other]) {
+        const form = retainQuestionForm(scope, address.sessionId, request);
+        form.update(state => ({ ...state, freeformAnswers: new Map([[0, 'Yes']]) }));
+        form.dispose();
+    }
+    execute.mockImplementation(async () => ({ ok: false, errorCode: 'outcome_unknown', error: 'The reply was lost' }));
+    await questionSet.send();
+    const outcome = (key: string) => questionSet.readState().entries.find(entry => entry.key === key)?.outcome;
+    expect(outcome(item.key)).toBe('unconfirmed');
+
+    questionSet.syncOpen([other]);
+    expect(outcome(item.key)).toBe('unconfirmed');
+    publishReceipt(item);
+    expect(outcome(item.key)).toBe('sent');
+    expect(outcome(other.key)).toBe('unconfirmed');
 });
