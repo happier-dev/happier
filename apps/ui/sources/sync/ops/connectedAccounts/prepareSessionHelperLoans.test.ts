@@ -48,8 +48,8 @@ it.each([
     rpc.setResponse(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, {
         protocolVersion: 1,
         projection: { v: 2, generation: 1, agentsById: {
-            opencode: { id: 'opencode', identity: leader },
-            ...(reported ? { droid: { id: 'droid', identity: helper } } : {}),
+            opencode: { id: 'opencode', identity: leader, providerOwnedEnvironmentKeys: [] },
+            ...(reported ? { droid: { id: 'droid', identity: helper, providerOwnedEnvironmentKeys: [] } } : {}),
         } },
     });
     const homeId = 'srv_helper_loan_guest';
