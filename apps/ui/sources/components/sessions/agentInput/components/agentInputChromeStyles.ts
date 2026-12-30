@@ -105,6 +105,32 @@ export function resolveAgentInputDocumentPanelStyle(theme: Theme) {
     };
 }
 
+/**
+ * A document composer inside a card its host draws (a Workflow step's prompt), live and at rest: the card is the edge
+ * and its rhythm places the text, so the composer draws no edge and adds no inset, and pressing the prompt moves
+ * nothing. The prompt and its tools share one line; no chip rail is drawn under it (lab round 1116b bstep-v-A).
+ */
+export function resolveAgentInputEmbeddedStyles(theme: Theme) {
+    return {
+        /** The tools may overhang the line, so the panel does not clip them. */
+        embeddedPanel: { borderWidth: 0, borderRadius: 0, paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0, overflow: 'visible' as const },
+        embeddedLine: { flexDirection: 'row' as const, alignItems: 'flex-start' as const, columnGap: theme.space.s4 },
+        embeddedTextSection: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+        /**
+         * The line's tools, centred on the prompt's first line. They are a chip tall, a little taller than the
+         * line, and overhang it equally above and below. They touch sideways, as the field corner's do: the
+         * column is only as wide as they are.
+         */
+        embeddedTools: {
+            flexDirection: 'row' as const,
+            alignItems: 'center' as const,
+            flexShrink: 0,
+            height: AGENT_INPUT_ACTION_CHIP_HEIGHT_PX,
+            marginVertical: (MULTI_TEXT_INPUT_BASE_LINE_HEIGHT - AGENT_INPUT_ACTION_CHIP_HEIGHT_PX) / 2,
+        },
+    };
+}
+
 export function resolveAgentInputPhonePanelLayoutStyle(theme: Theme) {
     const paddingHorizontal = resolveAgentInputPhonePanelPaddingX(theme);
     return { paddingHorizontal, paddingTop: resolveAgentInputPanelPaddingTop(paddingHorizontal) };

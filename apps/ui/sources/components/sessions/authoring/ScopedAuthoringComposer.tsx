@@ -586,6 +586,8 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
                     ? { agentId: context.agentType ?? null, label: engineLabel, ...(engineIcon === undefined ? {} : { icon: engineIcon }) } : null}
                 extraActionChips={extraActionChips} attachmentRowItems={attachmentRowItems}
                 dictation={props.voiceAffordance === 'dictation'} onActivate={props.onRequestPreviewEdit}
+                {...(props.inputMaxHeight === undefined ? {} : { inputMaxHeight: props.inputMaxHeight })}
+                {...(props.inputExpansion === undefined ? {} : { inputExpansion: props.inputExpansion })}
                 {...(props.hostActionBarLayout === undefined ? {} : { hostActionBarLayout: props.hostActionBarLayout })} />
         </PluginComposerRegions>;
     }

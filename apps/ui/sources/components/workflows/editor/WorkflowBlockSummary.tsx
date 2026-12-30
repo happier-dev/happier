@@ -7,6 +7,7 @@ import type { WorkflowWaitLeafV1 } from '@happier-dev/protocol/workflows/workflo
 
 import { useSessionAuthoringEngineSummary } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import { resolveSessionAuthoringAgentId, type SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { resolveEffectiveWorkflowStepExecution } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
@@ -50,6 +51,16 @@ export const WORKFLOW_SUMMARY_ROW_ESTIMATE = { step: 66, wait: 66 } as const;
 
 /** A prompt at rest shows up to this many lines before it ends in an ellipsis (lab E1). */
 const SUMMARY_PROMPT_LINES = 3;
+
+/** A prompt at rest reads in the composer's own type for this pointer, so opening it to edit changes nothing. */
+function SummaryPrompt(props: Readonly<{ text: string; lines: number; testID: string }>): React.ReactElement {
+  const fieldTextStyle = useComposerFieldTextStyle();
+  return (
+    <Text testID={props.testID} numberOfLines={props.lines} style={[workflowEditorStyles.summaryPrompt, fieldTextStyle]}>
+      {props.text}
+    </Text>
+  );
+}
 
 /**
  * A prompt block that is not being worked on (lab S1 "collapsed summary row", E1): its number, its
@@ -148,13 +159,7 @@ export const WorkflowBlockSummary = React.memo(function WorkflowBlockSummary(
             onActivate={activate}
             testID={rowPrefix} />
         ) : (
-          <Text
-            testID={`${rowPrefix}-summary-text`}
-            numberOfLines={SUMMARY_PROMPT_LINES}
-            style={workflowEditorStyles.summaryPrompt}
-          >
-            {props.summary}
-          </Text>
+          <SummaryPrompt testID={`${rowPrefix}-summary-text`} lines={SUMMARY_PROMPT_LINES} text={props.summary} />
         )}
         {block.kind === 'wait' ? (
           <Text style={workflowEditorStyles.metaText}>
@@ -276,13 +281,7 @@ function WorkflowStepSummaryCard(props: Readonly<{
           blockLabel={workflowBlockReferenceLabel(step)} testIDPrefix={props.testID} />
       )}
     >
-      <Text
-        testID={`${props.testID}-summary-text`}
-        numberOfLines={STEP_CARD_PROMPT_LINES}
-        style={workflowEditorStyles.summaryPrompt}
-      >
-        {props.summary}
-      </Text>
+      <SummaryPrompt testID={`${props.testID}-summary-text`} lines={STEP_CARD_PROMPT_LINES} text={props.summary} />
     </WorkflowKindCard>
   );
   return (
@@ -296,13 +295,7 @@ function WorkflowStepSummaryCard(props: Readonly<{
         ),
       } : { note: t('workflows.editor.addStep') })}
     >
-      <Text
-        testID={`${props.testID}-summary-text`}
-        numberOfLines={STEP_CARD_PROMPT_LINES}
-        style={workflowEditorStyles.summaryPrompt}
-      >
-        {props.summary}
-      </Text>
+      <SummaryPrompt testID={`${props.testID}-summary-text`} lines={STEP_CARD_PROMPT_LINES} text={props.summary} />
     </WorkflowKindCard>
   );
 }

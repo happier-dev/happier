@@ -6,7 +6,6 @@ import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { parseThemeColor } from '@/theme/parseThemeColor';
-import { MULTI_TEXT_INPUT_BASE_FONT_SIZE, MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
 import { HAPPIER_FILTER_CHIP_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -477,11 +476,9 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         gap: theme.space.s2,
     },
     /** A summarised prompt block's first prompt line (lab S1), on the name column. */
-    /** A prompt at rest reads in the composer's own type, so opening it to edit changes nothing (WF-ACCEPT-1118 item 7). */
+    /** Its size is the composer field's for this pointer (`SummaryPrompt`; WF-ACCEPT-1118 item 7). */
     summaryPrompt: {
         ...Typography.variant('reading'),
-        fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE,
-        lineHeight: MULTI_TEXT_INPUT_BASE_LINE_HEIGHT,
         color: theme.colors.text.primary,
     },
     /** The block name as the control that selects the block. */

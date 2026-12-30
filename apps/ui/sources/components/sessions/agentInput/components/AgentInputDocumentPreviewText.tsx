@@ -1,12 +1,10 @@
 import * as React from 'react';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
-import {
-  MULTI_TEXT_INPUT_BASE_FONT_SIZE,
-  MULTI_TEXT_INPUT_BASE_LINE_HEIGHT,
-} from '@/components/ui/forms/multiTextInputTypography';
+import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { Typography } from '@/constants/Typography';
 import { AGENT_INPUT_NATIVE_FIELD_PADDING_Y } from './agentInputChromeStyles';
 
@@ -19,13 +17,14 @@ import {
 const styles = StyleSheet.create((theme) => ({
   text: {
     ...Typography.default(),
-    fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE,
-    lineHeight: MULTI_TEXT_INPUT_BASE_LINE_HEIGHT,
     color: theme.colors.input.text,
     paddingVertical: AGENT_INPUT_NATIVE_FIELD_PADDING_Y,
   },
   outsideField: {
     paddingVertical: 0,
+  },
+  budget: {
+    overflow: 'hidden',
   },
   placeholder: {
     color: theme.colors.composer.chipTint,
@@ -64,15 +63,20 @@ export function AgentInputInlineReferenceChip(
 export function AgentInputDocumentPreviewText(
   props: AgentInputDocumentPreviewTextProps,
 ): React.ReactElement {
+  const fieldTextStyle = useComposerFieldTextStyle();
   if (props.value.length === 0) {
     return (
       <Text testID="agent-input-document-preview-text" numberOfLines={props.singleLine ? 1 : undefined}
-        style={[styles.text, styles.placeholder, props.fieldInset === false ? styles.outsideField : null]}>{props.placeholder}</Text>
+        style={[styles.text, fieldTextStyle, styles.placeholder, props.fieldInset === false ? styles.outsideField : null]}>{props.placeholder}</Text>
     );
   }
-  return (
+  const { onContentHeightChange } = props;
+  const text = (
     <Text testID="agent-input-document-preview-text" numberOfLines={props.singleLine ? 1 : undefined}
-      style={[styles.text, props.fieldInset === false ? styles.outsideField : null]}>
+      {...(onContentHeightChange === undefined ? {} : {
+        onLayout: (event: LayoutChangeEvent) => onContentHeightChange(event.nativeEvent.layout.height),
+      })}
+      style={[styles.text, fieldTextStyle, props.fieldInset === false ? styles.outsideField : null]}>
       {splitAgentInputDocumentPreviewText(props.value, props.references).map(
         (segment) =>
           segment.kind === 'text' ? (
@@ -90,4 +94,6 @@ export function AgentInputDocumentPreviewText(
       )}
     </Text>
   );
+  return props.maxHeight === undefined ? text
+    : <View style={[styles.budget, { maxHeight: props.maxHeight }]}>{text}</View>;
 }

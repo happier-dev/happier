@@ -33,6 +33,7 @@ export type AgentInputControlIntent =
     | 'actionMenu'
     | 'promptLibrary'
     | 'dictate'
+    | 'expression'
     /** Insert: the '@' value list at the caret, as typing '@' opens it. */
     | 'insertMention'
     | Readonly<{ chipPopover: string }>;

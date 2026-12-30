@@ -1,6 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
@@ -18,7 +16,8 @@ const DICTATION_VISUAL_SIZE = AGENT_INPUT_QUIET_ICON_SIZE_PX;
  * monochrome line microphone that acts on the field — it appends editable words and never sends —
  * while Voice is the coloured dot microphone before Send that acts on the session.
  *
- * The composer owns the geometry: `AgentInput`'s `fieldAccessory` slot is the 24pt circle. The shared
+ * The composer owns the geometry: the 24pt slot of `AgentInputFieldAccessories` places the button, in the
+ * field's corner or on an embedded line. The shared
  * `IconButton` draws it at that size and reaches the platform target (44pt, 48 on Android) through
  * its hit area — never web-inert `hitSlop`, because the desktop app IS the web bundle.
  */
@@ -43,38 +42,22 @@ export function AgentInputDictationButton(props: Readonly<{
             : t('voiceAssistant.startDictation');
 
     return (
-        <View style={styles.target}>
-            <IconButton
-                testID={props.testID ?? 'agent-input-dictation'}
-                // Chrome ink at rest (owner 11-10); full ink while listening, as the selected control.
-                icon={<ChromeGlyph name={listening || cancelable ? 'microphone-slash' : 'microphone'} size={16} active={listening} />}
-                accessibilityLabel={label}
-                tooltip={props.status === 'idle' ? t('voicePresence.dictate') : label}
-                tooltipPlacement="bottom"
-                variant="plain"
-                tone={listening ? 'primary' : 'default'}
-                selected={listening}
-                busy={starting}
-                size={DICTATION_VISUAL_SIZE}
-                interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
-                disabled={props.disabled === true || (transcribing && !cancelable)}
-                onPress={cancelable ? props.onCancel : props.onPress}
-                onFocusChange={(focused) => { if (focused) props.onFocus?.(); }}
-            />
-        </View>
+        <IconButton
+            testID={props.testID ?? 'agent-input-dictation'}
+            // Chrome ink at rest (owner 11-10); full ink while listening, as the selected control.
+            icon={<ChromeGlyph name={listening || cancelable ? 'microphone-slash' : 'microphone'} size={16} active={listening} />}
+            accessibilityLabel={label}
+            tooltip={props.status === 'idle' ? t('voicePresence.dictate') : label}
+            tooltipPlacement="bottom"
+            variant="plain"
+            tone={listening ? 'primary' : 'default'}
+            selected={listening}
+            busy={starting}
+            size={DICTATION_VISUAL_SIZE}
+            interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
+            disabled={props.disabled === true || (transcribing && !cancelable)}
+            onPress={cancelable ? props.onCancel : props.onPress}
+            onFocusChange={(focused) => { if (focused) props.onFocus?.(); }}
+        />
     );
 }
-
-const styles = StyleSheet.create({
-    target: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        width: DICTATION_VISUAL_SIZE,
-        height: DICTATION_VISUAL_SIZE + 4,
-        alignItems: 'center',
-        // Keeps the 24pt circle where the slot drew it: top-aligned, 4pt below the field's edge.
-        justifyContent: 'flex-start',
-        paddingTop: 4,
-    },
-});

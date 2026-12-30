@@ -25,6 +25,10 @@ export type AgentInputDocumentPreviewTextProps = Readonly<{
    * outside any field (a row that already gives the text its room) passes `false`.
    */
   fieldInset?: boolean;
+  /** The field's own height budget, when its host gives it one; a longer text is clipped to it. */
+  maxHeight?: number;
+  /** The whole text's height, also when the budget clips it. */
+  onContentHeightChange?: (height: number) => void;
   singleLine?: boolean;
   /**
    * Receives where in the text a pointer went down, so the live composer that replaces the picture

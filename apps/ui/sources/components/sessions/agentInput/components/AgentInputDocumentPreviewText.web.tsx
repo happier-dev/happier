@@ -7,21 +7,20 @@ import {
   COMPOSER_EDITOR_CONTENT_STYLE,
   resolveComposerEditorHostStyle,
 } from '@/components/ui/forms/composerEditor/composerEditorHostStyle.web';
-import { MULTI_TEXT_INPUT_BASE_FONT_SIZE } from '@/components/ui/forms/multiTextInputTypography';
 import { ensureReferenceChipStyles } from '@/components/ui/referenceChip/referenceChipStyles';
+import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 
 import { useAgentInputDefaultMaxHeight } from '../useAgentInputDefaultMaxHeight';
 
+import { AGENT_INPUT_FIELD_PADDING_Y } from './agentInputChromeStyles';
 import {
   splitAgentInputDocumentPreviewText,
   type AgentInputDocumentPreviewReference,
   type AgentInputDocumentPreviewTextProps,
 } from './agentInputDocumentPreviewTypes';
 
-/** The live field's own text box, padding and paragraph, so the picture and the editor share every pixel. */
-const FIELD_TEXT_STYLE = { fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE } as const;
-const FIELD_PADDING_Y = 10;
+/** The live field's own paragraph; its type and padding come from their owners, so the two share every pixel. */
 const PARAGRAPH_STYLE = { margin: 0 } as const;
 const ONE_LINE_STYLE = { ...PARAGRAPH_STYLE, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const;
 const OFFSET_ATTRIBUTE = 'data-preview-offset';
@@ -93,24 +92,41 @@ export function AgentInputDocumentPreviewText(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const uiFontScale = useLocalSetting('uiFontScale');
-  const maxHeight = useAgentInputDefaultMaxHeight();
+  const fieldTextStyle = useComposerFieldTextStyle();
+  const defaultMaxHeight = useAgentInputDefaultMaxHeight();
+  const inset = props.fieldInset === false ? 0 : AGENT_INPUT_FIELD_PADDING_Y;
   const placeholderInk =
     useGlassBackedInk()(theme.colors.composer.chipTint) ??
     theme.colors.composer.chipTint;
   const rootRef = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => ensureReferenceChipStyles(), []);
+  const { onContentHeightChange } = props;
+  React.useLayoutEffect(() => {
+    const host = rootRef.current;
+    if (!host || !onContentHeightChange) return;
+    const report = () => {
+      // A hidden retained pane reports a zero box; its text did not change.
+      if (host.offsetHeight > 0) onContentHeightChange(Math.ceil(host.scrollHeight));
+    };
+    report();
+    if (typeof ResizeObserver !== 'function') return;
+    // The host stops growing at its budget; the text block inside it does not.
+    const observer = new ResizeObserver(report);
+    observer.observe(host.firstElementChild ?? host);
+    return () => observer.disconnect();
+  }, [onContentHeightChange]);
   const style = {
     ...resolveComposerEditorHostStyle({
       theme,
       uiFontScale,
-      textStyle: FIELD_TEXT_STYLE,
+      textStyle: fieldTextStyle,
       placeholderInk,
-      paddingTop: props.fieldInset === false ? 0 : FIELD_PADDING_Y,
-      paddingBottom: props.fieldInset === false ? 0 : FIELD_PADDING_Y,
-      maxHeight,
+      paddingTop: inset,
+      paddingBottom: inset,
+      maxHeight: props.maxHeight ?? defaultMaxHeight,
     }),
     // Outside a field the text reads whole; only the live field scrolls inside its own height.
-    ...(props.fieldInset === false ? { maxHeight: undefined } : {}),
+    ...(props.fieldInset === false && props.maxHeight === undefined ? { maxHeight: undefined } : {}),
     // The picture sits inside its activating button, whose own alignment must not reach the text.
     textAlign: 'start' as const,
     cursor: 'text',

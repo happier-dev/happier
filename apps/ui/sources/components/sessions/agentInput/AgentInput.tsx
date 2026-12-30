@@ -30,7 +30,6 @@ import {
     KeyPressEvent,
     type MultiTextInputSubmitBehavior,
 } from '@/components/ui/forms/MultiTextInput';
-import { MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
 import { resolveComposerEditorLineHeightPx } from '@/components/ui/forms/composerEditor/composerEditorLineHeight';
 import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import { composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences } from '@/components/sessions/composer/composerScopeAdapters';
@@ -254,6 +253,7 @@ import {
     resolveAgentInputActionChipTextStyle,
     resolveAgentInputBandStyle,
     resolveAgentInputDocumentPanelStyle,
+    resolveAgentInputEmbeddedStyles,
     resolveAgentInputPanelLayoutStyle,
     resolveAgentInputPanelMaterial,
     resolveAgentInputPanelInnerShadowStyle,
@@ -1078,38 +1078,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         },
         /** The same composer edge in a document, editable or read-only (C1: read-only is interaction, not an edge). */
         documentPanel: resolveAgentInputDocumentPanelStyle(theme),
-        /**
-         * Inside a card its host draws: the card is the edge and its rhythm places the text, so the composer draws
-         * none and adds no inset above or below (a step's prompt stands where it stood at rest). Its tools may
-         * overhang the line (`embeddedTools`), so the panel does not clip them.
-         */
-        embeddedPanel: { borderWidth: 0, borderRadius: 0, paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0, overflow: 'visible' },
+        /** Inside a card its host draws: the same at rest and while one types. */
+        ...resolveAgentInputEmbeddedStyles(theme),
         /** Embedded, the host card's content inset is the text edge: the input adds no inset of its own. */
         embeddedInputContainer: { paddingLeft: 0, paddingRight: 0, paddingVertical: 0, minHeight: 0 },
-        /**
-         * Embedded, the prompt and its tools share one line: the text, then "+" and the field tools at the line's
-         * end. No chip rail is drawn under the prompt (lab round 1116b bstep-v-A draws none).
-         */
-        embeddedLine: {
-            flexDirection: 'row',
-            alignItems: 'flex-start',
-            columnGap: theme.space.s4,
-        },
-        embeddedTextSection: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
         /** No rail follows the text, so no gap is kept for one. */
         embeddedTextSectionContent: { paddingBottom: 0 },
-        /**
-         * The line's tools, centred on the prompt's first line. They are a chip tall, a little taller than the
-         * line, and overhang it equally above and below rather than making editing taller than rest.
-         */
-        embeddedTools: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            flexShrink: 0,
-            height: AGENT_INPUT_ACTION_CHIP_HEIGHT_PX,
-            marginVertical: (MULTI_TEXT_INPUT_BASE_LINE_HEIGHT - AGENT_INPUT_ACTION_CHIP_HEIGHT_PX) / 2,
-            // The tools touch sideways, as the field corner's do: the column is only as wide as they are.
-        },
         readOnlyPanel: {
             ...resolveAgentInputPanelLayoutStyle(theme),
             width: '100%',
@@ -4452,6 +4426,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             case 'actionMenu': handleActionMenuPress(); break;
             case 'promptLibrary': openPromptPicker(); break;
             case 'dictate': void handleDictationPress(); break;
+            case 'expression': setExpressionMenuOpen(true); break;
             default: handleToggleExtraChipCollapsedPopover(intent.chipPopover); break;
         }
     });
@@ -4945,7 +4920,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             onInsertText={insertComposerText} onExpressionAttachment={props.onExpressionAttachment}
             mediaDelivery={props.expressionMediaDelivery} accountLifetime={props.expressionAccountLifetime}
             onSheetHeightChange={reportExpressionSheetHeight}
-            menu={pageOwnedControls ? { anchorRef: actionMenuAnchorRef, open: expressionMenuOpen, onOpenChange: setExpressionMenuOpen } : undefined} />
+            open={expressionMenuOpen} onOpenChange={setExpressionMenuOpen}
+            menuAnchorRef={pageOwnedControls ? actionMenuAnchorRef : undefined} />
     ) : null;
     const fieldAccessories = (
         <AgentInputFieldAccessories showLibrary={showPromptLibraryButton} onOpenLibrary={openPromptPicker} libraryOpen={promptPicker.isOpen}

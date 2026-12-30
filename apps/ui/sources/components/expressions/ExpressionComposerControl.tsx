@@ -40,18 +40,18 @@ export function ExpressionComposerControl(
     mediaDelivery?: ExpressionAttachmentDelivery;
     installedPacks?: readonly ExpressionInstalledPack[];
     onSheetHeightChange?: (height: number) => void;
-    menu?: Readonly<{
-      anchorRef: React.RefObject<View | null>;
-      open: boolean;
-      onOpenChange: (open: boolean) => void;
-    }>;
+    /** The host's own open state, so another control can open the picker. Omitted: the tool keeps its own. */
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    /** The picker opens from the host's menu at this anchor; the tool draws no button of its own. */
+    menuAnchorRef?: React.RefObject<View | null>;
   }>,
 ): React.ReactElement {
   const ownAnchorRef = React.useRef<View>(null);
   const [ownOpen, setOwnOpen] = React.useState(false);
-  const anchorRef = props.menu?.anchorRef ?? ownAnchorRef;
-  const open = props.menu?.open ?? ownOpen;
-  const setOpen = props.menu?.onOpenChange ?? setOwnOpen;
+  const anchorRef = props.menuAnchorRef ?? ownAnchorRef;
+  const open = props.open ?? ownOpen;
+  const setOpen = props.onOpenChange ?? setOwnOpen;
   const close = React.useCallback(() => setOpen(false), [setOpen]);
   const { onInsertText, onExpressionAttachment, mediaDelivery = 'send' } = props;
   const onPick = React.useCallback(
@@ -76,8 +76,8 @@ export function ExpressionComposerControl(
     [close, mediaDelivery, onExpressionAttachment, onInsertText],
   );
   return (
-    <View ref={props.menu ? undefined : ownAnchorRef} collapsable={false}>
-      {props.menu ? null : <IconButton
+    <View ref={props.menuAnchorRef ? undefined : ownAnchorRef} collapsable={false}>
+      {props.menuAnchorRef ? null : <IconButton
         testID="agent-input-expression"
         icon={<ChromeGlyph name="smiley" size={16} />}
         accessibilityLabel={t('agentInput.expressions.open')}
@@ -88,7 +88,7 @@ export function ExpressionComposerControl(
         variant="plain"
         size={props.size}
         interactiveTargetEdgesPx={props.interactiveTargetEdgesPx}
-        onPress={() => setOwnOpen((value) => !value)}
+        onPress={() => setOpen(!open)}
       />}
       {/* Mounted only while open: a closed tool does no overlay or layout work. */}
       {open ? (

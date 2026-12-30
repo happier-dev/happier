@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { DictationButtonProps } from '@happier-dev/plugin-ui';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { AgentInputDictationButton } from '@/components/sessions/agentInput/components/AgentInputDictationButton';
 import { DictationRecoveryAccessory, useDictationRecoveryFailure } from '@/components/sessions/agentInput/components/AgentInputDictationRecovery';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -42,9 +43,23 @@ export function PluginDictationButton(props: Omit<DictationButtonProps, 'fallbac
             testID={props.testID ?? 'plugin-dictation'} onRetry={dictation.onRetry}
             onDiscard={dictation.onDiscard} onOpenSetup={dictation.onOpenSetup} />;
     }
-    return <View>
+    return <View><View style={styles.corner}>
         <AgentInputDictationButton testID={props.testID} disabled={!featureEnabled || props.disabled || !dictation.available}
             status={dictation.status} onCancel={() => { void dictation.onDiscard(); }} onFocus={() => { void dictation.onFocus(); }}
             onPress={() => { void dictation.onFocus(); void dictation.onPress(); }} />
-    </View>;
+    </View></View>;
 }
+
+const styles = StyleSheet.create({
+    /** The author's field places this at its corner: it takes no room there and hangs the circle 4 below its top. */
+    corner: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: ACCESSORY_SIZE,
+        height: ACCESSORY_SIZE + 4,
+        alignItems: 'center',
+        justifyContent: 'flex-start',
+        paddingTop: 4,
+    },
+});

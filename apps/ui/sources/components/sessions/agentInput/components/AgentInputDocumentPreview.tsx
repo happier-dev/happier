@@ -9,6 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useLocalSetting, useSetting } from '@/sync/store/settingsReadHooks';
@@ -17,6 +18,10 @@ import { getAgentInputFieldAccessoryPlacement } from '../controls/agentInputCont
 import { buildAgentInputPlacementDescriptors } from '../controls/buildAgentInputPlacementDescriptors';
 import { resolveAgentInputControlLines, selectComposerPlacementPreferences } from '../controls/resolveAgentInputControlLines';
 import { resolveRenderedExtraActionChipNodes } from '../controls/resolveRenderedExtraActionChipNodes';
+import {
+  normalizeAgentInputExpansionCollapsedMaxHeight,
+  resolveAgentInputExpansionToggleVisible,
+} from '../inputExpansionToggleVisibility';
 import { t } from '@/text';
 
 import type {
@@ -36,13 +41,16 @@ import {
   AGENT_INPUT_QUIET_ICON_SIZE_PX,
   resolveAgentInputActionChipTextStyle,
   resolveAgentInputDocumentPanelStyle,
-  resolveAgentInputPanelLayoutStyle,
+  resolveAgentInputEmbeddedStyles,
+  resolveAgentInputFieldContainerRhythmStyle,
   resolveAgentInputPanelMaterial,
   resolveAgentInputPanelShadowStyle,
+  useAgentInputFieldRhythm,
 } from './agentInputChromeStyles';
 import { AgentInputAttachmentsRow } from './AgentInputAttachmentsRow';
 import { useAttachmentRowFocus } from './useAttachmentRowFocus';
 import { AgentInputDocumentPreviewText } from './AgentInputDocumentPreviewText';
+import { AgentInputExpansionToggle } from './AgentInputExpansionToggle';
 import { AgentInputScrollableChipRow } from '../layout/AgentInputScrollableChipRow';
 import { resolveAgentInputFieldAccessoryGeometry } from './AgentInputFieldAccessories';
 import type {
@@ -60,6 +68,13 @@ const NO_ANCHOR: React.RefObject<View | null> = { current: null };
 /** The field accessories' drawn circle; its target grows to the platform minimum around it. */
 const ACCESSORY_VISUAL_SIZE = AGENT_INPUT_QUIET_ICON_SIZE_PX;
 
+/** The field tools as the live composer draws them; pressing one opens the composer and then that tool. */
+const ACCESSORY_TOOLS = [
+  { id: 'expression', icon: 'smiley', labelKey: 'agentInput.expressions.open', testID: 'agent-input-document-preview-expression' },
+  { id: 'promptLibrary', icon: 'book-open', labelKey: 'agentInput.promptPicker.open', testID: 'agent-input-document-preview-prompt-library' },
+  { id: 'dictate', icon: 'microphone', labelKey: 'voiceAssistant.startDictation', testID: 'agent-input-document-preview-dictate' },
+] as const;
+
 const styles = StyleSheet.create((theme) => ({
   /** The document card's own frame (`AgentInput` `container` + `containerDocument`). */
   container: {
@@ -72,14 +87,11 @@ const styles = StyleSheet.create((theme) => ({
     ...resolveAgentInputDocumentPanelStyle(theme),
     width: '100%',
   },
-  /** Inside a card its host draws, that card is the edge. */
-  embeddedPanel: { ...resolveAgentInputPanelLayoutStyle(theme), borderWidth: 0 },
-  /** The field's inset inside the panel: the input container plus its scroll section's bottom pad. */
+  /** Inside a card its host draws, that card is the edge and the prompt shares its line with the tools. */
+  ...resolveAgentInputEmbeddedStyles(theme),
+  /** The field's inset inside the panel; its vertical rhythm is the pointer's, as the live input container's. */
   field: {
-    paddingTop: 4,
-    paddingBottom: 8,
     paddingHorizontal: theme.space.s8,
-    minHeight: 40,
   },
   /** The field and its corner tools: positioned like the live `inputContainer`. */
   fieldFrame: {
@@ -134,6 +146,11 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'flex-start',
     paddingTop: 4,
   },
+  /** In the embedded line's flow the slot is the drawn square itself; its line centres it. */
+  accessoryInline: {
+    justifyContent: 'center',
+    paddingTop: 0,
+  },
   accessoryCircle: {
     width: ACCESSORY_VISUAL_SIZE,
     height: ACCESSORY_VISUAL_SIZE,
@@ -147,6 +164,9 @@ const styles = StyleSheet.create((theme) => ({
  * chips and chip line as the live `AgentInput`, at static props, with none of its editor, menus,
  * dictation or store subscriptions. A long list of authored prompts mounts one of these per row and
  * the live composer only where the author is writing.
+ *
+ * Embedded in a card its host draws, the prompt and its tools share one line and nothing is drawn under
+ * it, exactly as the live composer does there.
  *
  * Pressing the field (or focusing it from the keyboard) asks the owner for the live composer, with
  * the caret where the pointer went down. Contributed chips (Step options) keep working in place; the
@@ -181,6 +201,10 @@ export const AgentInputDocumentPreview = React.memo(
       ) => void;
       /** The host's chip layout when the setting is auto; the live composer reads the same request. */
       hostActionBarLayout?: AgentInputActionBarLayout;
+      /** The field's height budget, as the live composer gets it. */
+      inputMaxHeight?: number;
+      /** An embedded long prompt's expand toggle, as the live composer gets it. */
+      inputExpansion?: Readonly<{ expanded: boolean; collapsedMaxHeight?: number; onToggle: () => void }>;
       testID?: string;
     }>,
   ): React.ReactElement {
@@ -277,6 +301,7 @@ export const AgentInputDocumentPreview = React.memo(
             coreControls: hasEngine ? [{ id: 'engine' as const }] : [],
             chips: extraActionChips ?? [],
             accessories: [
+              getAgentInputFieldAccessoryPlacement('expression'),
               getAgentInputFieldAccessoryPlacement('promptLibrary'),
               ...(dictation ? [getAgentInputFieldAccessoryPlacement('dictate')] : []),
             ],
@@ -330,46 +355,60 @@ export const AgentInputDocumentPreview = React.memo(
         ) : null}
       </View>
     ) : null;
-    const accessoryNodes = resolvedControls.accessories.map((id) =>
-      id === 'promptLibrary' ? (
+    const accessoryNodes = resolvedControls.accessories.map((id) => {
+      const tool = ACCESSORY_TOOLS.find((entry) => entry.id === id);
+      return tool === undefined ? null : (
         <Pressable
-          key={id}
-          testID="agent-input-document-preview-prompt-library"
+          key={tool.id}
+          testID={tool.testID}
           accessibilityRole="button"
-          accessibilityLabel={t('agentInput.promptPicker.open')}
+          accessibilityLabel={t(tool.labelKey)}
           accessible
           focusable
-          onPress={() => activateControl('promptLibrary')}
-          style={[styles.accessory, { width: accessoryTarget, height: accessoryTarget }]}
+          onPress={() => activateControl(tool.id)}
+          style={[
+            styles.accessory,
+            props.embedded ? styles.accessoryInline : null,
+            { width: accessoryTarget, height: accessoryTarget },
+          ]}
         >
           <View style={styles.accessoryCircle}>
-            <Icon name="book-open" size={16} color={theme.colors.button.secondary.tint} />
+            <ChromeGlyph name={tool.icon} size={16} />
           </View>
         </Pressable>
-      ) : id === 'dictate' ? (
-        <Pressable
-          key={id}
-          testID="agent-input-document-preview-dictate"
-          accessibilityRole="button"
-          accessibilityLabel={t('voiceAssistant.startDictation')}
-          accessible
-          focusable
-          onPress={() => activateControl('dictate')}
-          style={[styles.accessory, { width: accessoryTarget, height: accessoryTarget }]}
-        >
-          <View style={styles.accessoryCircle}>
-            <Icon name="microphone" size={16} color={theme.colors.button.secondary.tint} />
-          </View>
-        </Pressable>
-      ) : null,
-    );
+      );
+    });
 
     // The corner's width follows the tools actually drawn, as the live composer's does.
     const fieldGeometry = resolveAgentInputFieldAccessoryGeometry({
-      library: accessoryNodes.length > 0,
-      accessory: accessoryNodes.length > 1,
+      library: resolvedControls.accessories.includes('promptLibrary'),
+      accessory: resolvedControls.accessories.includes('dictate'),
+      expression: resolvedControls.accessories.includes('expression'),
       belowToggle: false,
     });
+
+    const rhythm = useAgentInputFieldRhythm();
+    const container = resolveAgentInputFieldContainerRhythmStyle(rhythm);
+    const fieldStyle = props.embedded ? styles.embeddedTextSection : [
+      styles.field,
+      {
+        paddingTop: container.paddingVertical,
+        paddingBottom: container.paddingVertical + rhythm.chipRailGap,
+        minHeight: container.minHeight + rhythm.chipRailGap,
+      },
+      fieldGeometry.paddingRight === undefined ? null : { paddingRight: theme.space.s8 + fieldGeometry.paddingRight },
+    ];
+    // A long prompt keeps the live composer's clip and its expand toggle, so its lines wrap alike.
+    const inputExpansion = props.embedded ? props.inputExpansion : undefined;
+    const collapsedMaxHeight = normalizeAgentInputExpansionCollapsedMaxHeight(inputExpansion?.collapsedMaxHeight);
+    const [contentHeightPx, setContentHeightPx] = React.useState<number | null>(null);
+    const [toggleVisible, setToggleVisible] = React.useState(false);
+    const hasInputExpansion = inputExpansion !== undefined;
+    React.useLayoutEffect(() => {
+      setToggleVisible((currentVisible) => resolveAgentInputExpansionToggleVisible({
+        currentVisible, hasInputExpansion, inputContentHeightPx: contentHeightPx, collapsedMaxHeight,
+      }));
+    }, [collapsedMaxHeight, contentHeightPx, hasInputExpansion]);
 
     const chipsStyle = [styles.chips, narrow ? styles.chipsNarrow : null];
     const chips = (
@@ -394,6 +433,34 @@ export const AgentInputDocumentPreview = React.memo(
         )}
       </>
     );
+    const field = (
+      <Pressable
+        testID="agent-input-document-preview-field"
+        accessibilityRole="button"
+        accessibilityLabel={
+          props.inputAccessibilityLabel ??
+          (props.value || props.placeholder)
+        }
+        accessibilityHint={t('common.edit')}
+        onPress={activate}
+        onFocus={activateOnFocus}
+        onBlur={clearPointerDown}
+        onPressIn={notePointerDown}
+        // DOM pointerdown precedes the focus a press causes; the responder's press-in may not.
+        {...({ onPointerDown: notePointerDown } as object)}
+        style={fieldStyle}
+      >
+        <AgentInputDocumentPreviewText
+          value={props.value}
+          references={props.references}
+          placeholder={props.placeholder}
+          fieldInset={!props.embedded}
+          {...(props.inputMaxHeight === undefined ? {} : { maxHeight: props.inputMaxHeight })}
+          {...(hasInputExpansion ? { onContentHeightChange: setContentHeightPx } : {})}
+          onPointerSelection={recordPointerSelection}
+        />
+      </Pressable>
+    );
     return (
       <View
         testID={props.testID ?? 'agent-input-document-preview'}
@@ -412,52 +479,45 @@ export const AgentInputDocumentPreview = React.memo(
               />
             </View>
           ) : null}
-          <View style={styles.fieldFrame}>
-          <Pressable
-            testID="agent-input-document-preview-field"
-            accessibilityRole="button"
-            accessibilityLabel={
-              props.inputAccessibilityLabel ??
-              (props.value || props.placeholder)
-            }
-            accessibilityHint={t('common.edit')}
-            onPress={activate}
-            onFocus={activateOnFocus}
-            onBlur={clearPointerDown}
-            onPressIn={notePointerDown}
-            // DOM pointerdown precedes the focus a press causes; the responder's press-in may not.
-            {...({ onPointerDown: notePointerDown } as object)}
-            style={[styles.field, fieldGeometry.paddingRight === undefined ? null : { paddingRight: theme.space.s8 + fieldGeometry.paddingRight }]}
-          >
-            <AgentInputDocumentPreviewText
-              value={props.value}
-              references={props.references}
-              placeholder={props.placeholder}
-              onPointerSelection={recordPointerSelection}
-            />
-          </Pressable>
-          {accessoryNodes.length > 0 ? (
-            <View
-              testID="agent-input-document-preview-tools"
-              style={[styles.accessories, { width: fieldGeometry.width, height: fieldGeometry.targetSize, top: fieldGeometry.top, right: fieldGeometry.right }]}
-            >
-              {accessoryNodes}
-            </View>
-          ) : null}
-          </View>
-          <View testID="agent-input-document-preview-footer" style={styles.footer}>
-            {actionBarLayout === 'scroll' ? (
-              <AgentInputScrollableChipRow
-                containerStyle={styles.chipsContainer}
-                contentStyle={[...chipsStyle, styles.chipsScroll]}
-                indicatorColor={tint}
-              >
+          {props.embedded ? (
+            <View style={styles.embeddedLine}>
+              {field}
+              <View testID="agent-input-document-preview-tools" style={styles.embeddedTools}>
                 {chips}
-              </AgentInputScrollableChipRow>
-            ) : (
-              <View style={[styles.chipsContainer, ...chipsStyle]}>{chips}</View>
-            )}
-          </View>
+                {accessoryNodes}
+                {inputExpansion !== undefined && toggleVisible ? (
+                  <AgentInputExpansionToggle expanded={inputExpansion.expanded} onToggle={inputExpansion.onToggle} placement="inline" />
+                ) : null}
+              </View>
+            </View>
+          ) : (
+            <>
+              <View style={styles.fieldFrame}>
+                {field}
+                {accessoryNodes.length > 0 ? (
+                  <View
+                    testID="agent-input-document-preview-tools"
+                    style={[styles.accessories, { width: fieldGeometry.width, height: fieldGeometry.targetSize, top: fieldGeometry.top, right: fieldGeometry.right }]}
+                  >
+                    {accessoryNodes}
+                  </View>
+                ) : null}
+              </View>
+              <View testID="agent-input-document-preview-footer" style={styles.footer}>
+                {actionBarLayout === 'scroll' ? (
+                  <AgentInputScrollableChipRow
+                    containerStyle={styles.chipsContainer}
+                    contentStyle={[...chipsStyle, styles.chipsScroll]}
+                    indicatorColor={tint}
+                  >
+                    {chips}
+                  </AgentInputScrollableChipRow>
+                ) : (
+                  <View style={[styles.chipsContainer, ...chipsStyle]}>{chips}</View>
+                )}
+              </View>
+            </>
+          )}
         </GlassSurface>
       </View>
     );
