@@ -82,6 +82,8 @@ import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from '
 import { useActionApprovalReview, readApprovalCannotRunReason, readApprovalWithheldHint } from './actionApprovalReview';
 import type { ApprovalWorkspaceFileContext } from './useApprovalWorkspaceFileTarget';
 import { useComputerApprovalChoice, type ComputerApprovalDecisionOptions } from './useComputerApprovalChoice';
+import { ExperimentProposal } from '@/components/experiments/ExperimentProposal';
+import { useExperimentStartApprovalChoice } from './useExperimentStartApprovalChoice';
 import { useEnvironmentBindingApprovalChoice } from './useEnvironmentBindingApprovalChoice';
 import { openComputerTargetPickerForSession } from '@/components/computer/openComputerTargetPickerForSession';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -545,6 +547,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     accountLifetime: approvalAccountLifetime,
     resolveOpenPicker: resolveComputerPicker,
   });
+  const experimentChoice = useExperimentStartApprovalChoice({ request: parsed?.kind === 'built_in' ? parsed.request : null, answer: answerComputerRequest });
   const computerAction = computerChoice.presentation;
   const chooseComputerTarget = computerChoice.chooseTarget;
   const handoffTargetApproval = parsed?.kind === 'built_in'
@@ -643,6 +646,10 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
             await bindingChoice.choose();
             return;
           }
+          if (decision === 'approve' && !choice?.computer && experimentChoice.proposal) {
+            experimentChoice.choose();
+            return;
+          }
           if (decision === 'approve' && !choice?.computer && computerChoice.needsChoiceBeforeApprove) {
             computerChoice.chooseTarget();
             return;
@@ -700,7 +707,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         }
       }
     },
-    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, taskReturn, taskReturnWithheld, viewerMayDecide],
+    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, experimentChoice, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, taskReturn, taskReturnWithheld, viewerMayDecide],
   );
   answerWithComputerChoice.current = options => { void decide('approve', { computer: options }); };
 
@@ -1025,6 +1032,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
             </SectionContentRow>
           </ItemGroup>
         ) : null}
+        {experimentChoice.proposal ? <ItemGroup><SectionContentRow><ExperimentProposal subject={experimentChoice.proposal.subject} draft={experimentChoice.proposal.draft} /></SectionContentRow></ItemGroup> : null}
         {parsed.kind === 'built_in' ? <ApprovalReviewFacts
           actionId={parsed.request.actionId} actionArgs={parsed.request.actionArgs} preview={parsed.request.preview}
           execution={parsed.request.execution}

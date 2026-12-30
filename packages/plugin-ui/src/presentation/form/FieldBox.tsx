@@ -302,9 +302,10 @@ export const HAPPIER_FIELD_TEXT_METRICS = Object.freeze({
  * How a text field presents. `field`: the bordered box of a row's control. `document`: long prose a
  * person reads and edits in place (a role's instructions, notes) as a soft filled card at reading
  * size, so it reads like the text it is rather than a form control. `inline`: a short value typed inside a
- * sentence (a time) as a pill at reading size, the shape of the sentence's choices beside it.
+ * sentence (a time) as a pill at reading size, the shape of the sentence's choices beside it. `headline`: the one
+ * short value a window asks for, typed inside its large sentence ("under 2 seconds") at that sentence's size.
  */
-export type HappierFieldTextPresentation = 'field' | 'document' | 'inline';
+export type HappierFieldTextPresentation = 'field' | 'document' | 'inline' | 'headline';
 
 /**
  * The input's own text box inside the field box: the field's text step with no
@@ -340,7 +341,8 @@ export function resolveHappierFieldTextInputMetrics(input: Readonly<{
       textAlignVertical: 'top',
     };
   }
-  const inline = input.presentation === 'inline' ? resolveHappierTypeScale('reading', Platform.OS) : null;
+  const inline = input.presentation === 'inline' ? resolveHappierTypeScale('reading', Platform.OS)
+    : input.presentation === 'headline' ? resolveHappierTypeScale('display', Platform.OS) : null;
   const line = HAPPIER_FIELD_BOX_METRICS.lineHeightPx;
   if (input.multiline) {
     return {
@@ -357,7 +359,8 @@ export function resolveHappierFieldTextInputMetrics(input: Readonly<{
     lineHeight: inline?.lineHeight ?? line,
     padding: 0,
     margin: 0,
-    minHeight: (input.heightPx ?? HAPPIER_FIELD_BOX_METRICS.minHeightPx) - 2 * HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
+    minHeight: input.presentation === 'headline' && inline !== null ? inline.lineHeight + HAPPIER_FIELD_HEADLINE_PADDING_PX
+      : (input.heightPx ?? HAPPIER_FIELD_BOX_METRICS.minHeightPx) - 2 * HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
   };
 }
 
@@ -391,6 +394,16 @@ const HAPPIER_FIELD_DOCUMENT_SHAPE: HappierPortableStyle = Object.freeze({
   borderRadius: HAPPIER_RADIUS_V1.xl,
   paddingRight: HAPPIER_FIELD_BOX_METRICS.paddingLeftPx,
   paddingVertical: HAPPIER_PAGE_METRICS.sectionHeaderGapPx,
+});
+
+/** The headline value's breath above and below its line, together. */
+const HAPPIER_FIELD_HEADLINE_PADDING_PX = 8;
+
+/** A value typed inside a window's large sentence: the box's own corners, the same inset on both sides. */
+const HAPPIER_FIELD_HEADLINE_SHAPE: HappierPortableStyle = Object.freeze({
+  borderRadius: HAPPIER_RADIUS_V1.lg,
+  paddingLeft: HAPPIER_FIELD_BOX_METRICS.paddingLeftPx,
+  paddingRight: HAPPIER_FIELD_BOX_METRICS.paddingLeftPx,
 });
 
 /** A value typed inside a sentence: the pill its choices are, with the same inset on both sides. */
@@ -442,6 +455,7 @@ export function HappierFieldTextBox(props: HappierFieldTextBoxProps) {
             props.multiline ? { paddingVertical: HAPPIER_FIELD_TEXT_METRICS.multilinePaddingVerticalPx } : null,
             props.presentation === 'document' ? HAPPIER_FIELD_DOCUMENT_SHAPE : null,
             props.presentation === 'inline' ? HAPPIER_FIELD_INLINE_SHAPE : null,
+            props.presentation === 'headline' ? HAPPIER_FIELD_HEADLINE_SHAPE : null,
             surfaceBinding.style,
           ]}
         >

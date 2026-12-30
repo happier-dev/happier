@@ -1248,6 +1248,8 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const trailing = props.footerPlacement === 'trailing' && !trailingBelow && !sheet && footer != null && footer !== false;
         // A choice's mark keeps the tile's top end beside a trailing footer (option F): the footer stands under it, so
         // an operation ("…") never pushes the check off the corner.
+        // Without a mark the outline says it alone, so it is as strong on a card as on a compact tile.
+        const ringed = compact || props.selectionMark === 'outline';
         const markBeside = trailing && props.selectionMark !== 'outline';
         const selectionMark = action !== undefined ? null : sheet && !(selected && props.selectionMode === 'multiple')
           ? <HappierRadioMarkShape selected={selected} ink={props.colors.selection} quiet={props.colors.glyph} />
@@ -1319,10 +1321,10 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
             ]}
           >
             {(hover) => (<>
-            {compact && selected && !sheet ? <View
+            {ringed && selected && !sheet ? <View
               testID={tileTestID ? `${tileTestID}:selection-ring` : undefined}
               pointerEvents="none" aria-hidden
-              style={[styles.selectionRing, { borderColor }]} /> : null}
+              style={[styles.selectionRing, compact ? null : styles.selectionRingCard, { borderColor }]} /> : null}
             <SelectionTilePressable
               {...tileKeyboardProps(index, setFocusedKey)}
               {...hover}
@@ -1718,6 +1720,9 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       ...StyleSheet.absoluteFill,
       borderRadius: HAPPIER_FIELD_BOX_METRICS.radiusPx - HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
       borderWidth: HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
+    },
+    selectionRingCard: {
+      borderRadius: 11,
     },
     // Tiles of one row share its height; the press target takes the slack so a footer (readiness) sits
     // on the same line in every tile of the row however long the descriptions above it run.

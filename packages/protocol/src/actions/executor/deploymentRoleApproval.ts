@@ -14,7 +14,7 @@ import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, r
 import { resolveApprovalSurface, sharesAgentApprovalDefault } from '../actionApprovalSurface.js';
 import { isHomeAdmittedPresentUserHostInvocation, readHomeDeliveredContextV1 } from '../invocationAuthority.js';
 import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '../sessionWorkspaceReturnActionIdsV1.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { resolveProfiledActionsSettingsV1 } from '../approvalProfiles.js';
@@ -225,7 +225,13 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   if (requiresPlan && !plan) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
   // Private replay already claimed the exact accepted Artifact decision. It
   // covers this retained plan without turning automation into person consent.
-  const reviewAccepted = Boolean(plan && retained && sameStrictJsonValue(plan, retained)
+  // A Workflow's person-approved input edit answers Start. Only unchanged child
+  // operands retain the original review; other steps use their own policy.
+  const narrowedWorkflowChildren = actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && params.approvalReplay
+    && context.approvedActionReplay?.workflowProposalInputs
+    ? new Set(plan?.children.filter(child => retained?.children.some(before => sameStrictJsonValue(child, before))))
+    : undefined;
+  const reviewAccepted = narrowedWorkflowChildren !== undefined || Boolean(plan && retained && sameStrictJsonValue(plan, retained)
     && (params.approvalReplay || context.approvedActionReplay && witness
       && witness.artifactId === context.approvedActionReplay.artifactId && witness.actionId === actionId
       && witness.requestId === context.actionRequestId && witness.decidingAccountId
@@ -285,6 +291,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       const failure = await admitChildCredentialScope({ action: child.action, role: child.role, input: child.input });
       if (failure) return failure;
     }
+    if (narrowedWorkflowChildren && !narrowedWorkflowChildren.has(child)) continue;
     const childId = typeof child.action === 'string' ? child.action : 'action.invoke';
     const operand = child.input === undefined ? child.scopeInput : child.input;
     const input = typeof child.action === 'string' ? operand : { action: child.action, input: operand };
@@ -317,7 +324,8 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   const prepareProjectFilesExecution = projectFiles?.prepareExecutionContext;
   const prepareExecutionContext = prepareProjectFilesExecution ? async (execution: ActionExecutorContext) =>
     prepareProjectFilesExecution(await prepared?.prepareExecutionContext?.(execution) ?? execution) : prepared?.prepareExecutionContext;
-  return { ...(plan ? { plan } : {}), ...(policies.length ? { policies } : {}),
+  const admittedPlan = narrowedWorkflowChildren ? { children: [...narrowedWorkflowChildren] } : plan;
+  return { ...(admittedPlan ? { plan: admittedPlan } : {}), ...(policies.length ? { policies } : {}),
     ...(admittedChild && !personReviewRequired ? { admittedReviewedChild: true as const } : {}),
     ...(personReviewRequired ? { requiredByPolicy: true as const } : {}),
     ...((prepared?.deciderRequirement || childRequiresPerson) && !reviewAccepted ? { deciderRequirement: 'person' as const } : {}),

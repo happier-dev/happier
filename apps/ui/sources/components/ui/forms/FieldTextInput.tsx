@@ -131,9 +131,9 @@ export type FieldTextInputProps = Readonly<{
     /**
      * `document`: long prose edited in place (a role's instructions) as a soft filled card at reading
      * size that grows with its text. `inline`: a short value typed inside a sentence (a time), as a pill like the
-     * sentence's choices. Default `field`: the bordered box of a row's control.
+     * sentence's choices. `headline`: the one value a window asks for, inside its large sentence. Default `field`: the bordered box of a row's control.
      */
-    presentation?: 'field' | 'document' | 'inline';
+    presentation?: 'field' | 'document' | 'inline' | 'headline';
 }>;
 
 /**
@@ -300,6 +300,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     style={[
                         styles.input,
                         presentation === 'inline' ? styles.inputInline : null,
+                        presentation === 'headline' ? styles.inputHeadline : null,
                         // The input's text box inside the field box is the shared owner's.
                         inputMetrics,
                         // The mono face is for what is typed (a path, a command); an empty field's placeholder is
@@ -353,6 +354,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     inputInline: {
         ...Typography.variant('reading', 'medium'),
+    },
+    inputHeadline: {
+        ...Typography.variant('display'),
     },
     inputMono: {
         ...Typography.mono(),

@@ -5,6 +5,7 @@ import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { frCrews } from './features/crews.fr';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { experiments } from './features/experiments.fr';
 import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -1442,6 +1443,7 @@ function plural({
  */
 export const fr: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['fr'],
+    experiments,
     leveledSettings: leveledSettingsTranslations['fr'],
     planLimit: planLimitTranslations['fr'],
     planInterval: planIntervalTranslations['fr'],

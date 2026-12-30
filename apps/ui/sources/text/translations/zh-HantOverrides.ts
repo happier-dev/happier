@@ -1,6 +1,7 @@
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hant';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { machineRepairTranslations } from './machineRepairTranslations';
+import { experiments } from './features/experiments.zh-Hant';
 import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
@@ -2058,6 +2059,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   capabilities: capabilityKitTranslations.zhHant,
     resourceProposal: resourceProposalTranslations.zhHant,
     alwaysOnLookAfter: { repair: machineRepairTranslations['zh-Hant'] },
+    experiments,
     leveledSettings: leveledSettingsTranslations['zh-Hant'],
     machineMaintenance: {
         windowInEffect: ({ schedule }: { schedule: string }) => `目前生效：${schedule}`,

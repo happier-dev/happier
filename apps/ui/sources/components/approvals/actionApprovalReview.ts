@@ -18,6 +18,7 @@ import { isConfidentialSecretApprovalAction, readConfidentialActionInputsApprova
 import { readResourceProposalApproval } from './resourceProposal/readResourceProposalApproval';
 import { readPromptDocUpdateApproval } from './promptDocApprovalModel';
 import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
+import { readExperimentStartApproval } from './useExperimentStartApprovalChoice';
 import { readApprovalFileSource } from './approvalFileSource';
 import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 import { describeDeploymentBackupConfigureDecision, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
@@ -79,6 +80,8 @@ export type ActionApprovalReview = Readonly<{
     simple: boolean;
     /** The Action's declared button word ("Delete"); null leaves each surface its own default. */
     approveVerb: string | null;
+    /** The experiment an agent proposes; Approve then opens the window that chooses how to try. */
+    experiment: ReturnType<typeof readExperimentStartApproval>;
     /** Only an Action that declares it cannot be undone; never inferred from danger or policy. */
     irreversible: boolean;
     workspaceFileSource: ReturnType<typeof readApprovalFileSource>;
@@ -159,6 +162,7 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
     const docEditProposal = readApprovalDocEditProposal(request);
     const resourceProposal = readResourceProposalApproval(request);
     const visualPreview = resolveApprovalVisualPreview(request);
+    const experiment = readExperimentStartApproval(request);
     const actionId = ActionIdSchema.safeParse(request.actionId);
     const spec = actionId.success ? getActionSpec(actionId.data) : null;
     // Specialized review owns its picker, private entry, refreshed resource selection or visual.
@@ -172,7 +176,9 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         // Someone else's message made the Agent ask for this start: the page says so, a compact row or card can't.
         || isSessionStartApprovalAfterPersonMessage(request.actionId, request.v === 2 ? request.executionOriginV1 : undefined)
         // A Task's result is posted only to readers the person was shown; every other Discussion draft goes as it stands.
-        || (request.actionId === 'discussion.post' ? isDiscussionTaskReturnApproval(request) : Boolean(spec?.approvalNarrowing))
+        // A person may change how an experiment is tried; every other Workflow start is answered as it stands too.
+        || (request.actionId === 'discussion.post' ? isDiscussionTaskReturnApproval(request)
+            : request.actionId === 'workflow.run.start' ? experiment !== null : Boolean(spec?.approvalNarrowing))
         || Boolean(spec?.approvalInputCustody === 'live_only'
             || spec?.approvalResultCustody === 'live_only')
         || readPluginInstallApprovalPendingReview(request.preview) !== null
@@ -190,7 +196,7 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         && spec !== null && spec.inputSchema.safeParse(request.actionArgs).success && !requiresReview;
     return { admission, confidentialAction, confidential, confidentialInputs, capabilityEnable, petImport, promptDocUpdate, docEditProposal, resourceProposal,
         visualPreview, simple, workspaceFileSource: readApprovalFileSource(request),
-        approveVerb: petImport ? t('settingsPets.store.add')
+        experiment, approveVerb: experiment ? t('experiments.chooseHow') : petImport ? t('settingsPets.store.add')
             : describeDeploymentBackupConfigureDecision(request.actionId, request.actionArgs)?.approve
             ?? (spec ? readActionApprovalConfirmLabel(spec.id, request.preview) : null),
         irreversible: spec?.irreversible === true };

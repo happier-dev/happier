@@ -2103,6 +2103,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             )}
 
             {runReport === null ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
+                improve={{ serverId: props.serverId ?? null, ...(props.run.where ? { target: props.run.where } : {}) }}
                 testIDPrefix={`${testIDPrefix}-report`}
                 style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
 

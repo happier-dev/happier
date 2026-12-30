@@ -2915,6 +2915,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       : admittedReplay.input;
     const requestSurface = origin?.success ? origin.data.surface : null;
     const replayCaller = origin?.success ? origin.data.caller : { kind: 'host' as const };
+    const workflowProposalInputs = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+      && request.v === 2 && request.decision?.narrowedInput !== undefined
+      && !sameStrictJsonValue(readRecord(request.actionArgs).inputs, readRecord(admittedReplay.input).inputs)
+      ? { original: readRecord(request.actionArgs).inputs } : undefined;
     // Only this factory's retained host invocation can resume its in-process
     // operation. Durable replay and the deciding caller carry no such ports.
     const retainedLogsLifetime = resolveMachineServiceLogsApprovalLifetime(actionId, replayInput, args.ctx);
@@ -3295,6 +3299,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(actionId === ACCOUNT_DELETE_ACTION_ID_V1 ? { accountErasureConsent: readConfirmedAccountErasureConsentV1(request.preview) } : {}),
           approvedActionReplay: { artifactId: args.artifactId,
           ...(scopedRequesterSessionStart ? { scopedRequesterSessionStart: true as const } : {}),
+          ...(workflowProposalInputs ? { workflowProposalInputs } : {}),
           ...(actionId && sessionFieldBasis?.success ? { sessionStateFieldBasis: { actionId, basis: sessionFieldBasis.data } } : {}),
           ...(actionId && request.environmentApprovalScope !== undefined ? {
             environmentApproval: { actionId, scope: request.environmentApprovalScope },
@@ -3552,7 +3557,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     })().catch((error): ActionExecuteFailure => {
       const failure = normalizeActionExecutorThrownError(error);
-      return effectAttempted
+      return effectAttempted && failure.effectAttempted !== false
         ? projectApprovalExecutionOutcomeUnknownV1({ ok: false, ...failure })
         : { ok: false, ...failure, error: redactBugReportSensitiveText(failure.error) };
     });

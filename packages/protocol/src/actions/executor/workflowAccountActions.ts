@@ -7,7 +7,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDe
   type WorkflowRepositoryDefinitionSummaryV1, type WorkflowRepositoryDefinitionUpdateRequestV1 } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '../../workflows/workflowStartPreparationV1.js';
-import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
+import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
 import { AUTOMATION_ASSIGNMENT_REQUIRED, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
@@ -257,7 +257,7 @@ function isWorkflowRunActionArgs(args: WorkflowActionExecuteArgs): args is RunAc
 }
 
 export type WorkflowStartApprovalPreparationV1 = (args: WorkflowActionExecuteArgs<'workflow.run.start'>,
-  presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>, context?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1>;
+  presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>, context?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure>;
 
 export type WorkflowRunActionOwner = Readonly<{
   prepareStartApproval?: WorkflowStartApprovalPreparationV1;
@@ -296,7 +296,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
   cancelAutomaticCheck?: ActionAutomationCancelV1;
   waitCombined: (args: WorkflowActionExecuteArgs<'workflow.run.wait'>) => Promise<ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | WorkflowActionFailureV1>;
   prepareStartApproval: (args: WorkflowActionExecuteArgs<'workflow.run.start'>,
-  presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>) => Promise<HostReviewedChildrenPreparationV1 | WorkflowActionFailureV1> }> {
+  presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>) => Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure> }> {
   const resolvePreparation = async (rawArgs: WorkflowActionExecuteArgs, readIngress = true) => {
       const resolved = resolveWorkflowActionContext(rawArgs.context);
       if (!resolved.ok) throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
@@ -551,6 +551,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       const prepared = await resolvePreparation(args);
       if (!deps.runs.prepareStartApproval) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
       const result = await deps.runs.prepareStartApproval({ ...args, context: prepared.args.context }, presentationDeps, prepared.context);
+      if ('ok' in result) return result;
       const executeAdmittedAction = result.executeAdmittedAction;
       return { ...result, ...(executeAdmittedAction ? { executeAdmittedAction: (async request => {
         const executionStartedAtMs = Date.now();

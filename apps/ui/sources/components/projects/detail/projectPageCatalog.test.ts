@@ -41,7 +41,7 @@ describe('Project page catalog', () => {
     it('pins the six Project page tabs by default and keeps later built-ins behind More (plan 12 D44)', () => {
         const placements = resolveNavigationPlacements(resolveProjectPageCatalog({ target }));
         expect(placements.pinned.map(item => item.id)).toEqual(['overview', 'code', 'changes', 'scripts', 'services', 'context']);
-        expect(placements.overflow.map(item => item.id)).toEqual(['deployments', 'memory', 'defaults']);
+        expect(placements.overflow.map(item => item.id)).toEqual(['deployments', 'memory', 'experiments', 'defaults']);
         // A person's own choice still pins a later page.
         expect(resolveNavigationPlacements(resolveProjectPageCatalog({ target }), { orderedIds: [], placements: { deployments: 'pinned' } })
             .pinned.map(item => item.id)).toContain('deployments');

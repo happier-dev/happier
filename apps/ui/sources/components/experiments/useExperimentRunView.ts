@@ -1,0 +1,46 @@
+import * as React from 'react';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+
+import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
+import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useStorage } from '@/sync/domains/state/storage';
+import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun } from '@/sync/domains/workflows/experimentRun';
+import { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { t } from '@/text';
+
+import type { ExperimentView } from './experimentView';
+import { readExperimentView } from './experimentViewFromRun';
+
+const describeUsage = (attempt: ExperimentAttempt): string | null => attempt.usage === undefined ? null
+    : formatWorkflowUsageLabel(attempt.usage, { tokens: t('usage.tokens'), input: t('usage.tokenMix.input'), output: t('usage.tokenMix.output') });
+
+const describeUnmeasured = (attempt: ExperimentAttempt): string | undefined =>
+    attempt.reason === undefined ? undefined : describeKnownWorkflowRunFailure(attempt.reason.code, attempt.reason.message)?.message ?? attempt.reason.message;
+
+/** An experiment as its page and the list draw it, over the Run's retained rows; every row's result comes with the index, in one request. */
+export function useExperimentRunView(input: Readonly<{
+    run: WorkflowRunSummaryV1;
+    accountLifetime: ServerAccountScopeLifetime;
+    title: string;
+    maxTries: number | null;
+    spending?: string;
+}>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; failure: unknown }> {
+    const { run, accountLifetime, title, maxTries, spending } = input;
+    const { failure } = useWorkflowRunInvocationHistory(run.id, accountLifetime, { includeContent: true });
+    const storeKey = workflowRunStoreKey(run.id, accountLifetime.scope);
+    const known = useStorage((state) => state.workflowRunInvocationsByRunId[storeKey], { workflowRunInvocationsByRunId: [storeKey] });
+    const experiment = React.useMemo(() => known?.history.loaded !== true ? null : projectExperimentRun(run, selectWorkflowRunWindowInvocations(known, 'history').map((index) => {
+        const progress = selectWorkflowInvocationCurrentOpened(known, index.id)?.progress;
+        return { index, ...(progress ? { progress } : {}) };
+    })), [known, run]);
+    const paused = run.state === 'paused' || run.state === 'pause_requested';
+    const view = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
+        title, maxTries, paused, ...(spending ? { spending } : {}),
+        tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
+        unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
+        describeUsage, describeUnmeasured,
+    }), [experiment, maxTries, paused, spending, title]);
+    return { view, experiment, failure };
+}

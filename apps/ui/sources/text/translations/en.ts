@@ -10,6 +10,7 @@ import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } f
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { experiments } from './features/experiments.en';
 import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -27763,6 +27764,7 @@ const enLocalModels = {
 
 export const en: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['en'],
+    experiments,
     leveledSettings: leveledSettingsTranslations['en'],
     planLimit: planLimitTranslations['en'],
     planInterval: planIntervalTranslations['en'],
@@ -29089,6 +29091,7 @@ type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAu
 
 export type TranslationsEn = EnglishNamespaces33 & Readonly<{
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;
+  experiments: typeof experiments;
   leveledSettings: typeof leveledSettingsTranslations.en;
   planLimit: typeof planLimitTranslations.en;
   planInterval: typeof planIntervalTranslations.en;

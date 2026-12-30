@@ -64,11 +64,13 @@ import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFa
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
-  WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
+  WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema, WorkflowRunStartRequestV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
   isWorkflowLocatorRepairSourceEligible, readWorkflowSourceDefinitionId, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, type WorkflowRolePolicyRefusalV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
-  hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+  hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1, readSuppliedWorkflowShellCommandV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { resolveMachineRpcRoutePolicy } from '../../machines/peer/mediation/rpc/routePolicyV1.js';
+import { RPC_METHODS } from '../../rpc/methods.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
@@ -87,7 +89,7 @@ import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js'
 import { readPersonsYesV1 } from '../actionApprovalPolicy.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildHttpProofV1, readHostAdmittedReviewedChildV1,
-  readHostAdmittedBackupReceiverSetupApplyV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1, readHostReviewedChildRootV1 } from './deploymentRoleChild.js';
+  readHostAdmittedBackupReceiverSetupApplyV1, readHostAdmittedReviewedChildPlanV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1, readHostReviewedChildRootV1 } from './deploymentRoleChild.js';
 import { projectTargetActionApprovalInput } from '../actionApprovalPresentation.js';
 import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgressV1, WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
@@ -121,12 +123,12 @@ import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } fro
 import { answerReader } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema, isJsonObject, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { createRecoveredWorkflowInvocationProgress, normalizeWorkflowInvocationRecoveryInput } from './workflowInvocationRecoveryProgress.js';
-import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecuteArgs } from './types.js';
+import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecuteArgs } from './types.js';
 import { prepareWorkflowRunApprovalPreview } from './workflowRunApproval.js';
 import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
 import { pluginActionDeclarationAlwaysNeedsAccountOwner } from '../../plugins/actions/readOnly.js';
 import { materializeWorkflowTriggerActionDefinition } from './workflowTriggerConsent.js';
-import type { WorkflowRunActionOwner } from './workflowAccountActions.js';
+import { normalizeWorkflowActionThrownError, type WorkflowRunActionOwner } from './workflowAccountActions.js';
 import { admitActionAgentStartV1, resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
 import { readWorkflowDiscussionRoundBindingV1 } from '../../workflows/builtins/catalog.js';
 import { isApiTokenGrantRestrictedV1 } from '../../auth/apiTokenGrantSchemaV1.js';
@@ -140,7 +142,7 @@ import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
   projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1, readWorkflowTestSettlementV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
+import { createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, WorkflowInputErrorV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
   supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
 import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
@@ -398,6 +400,11 @@ function projectRunCallerAccess(census: Pick<WorkflowRunRecipientCensusResponseV
 /** Retained content can be requested by the signed-in person's own Account app. */
 export function canRequestWorkflowRunRetainedHistoryV1(context: ActionExecutorContext): boolean {
   return context.surface === 'ui' && isPresentUserHostInvocation(context) && !context.accountMadeRunContentOnly;
+}
+
+function invalidWorkflowProposalInput(details?: unknown) {
+  return createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters',
+    error: 'invalid_parameters', effectAttempted: false, ...(details === undefined ? {} : { details }) });
 }
 
 function workflowError(code: string, details?: unknown, message = code): Error & { code: string; details?: unknown } {
@@ -1121,11 +1128,6 @@ export async function prepareWorkflowApprovedOperationSnapshot(params: Readonly<
     materializedLeaves: params.snapshot.materializedLeaves }) };
 }
 
-/** Preserve the materializer's fixed operands and the authored references it cannot resolve yet. */
-function readWorkflowApprovedOperationSteps(snapshot: WorkflowAcceptedSnapshotV1): WorkflowApprovedOperationV1['steps'] {
-  return readWorkflowApprovedOperationLeaves(snapshot).map(({ step }) => step);
-}
-
 function readWorkflowApprovedOperationLeaves(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'definition' | 'frozenChildren'> & {
   materializedLeaves: readonly WorkflowAcceptedSnapshotV1['materializedLeaves'][number][];
 }): {
@@ -1279,7 +1281,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   waitAutomaticCheck: ActionAutomationWaitV1;
   cancelAutomaticCheck: ActionAutomationCancelV1;
   prepareStartApproval: (args: WorkflowActionExecuteArgs<'workflow.run.start'>, presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>,
-    ingressContext?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1>;
+    ingressContext?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure>;
   startCombined: (request: WorkflowCombinedRunStartV1, ingressContext?: WorkflowIngressContextV1) => ReturnType<WorkflowRunActionOwner['execute']>;
   waitCombined: (request: WorkflowCombinedRunStartV1, ingressContext?: WorkflowIngressContextV1,
     runId?: string) => Promise<ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse>>;
@@ -1582,6 +1584,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
 
   type PreparedStart = Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; repositoryReview?: WorkflowRepositoryRunReviewCustodyV1;
+    suppliedShellCommandNeedsApproval?: true;
     execute: (context: ActionExecutorContext) => ReturnType<WorkflowRunActionOwner['execute']> }>;
   type CloudApproval = Readonly<{ cloudApproval: HostReviewedChildrenPreparationV1 }>;
 
@@ -1687,14 +1690,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   function prepareStart(args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext: WorkflowIngressContextV1 | undefined,
     combined: WorkflowCombinedRunStartV1 | undefined, approvalOnly: true,
     approvalPresentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>,
-    rebuiltRound?: RebuiltReviewRound): Promise<PreparedStart | CloudApproval>;
+    rebuiltRound?: RebuiltReviewRound): Promise<PreparedStart | CloudApproval | ActionExecuteFailure>;
   function prepareStart(args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext?: WorkflowIngressContextV1,
     combined?: WorkflowCombinedRunStartV1, approvalOnly?: false, approvalPresentationDeps?: undefined,
     rebuiltRound?: RebuiltReviewRound): Promise<PreparedStart>;
   async function prepareStart(args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext?: WorkflowIngressContextV1,
     combined?: WorkflowCombinedRunStartV1, approvalOnly = false,
     approvalPresentationDeps?: Pick<ActionExecutorDeps, 'homeDomainAction'>,
-    rebuiltRound?: RebuiltReviewRound): Promise<PreparedStart | CloudApproval> {
+    rebuiltRound?: RebuiltReviewRound): Promise<PreparedStart | CloudApproval | ActionExecuteFailure> {
     const reviewedRoot = rebuiltRound ? rebuiltRound.reviewedRoot : readHostReviewedChildRootV1(args.context, args.actionId, args.input);
     // A new Workflow admits its own leaves; the caller's leaf stamp belongs
     // only to dispatch of the original admitted Action.
@@ -1718,6 +1721,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (input.managedProjectFiles && readHostReviewedChildOperationV1(args.context,
       args.actionId, input)?.parent.actionId !== args.actionId) throw workflowError('run_access_denied');
     const rawSource = input.source;
+    const proposal = args.context.approvedActionReplay?.workflowProposalInputs;
     const replayRequest = rawSource.kind === 'inline' ? rawSource.replay : undefined;
     const occurrenceReplay = replayRequest?.intent === 'from_occurrence' ? replayRequest : undefined;
     const testStep = rawSource.kind === 'inline' ? rawSource.testStep : undefined;
@@ -1778,6 +1782,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         && prepareRound.input.previousRoundContext.name === WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1
         && prepareRound.input.reviewRound?.kind === 'input'
         && ReviewRoundBindingV1Schema.safeParse(replaySource?.accepted.inputs[prepareRound.input.reviewRound.name]).success);
+    const originalInputs = proposal ? WorkflowRunStartRequestV1Schema.shape.inputs.parse(proposal.original) : undefined;
+    const originalStartInputs = proposal && replaySource
+      ? readWorkflowReplayInputsV1(fullReplay, replaySource.accepted.inputs, originalInputs, input.runId) : originalInputs;
     let startInputs = replayInputs ?? input.inputs;
     if (replayRequest && replaySource && replayInputs && startsAnotherRound) {
       const { state } = replaySource.snapshot.run;
@@ -2240,6 +2247,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const retainedReview = args.context.approvedActionReplay?.repositoryWorkflowReview;
     const reviewedSources = retainedReview === undefined ? undefined : WorkflowRepositoryRunReviewCustodyV1Schema.parse(retainedReview);
     if (reviewedSources && !args.context.presentUserApproval) throw workflowError('approval_required');
+    // A repository review holds the exact accepted graph and workspace. Rebind the
+    // chosen inputs to that graph without reopening the reviewed files or folder.
+    const reviewedSnapshot = reviewedSources?.accepted;
     const startBinding = args.context.externalActionExecutionAuthorization?.binding;
     const hasRequesterPress = requesterConfirmation?.requesterDisclosure.effectiveAccessClass === 'full'
       && startBinding?.fullRequesterStart === true && startBinding.accountEncryptionMode === 'e2ee'
@@ -2253,18 +2263,35 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (!admittedTarget) throw workflowError('target_unavailable',
       actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details,
       'No folder was given for this Workflow to run in. Add --project-directory <path> with --machine-id <id>, or start it from a Session, whose folder it then uses.');
+    const machineAdmission = readHostReviewedChildReceivingAdmissionV1(args.context) ?? args.context.machineAdmission
+      ?? args.context.admittedHostWorkflowRequester;
+    const sharedMachineAdmission = machineAdmission?.machineId === admittedTarget.machineId
+      && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId ? machineAdmission : undefined;
+    const commandMachineRole = resolveMachineRpcRoutePolicy(RPC_METHODS.MACHINES_COMMAND_RUN).sharedMachineAccess;
+    const commandMachineRefusal = !sharedMachineAdmission ? undefined
+      : commandMachineRole === 'custodian_only' ? 'custodian_only'
+        : sharedMachineAdmission.actorAccountId !== accountId || commandMachineRole === 'manage' && sharedMachineAdmission.role !== 'manage'
+          ? 'access_denied' : undefined;
+    // A signed Pool checkout allocates during admission. Only a repository definition needs it for source discovery.
+    const deferCheckout = Boolean(commandMachineRefusal && prepareWorkflowStartRepository
+      && inputSource.kind !== 'repo' && !replaySource && !reviewedSnapshot);
     let controller: ReturnType<typeof currentControllerAuthorization> | undefined;
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
     let missingAgents: WorkflowMissingAgentsV1 | undefined;
-    const materialize = async () => {
+    type StartMaterialization =
+      | ({ kind: 'prepared' } & Omit<PreparedStart, 'execute'>)
+      | { kind: 'existing'; prepared: PreparedStart }
+      | { kind: 'cloud'; approval: CloudApproval }
+      | { kind: 'refused'; failure: ActionExecuteFailure };
+    const materialize = async (): Promise<StartMaterialization> => {
       const requestSelection = input.testSelection;
       let prepared: Readonly<{ project: WorkflowProjectTargetV1; withoutFolder?: boolean }> = { project: admittedTarget };
       const prepareProject = async () => {
-        if (managedWorkspace && !replaySource) prepared = await managedWorkspace.prepare();
+        if (managedWorkspace && !replaySource && !reviewedSnapshot) prepared = await managedWorkspace.prepare();
         return prepared.project;
       };
       const admitWorkspace = async (projectTarget: WorkflowProjectTargetV1) => {
-        if (replaySource || (!deps.admitProjectWorkspace && projectTarget.sessionPlacement?.kind !== 'in_place')) return null;
+        if (replaySource || reviewedSnapshot || (!deps.admitProjectWorkspace && projectTarget.sessionPlacement?.kind !== 'in_place')) return null;
         const admission = await measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
           deps.assertCurrent?.();
           const admitted = await deps.admitProjectWorkspace?.({ projectTarget, executionTargetKind: executionTarget.kind, accountId,
@@ -2285,7 +2312,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       let projectTarget = requestSelection ? admittedTarget : await prepareProject();
       let workspaceAdmissionPromise: ReturnType<typeof admitWorkspace> | undefined;
       const readWorkspaceAdmission = () => workspaceAdmissionPromise ??= admitWorkspace(projectTarget);
-      if (!requestSelection) readWorkspaceAdmission().catch(() => {});
+      if (!requestSelection && !deferCheckout) readWorkspaceAdmission().catch(() => {});
       let agentStartContext: ReturnType<typeof resolveActionAgentStartContextV1> | undefined;
       const readAgentStartContext = () => agentStartContext ??= resolveActionAgentStartContextV1(deps, args.context);
       const resolveMaterialization = () => deps.resolveMaterializationContext
@@ -2306,7 +2333,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
         return projectWorkflowRepositoryDefinitionV1(await repositoryFiles.get(workflow)!);
       };
-      const resolvedDefinitionPromise = readStartDefinition(args, inputSource, ingressContext, replaySource, checkedInline, projectExisting, readRepository);
+      const resolvedDefinitionPromise = reviewedSnapshot ? Promise.resolve({ kind: 'source' as const,
+        definition: reviewedSnapshot.authoredDefinition, definitionValidation: undefined,
+        metadata: reviewedSnapshot.metadata ?? undefined, source: reviewedSnapshot.source })
+        : readStartDefinition(args, inputSource, ingressContext, replaySource, checkedInline, projectExisting, readRepository);
       // Attach rejection handlers so parallel failures never surface as unhandledRejection before ordered awaits.
       materializationPromise?.catch(() => {});
       resolvedDefinitionPromise.catch(() => {});
@@ -2387,7 +2417,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!noMatchingTests) missingAgents = materialization.missingAgents;
       if (requestSelection && !noMatchingTests) {
         projectTarget = await prepareProject();
-        workspaceAdmission = await readWorkspaceAdmission();
+        if (!deferCheckout) workspaceAdmission = await readWorkspaceAdmission();
       }
       const preparedStart = prepareWorkflowRunStartV1({ definition, inputs: startInputs });
       const resolvedInputs = await resolveWorkflowContextInputsV1({ definition, inputs: preparedStart.inputs,
@@ -2412,7 +2442,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           options = result.result;
         }
         const validation = validateInputFieldValue({ field: hint, value: resolvedInputs[field.name]!, type, options });
-        if (validation.status !== 'valid') throw workflowError(validation.reasonCode);
+        if (validation.status !== 'valid') {
+          if (proposal && validation.status === 'invalid') throw invalidWorkflowProposalInput();
+          throw workflowError(validation.reasonCode);
+        }
         if ('hostType' in field.inputType) resolvedInputs[field.name] = validation.value;
         args.context.signal?.throwIfAborted();
         if (type && 'pluginId' in field.inputType) {
@@ -2421,15 +2454,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (!current || current.occurrenceId !== type.occurrenceId) throw workflowError('input_type_retired');
         }
       }
+      if (commandMachineRefusal && !noMatchingTests && readSuppliedWorkflowShellCommandV1(definition, resolvedInputs)) {
+        return { kind: 'refused', failure: { ok: false, effectAttempted: false,
+          errorCode: commandMachineRefusal, error: commandMachineRefusal } };
+      }
+      if (deferCheckout && !noMatchingTests) workspaceAdmission = await readWorkspaceAdmission();
       const prepare = workspaceAdmission?.prepareWorkspace
         ?? (deps.prepareWorkspace ? (definition: WorkflowDefinitionV1) => deps.prepareWorkspace!({ projectTarget, definition }) : undefined);
       const emptyCheckoutRootPath = noMatchingTests && source.kind === 'repo'
         ? (await readWorkspaceAdmission())?.checkoutRootPath : projectTarget.directory;
       if (noMatchingTests && !emptyCheckoutRootPath) throw workflowError('target_unavailable',
         actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details);
-      if (!replaySource && !noMatchingTests && !prepare) throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
+      const acceptedWorkspace = (reviewedSnapshot ?? replaySource?.accepted)?.workspaceTarget;
+      if (!acceptedWorkspace && !noMatchingTests && !prepare) throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
         'workflow_workspace', 'workspace_unavailable').details);
-      const preparedWorkspace = replaySource ? { ok: true as const, workspaceTarget: replaySource.accepted.workspaceTarget }
+      const preparedWorkspace = acceptedWorkspace ? { ok: true as const, workspaceTarget: acceptedWorkspace }
         : noMatchingTests ? { ok: true as const, workspaceTarget: {
           project: { machineId: projectTarget.machineId, directory: projectTarget.directory, checkoutRootPath: emptyCheckoutRootPath!,
             ...(projectTarget.workspaceRefId ? { workspaceRefId: projectTarget.workspaceRefId } : {}) },
@@ -2577,10 +2616,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ? ReviewStartInputSchema.safeParse(resolvedInputs.reviewInput) : undefined;
       const admitsTryIt = rebuiltRound?.reviewRoundAdmitted
         || reviewRequest?.success && reviewTryItReviewerIdsForStartV1(reviewRequest.data).length > 0;
+      const personAdmittedShellCommand = readApprovingAccountId(args.context, combined?.parent ?? args) === accountId
+        || !combined && !reviewedRoot && directPersonSurface && args.context.authority === 'present_user'
+          && !args.context.externalActionCredential && authenticatedStarter?.requester.accountId === accountId;
       // Profile bodies remain in the held Artifact catalog, never frozen Run rules.
       const materialized = await measureActionStartPhaseV1(args.context, 'workflow_materialization',
         () => materializeWorkflowAcceptedSnapshotV1({
         definition, definitionValidation, ...materialization,
+        ...(approvalOnly || personAdmittedShellCommand ? { allowsSuppliedShellCommand: true as const } : {}),
+        ...(proposal ? { originalProposalInputs: originalStartInputs ?? {} } : {}),
+        ...(reviewedSnapshot ? { replay: { snapshot: reviewedSnapshot, reviewedStart: true as const } } : {}),
         holdsOnlyRunKey: 'heldRun' in enc && enc.heldRun !== undefined,
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides,
@@ -2643,6 +2688,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         },
       }));
       if (!materialized.ok) {
+        if (proposal && materialized.error.code === 'invalid_input' && 'issues' in materialized.error
+          && materialized.error.issues?.some(issue => issue.path.startsWith('/inputs/'))) {
+          throw invalidWorkflowProposalInput(materialized.error);
+        }
         if (materialized.error.code === 'target_unavailable' && 'reason' in materialized.error)
           args.context.recordActionStartDiagnostic?.({ phase: 'workflow_materialization', refusalReason: materialized.error.reason });
         throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
@@ -2720,28 +2769,38 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (refusal) throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
       }
       const repositoryDigests = reviewedFiles.length > 0
-        ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : replaySnapshot?.repositoryDigests;
+        ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : (reviewedSnapshot ?? replaySnapshot)?.repositoryDigests;
       const snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
-      if (noMatchingTests || !reviewedFiles.some(file => file.consent !== 'trusted')) return { kind: 'prepared' as const, snapshot };
+      const preparedRun = { kind: 'prepared' as const, snapshot,
+        ...(materialized.hasSuppliedShellCommand && !personAdmittedShellCommand ? { suppliedShellCommandNeedsApproval: true as const } : {}) };
+      if (noMatchingTests || !reviewedFiles.some(file => file.consent !== 'trusted')) return preparedRun;
       // The approved review replays this snapshot without another look at the computer.
       const missing = missingAgents?.refusal();
       if (missing) throw workflowError('target_unavailable', missing);
       const trust = await (await repository)?.captureTrust?.();
-      return { kind: 'prepared' as const, snapshot,
+      return { ...preparedRun,
         repositoryReview: { files: reviewedFiles, accepted: snapshot, ...(trust ? { trust } : {}) } };
     };
-    const preparedStart = reviewedSources ? { kind: 'prepared' as const, snapshot: reviewedSources.accepted } : await materialize();
+    const preparedStart: StartMaterialization = reviewedSnapshot && !proposal
+      ? { kind: 'prepared', snapshot: reviewedSnapshot } : await materialize();
     if (preparedStart.kind === 'existing') return preparedStart.prepared;
     if (preparedStart.kind === 'cloud') return preparedStart.approval;
-    const { snapshot } = preparedStart;
-    const repositoryReview = 'repositoryReview' in preparedStart ? preparedStart.repositoryReview : undefined;
+    if (preparedStart.kind === 'refused') {
+      if (approvalOnly) return preparedStart.failure;
+      throw createActionExecuteFailureError(preparedStart.failure);
+    }
+    const { snapshot, repositoryReview, suppliedShellCommandNeedsApproval } = preparedStart;
     const admittedCallerMode = readController().effectivePermissionMode;
-    return { snapshot, ...(repositoryReview ? { repositoryReview } : {}), execute: async context => {
+    return { snapshot, ...(repositoryReview ? { repositoryReview } : {}),
+      ...(suppliedShellCommandNeedsApproval ? { suppliedShellCommandNeedsApproval } : {}), execute: async context => {
       args = { ...args, context };
       context.signal?.throwIfAborted();
-      if (repositoryReview || reviewedSources && !context.presentUserApproval) throw workflowError('approval_required');
+      if (repositoryReview || reviewedSources && !context.presentUserApproval
+        || suppliedShellCommandNeedsApproval && readApprovingAccountId(context, combined?.parent ?? args) !== accountId) {
+        throw workflowError('approval_required');
+      }
       const missing = await missingAgents?.install(context.signal);
       if (missing) throw workflowError(missing.code, missing);
       if (replaySource) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
@@ -2763,7 +2822,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       // Only the exact witnessed parent review covers its materialized children.
       // Ordinary starts and unsupported deferred/live-only inputs keep per-child approval.
       if (combined || args.context.presentUserApproval) {
-        const steps = readWorkflowApprovedOperationSteps(accepted);
+        const steps = readWorkflowApprovedOperationLeaves(accepted).flatMap(({ leaf, step }) => {
+          if (!proposal) return [step];
+          const action = ActionIdSchema.safeParse(step.actionId);
+          return action.success && readHostAdmittedReviewedChildPlanV1(context.hostReviewedChild, { action: action.data, role: leaf.blockId })
+            ? [step] : [];
+        });
         if (combined && steps.length === 0) throw workflowError('approval_required');
         if (steps.length > 0) {
           try {
@@ -2889,8 +2953,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(accepted.testSelection ? { testSelection: accepted.testSelection } : {}) });
     } };
   };
+  const readStartPreparationFailure = (args: WorkflowActionExecuteArgs<'workflow.run.start'>, error: unknown): ActionExecuteFailure => {
+    if (!args.context.approvedActionReplay?.workflowProposalInputs) throw error;
+    args.context.signal?.throwIfAborted();
+    if (error instanceof WorkflowInputErrorV1) {
+      return invalidWorkflowProposalInput(error.details);
+    }
+    const failure = parseActionExecuteFailure(error) ?? normalizeWorkflowActionThrownError(error, undefined, true, args.actionId);
+    return { ...failure, effectAttempted: false };
+  };
+
   const start = async (args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext?: WorkflowIngressContextV1,
-    combined?: WorkflowCombinedRunStartV1) => await (await prepareStart(args, ingressContext, combined)).execute(args.context);
+    combined?: WorkflowCombinedRunStartV1) => {
+    const prepared = await prepareStart(args, ingressContext, combined).catch((error: unknown) => {
+      throw createActionExecuteFailureError(readStartPreparationFailure(args, error));
+    });
+    return await prepared.execute(args.context);
+  };
 
   /** Opens one row's private progress under its exact row binding. */
   const openProgress = (
@@ -5961,7 +6040,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
   }, prepareStartApproval: async (args, presentationDeps, ingressContext) => {
     deps.assertCurrent?.();
-    const prepared = await prepareStart(args, ingressContext, undefined, true, presentationDeps);
+    const prepared = await prepareStart(args, ingressContext, undefined, true, presentationDeps)
+      .catch((error: unknown) => readStartPreparationFailure(args, error));
+    if ('ok' in prepared) return prepared;
     if ('cloudApproval' in prepared) return prepared.cloudApproval;
     const credentialPreview = await prepareWorkflowRunApprovalPreview(prepared.snapshot, presentationDeps, args.context);
     const replay = readWorkflowFullReplayRequestV1(args.input.source);
@@ -5996,8 +6077,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const asksRequesterDevice = args.context.externalActionExecutionAuthorization?.requesterAccountProjection?.projectRequestRows?.sent !== undefined
       && isHomeAdmittedPresentUserHostInvocation(args.context, args.actionId);
     return { children, ...(approvalPreview ? { approvalPreview } : {}),
-    ...(prepared.repositoryReview ? { requiredByPolicy: true,
-      ...(asksRequesterDevice ? { answeredByRequesterDevice: true } : { deciderRequirement: 'person' }) } as const : {}),
+    ...(prepared.suppliedShellCommandNeedsApproval ? { requiredByPolicy: true, deciderRequirement: 'person' } as const
+      : prepared.repositoryReview ? { requiredByPolicy: true,
+        ...(asksRequesterDevice ? { answeredByRequesterDevice: true } : { deciderRequirement: 'person' }) } as const : {}),
     executeAdmittedAction: async request => {
       deps.assertCurrent?.();
       try {

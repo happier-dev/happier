@@ -55,6 +55,8 @@ export function useWorkflowStartReview(params: Readonly<{
     workspaceRefs: readonly WorkspaceRefV1[];
     anchorRef?: React.RefObject<View | null>;
     waitForStart?: boolean;
+    /** Inputs the opening place already knows; the person can still change them. */
+    initialValues?: Readonly<Record<string, JsonValue | undefined>>;
     choosingTests?: boolean;
     testIDPrefix: string;
 }>): React.ReactElement | null {
@@ -68,7 +70,7 @@ export function useWorkflowStartReview(params: Readonly<{
     const projectDirectoryContext = { serverId, workspaceRefs: params.workspaceRefs };
     /** A Machine Pool held for the next Run instead of `target`. */
     const [runPool, setRunPool] = React.useState<WorkflowPoolProject | null>(null);
-    const [values, setValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>({});
+    const [values, setValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>(params.initialValues ?? {});
     const [rawTextValues, setRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
     const chooseSession = subject.startSessionInput;
     const selectedSession = chooseSession ? ActionSessionAddressV1Schema.safeParse(values[chooseSession]).data : undefined;

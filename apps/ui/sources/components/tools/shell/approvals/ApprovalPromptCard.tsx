@@ -55,6 +55,8 @@ import {
     useProjectCommandApprovalTitle,
 } from '@/components/approvals/ProjectCommandApprovalFacts';
 import { useComputerApprovalChoice, type ComputerApprovalDecisionOptions } from '@/components/approvals/useComputerApprovalChoice';
+import { ExperimentProposal } from '@/components/experiments/ExperimentProposal';
+import { useExperimentStartApprovalChoice } from '@/components/approvals/useExperimentStartApprovalChoice';
 import { useEnvironmentBindingApprovalChoice } from '@/components/approvals/useEnvironmentBindingApprovalChoice';
 import { useActionApprovalReview, readApprovalCannotRunReason, readApprovalWithheldHint } from '@/components/approvals/actionApprovalReview';
 import { ResourceProposalBody, ResourceProposalModeChip } from '@/components/approvals/resourceProposal/ResourceProposalBody';
@@ -533,6 +535,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         // Loaded on the press: the picker reads the Session and the store, which this card never does.
         resolveOpenPicker: resolveDeferredComputerPicker,
     });
+    const experimentChoice = useExperimentStartApprovalChoice({ request: props.approval, answer: answerComputerRequest });
     const computerAction = computerChoice.presentation;
     const chooseComputerTarget = computerChoice.chooseTarget;
     // An agent's cleanup or stop proposal is this approval's body (plan 60 AGW-6): check on view, pick some.
@@ -643,6 +646,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 await bindingChoice.choose();
                 return;
             }
+            if (decision === 'approve' && !choice?.computer && experimentChoice.proposal) {
+                experimentChoice.choose();
+                return;
+            }
             if (decision === 'approve' && !choice?.computer && computerChoice.needsChoiceBeforeApprove) {
                 computerChoice.chooseTarget();
                 return;
@@ -669,7 +676,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         } finally {
             setIsDeciding(false);
         }
-    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
+    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
     answerWithComputerChoice.current = options => { void onDecision('approve', { computer: options }); };
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
@@ -852,6 +859,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             {draftAnswer !== null ? (
                 <DiscussionDraftAnswer testID="approval-prompt-discussion-draft" answer={draftAnswer} />
             ) : null}
+            {experimentChoice.proposal && !settledFailure ? <ExperimentProposal subject={experimentChoice.proposal.subject} draft={experimentChoice.proposal.draft} /> : null}
             {confidentialOutcome ? (
                 <Text testID="approval-prompt-confidential-outcome" style={styles.previewText}>{confidentialOutcome}</Text>
             ) : null}
@@ -899,7 +907,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 <PromptDocApprovalDiff request={promptDocUpdate} serverId={transcriptSource.serverId ?? null}
                     testID="approval-prompt-prompt-doc-diff" />
             // A Computer ask's card already says what and where; only a failure or output adds to it (as on the approval page).
-            ) : computerAction && !failureOutcome && !toolOutput ? null
+            ) : (computerAction || experimentChoice.proposal) && !failureOutcome && !toolOutput ? null
             : shownFields && (deploymentRequest || shownFields.rows.length > 0 || failureOutcome || toolOutput) ? (
                 // A card is not a page section, wherever it sits: its disclosures stay the inline toggle.
                 <ItemGroupRowPositionBoundary>

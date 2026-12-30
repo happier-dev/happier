@@ -52,6 +52,10 @@ export function useWorkflowCatalogStart(params: Readonly<{
     open: boolean;
     onClose: () => void;
     anchorRef?: React.RefObject<View | null>;
+    /** The place this start already stands in (a Project's page); the person can still change it. */
+    initialTarget?: WorkflowAuthoringTarget;
+    /** Inputs this place already knows; the person can still change them. */
+    initialValues?: Parameters<typeof useWorkflowStartReview>[0]['initialValues'];
 }>) {
     const { open, entry } = params;
     const accountLifetime = useWorkflowAccountLifetime();
@@ -85,7 +89,7 @@ export function useWorkflowCatalogStart(params: Readonly<{
         );
     });
     // Undefined until a person chooses; null once they have cleared it.
-    const [chosenTarget, setTarget] = React.useState<WorkflowAuthoringTarget | null>();
+    const [chosenTarget, setTarget] = React.useState<WorkflowAuthoringTarget | null | undefined>(params.initialTarget);
     // Another Home's computers and recent folders can arrive after the sheet opened. They count until a person chooses.
     const target = React.useMemo(
         () => chosenTarget !== undefined ? chosenTarget : resolveTarget(machines) ?? resolveTarget(initialMachines),
@@ -96,6 +100,7 @@ export function useWorkflowCatalogStart(params: Readonly<{
         // Neither the catalog page nor a list can change where it runs: only the sheet can, so it always waits for Start.
         waitForStart: true,
         intentKey: `catalog:${entry.workflow}:${entry.version}`,
+        initialValues: params.initialValues,
         serverId, target, onChangeTarget: setTarget, machines, workspaceRefs,
         testIDPrefix: entry.testIDPrefix,
         subject: {

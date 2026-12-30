@@ -44,7 +44,7 @@ export type FieldBoxColors = Readonly<{
 export function resolveFieldBoxColors(
     theme: FieldBoxTheme,
     state: FieldBoxState = 'idle',
-    presentation: 'field' | 'document' | 'inline' = 'field',
+    presentation: 'field' | 'document' | 'inline' | 'headline' = 'field',
 ): FieldBoxColors {
     if (presentation === 'document') {
         // Prose edited in place: the input fill as a soft card, no border or raised edge until it is invalid.

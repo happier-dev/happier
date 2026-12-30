@@ -5,6 +5,7 @@ import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { jaCrews } from './features/crews.ja';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { experiments } from './features/experiments.ja';
 import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -1482,6 +1483,7 @@ const settingsSessionHandoffTranslationExtensions = {
 
 export const ja: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ja'],
+    experiments,
     leveledSettings: leveledSettingsTranslations['ja'],
     planLimit: planLimitTranslations['ja'],
     planInterval: planIntervalTranslations['ja'],

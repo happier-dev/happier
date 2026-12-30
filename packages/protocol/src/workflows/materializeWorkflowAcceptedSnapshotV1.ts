@@ -19,7 +19,9 @@ import { isExecutionRunStartActionIdV1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
 import { compileActionInputJsonSchema } from '../actions/actionInputJsonSchemaValidation.js';
-import { completeActionSchemaConditionalInput } from '../actions/schemaInputHints.js';
+import { completeActionSchemaConditionalInput, readActionInputLocalKinds } from '../actions/schemaInputHints.js';
+import { matchesConfidentialInputPath } from '../actions/actionInputHintsRuntime.js';
+import { findActionSpec } from '../actions/actionSpecs.js';
 import { getProfileDefaultBackendTarget } from '../profiles/profileCompatibility.js';
 import { isLaunchProfileV2, type AiLaunchProfile } from '../profiles/read.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
@@ -150,7 +152,9 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   testStepPath?: WorkflowRunExecutionSeedV1['fromOccurrencePath'];
   /** Host-opened immutable source, never an authored/client-supplied snapshot. */
   replay?: Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; agentOverride?: WorkflowReplayAgentOverrideV1;
-    reviewScope?: ReviewNewRoundScopeV1; anotherRound?: boolean }>;
+    reviewScope?: ReviewNewRoundScopeV1; anotherRound?: boolean; reviewedStart?: true }>;
+  /** Original values from the same signed proposal. */
+  originalProposalInputs?: WorkflowResolvedInputsV1;
   roleSelection?: Omit<WorkflowRoleSelectionContextV1, 'workflowRoles' | 'runOverrides'>;
   /** Host fact: this executor lacks access to Session content on its Machine. */
   sessionContentPlacement?: WorkflowSessionContentPlacementV1;
@@ -752,16 +756,20 @@ export function workflowInputDefaults(definition: WorkflowDefinitionV1): Workflo
   return Object.fromEntries(definition.inputs.filter(input => input.default !== undefined).map(input => [input.name, input.default!]));
 }
 
+type WorkflowSourceInputFrame = Readonly<{ sourceKey: string; inputs: WorkflowResolvedInputsV1 }>;
+type WorkflowSourceInputOccurrence = WorkflowSourceInputFrame & Readonly<{ path: readonly string[] }>;
+
 async function collectWorkflowSourceInputsV1(definitions: ReadonlyMap<string, WorkflowDefinitionV1>, context: WorkflowBindingContext,
   purpose: 'run' | 'definition', resolveSessionTarget?: ResolveWorkflowSessionTargetV1,
-  includeRootLeaf?: (leaf: WorkflowLeafV1) => boolean) {
-  // Reused child definitions may bind different immutable inputs at each parent use.
-  // Enumerate those admitted values, while invocation identity stays with its ordinary frame.
+  includeRootLeaf?: (leaf: WorkflowLeafV1) => boolean, occurrences?: WorkflowSourceInputOccurrence[]) {
+  // Placement and contract checks use distinct value sets. Approval edits also track each authored invocation path.
   const sourceInputs = new Map<string, WorkflowResolvedInputsV1[]>([['$root', [context.inputs]]]);
   const { origin } = context;
-  const inputFrames = [{ sourceKey: '$root', inputs: context.inputs }];
+  const inputFrames: Array<WorkflowSourceInputFrame & { path?: readonly string[] }> =
+    [{ sourceKey: '$root', inputs: context.inputs, path: occurrences ? [] : undefined }];
   while (inputFrames.length > 0) {
     const frame = inputFrames.pop()!;
+    if (frame.path) occurrences?.push({ ...frame, path: frame.path });
     const authored = definitions.get(frame.sourceKey)!;
     for (const leaf of leavesOf(authored)) {
       if (leaf.kind !== 'workflow' || (frame.sourceKey === '$root' && includeRootLeaf && !includeRootLeaf(leaf))) continue;
@@ -786,9 +794,10 @@ async function collectWorkflowSourceInputsV1(definitions: ReadonlyMap<string, Wo
           }
         }
         const previous = sourceInputs.get(leaf.workflowRef) ?? [];
-        if (previous.some(candidate => sameStrictJsonValue(candidate, inputs))) continue;
-        sourceInputs.set(leaf.workflowRef, [...previous, inputs]);
-        inputFrames.push({ sourceKey: leaf.workflowRef, inputs });
+        const isDistinct = !previous.some(candidate => sameStrictJsonValue(candidate, inputs));
+        if (isDistinct) sourceInputs.set(leaf.workflowRef, [...previous, inputs]);
+        if (isDistinct || frame.path) inputFrames.push({ sourceKey: leaf.workflowRef, inputs,
+          path: frame.path ? [...frame.path, leaf.id] : undefined });
       }
     }
   }
@@ -844,6 +853,25 @@ export async function materializeWorkflowDefinitionAuthorityV1(
   input: Omit<MaterializeWorkflowAcceptedSnapshotV1Input, 'admission'>,
 ): Promise<MaterializeWorkflowDefinitionAuthorityV1Result> {
   return materializeWorkflowV1({ ...input, admission: { kind: 'user' } }, 'definition');
+}
+
+function readProtectedProposalActionInputV1(
+  value: unknown, path: readonly string[], local: ReturnType<typeof readActionInputLocalKinds> | undefined,
+  protectedPaths: readonly (readonly string[])[],
+): readonly (readonly [readonly string[], unknown])[] {
+  const kind = path.length ? local?.read(path) : undefined;
+  if (kind === 'connection' || kind === 'credential'
+    || protectedPaths.some(pattern => matchesConfidentialInputPath(pattern, path))) {
+    return [[path, value]];
+  }
+  return value !== null && typeof value === 'object'
+    ? Object.entries(value).flatMap(([key, child]) => readProtectedProposalActionInputV1(child, [...path, key], local, protectedPaths))
+    : [];
+}
+
+function readProtectedProposalInputV1(field: WorkflowDefinitionV1['inputs'][number]): boolean {
+  const type = field.inputType && 'hostType' in field.inputType ? field.inputType.hostType : undefined;
+  return type === 'savedSecretReference' || type === 'hostedWorkerSecret';
 }
 
 function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV1Input, purpose: 'run'): Promise<MaterializeWorkflowAcceptedSnapshotV1Result>;
@@ -937,7 +965,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           return invalidInput(leaf.id);
         }
         const command = input.context.inputs[name];
-        if (replay && !sameStrictJsonValue(command ?? null, replay.snapshot.inputs[name] ?? null)) {
+        // The outstanding repository Start reuses the reviewed graph and accepts the person's newly chosen value.
+        const editsReviewedStart = replay?.reviewedStart && input.originalProposalInputs !== undefined;
+        if (replay && !editsReviewedStart && !sameStrictJsonValue(command ?? null, replay.snapshot.inputs[name] ?? null)) {
           return invalidInput(leaf.id, workflowInputErrorV1(name, 'invalid_input').issues);
         }
         if (readEmptyOptionalWorkflowCommandInputV1(leaf, definition, input.context.inputs)) continue;
@@ -953,9 +983,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   }
   const { definitions } = forest;
   const concrete = new Map<string, WorkflowDefinitionV1>();
+  const proposalOccurrences: WorkflowSourceInputOccurrence[] | undefined = input.originalProposalInputs ? [] : undefined;
   let sourceInputs: Awaited<ReturnType<typeof collectWorkflowSourceInputsV1>>;
   try {
-    sourceInputs = await collectWorkflowSourceInputsV1(definitions, input.context, purpose, resolveSessionTarget, includeRootLeaf);
+    sourceInputs = await collectWorkflowSourceInputsV1(definitions, input.context, purpose, resolveSessionTarget, includeRootLeaf, proposalOccurrences);
   } catch (error) {
     if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error };
     throw error;
@@ -980,6 +1011,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   }
 
   const materializedLeaves: WorkflowMaterializedLeafV1[] = [];
+  const proposalActionContracts = new Map<string, Pick<WorkflowActionAdmissionContractV1,
+    'inputSchema' | 'secretInputPaths' | 'connectionInputPaths'>>();
   const fixPermissions: AgentPermissionIntentV1[] = [];
   const materializedLeafByKey = new Map<string, WorkflowMaterializedLeafV1>();
   /** Steps that write into a Session that existed before the Run, directly or through the step they continue. */
@@ -1885,7 +1918,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         const admissionContract: WorkflowActionAdmissionContractV1 | undefined | null = frozen && !preparesAnotherRound
           ? frozen.actionContract : await input.effects.readActionContract?.(leaf.actionId);
         if (!admissionContract) return unavailable(leaf.id);
-        const { retrySafe, ...contract } = admissionContract;
+        const { retrySafe, connectionInputPaths, ...contract } = admissionContract;
+        if (input.originalProposalInputs) {
+          const paths = frozen ? (await input.effects.readActionContract?.(leaf.actionId))?.connectionInputPaths : connectionInputPaths;
+          proposalActionContracts.set(`${sourceKey}\u0000${leaf.id}`, { inputSchema: contract.inputSchema,
+            secretInputPaths: contract.secretInputPaths, connectionInputPaths: paths });
+        }
         if (!replay && workflowRetryNeedsConsentV1(leaf.retry, retrySafe === true)) {
           return invalidInput(leaf.id);
         }
@@ -2217,5 +2255,43 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       ...(callerLimits ? { callerLimits } : {}) },
   });
   if (!snapshot.success) return invalidInput();
+  if (input.originalProposalInputs && proposalOccurrences) {
+    const originalContext = { ...input.context, inputs: await resolveWorkflowContextInputsV1({ definition: root,
+      inputs: input.originalProposalInputs, originSessionId: input.context.origin?.originSessionId, resolveSessionTarget }) };
+    const originalOccurrences: WorkflowSourceInputOccurrence[] = [];
+    await collectWorkflowSourceInputsV1(definitions, originalContext, 'run', resolveSessionTarget, includeRootLeaf, originalOccurrences);
+    const protectedValuesByPlace = (occurrences: readonly WorkflowSourceInputOccurrence[]) => {
+      const values = new Set<string>();
+      for (const { sourceKey, path, inputs } of occurrences) {
+        const definition = definitions.get(sourceKey)!;
+        for (const field of definition.inputs) {
+          if (readProtectedProposalInputV1(field) && Object.hasOwn(inputs, field.name)) {
+            values.add(createCanonicalJsonSigningInput([path, 'input', field.name, inputs[field.name]]));
+          }
+        }
+        const context = { ...input.context, inputs };
+        for (const leaf of leavesOf(definition)) {
+          if (leaf.kind !== 'action') continue;
+          const contract = proposalActionContracts.get(`${sourceKey}\u0000${leaf.id}`);
+          if (!contract) continue;
+          const spec = findActionSpec(leaf.actionId);
+          const local = spec && readActionInputLocalKinds(spec);
+          const paths = [...(contract.secretInputPaths ?? []), ...(contract.connectionInputPaths ?? [])].map(path => path.split('.'));
+          for (const item of actionItemContexts(definition, leaf.id, context) ?? [undefined]) {
+            const bound = bindWorkflowActionInputV1(leaf.input, context, leaf.id, 'run', item, contract.inputSchema);
+            for (const [fieldPath, value] of readProtectedProposalActionInputV1(bound, [], local, paths)) {
+              values.add(createCanonicalJsonSigningInput([path, 'action', leaf.id, fieldPath, value]));
+            }
+          }
+        }
+      }
+      return values;
+    };
+    // Loop items may be removed or reordered. A protected value still needs review at its authored place.
+    const reviewed = protectedValuesByPlace(originalOccurrences);
+    for (const valueAtPlace of protectedValuesByPlace(proposalOccurrences)) {
+      if (!reviewed.has(valueAtPlace)) throw new WorkflowInputErrorV1('inputs', 'invalid_input');
+    }
+  }
   return { ok: true, snapshot: snapshot.data, agentStartLeaves, ...(hasSuppliedShellCommand ? { hasSuppliedShellCommand: true } : {}) };
 }

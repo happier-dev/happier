@@ -29,6 +29,7 @@ import type {
     WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import type { RepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
 
 import { callWorkflowAction } from './callWorkflowAction';
@@ -348,7 +349,7 @@ export async function readWorkflowSuiteRunsMemberResults(params: Readonly<{
 }
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
-export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention'] as const;
+export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention', 'experiments'] as const;
 export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
 
 export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
@@ -393,6 +394,8 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
             return { states: ['queued', 'claimed', 'running', 'pause_requested', 'paused', 'interrupted'] };
         case 'attention':
             return { attention: 'required' };
+        case 'experiments':
+            return { starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN };
     }
     throw new Error('Unknown workflow Run window');
 }

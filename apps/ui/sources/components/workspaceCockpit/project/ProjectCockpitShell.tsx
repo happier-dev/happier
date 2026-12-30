@@ -14,6 +14,7 @@ import { ProjectRightPanelServicesView } from '@/components/projects/detail/serv
 import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
 import { ProjectScriptsBody, resolveProjectScriptsWorkspace } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { ProjectContextBody } from '@/components/projects/context/ProjectContextBody';
+import { ProjectExperimentsBody } from '@/components/projects/experiments/ProjectExperimentsBody';
 import { ProjectMemoryBody } from '@/components/projects/memory/ProjectMemoryBody';
 import { ProjectSessionDefaultsBody } from '@/components/projects/sessionDefaults/ProjectSessionDefaultsBody';
 import { ProjectDeploymentsBody } from '@/components/projects/deployments/ProjectDeploymentsBody';
@@ -283,6 +284,10 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
 
     if (props.surface === 'memory') {
         return <ProjectMemoryBody workspaceRef={props.workspaceRef} testID="project-memory-screen" />;
+    }
+
+    if (props.surface === 'experiments') {
+        return <ProjectExperimentsBody workspaceRef={props.workspaceRef} />;
     }
 
     if (props.surface === 'defaults') {

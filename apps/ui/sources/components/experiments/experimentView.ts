@@ -1,0 +1,123 @@
+/**
+ * What the page of one experiment draws. Every value comes from the Run's own invocations
+ * (`projectExperimentRun`); this shape only names what a person reads, so no screen scores a try.
+ */
+export type ExperimentTryOutcome = 'kept' | 'tie' | 'worse' | 'broke' | 'not_confirmed' | 'left_out' | 'unmeasured';
+
+export type ExperimentReadings = Readonly<{ label: 'before' | 'with' | 'again'; values: readonly number[]; value: number }>;
+
+export type ExperimentMustStay = Readonly<{ id: string; name: string; state: 'held' | 'broke' | 'unknown'; detail?: string }>;
+
+export type ExperimentTry = Readonly<{
+    id: string;
+    /** Its place among the tries, from 1. */
+    order: number;
+    /** The one name it has everywhere; a narrow place shortens it. */
+    name: string;
+    change?: string;
+    lesson?: string;
+    /** The best version it was built from and compared with; null is where it started. */
+    baseId: string | null;
+    /** Null when there is no valid measurement: it then has a reason and no height. */
+    value: number | null;
+    outcome: ExperimentTryOutcome;
+    /** Why it wasn't kept, in a few words. */
+    reason?: string;
+    /** One answer for each thing that must stay, in the person's own words. */
+    mustStay?: readonly ExperimentMustStay[];
+    begunDifferently?: boolean;
+    readings: readonly ExperimentReadings[];
+    cost?: string;
+    duration?: string;
+    /** Better than what it was compared with, so measuring it once more can confirm it. */
+    improved?: boolean;
+    /** The commit this version stands on. */
+    revision?: string;
+}>;
+
+export type ExperimentStage = 'queued' | 'needs_you' | 'making' | 'measuring' | 'checking' | 'measuring_again';
+
+export type ExperimentCurrentTry = Readonly<{
+    id: string;
+    order: number;
+    name: string;
+    change?: string;
+    baseId: string | null;
+    begunDifferently?: boolean;
+    stage: ExperimentStage;
+    readingsDone: number;
+    readingsTotal: number;
+    mustStay?: readonly ExperimentMustStay[];
+    readings: readonly ExperimentReadings[];
+}>;
+
+export type ExperimentEnd = 'reached' | 'tries' | 'money' | 'time' | 'stuck' | 'nothing_better' | 'stopped' | 'failed';
+
+export type ExperimentMeasure = Readonly<{
+    /** True when a smaller number is better. */
+    lowerIsBetter: boolean;
+    target: number | null;
+    /** Whether the target itself counts as good enough: "at most 2" does, "under 2" doesn't. */
+    targetIncluded: boolean;
+    /** What the person wants it to think about; far away it is written at the edge. */
+    aim: number | null;
+    format: (value: number) => string;
+    /** The value without its unit, for a sentence that names the unit once. */
+    formatBare: (value: number) => string;
+    formatChange: (from: number, to: number) => string;
+    formatTarget: (value: number) => string;
+}>;
+
+export type ExperimentView = Readonly<{
+    /** Versions that stand side by side, each measured against today, instead of a path of tries that build on each other. */
+    compared?: boolean;
+    /** The person named the version to keep, so it need not be the best one. */
+    chosen?: boolean;
+    title: string;
+    measure: ExperimentMeasure;
+    before: Readonly<{ value: number | null; readings: readonly number[] }>;
+    tries: readonly ExperimentTry[];
+    current: ExperimentCurrentTry | null;
+    bestId: string | null;
+    maxTries: number | null;
+    /** The evaluator's word on the best version, never a comparison made on screen. */
+    reached: boolean;
+    paused: boolean;
+    end: ExperimentEnd | null;
+    /** What measuring the best version again said; null when that didn't happen. When it didn't hold, `bestId` is the one before it. */
+    confirmed: 'held' | 'did_not_hold' | 'not_known' | null;
+    /** The person's own check answered, not the measurement of the tries once more. */
+    confirmedByOwnCheck?: boolean;
+    spending?: string;
+}>;
+
+export const EXPERIMENT_BEFORE_ID = 'before';
+
+/** What speaks against it carries one sign everywhere: it broke something, or it didn't hold. */
+export function isExperimentTryRefused(item: ExperimentTry): boolean {
+    return item.outcome === 'broke' || item.outcome === 'not_confirmed';
+}
+
+export function readExperimentBestValue(view: ExperimentView): number | null {
+    return view.tries.find((item) => item.id === view.bestId)?.value ?? view.before.value;
+}
+
+export function readExperimentBaseValue(view: ExperimentView, baseId: string | null): number | null {
+    return baseId === null ? view.before.value : view.tries.find((item) => item.id === baseId)?.value ?? null;
+}
+
+/** The step a try stands on: what it was built from, or the nearest step below when that one wasn't kept after all. */
+export function resolveExperimentStepId(view: ExperimentView, baseId: string | null, isStep: (id: string) => boolean): string {
+    for (let id = baseId; id !== null; id = view.tries.find((item) => item.id === id)?.baseId ?? null) if (isStep(id)) return id;
+    return EXPERIMENT_BEFORE_ID;
+}
+
+/** What stands open beside the path when nobody chose: the one that runs, else the one that didn't hold, else the best one, else the last. */
+export function resolveExperimentOpenId(view: ExperimentView): string {
+    const fell = view.confirmed === 'did_not_hold' ? view.tries.find((item) => item.outcome === 'not_confirmed')?.id : undefined;
+    return view.current?.id ?? fell ?? view.bestId ?? view.tries.at(-1)?.id ?? EXPERIMENT_BEFORE_ID;
+}
+
+export function listExperimentOpenIds(view: ExperimentView): readonly string[] {
+    return [EXPERIMENT_BEFORE_ID, ...view.tries.map((item) => item.id), ...(view.current ? [view.current.id] : [])];
+}

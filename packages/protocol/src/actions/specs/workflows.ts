@@ -11,6 +11,7 @@ import { deriveActionInputHints } from '../schemaInputHints.js';
 import { actionCliDerivedDefault, type ActionCliBindContext } from '../actionCliProjection.js';
 import { ApprovalProfileIdV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../approvalProfileIdV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, workflowRunSummariesRequireAccountContentV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
@@ -309,6 +310,15 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     ...(actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? { agentMachineReach: 'drive' as const } : {}),
     ...(actionId === 'workflow.run.cancel' ? { allowsUnreadSettings: true as const } : {}),
     executionPlacement: actionId === 'workflow.run.start' || actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 ? 'machine' : 'account',
+    ...(actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? {
+      approvalNarrowing: { narrow: (original: unknown, chosen: unknown) => {
+        const { inputs: _proposed, ...fixed } = readRecord(original);
+        const { inputs: _chosen, ...chosenFixed } = readRecord(chosen);
+        // The reviewed source and every execution operand stay bound. Only
+        // the Run owner opens that exact source and admits the input values.
+        return sameStrictJsonValue(fixed, chosenFixed) ? chosen : null;
+      } },
+    } : {}),
     // Every Action a Run's step executes opens that Run's own ancestry first (readActionWorkflowInvocationContextV1).
     // A detached Review step reads its Project rows and keeps its Review record under the Run's own signed start.
     ...(actionId === 'workflow.run.start' ? { executionChildEffects: ['workflow.run.get', 'workflow.run.invocations.list', 'review.start'] as const } : {}),

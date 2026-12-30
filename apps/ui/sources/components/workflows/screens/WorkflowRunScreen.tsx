@@ -53,6 +53,8 @@ import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
 
 import { useDiscussionTaskSources } from '@/components/discussions/useDiscussionTaskSources';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ExperimentRunPage } from '@/components/experiments/ExperimentRunPage';
+import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
@@ -167,6 +169,7 @@ import {
     presentWorkflowRunTitle,
     resolveWorkflowRunDisplayName,
 } from '../presentation/workflowRunDisplayName';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
@@ -484,7 +487,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const sidePanesAvailable = useDetailsPaneAvailable();
     const detailsPaneAvailable = sidePanesAvailable && props.embedded !== true;
     const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
-        editFailedStep?: string | string[]; review?: string | string[]; runAgain?: string | string[] }>();
+        editFailedStep?: string | string[]; try?: string | string[]; review?: string | string[]; runAgain?: string | string[] }>();
     const runId = props.runId ?? readWorkflowRunId(firstParam(params.runId));
     const routeTarget = props.routeTarget ?? runId;
     const requestedInvocationId = readWorkflowInvocationId(firstParam(params.invocationId));
@@ -2862,12 +2865,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const pausedReviewFeedback = acceptedReview?.contentIdentity === contentIdentity && acceptedReview.invocationId === selectedInvocationId
         && (summary.state === 'paused' || summary.state === 'pause_requested')
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
-    return (
-        <View
-            testID="workflow-run-screen"
-            style={props.embedded ? styles.embeddedRoot : styles.root}
-        >
-            <WorkflowAccountLifetimeProvider value={accountLifetime}><WorkflowRunContent
+    const runPage = <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
                 occurrenceDetails={props.occurrenceDetails?.(summary) ?? (occurrenceTarget
                     ? <WorkflowOccurrenceRunDetails target={occurrenceTarget}
@@ -3124,7 +3122,34 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 selectedContentUnavailable={selectedContentUnavailable}
                 selectedReadState={selectedReadState}
                 contentContainerStyle={contentStyle}
-            /></WorkflowAccountLifetimeProvider>
+            />;
+    // An experiment is a Run of its starter: its own page stands before the Run's steps, in a whole window.
+    const experiment = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
+        && requestedInvocationId === null && props.embedded !== true && accountLifetime !== null ? accountLifetime : null;
+    const maxTries = Number(visibleAcceptedContext?.inputs?.maxTries);
+    return (
+        <View
+            testID="workflow-run-screen"
+            style={props.embedded ? styles.embeddedRoot : styles.root}
+        >
+            <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
+                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} steps={runPage}
+                maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
+                spending={visibleUsageLabel ?? undefined}
+                inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus}
+                onMeasure={canEdit && visibleAcceptedContext !== null ? (inputs) => {
+                    if (!runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) runNow.clearRefusal();
+                    void admitRunAgain(inputs, undefined, true);
+                } : undefined}
+                onOpenSession={(sessionId) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId }) as never)}
+                onOpenExperiments={summary.where?.workspaceRefId ? () => router.push(buildProjectRouteHref({ workspaceRefId: summary.where!.workspaceRefId!, serverId: experiment.scope.serverId,
+                    selection: { kind: 'builtin', page: 'experiments' }, activeRootPath: summary.where!.directory, defaultRootPath: summary.where!.directory }) as never) : undefined}
+                onOpenCommit={(sessionId, revision) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId, suffix: '/commit', query: { sha: revision } }) as never)}
+                onBack={() => safeRouterBack({ router, fallbackHref: '/workflows' })}
+                onPause={canEdit && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('pause'); } : undefined}
+                onResume={canEdit && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('resume'); } : undefined}
+                onStop={canStop && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('cancel'); } : undefined}
+            />}</WorkflowAccountLifetimeProvider>
             {runAgainComposer}
         </View>
     );

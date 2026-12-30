@@ -363,7 +363,9 @@ export function freezeWorkflowActionContractV1(
   if (!output.success) return null;
   const retrySafe = definition.id === undefined ? definition.retrySafe
     : findActionSpec(definition.id)?.retrySafe ?? definition.retrySafe;
+  const connectionInputPaths = definition.inputHints?.fields.filter(field => field.connectedAccountOptions).map(field => field.path);
   return { inputSchema: input.data, outputSchema: output.data,
+    ...(connectionInputPaths?.length ? { connectionInputPaths } : {}),
     secretInputPaths: [...readActionSecretInputPaths(definition, {}, { includeInactive: true })],
     ...(retrySafe === true ? { retrySafe } : {}),
     ...(completion?.success ? { completion: StrictJsonValueSchema.parse(completion.data) } : {}) };
