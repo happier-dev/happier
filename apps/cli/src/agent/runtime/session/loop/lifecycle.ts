@@ -731,7 +731,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             },
           });
         }
-        if (transcriptAdmissionFailure) throw transcriptAdmissionFailure;
+        // Admission already logged the storage failure. Preserve the provider's turn failure.
+        if (transcriptAdmissionFailure && mutation.action !== 'fail') throw transcriptAdmissionFailure;
         if (mutation.action === 'complete' || mutation.action === 'fail') {
           mutation = { ...mutation, automationLifecycleFacts: {
             ...mutation.automationLifecycleFacts, changedFiles: turnState?.changedFiles ?? null,

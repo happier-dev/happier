@@ -5681,7 +5681,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
 });
 
 describe('runSessionLoopLifecycle required transcript admission', () => {
-  it('terminalizes as a typed failure instead of success after an earlier stable tool admission loses custody', async () => {
+  it.each(['turn-complete', 'turn-failed'] as const)('settles %s as failed after required tool output cannot be saved', async kind => {
+    loggerDebugMock.mockClear();
     const baseParams = createLifecycleParams({ policyAgentId: 'cursor' });
     let runtimeEventHandler: RuntimeTurnMessageHandler | null = null;
     const runtime = baseParams.runtime as unknown as {
@@ -5730,7 +5731,13 @@ describe('runSessionLoopLifecycle required transcript admission', () => {
           }));
           await new Promise((resolve) => setImmediate(resolve));
           runtimeEventHandler?.(canonicalRuntimeEvent({
-            kind: 'turn-complete',
+            kind,
+            ...(kind === 'turn-failed' ? {
+              diagnostic: {
+                code: 'usage_limit', severity: 'error', message: 'Usage limit reached',
+                details: { v: 1, source: 'usage_limit' },
+              },
+            } : {}),
             sessionId: 'session-1',
             emittedAtMs: 3,
             turnId: 'turn-required-output',
@@ -5745,14 +5752,22 @@ describe('runSessionLoopLifecycle required transcript admission', () => {
       action: 'complete',
       turnId: 'turn-required-output',
     }));
-    expect(session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'fail',
-      turnId: 'turn-required-output',
-      issue: expect.objectContaining({
-        code: 'runtime_transcript_required_admission_failed',
-        source: 'stream_error',
-      }),
-    }));
+    const turnFailures = session.enqueueSessionTurnMutation.mock.calls.filter(([mutation]) =>
+      mutation.action === 'fail' && mutation.turnId === 'turn-required-output');
+    expect(turnFailures).toEqual([[expect.objectContaining({
+      issue: expect.objectContaining(kind === 'turn-failed'
+        ? { code: 'usage_limit', source: 'usage_limit' }
+        : { code: 'runtime_transcript_required_admission_failed', source: 'stream_error' }),
+    })]]);
+    expect(loggerDebugMock).toHaveBeenCalledWith(
+      '[Test] Required runtime transcript admission failed',
+      expect.objectContaining({ eventKind: 'tool-result' }),
+    );
+    if (kind === 'turn-failed') {
+      const failureNotices = session.enqueueAgentMessageCommitted.mock.calls.filter(([, body]) =>
+        body.type === 'message' && body.message.includes('Usage limit reached'));
+      expect(failureNotices).toHaveLength(1);
+    }
     expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledWith(expect.objectContaining({
       event: 'assistant_message_end',
       turnId: 'turn-required-output',
