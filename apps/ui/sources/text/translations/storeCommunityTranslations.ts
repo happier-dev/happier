@@ -103,6 +103,7 @@ export type StoreCommunityTranslation = Readonly<{
       byline_changed: string;
       invalid_payload: string;
       unknown_gallery_key: string;
+      gallery_changed: string;
       listing_unavailable: string;
       not_found: string;
       too_large: string;
@@ -299,6 +300,8 @@ const en: StoreCommunityTranslation = {
         'Your public profile shows a different name. Use that name as the byline.',
       invalid_payload: 'The Store couldn’t accept this content.',
       unknown_gallery_key: "An image no longer belongs to this listing.",
+      gallery_changed:
+        'The pictures were changed somewhere else. Your changes are still here. Save again to apply them.',
       listing_unavailable: 'This listing can’t take changes right now.',
       not_found: 'Publishing to the Store is off on this Home.',
       too_large: 'This is too large to publish.',
@@ -495,6 +498,8 @@ const ca: StoreCommunityTranslation = {
         'El teu perfil públic mostra un altre nom. Fes servir aquest nom com a signatura.',
       invalid_payload: 'La Store no ha pogut acceptar aquest contingut.',
       unknown_gallery_key: "Una imatge ja no pertany a aquest anunci.",
+      gallery_changed:
+        'Les imatges s’han canviat en un altre lloc. Els teus canvis encara són aquí. Desa de nou per aplicar-los.',
       listing_unavailable: 'Aquest anunci no pot rebre canvis ara mateix.',
       not_found: 'La publicació a la Store està desactivada en aquest Home.',
       too_large: 'És massa gran per publicar-lo.',
@@ -690,6 +695,8 @@ const de: StoreCommunityTranslation = {
         'Dein öffentliches Profil zeigt einen anderen Namen. Verwende diesen Namen als Autorennamen.',
       invalid_payload: 'Der Store konnte diesen Inhalt nicht annehmen.',
       unknown_gallery_key: "Ein Bild gehört nicht mehr zu diesem Eintrag.",
+      gallery_changed:
+        'Die Bilder wurden woanders geändert. Deine Änderungen sind noch da. Speichere noch einmal, um sie zu übernehmen.',
       listing_unavailable: 'Dieser Eintrag kann gerade nicht geändert werden.',
       not_found: 'Das Veröffentlichen im Store ist in diesem Home deaktiviert.',
       too_large: 'Das ist zu groß zum Veröffentlichen.',
@@ -885,6 +892,8 @@ const es: StoreCommunityTranslation = {
         'Tu perfil público muestra otro nombre. Usa ese nombre como firma.',
       invalid_payload: 'La Store no ha podido aceptar este contenido.',
       unknown_gallery_key: "Una imagen ya no pertenece a esta publicación.",
+      gallery_changed:
+        'Las imágenes se han cambiado en otro lugar. Tus cambios siguen aquí. Guarda de nuevo para aplicarlos.',
       listing_unavailable: 'Esta publicación no admite cambios ahora mismo.',
       not_found: 'Publicar en la Store está desactivado en este Home.',
       too_large: 'Es demasiado grande para publicarlo.',
@@ -1080,6 +1089,8 @@ const fr: StoreCommunityTranslation = {
         'Votre profil public affiche un autre nom. Utilisez ce nom comme signature.',
       invalid_payload: 'Le Store n’a pas pu accepter ce contenu.',
       unknown_gallery_key: "Une image ne fait plus partie de cette fiche.",
+      gallery_changed:
+        'Les images ont été modifiées ailleurs. Vos modifications sont toujours là. Enregistrez à nouveau pour les appliquer.',
       listing_unavailable: 'Cette fiche ne peut pas être modifiée pour le moment.',
       not_found: 'La publication dans le Store est désactivée sur ce Home.',
       too_large: 'C’est trop volumineux pour être publié.',
@@ -1275,6 +1286,8 @@ const it: StoreCommunityTranslation = {
         'Il tuo profilo pubblico mostra un altro nome. Usa quel nome come firma.',
       invalid_payload: 'Lo Store non ha potuto accettare questo contenuto.',
       unknown_gallery_key: "Un’immagine non appartiene più a questa scheda.",
+      gallery_changed:
+        'Le immagini sono state modificate altrove. Le tue modifiche sono ancora qui. Salva di nuovo per applicarle.',
       listing_unavailable: 'Questa scheda non può essere modificata in questo momento.',
       not_found: 'La pubblicazione nello Store è disattivata su questo Home.',
       too_large: 'È troppo grande per essere pubblicato.',
@@ -1470,6 +1483,8 @@ const ja: StoreCommunityTranslation = {
         '公開プロフィールに別の名前が表示されています。その名前を表記名にしてください。',
       invalid_payload: 'Store がこの内容を受け付けられませんでした。',
       unknown_gallery_key: "この掲載に含まれなくなった画像があります。",
+      gallery_changed:
+        '画像が別の場所で変更されました。あなたの変更は残っています。もう一度保存すると反映されます。',
       listing_unavailable: 'この掲載は現在変更できません。',
       not_found: 'この Home では Store への公開がオフになっています。',
       too_large: 'サイズが大きすぎて公開できません。',
@@ -1665,6 +1680,8 @@ const pl: StoreCommunityTranslation = {
         'Twój profil publiczny pokazuje inną nazwę. Użyj jej jako podpisu.',
       invalid_payload: 'Store nie mógł przyjąć tej treści.',
       unknown_gallery_key: "Jeden z obrazów nie należy już do tej oferty.",
+      gallery_changed:
+        'Obrazy zmieniono w innym miejscu. Twoje zmiany nadal tu są. Zapisz ponownie, aby je zastosować.',
       listing_unavailable: 'Ten wpis nie przyjmuje teraz zmian.',
       not_found: 'Publikowanie w Store jest wyłączone w tym Home.',
       too_large: 'To jest zbyt duże, by opublikować.',
@@ -1888,6 +1905,8 @@ const pt: StoreCommunityTranslation = {
         'Seu perfil público mostra outro nome. Use esse nome como assinatura.',
       invalid_payload: 'A Store não conseguiu aceitar este conteúdo.',
       unknown_gallery_key: "Uma imagem já não pertence a esta publicação.",
+      gallery_changed:
+        'As imagens foram alteradas em outro lugar. Suas alterações continuam aqui. Salve de novo para aplicá-las.',
       listing_unavailable: 'Esta listagem não aceita alterações agora.',
       not_found: 'A publicação na Store está desativada neste Home.',
       too_large: 'É grande demais para publicar.',
@@ -2083,6 +2102,8 @@ const ru: StoreCommunityTranslation = {
         'В вашем публичном профиле указано другое имя. Используйте его как подпись.',
       invalid_payload: 'Store не смог принять это содержимое.',
       unknown_gallery_key: "Одно из изображений больше не относится к этой публикации.",
+      gallery_changed:
+        'Изображения изменили в другом месте. Ваши правки сохранились здесь. Сохраните ещё раз, чтобы применить их.',
       listing_unavailable: 'Эту публикацию сейчас нельзя менять.',
       not_found: 'Публикация в Store отключена в этом Home.',
       too_large: 'Слишком большой объём для публикации.',
@@ -2296,6 +2317,8 @@ const zhHans: StoreCommunityTranslation = {
       byline_changed: '你的公开资料显示的是另一个名字。请使用该名字作为署名。',
       invalid_payload: 'Store 无法接受此内容。',
       unknown_gallery_key: "有一张图片已不属于此条目。",
+      gallery_changed:
+        '图片已在别处更改。你的更改仍在这里。再次保存即可应用。',
       listing_unavailable: '此条目目前无法修改。',
       not_found: '此 Home 已关闭发布到 Store。',
       too_large: '内容太大，无法发布。',
@@ -2481,6 +2504,8 @@ const zhHant: StoreCommunityTranslation = {
       byline_changed: '你的公開個人檔案顯示的是另一個名字。請使用該名字作為署名。',
       invalid_payload: 'Store 無法接受此內容。',
       unknown_gallery_key: "有一張圖片已不屬於此項目。",
+      gallery_changed:
+        '圖片已在其他地方變更。你的變更仍在這裡。再次儲存即可套用。',
       listing_unavailable: '此項目目前無法修改。',
       not_found: '此 Home 已關閉發佈到 Store。',
       too_large: '內容太大，無法發佈。',

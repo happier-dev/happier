@@ -835,6 +835,7 @@ describe('Store → My listings', () => {
               ?? tabA.findByTestId('store.mine.details.saved')).not.toBeNull());
             expect((await app.inject(assetPath)).rawPayload).toEqual(thirdImage);
             expect(tabA.findByTestId('store.mine.details.failure')).not.toBeNull();
+            expect(tabA.getTextContent()).toContain('The pictures were changed somewhere else. Your changes are still here.');
             expect(galleryOrder(tabA)).toEqual(pendingOrder);
             expect(tabA.findByTestId('store.mine.details.save')?.props.disabled).toBe(false);
           }
