@@ -1974,8 +1974,7 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
   it('drains back-to-back provider turns while steer is disabled and preserves prior failure outcome', async () => {
     let providerTurnActive = false;
     let waitCalls = 0;
-    const t1Completion = createDeferred<AcpTurnOutcome>();
-    const t2Completion = createDeferred<AcpTurnOutcome>();
+    const providerCompletions = Array.from({ length: 17 }, () => createDeferred<AcpTurnOutcome>());
     const mutations: SessionTurnMutationV1[] = [];
     const lifecycle = createSessionTurnLifecycle({
       sessionId: 'back-to-back-provider-turns',
@@ -1989,8 +1988,8 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
       sendPromptWithEvidence,
       waitForResponseComplete: vi.fn(() => {
         waitCalls += 1;
-        if (waitCalls === 1) return t1Completion.promise;
-        if (waitCalls === 2) return t2Completion.promise;
+        const completion = providerCompletions[waitCalls - 1];
+        if (completion) return completion.promise;
         return Promise.resolve({ kind: 'completed' as const, stopReason: 'end_turn' as const });
       }),
     };
@@ -2016,26 +2015,27 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     backend.emit({ type: 'status', status: 'running' });
     runtime.beginTurn();
 
-    const sendPromise = runtime.sendPromptWithMeta({ text: 'after T1 and T2' });
-    await expect.poll(() => waitCalls).toBe(1);
-
-    // T1 fails and T2 immediately starts before T1's waiter resumes.
-    base.emit({ type: 'status', status: 'idle', turnFinished: true });
-    t1Completion.resolve({ kind: 'failed', error: new Error('T1 failed') });
-    providerTurnActive = true;
-    base.emit({ type: 'status', status: 'running' });
-
-    await expect.poll(() => waitCalls).toBe(2);
-    providerTurnActive = false;
-    base.emit({ type: 'status', status: 'idle', turnFinished: true });
-    t2Completion.resolve({ kind: 'completed', stopReason: 'end_turn' });
-
-    await sendPromise;
+    const sent = runtime.sendPromptWithMeta({ text: 'after the provider turns' });
+    let sendError: unknown;
+    void sent.catch((error: unknown) => { sendError = error; });
+    for (const [index, completion] of providerCompletions.entries()) {
+      await expect.poll(() => sendError ?? waitCalls).toBe(index + 1);
+      const hasNext = index + 1 < providerCompletions.length;
+      providerTurnActive = hasNext;
+      base.emit({ type: 'status', status: 'idle', turnFinished: true });
+      completion.resolve(index === 0
+        ? { kind: 'failed', error: new Error('First provider turn failed') }
+        : { kind: 'completed', stopReason: 'end_turn' });
+      if (hasNext) base.emit({ type: 'status', status: 'running' });
+    }
+    await sent;
     await runtime.flushTurn();
 
-    expect(sendPromptWithEvidence).toHaveBeenCalledTimes(1);
-    expect(sendPromptWithEvidence).toHaveBeenCalledWith('sess_main', 'after T1 and T2');
-    expect(waitCalls).toBe(3);
-    expect(mutations.map((m) => m.action)).toEqual(['begin', 'fail', 'begin', 'complete', 'begin', 'complete']);
+    expect(sendPromptWithEvidence).toHaveBeenCalledExactlyOnceWith('sess_main', 'after the provider turns');
+    expect(waitCalls).toBe(providerCompletions.length + 1);
+    expect(mutations.map(m => m.action)).toEqual([
+      'begin', 'fail',
+      ...providerCompletions.flatMap(() => ['begin', 'complete']),
+    ]);
   });
 });

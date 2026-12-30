@@ -2696,6 +2696,34 @@ export function createAcpRuntime(params: {
     });
   };
 
+  const submitSteerPrompt = async (
+    b: AcpRuntimeBackend,
+    providerSessionId: string,
+    turn: RuntimeTurnState,
+    prompt: string,
+    options?: InFlightSteerPromptOptions,
+  ): Promise<AcpPromptSubmissionEvidence | null> => {
+    if (!b.sendSteerPrompt && !b.sendSteerPromptWithEvidence) {
+      throw new Error(`${params.provider} ACP backend does not support in-flight steer`);
+    }
+    if (acpTraceMarkersEnabled) {
+      recordToolTraceEvent({
+        direction: 'outbound',
+        sessionId: providerSessionId,
+        protocol: 'acp',
+        provider: params.provider,
+        kind: 'trace-marker',
+        payload: { event: 'acp_in_flight_steer' },
+      });
+    }
+    // Queue the row cut in provider-event order without holding delivery behind transcript writes.
+    scheduleSteerRowCut(turn);
+    if (b.sendSteerPromptWithEvidence) return await b.sendSteerPromptWithEvidence(providerSessionId, prompt, options);
+    if (options === undefined) await b.sendSteerPrompt!(providerSessionId, prompt);
+    else await b.sendSteerPrompt!(providerSessionId, prompt, options);
+    return null;
+  };
+
   const rebindHostTurn = (): RuntimeTurnState => {
     const adoptingTurn = !turnState.turnInFlight && turnState.currentTurnId !== null && !turnState.turnAborted;
     if (adoptingTurn) {
@@ -2715,6 +2743,7 @@ export function createAcpRuntime(params: {
     priorTurn: RuntimeTurnState,
     priorCompletion?: Promise<AcpTurnOutcome | void>,
   ): Promise<RuntimeTurnState> => {
+    const generation = runtimeGeneration;
     if (pendingTurnSettlement) {
       await pendingTurnSettlement.catch((error) => {
         logger.debug(`[${params.provider}] Prior turn settlement failed before host prompt submission`, error);
@@ -2737,6 +2766,9 @@ export function createAcpRuntime(params: {
         });
       }
     }
+    if (runtimeGeneration !== generation) {
+      throw createRejectedBeforeProviderEffectError(new Error('ACP runtime reset before prompt delivery'));
+    }
     return rebindHostTurn();
   };
 
@@ -2747,7 +2779,9 @@ export function createAcpRuntime(params: {
     hostInputLocalId?: string | null,
   ): Promise<void> => {
     let turn = turnState;
-    if (!sessionId) {
+    const generation = runtimeGeneration;
+    const providerSessionId = sessionId;
+    if (!providerSessionId) {
       throw createRejectedBeforeProviderEffectError(
         new Error(`${params.provider} ACP session was not started`),
       );
@@ -2765,7 +2799,10 @@ export function createAcpRuntime(params: {
     const canSteerProviderTurn = inFlightSteerEnabled && Boolean(b.sendSteerPromptWithEvidence || b.sendSteerPrompt);
     let submittedCallbackCalled = false;
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (;;) {
+      if (runtimeGeneration !== generation) {
+        throw createRejectedBeforeProviderEffectError(new Error('ACP runtime reset before prompt delivery'));
+      }
       if (turn.adoptedProviderTurn && b.hasActiveProviderTurn?.() !== true) {
         turn = await settlePriorProviderTurnAndRebind(turn);
       }
@@ -2773,16 +2810,14 @@ export function createAcpRuntime(params: {
       let submissionEvidence: AcpPromptSubmissionEvidence | null = null;
       let handledAsSteer = false;
 
-      const MAX_PROVIDER_TURN_HANDOFF_ITERATIONS = 16;
-      let providerTurnHandoffIterations = 0;
       while (b.hasActiveProviderTurn?.() === true && !handledAsSteer) {
-        if (providerTurnHandoffIterations >= MAX_PROVIDER_TURN_HANDOFF_ITERATIONS) {
-          throw createRejectedBeforeProviderEffectError(
-            new Error(`${params.provider} ACP backend remained in an active provider turn after ${MAX_PROVIDER_TURN_HANDOFF_ITERATIONS} handoff attempts`),
-          );
-        }
-        providerTurnHandoffIterations += 1;
         if (!canSteerProviderTurn) {
+          if (!b.waitForResponseComplete) {
+            throw createRejectedBeforeProviderEffectError(
+              new Error(`${params.provider} ACP backend cannot await the active provider turn`),
+              'provider_rejected_before_acceptance',
+            );
+          }
           const priorCompletion = waitForTurnResponse(b, turn);
           try {
             await priorCompletion;
@@ -2793,7 +2828,6 @@ export function createAcpRuntime(params: {
           continue;
         }
 
-        scheduleSteerRowCut(turn);
         const steerOptions: InFlightSteerPromptOptions | undefined = (metadata || hostInputLocalId)
           ? {
               ...(metadata ? { metadata } : {}),
@@ -2801,13 +2835,7 @@ export function createAcpRuntime(params: {
             }
           : undefined;
         try {
-          if (b.sendSteerPromptWithEvidence) {
-            submissionEvidence = await b.sendSteerPromptWithEvidence(sessionId, prompt, steerOptions);
-          } else if (steerOptions === undefined) {
-            await b.sendSteerPrompt!(sessionId, prompt);
-          } else {
-            await b.sendSteerPrompt!(sessionId, prompt, steerOptions);
-          }
+          submissionEvidence = await submitSteerPrompt(b, providerSessionId, turn, prompt, steerOptions);
           handledAsSteer = true;
         } catch (steerError) {
           if (
@@ -2825,15 +2853,15 @@ export function createAcpRuntime(params: {
       if (!handledAsSteer) {
         try {
           if (metadata && b.sendPromptPayloadWithEvidence) {
-            submissionEvidence = await b.sendPromptPayloadWithEvidence(sessionId, { text: prompt, meta: metadata });
+            submissionEvidence = await b.sendPromptPayloadWithEvidence(providerSessionId, { text: prompt, meta: metadata });
           } else if (metadata && b.sendPromptPayload) {
-            await b.sendPromptPayload(sessionId, { text: prompt, meta: metadata });
+            await b.sendPromptPayload(providerSessionId, { text: prompt, meta: metadata });
           } else if (b.sendPromptWithEvidence) {
             submissionEvidence = hostInputLocalId
-              ? await b.sendPromptWithEvidence(sessionId, prompt, { hostInputLocalId })
-              : await b.sendPromptWithEvidence(sessionId, prompt);
+              ? await b.sendPromptWithEvidence(providerSessionId, prompt, { hostInputLocalId })
+              : await b.sendPromptWithEvidence(providerSessionId, prompt);
           } else {
-            await b.sendPrompt(sessionId, prompt);
+            await b.sendPrompt(providerSessionId, prompt);
           }
         } catch (error) {
           rethrowAcpPromptSubmissionError(error, turn);
@@ -2890,7 +2918,6 @@ export function createAcpRuntime(params: {
         if (
           handledAsSteer
           && !acceptedPublished
-          && attempt === 0
           && error instanceof AcpPromptSubmissionPhaseError
           && error.phase === 'rejected_before_effect'
           && b.hasActiveProviderTurn?.() !== true
@@ -3214,58 +3241,21 @@ export function createAcpRuntime(params: {
         throw new Error(`${params.provider} ACP session was not started`);
       }
 
-      // Provider-agnostic trace marker so the provider harness can assert that the second message
-      // was routed through in-flight steer (STIR-style) instead of interrupting the turn.
-      //
-      // This is emitted before awaiting the backend RPC so harness-level assertions reflect routing
-      // (which is what we control) even when a vendor blocks/queues steer prompts internally.
-      if (acpTraceMarkersEnabled) {
-        recordToolTraceEvent({
-          direction: 'outbound',
-          sessionId,
-          protocol: 'acp',
-          provider: params.provider,
-          kind: 'trace-marker',
-          payload: { event: 'acp_in_flight_steer' },
-        });
-      }
-
       const b = await ensureBackend();
-      if (!b.sendSteerPrompt && !b.sendSteerPromptWithEvidence) {
-        throw new Error(`${params.provider} ACP backend does not support in-flight steer`);
-      }
-      // ACP output carries no message identity, so the reply to a steered message would extend
-      // the assistant row streamed before it. Cut that row in provider-event order; the steer is
-      // not held behind the row's durable commit.
-      // An agent that finishes the reply it is streaming before answering the steer keeps that
-      // reply's remaining text in the current row; the row closes at the reply's usage report.
-      // A reply that has not started yet (empty row) also comes before the steer's answer.
-      const steeredTurn = turnState;
-      scheduleSteerRowCut(steeredTurn);
       const {
         onProviderPromptAccepted, onProviderPromptRejected, onProviderPromptUnconfirmed, ...deliveryIdentity
       } = options ?? {};
-      let submissionEvidence: AcpPromptSubmissionEvidence | null = null;
-      if (b.sendSteerPromptWithEvidence) {
-        try {
-          submissionEvidence = await b.sendSteerPromptWithEvidence(
-            sessionId,
-            prompt,
-            options === undefined ? undefined : deliveryIdentity,
-          );
-        } catch (error) {
-          if (error instanceof AcpPromptSubmissionPhaseError) {
-            if (error.phase === 'rejected_before_effect') {
-              throw createRejectedBeforeProviderEffectError(error, 'provider_rejected_before_acceptance');
-            }
-            throw new ProviderPromptSubmissionUnconfirmedError(error);
+      let submissionEvidence: AcpPromptSubmissionEvidence | null;
+      try {
+        submissionEvidence = await submitSteerPrompt(b, sessionId, turnState, prompt, options === undefined ? undefined : deliveryIdentity);
+      } catch (error) {
+        if (error instanceof AcpPromptSubmissionPhaseError) {
+          if (error.phase === 'rejected_before_effect') {
+            throw createRejectedBeforeProviderEffectError(error, 'provider_rejected_before_acceptance');
           }
-          throw error;
+          throw new ProviderPromptSubmissionUnconfirmedError(error);
         }
-      } else if (options === undefined) {
-        await b.sendSteerPrompt!(sessionId, prompt);
-      } else {
-        await b.sendSteerPrompt!(sessionId, prompt, deliveryIdentity);
+        throw error;
       }
       if (submissionEvidence?.kind === 'effect_may_have_occurred') {
         void submissionEvidence.finalResponseEvidence.then(
