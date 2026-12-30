@@ -392,7 +392,13 @@ describe('removeServerProfileUiAction', () => {
         }
     });
 
-    it.each([false, true])('retires the displaced certificate after Replace and Forget (shared: %s)', async (shared) => {
+    it.each([
+        { startWithMain: false, otherBinding: 'none' },
+        { startWithMain: false, otherBinding: 'shared' },
+        { startWithMain: true, otherBinding: 'none' },
+        { startWithMain: true, otherBinding: 'shared' },
+        { startWithMain: true, otherBinding: 'replacement' },
+    ] as const)('retires only the displaced certificate after Replace and Forget ($startWithMain, $otherBinding)', async ({ startWithMain, otherBinding }) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const localStorage = installLocalStorageMock();
         nativeBindings.active = true;
@@ -401,8 +407,12 @@ describe('removeServerProfileUiAction', () => {
         const otherOrigin = 'https://gateway.example.test:10443';
         const alternate = alternateOrigin + '/home';
         const main = mainOrigin + '/home';
+        const oldAddress = startWithMain ? main : alternate;
+        const nextAddress = startWithMain ? alternate : main;
+        const oldOrigin = new URL(oldAddress).origin;
+        const nextOrigin = new URL(nextAddress).origin;
         const serverIdentityId = 'srv_replaced_certificate_address';
-        const { adoptHomeProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { adoptHomeProfile, getServerProfileById, subscribeServerProfiles } = await import('@/sync/domains/server/serverProfiles');
         const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
         const { prepareHomeAtAddress, connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
         const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
@@ -416,37 +426,60 @@ describe('removeServerProfileUiAction', () => {
             if (path.endsWith('/v1/features')) return Response.json(features);
             return new Response(null, { status: 404 });
         }));
+        let unsubscribe: (() => void) | undefined;
         try {
             const saved = await adoptHomeProfile({
                 descriptor: { serverUrl: main, canonicalServerUrl: main, homeServerIdentityId: serverIdentityId },
-                addressSelection: { enteredUrl: alternate, canonicalServerUrl: main, serverIdentityId, useCanonical: false },
+                ...(!startWithMain ? { addressSelection: { enteredUrl: alternate, canonicalServerUrl: main, serverIdentityId, useCanonical: false } } : {}),
                 source: 'manual',
             });
-            if (shared) {
-                await upsertServerProfile({ serverUrl: alternateOrigin + '/another-home', name: 'Another Home' });
+            if (otherBinding === 'shared') {
+                const otherMain = 'https://other-home.example.test';
+                const otherId = 'srv_shares_displaced_certificate_origin';
+                await adoptHomeProfile({
+                    descriptor: { serverUrl: otherMain, canonicalServerUrl: otherMain, homeServerIdentityId: otherId },
+                    addressSelection: { enteredUrl: oldOrigin + '/another-home', canonicalServerUrl: otherMain, serverIdentityId: otherId, useCanonical: false },
+                    source: 'manual',
+                });
             }
-            nativeBindings.bindings.set(alternateOrigin, 'alternate');
-            nativeBindings.bindings.set(mainOrigin, 'main');
+            nativeBindings.bindings.set(oldOrigin, 'old');
+            nativeBindings.bindings.set(nextOrigin, 'next');
             nativeBindings.bindings.set(otherOrigin, 'unrelated');
-            expect(resolveHomeConnectionAddress(saved)).toBe(alternate);
-
-            const input = { serverUrl: main, source: 'manual' as const, confirmCanonicalUrl: async () => true };
+            expect(resolveHomeConnectionAddress(saved)).toBe(oldAddress);
+            const confirmCanonicalUrl = vi.fn(async () => true);
+            const input = { serverUrl: nextAddress, source: 'manual' as const, confirmCanonicalUrl };
             const prepared = await prepareHomeAtAddress(input);
             if (prepared.kind !== 'prepared') throw new Error('expected a prepared address replacement');
             const cancelled = new AbortController();
             cancelled.abort();
             await expect(prepared.save(cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' });
-            expect(nativeBindings.bindings.get(alternateOrigin)).toBe('alternate');
+            expect(nativeBindings.bindings.get(oldOrigin)).toBe('old');
 
+            if (otherBinding === 'replacement') {
+                // Simulate the native store replacing the binding as the new address is published.
+                unsubscribe = subscribeServerProfiles(() => {
+                    const current = getServerProfileById(saved.id);
+                    if (current && resolveHomeConnectionAddress(current) === nextAddress) {
+                        nativeBindings.bindings.set(oldOrigin, 'replacement');
+                    }
+                });
+            }
+            confirmCanonicalUrl.mockClear();
             const replaced = await connectHomeAtAddress(input);
+            if (startWithMain) {
+                expect(confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: oldAddress, nextUrl: nextAddress });
+            }
             if (replaced.kind !== 'connected') throw new Error('expected a saved address replacement');
             expect(replaced.profile.id).toBe(saved.id);
-            expect(resolveHomeConnectionAddress(replaced.profile)).toBe(main);
-            await removeServerProfileUiAction({ profileId: replaced.profile.id, serverUrl: main });
-            expect(nativeBindings.bindings).toEqual(shared
-                ? new Map([[alternateOrigin, 'alternate'], [otherOrigin, 'unrelated']])
-                : new Map([[otherOrigin, 'unrelated']]));
+            expect(resolveHomeConnectionAddress(replaced.profile)).toBe(nextAddress);
+            expect(nativeBindings.bindings.get(nextOrigin)).toBe('next');
+            const remaining = new Map([[otherOrigin, 'unrelated']]);
+            if (otherBinding === 'shared') remaining.set(oldOrigin, 'old');
+            if (otherBinding === 'replacement') remaining.set(oldOrigin, 'replacement');
+            await removeServerProfileUiAction({ profileId: replaced.profile.id, serverUrl: replaced.profile.serverUrl });
+            expect(nativeBindings.bindings).toEqual(remaining);
         } finally {
+            unsubscribe?.();
             localStorage.restore();
         }
     });

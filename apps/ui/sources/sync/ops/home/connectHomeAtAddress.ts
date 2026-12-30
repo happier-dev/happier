@@ -445,9 +445,7 @@ async function connectAtPreparedAddress(
     const save = async (signal?: AbortSignal): Promise<ServerProfile> => {
         throwIfAborted(signal);
         if (!existing || (addressSelection?.selectedBy !== 'person' && !approvedAddressChange)) return publish(signal);
-        const previous = getServerProfileById(existing.id);
-        const canonicalOrigin = resolveHomeClientCertificateOrigin(canonicalServerUrl);
-        const origins = resolveSavedHomeCertificateOrigins(previous).filter(origin => origin !== canonicalOrigin);
+        const origins = resolveSavedHomeCertificateOrigins(getServerProfileById(existing.id));
         if (origins.length === 0) return publish(signal);
 
         const bindingIds = await Promise.all(origins.map(readSavedHomeClientCertificateBindingId));
