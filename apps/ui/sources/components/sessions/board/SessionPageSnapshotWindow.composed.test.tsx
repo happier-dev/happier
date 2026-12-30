@@ -90,6 +90,7 @@ it('posts into a Discussion only with the people the window showed, as one copy 
     let answer = Promise.resolve();
     let hangs: 'readers' | 'message' = 'message';
     let olderHome = true;
+    let shown = Promise.resolve();
     const messages: Readonly<{ localId: string; content: unknown }>[] = [];
     const discussion = { id: 'shop-crew', ownerAccountId: 'keeper', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
         creationLocalId: 'crew', titleContent: { t: 'plain', v: { v: 1, title: 'Shop crew' } },
@@ -114,6 +115,7 @@ it('posts into a Discussion only with the people the window showed, as one copy 
                 const headers = new Headers(init?.headers);
                 const receipt = readers.join('+');
                 const reviewed = headers.get(DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1);
+                if (!reviewed) await shown;
                 if (reviewed && hangs === 'readers') await answer;
                 return Response.json({ discussionId: 'shop-crew', ownerAccountId: 'keeper', access: 'owner', participants: [],
                     grants: readers.map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper', display: { name: accountId } })),
@@ -149,8 +151,16 @@ it('posts into a Discussion only with the people the window showed, as one copy 
         await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.readers-unavailable')).not.toBeNull());
         expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(true);
         olderHome = false;
+        // Nothing can go out while the readers are still being read.
+        let show = () => {};
+        shown = new Promise<void>(resolve => { show = resolve; });
         await screen.pressByTestIdAsync('page-snapshot.readers-retry');
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.readers-unavailable')).toBeNull());
+        expect(screen.getTextContent()).not.toContain('Visible to');
+        expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(true);
+        await act(async () => show());
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible to Sam'));
+        expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(false);
         expect(screen.getTextContent()).toContain('Everybody in Shop crew sees it');
 
         // Helena joins while the window is open: nothing goes out, and the window shows her before the next press.

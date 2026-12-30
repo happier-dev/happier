@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { describeDiscussionAudience, useDiscussionReviewedAudience, type DiscussionReviewedAudience } from '@/components/discussions/discussionAudience';
+import { reachesOnlyAccount, useDiscussionReviewedAudience } from '@/components/discussions/discussionAudience';
+import { DiscussionAudienceLine } from '@/components/discussions/DiscussionAudienceLine';
 import { discussionFailureLabel, readersWithoutKeyLabel } from '@/components/discussions/discussionFailureLabel';
 import { DiscussionRowMark, readDiscussionRowSecondLine } from '@/components/discussions/discussionRowContent';
 import { useWritableDiscussions } from '@/components/discussions/useWritableDiscussions';
@@ -15,7 +16,6 @@ import { Avatar } from '@/components/ui/avatar/Avatar';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createDiscussionEditionPost, createPersonEditionPost, readPersonAudience, recipientsOf, type TaskReturnEdition } from '@/sync/ops/discussions/returnTaskEdition';
@@ -58,7 +58,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     }, [discussionId, person, repository, scope]);
     const at = person ? personRow(person.accountId) : discussionId;
     const subject = scope && at ? JSON.stringify([scope.serverId, scope.accountId, at]) : null;
-    const { audience, retry } = useDiscussionReviewedAudience({ subject, readAudience });
+    const { audience, retry } = useDiscussionReviewedAudience({ subject, readAudience, requirePreview: true });
     const discussionMode = useAccountEncryptionMode({ binding: useServerCredentialAccountScopeBinding(account.serverId).binding, enabled: chosen !== null });
     // For one person the audience read asked for the mode already, and its Retry asks again.
     const accountMode = !person ? discussionMode : audience.status !== 'ready' ? null : audience.preview.homeReadable ? 'plain' : 'e2ee';
@@ -133,8 +133,8 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     // Nothing to choose from: a snapshot stays the person's own. Once offered, the choice stays while a search lists others.
     const [offered, setOffered] = React.useState(false);
     if (!offered && (discussions.length > 0 || people.length > 0 || directory.status === 'failed')) setOffered(true);
-    // The window's foot says that only this person sees it. What is left to say is whether the Home can read it too.
-    const onlyNamedBelow = place?.kind === 'person' && audience.status === 'ready' && !audience.preview.homeReadable;
+    // The window's foot names this person as the only one who sees it. What is left to say is whether the Home can read it too.
+    const namedBelow = person !== null && audience.status === 'ready' && reachesOnlyAccount(audience.preview, account.accountId, person.accountId);
     return {
         /** The Discussion or the person chosen, or null when only the person themselves sees it. */
         place,
@@ -145,7 +145,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         problem: problem?.reason ?? null,
         openAlready: problem?.others ?? openCopyLabel(openIn),
         /** Something about who reads it stands under the field. */
-        readersSaid: place !== null && audience.status !== 'loading' && !onlyNamedBelow,
+        readersSaid: place !== null && audience.status !== 'loading' && !(namedBelow && !audience.preview.homeReadable),
         post,
         field: !offered ? null : <View style={styles.place}>
             <FlowSelectField testID="page-snapshot.where" label={t('keptPages.snapshotWhere')} items={items}
@@ -153,8 +153,10 @@ export function useSnapshotPlace(account: ServerAccountScope) {
                 value={person ? t('keptPages.snapshotMessageTo', { name: person.name }) : title ?? t('friends.peopleTeamOnlyYou')} fact={person?.handle}
                 search={discussions.length + people.length >= SEARCH_FROM || continuation !== undefined || query !== ''}
                 searchControl={{ value: query, onValueChange: setQuery }} onSelect={select} />
-            {place === null || onlyNamedBelow ? null
-                : <SnapshotReaders audience={audience} person={place.kind === 'person'} viewerAccountId={account.accountId} onRetry={retry} />}
+            {place === null ? null
+                : <HappierBodyEdgeContext.Provider value>
+                    <DiscussionAudienceLine testID="page-snapshot.readers" audience={audience} viewerAccountId={account.accountId} onRetry={retry} readersSaid={namedBelow} />
+                </HappierBodyEdgeContext.Provider>}
         </View>,
     };
 }
@@ -170,19 +172,6 @@ function openCopyLabel(places: OpenPlaces): string | null {
         maybeDiscussions.length > 0 ? t('keptPages.snapshotCopyMayWait', { title: joinList(maybeDiscussions) }) : null,
         people.length > 0 ? t('keptPages.snapshotPersonOpens', { count: people.length, names: joinList(people) }) : null,
         maybePeople.length > 0 ? t('keptPages.snapshotPersonMayOpen', { count: maybePeople.length, names: joinList(maybePeople) }) : null].filter(Boolean).join(' ') || null;
-}
-
-/** Who can read the message, before it goes out. A Home that can't say so posts nothing from here. */
-function SnapshotReaders({ audience, person, viewerAccountId, onRetry }: Readonly<{ audience: DiscussionReviewedAudience; person: boolean; viewerAccountId: string; onRetry: () => void }>) {
-    if (audience.status === 'loading') return null;
-    const homeReadable = t('session.collaboration.discussion.reviewedAudience.homeReadable');
-    return audience.status === 'ready'
-        ? <SurfaceStateCard testID="page-snapshot.readers" size="line" kind="empty" iconName="eye" accessibilitySemantics="status"
-            title={person ? homeReadable : describeDiscussionAudience(audience.preview, viewerAccountId)}
-            reason={!person && audience.preview.homeReadable ? homeReadable : undefined} />
-        : <SurfaceStateCard testID="page-snapshot.readers-unavailable" size="line" kind="warning" accessibilitySemantics="status"
-            title={t('session.collaboration.discussion.reviewedAudience.unavailable')}
-            action={{ testID: 'page-snapshot.readers-retry', label: t('common.retry'), onPress: onRetry }} />;
 }
 
 function PeopleFailedMark() {

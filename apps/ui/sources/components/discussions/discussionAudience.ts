@@ -22,6 +22,13 @@ export function describeDiscussionAudience(preview: DiscussionAudiencePreviewV1,
         : t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: joinList(who) });
 }
 
+/** Whether a post reaches this one Account and nobody else besides its writer. */
+export function reachesOnlyAccount(preview: DiscussionAudiencePreviewV1, viewerAccountId: string, accountId: string): boolean {
+    const others = preview.namedReaders.filter(reader => reader.accountId !== viewerAccountId);
+    return others.length > 0 && others.every(reader => reader.accountId === accountId)
+        && !preview.hasUnnamedReaders && !preview.includesFutureTeamMembers && !preview.publicReviewReplies;
+}
+
 type AudienceResult = Readonly<{ audiencePreview?: DiscussionAudiencePreviewV1 }>;
 
 export type DiscussionReviewedAudience<T extends AudienceResult = AudienceResult> =
