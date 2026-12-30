@@ -3237,6 +3237,7 @@ export class ApiMachineClient {
             deps: {
                 ...deps,
                 withSessionAccountContext: this.lifecycleDependencies.withSessionAccountContext,
+                installedSignInToken: this.token,
                 observeCapabilitiesCliSnapshot: async (observation) => {
                     const outcome = await this.updateMachineMetadata(metadata => {
                         const current = metadata ?? this.machine.metadata;

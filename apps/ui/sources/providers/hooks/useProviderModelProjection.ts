@@ -63,18 +63,19 @@ type ProjectionState = Readonly<{
 }>;
 
 /** Presentation consumes the settled Machine inventory without loading Machine content. */
-function useProviderPickerSharedMachineAccess(serverId: string | null | undefined, machineId: string | null | undefined) {
+function useProviderPickerMachineAccess(serverId: string | null | undefined, machineId: string | null | undefined, includeOwnRestricted = false) {
     const targets = React.useMemo(() => machineId ? [{ serverId, machineId }] : [], [serverId, machineId]);
     return useServerScopedMachineRecordSelection(targets,
         state => {
             const machine = machineId ? resolveServerScopedMachine(state, serverId, machineId) : null;
-            return machine?.isShared === true ? machine.accessClass ?? 'unknown' : null;
+            if (machine?.isShared === true) return machine.accessClass ?? 'unknown';
+            return includeOwnRestricted && machine?.accessClass === 'restricted' ? 'restricted' : null;
         });
 }
 
 export function useProviderPickerMachineIsShared(serverId: string | null | undefined, machineId: string | null | undefined,
     restrictedOnly = false) {
-    const access = useProviderPickerSharedMachineAccess(serverId, machineId);
+    const access = useProviderPickerMachineAccess(serverId, machineId);
     return access !== null && (!restrictedOnly || access !== 'full');
 }
 
@@ -105,13 +106,13 @@ export function useProviderModelProjection(query: Readonly<{
     /** One gathered Home catalog; only the exact execution Machine resolves delivery. */
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
 }>) {
-    const sharedAccess = useProviderPickerSharedMachineAccess(query.serverId, query.enabled ? query.machineId : null);
-    const sharedMachine = sharedAccess !== null && sharedAccess !== 'full';
-    const connectedFavorites = !sharedMachine && query.machineId && !query.sourceConnectionId
+    const pickerAccess = useProviderPickerMachineAccess(query.serverId, query.enabled ? query.machineId : null, true);
+    const requesterSourcesOnly = pickerAccess !== null && pickerAccess !== 'full';
+    const connectedFavorites = !requesterSourcesOnly && query.machineId && !query.sourceConnectionId
         && !query.connectedAccountSourcePurpose && !query.teamCredentialResources && query.mode !== 'management'
         && query.favoriteConnectedAccountModels?.length ? query.favoriteConnectedAccountModels : undefined;
-    // A Restricted shared computer cannot list the person's connected accounts.
-    const input = sharedMachine && query.includeSavedConnections
+    // A Restricted computer cannot list the person's connected accounts.
+    const input = requesterSourcesOnly && query.includeSavedConnections
         ? { ...query, connectedServices: undefined, includeSavedConnections: undefined }
         : connectedFavorites && !query.connectedServices
             ? { ...query, connectedServices: EMPTY_PICKER_CONNECTED_SERVICES, includeSavedConnections: true as const }
@@ -124,24 +125,24 @@ export function useProviderModelProjection(query: Readonly<{
     const providerSelection = currentSelection && 'providerConnectionId' in currentSelection
         ? currentSelection : undefined;
     const personalProjection = input.connectedServices === undefined && input.teamCredentialResources === undefined;
-    const guestPersonalProjection = sharedMachine && personalProjection;
-    const wholeGuestPicker = sharedAccess === 'restricted' && guestPersonalProjection && query.includeSavedConnections
+    const requesterPersonalProjection = requesterSourcesOnly && personalProjection;
+    const wholeRestrictedPicker = pickerAccess === 'restricted' && requesterPersonalProjection && query.includeSavedConnections
         && !input.sourceConnectionId && input.mode !== 'management';
-    const exactGuestSource = guestPersonalProjection && !wholeGuestPicker;
-    const sourceConnectionId = input.sourceConnectionId ?? (exactGuestSource
+    const exactRequesterSource = requesterPersonalProjection && !wholeRestrictedPicker;
+    const sourceConnectionId = input.sourceConnectionId ?? (exactRequesterSource
         && providerSelection && !('source' in providerSelection) ? providerSelection.providerConnectionId ?? undefined : undefined);
-    const requestedSelection = (exactGuestSource && providerSelection?.providerConnectionId !== sourceConnectionId)
-        || ((observeSavedCatalogs || wholeGuestPicker) && providerSelection?.providerConnectionId === null)
+    const requestedSelection = (exactRequesterSource && providerSelection?.providerConnectionId !== sourceConnectionId)
+        || ((observeSavedCatalogs || wholeRestrictedPicker) && providerSelection?.providerConnectionId === null)
         ? undefined : providerSelection;
-    const requestedFavorites = exactGuestSource
+    const requestedFavorites = exactRequesterSource
         ? input.favoriteSelections?.filter(ref => ref.providerConnectionId === sourceConnectionId)
         : input.favoriteSelections;
     const emptyConnectedSources = input.connectedServices !== undefined
         && Object.keys(input.connectedServices.bindingsByServiceId).length === 0;
-    const unselectedGuestSources = sharedMachine && ((exactGuestSource && !sourceConnectionId) || emptyConnectedSources);
-    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedGuestSources);
+    const unselectedRequesterSources = requesterSourcesOnly && ((exactRequesterSource && !sourceConnectionId) || emptyConnectedSources);
+    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedRequesterSources);
     const { describeProviderModels, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(scopeEnabled ? input.serverId : []);
-    const fullGuestPicker = scopeEnabled && sharedAccess === 'full' && !sourceConnectionId
+    const fullGuestPicker = scopeEnabled && pickerAccess === 'full' && !sourceConnectionId
         && !input.connectedAccountSourcePurpose && !input.teamCredentialResources && input.mode !== 'management';
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProjectionState>({
@@ -197,7 +198,7 @@ export function useProviderModelProjection(query: Readonly<{
     const display = snapshot?.value ?? null;
     const data = snapshot?.kind === 'projection' ? snapshot.value : null;
     const observeSavedSources = (input.mode === 'picker' || input.open !== undefined || query.includeSavedConnections === true)
-        && sharedAccess === null && Boolean(input.machineId) && !sourceConnectionId
+        && pickerAccess === null && Boolean(input.machineId) && !sourceConnectionId
         && input.mode !== 'management' && !input.teamCredentialResources && !input.connectedAccountSourcePurpose
         && (input.connectedServices === undefined || combinedProjectionRequested);
 
@@ -289,7 +290,7 @@ export function useProviderModelProjection(query: Readonly<{
                 : null;
             const saved = await describeProviderModels({
                 // Keep the refresh discriminator correlated with its required machine.
-                ...(forceRefresh && input.machineId && !wholeGuestPicker && !fullEncryptedGuestPicker
+                ...(forceRefresh && input.machineId && !wholeRestrictedPicker && !fullEncryptedGuestPicker
                     ? { machineId: input.machineId, forceRefresh: true as const }
                     : input.machineId ? { machineId: input.machineId } : {}),
                 serverId: input.serverId,
@@ -379,7 +380,7 @@ export function useProviderModelProjection(query: Readonly<{
         ready,
         input.agentTargetKey,
         scopeEnabled,
-        wholeGuestPicker,
+        wholeRestrictedPicker,
         fullGuestPicker,
         sourceConnectionId,
         input.machineId,

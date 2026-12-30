@@ -465,6 +465,7 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
     secretSources?: CliProbeDependencies['secretSources'];
     savedSecretOperationContext?: CliProbeDependencies['savedSecretOperationContext'];
     accountContext?: CliProbeDependencies['accountContext'];
+    installedSignInToken?: CliProbeDependencies['installedSignInToken'];
     observeCliSnapshot?: (input: Readonly<{
         snapshot: NonNullable<Awaited<ReturnType<typeof buildDetectContext>>['cliSnapshot']>;
         observedAgentIds: readonly string[];

@@ -3,8 +3,13 @@ import nacl from 'tweetnacl';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, type ProviderConnectionsCatalogV1,
     PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema,
@@ -171,6 +176,100 @@ describe('useProviderModelProjection', () => {
         expect(whole.getCurrent().combinedProjectionRequested).toBe(false);
         const inputs = account.home.requestsFor(path).map(request => JSON.stringify(request.input));
         expect(inputs.every(input => input.includes('pc_mine') && !input.includes('muse-account'))).toBe(true);
+    });
+
+    it('can select a saved keyless Pi model on the member’s own Restricted computer', async () => {
+        await account.reset();
+        const accountId = 'team-member';
+        const agentTargetKey = 'agent:happier.agent.pi/pi';
+        const machine = createMachineFixture({
+            id: 'member-container', activeAt: Date.now(), isShared: false, accessClass: 'restricted',
+            installationId: 'member-container-installation',
+            access: { custodian: { accountId, displayName: 'Team member' },
+                role: 'manage', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+        });
+        rpc.state.machines.splice(0, rpc.state.machines.length, machine);
+        installBundledProviderDeclarationsRpcBoundary(rpc);
+        describeProviderModels.mockResolvedValue({
+            status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: machine.id }),
+        });
+
+        const connectionId = ProviderConnectionIdSchema.parse('pc_keyless');
+        const otherConnectionId = ProviderConnectionIdSchema.parse('pc_other_machine');
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'), name: 'Team models',
+            baseUrl: 'http://127.0.0.1:11434/v1', requiresApiKey: false, catalog: 'manual' });
+        let catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [connectionId, otherConnectionId].map(id => ({
+                v: 1 as const, id, source: { kind: 'custom' as const, template }, deployment: { kind: 'external' as const },
+                role: 'named' as const, displayName: id, displayNameMode: 'custom' as const,
+                revision: 1, createdAt: 1, updatedAt: 1,
+            })),
+            manualModelsByConnectionId: {
+                [connectionId]: [{ id: 'team-model', name: 'Team model', addedAt: 1 }],
+                [otherConnectionId]: [{ id: 'other-model', name: 'Other model', addedAt: 1 }],
+            },
+        };
+        // Build the retained row with the real grant producer and an in-memory Account storage boundary.
+        const saveGrant = createAccountProviderActionExecuteV1({
+            assertCurrent() {}, readCatalog: async () => ({ status: 'ready', catalog, revision: 1 }),
+            readDefinitions: async () => [], now: () => 1,
+            writeCatalog: async ({ catalog: next }) => {
+                catalog = next;
+                return { status: 'updated' };
+            },
+        });
+        for (const [id, machineId] of [[connectionId, machine.id], [otherConnectionId, 'other-computer']] as const) {
+            await expect(saveGrant(parseProviderActionRequestV1('providers.connections.enabled.set', {
+                action: 'setEnabled', scope: 'machine', connectionId: id, machineId, enabled: true,
+            }), { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }, {
+                machineId, cause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: 403 },
+            })).resolves.toMatchObject({ ok: true });
+        }
+        const scope = await account.restore({ accountId, currentAccount: true, serverIdentityId: 'srv_member_picker',
+            machines: [machine], catalog });
+        const picker = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: machine.id,
+            serverId: scope.serverId, agentTargetKey, includeSavedConnections: true,
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'personal-account' },
+            } },
+        }));
+        const ref = { agentTargetKey, providerConnectionId: connectionId, modelId: 'team-model' };
+        const expectSavedModel = () => {
+            const state = picker.getCurrent();
+            expect(state, JSON.stringify(state.error)).toMatchObject({
+                status: 'success', combinedProjectionRequested: false, data: { groups: [{
+                    connectionId, authorization: { authorized: true }, rows: [{ ref }],
+                }] },
+            });
+            expect(state.data?.refreshFailures).toMatchObject([{ connectionId: otherConnectionId,
+                error: { code: 'provider_not_enabled_on_machine', machineId: machine.id } }]);
+        };
+        await waitForHomeGovernance(expectSavedModel);
+        await act(async () => { await picker.getCurrent().refresh(); });
+        expectSavedModel();
+        expect(projectionRequests).toHaveLength(0);
+
+        const picked = picker.getCurrent().data!.groups[0]!.rows[0]!;
+        const unexpectedRead = async () => { throw new Error('Keyless Provider start did not select this input'); };
+        const start = await prepareRestrictedSessionStartV1({
+            spawnInput: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.pi', localId: 'pi' } },
+                modelSelection: createPersonalSessionModelSelection(picked.ref, 1),
+            },
+            selectProviderConnection: async id => selectProviderConnectionForActionV1({
+                connectionId: id, machineId: machine.id, snapshot: { status: 'ready', catalog, revision: 1 },
+            }),
+            readAgentDefinition: unexpectedRead, readLaunchProfile: unexpectedRead, readSavedSecretRevisions: unexpectedRead,
+            readSavedSecretValues: unexpectedRead, readAgentSignInDefault: unexpectedRead, readPoolMember: unexpectedRead,
+            readSkillArtifact: unexpectedRead, readSkillRules: async () => null, readGitIdentity: async () => null,
+            readStartProject: unexpectedRead, readAccountPrompts: async () => [], readProjectPrompts: unexpectedRead,
+            renderPrompts: unexpectedRead,
+        });
+        expect(start).toMatchObject({ ok: true, startValues: { provider: { machineId: machine.id, catalog: {
+            connections: [{ id: connectionId }], machineGrants: [{ connectionId, machineId: machine.id }],
+            manualModelsByConnectionId: { [connectionId]: [{ id: 'team-model' }] },
+        } } } });
+        expect(start).not.toHaveProperty('secretReferenceOverlay');
     });
 
     it.each(['restricted', 'full'] as const)('opens the whole picker with %s access to a shared Machine', async accessClass => {

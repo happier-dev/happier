@@ -33,7 +33,14 @@ import { handleAuthWait } from '@/cli/commands/auth/wait';
 import { createProbeTempDir, writeProbeCommand } from '@/capabilities/probes/agentModelsProbe.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createCliCapabilitiesService } from '@/rpc/handlers/capabilities';
+import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { parseCapabilitiesInvokeResponse } from '../../../../ui/sources/sync/api/capabilities/capabilitiesProtocol';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { readRestrictedMachineStartup } from '@/api/machine/readRestrictedMachineStartup';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -73,6 +80,16 @@ import { createLightSqliteHarness } from '../../../../server/sources/testkit/lig
 import { resolveMachineRegistrationPath } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { reconcileManagedMachine } from './reconcile';
 import { createReconcileAuthorityHarness } from './reconcileAuthority.testkit';
+
+// Reuse the App's producer and decoder. Replace the cross-computer transport only.
+await vi.hoisted(async () => {
+  const { installVitestRnShim } = await import(new URL('../../../../ui/sources/dev/vitestRnShim.ts', import.meta.url).href);
+  installVitestRnShim();
+});
+const invokeOnMachine = vi.hoisted(() =>
+  vi.fn<typeof import('../../../../ui/sources/sync/ops/capabilities')['machineCapabilitiesInvoke']>());
+vi.mock('../../../../ui/sources/sync/ops/capabilities', () => ({ machineCapabilitiesInvoke: invokeOnMachine }));
+const { probeAgentInventory, probeAgentModelsForActions } = await import('../../../../ui/sources/sync/ops/actions/agentInventoryProbe');
 
 const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
 const homeId = `srv_${'a'.repeat(32)}`;
@@ -672,13 +689,49 @@ process.exit(1);
         controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.pi'], accountSettingsRecordAdapter: storage },
       });
       try {
-        const capabilities = await createCliCapabilitiesService();
-        const models = await capabilities.invoke({
-          id: 'cli.pi', method: 'probeModels', params: { cwd: fixture.dir, bypassCache: true, timeoutMs: 10_000 },
+        const encryptionKey = new Uint8Array(32).fill(7);
+        const installationId = guest.facts.installationId;
+        const capabilities = createEncryptedRpcTestClient({
+          scopePrefix: machineId, encryptionKey, callerAuthority: 'present_user',
+          machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+            installationId, role: 'manage', encryptionMode: 'e2ee' },
+          manager: new RpcHandlerManager({
+            scopePrefix: machineId, encryptionKey, encryptionVariant: 'legacy',
+            authorizeRequest: request => authorizeMachineRpcRequest(request, {
+              machineId, resolveCustodianAccountId: async () => accountId, resolveInstallationId: () => installationId,
+              resolveHomeServerIdentityId: async () => homeId, verifyMachineAdmission: async () => true,
+            }),
+          }),
+          registerHandlers: manager => registerCapabilitiesHandlers(manager, {
+            installedSignInToken: restricted.token,
+            filesystemEffectAdmission: createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => homeId }),
+          }),
         });
-        expect(models).toMatchObject({ ok: true, result: { availableModels: expect.arrayContaining([
-          expect.objectContaining({ id: 'local/guest-model', name: 'Guest model' }),
-        ]) } });
+        const serverId = configuration.activeServerId;
+        if (!serverId) throw new Error('Expected the guest Home');
+        invokeOnMachine.mockImplementation(async (targetMachineId, request) => {
+          expect(targetMachineId).toBe(machineId);
+          const response = parseCapabilitiesInvokeResponse(await capabilities.call(RPC_METHODS.CAPABILITIES_INVOKE, request));
+          if (!response) throw new Error('Invalid daemon capability response');
+          return { supported: true, response };
+        });
+        paths.length = 0;
+        const target = { agentId: 'pi', backendTargetParam: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'pi' }) };
+        const probe = { cwd: fixture.dir, bypassCache: true, timeoutMs: 10_000 };
+        const models = await probeAgentModelsForActions({ machineId, serverId,
+          probe: { ...probe, includeConfiguredDefaultModel: true } }, target);
+        expect.soft(models, JSON.stringify(models)).toMatchObject({ items: expect.arrayContaining([
+          expect.objectContaining({ modelId: 'local/guest-model', label: 'Guest model' }),
+        ]) });
+        for (const method of ['probeModes', 'probeConfigOptions'] as const) {
+          const inventory = await probeAgentInventory(machineId, target, method, serverId, probe);
+          expect.soft(inventory, method + ' ' + JSON.stringify(inventory)).toMatchObject({ ok: true });
+        }
+        expect.soft(await probeAgentInventory(machineId, target, 'probeModels', serverId,
+          { ...probe, profileId: 'account-profile' })).toMatchObject({
+          ok: false, failure: { errorCode: 'profile-preflight-failed' },
+        });
+        expect(paths).toEqual([]);
       } finally {
         await runtime.dispose();
       }

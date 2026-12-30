@@ -2050,7 +2050,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const readLocalProviderDescribe = savedProviderDescribe && !params.invocation?.requesterPolicy;
     const sourceConnectionId = foreignGuest ? requesterProviderConnectionReaderV1(binding.actionId)?.(input) : undefined;
     // Without a source the computer would list its owner's models. Other Actions need no connection for what stays with the owner.
-    if (foreignGuest && !sourceConnectionId && binding.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
+    if ((foreignGuest || custody?.accessClass === 'restricted') && !sourceConnectionId && binding.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
         && readRecord(input).connectedAccountTarget === undefined && readRecord(input).connectedServices === undefined) {
         const mode = readRecord(input).mode;
         if (readRecord(input).teamCredentialResources === undefined && (custody.accessClass === 'restricted'
@@ -4021,6 +4021,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const sharedCopySource = sourceOwner !== undefined && sourceOwner !== account.accountId;
     const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || foreignHandoffTarget
         || sharedCopySource || params.onHandoffRecapFrame || restrictedSpawn || restrictedWorkflow || restrictedRunOrReview || finite
+        || custody?.accessClass === 'restricted' && params.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
         || reviewedInvocation || retainedResource || target.kind === 'session';
     // Ordinary own targets retain their incumbent transport. Managed runtime

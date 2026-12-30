@@ -16,6 +16,7 @@
     }
   ],
   "files": [
+    "src/machines/managed/restrictedMachineEnrollment.composed.integration.spec.ts",
     "src/machines/managed/brokerAgentPermission.testkit.ts",
     "src/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support.ts",
     "src/machines/transfer/finiteTransferEncryption.test.ts",

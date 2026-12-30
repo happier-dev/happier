@@ -82,6 +82,7 @@ export type CliProbeDependencies = Readonly<{
     savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
     accountContext?: NonNullable<Parameters<typeof resolveProbeBackendContext>[1]>['accountContext'];
+    installedSignInToken?: string;
     createAgentInvocationServices?: CreateAgentInvocationServices;
     agentCatalogEntry?: AgentCatalogEntry | null;
     agentRuntimeCacheKey?: string;
@@ -485,13 +486,15 @@ export async function invokeCliPreflightMethod(
         { ...params, agentId },
         { requireCredentials: requiresMaterializedAuth,
           needsManagedServer,
-          nativeLocalModels: modelTarget?.kind === 'native' && !needsManagedServer,
+          installedSignInToken: dependencies.installedSignInToken,
+          savedSecretOperationContext: dependencies.savedSecretOperationContext,
           catalogEntry: dependencies.agentCatalogEntry, signal: operationSignal,
           withholdAccount: requesterWithholdsAccount,
           accountContext: dependencies.accountContext },
     );
     const withholdAccount = probeContext.withholdAccount ?? requesterWithholdsAccount;
-    const acpCatalogSnapshot = dependencies.savedSecretOperationContext?.readSnapshot()?.acpCatalog;
+    const { savedSecretOperationContext } = probeContext;
+    const acpCatalogSnapshot = savedSecretOperationContext?.readSnapshot()?.acpCatalog;
     // Cache evidence per Account without changing the executable occurrence
     // supplied to the invocation-services owner for native preparation.
     const runtimeCacheKey = resolveAgentProbeRuntimeCacheKey(
@@ -509,7 +512,7 @@ export async function invokeCliPreflightMethod(
             registrySnapshot,
             runtimeCacheKey,
             acpCatalogSnapshot,
-            savedSecretOperationContext: dependencies.savedSecretOperationContext,
+            savedSecretOperationContext,
             secretSources: dependencies.secretSources,
             machineAdmission,
             ...(requestContext.signal ? { signal: requestContext.signal } : {}),
@@ -558,7 +561,7 @@ export async function invokeCliPreflightMethod(
             accountSettings: probeContext.accountSettings,
             credentials: probeContext.credentials,
             processEnv: { ...processEnv, ...explicitEnvironment },
-            savedSecretOperationContext: dependencies.savedSecretOperationContext,
+            savedSecretOperationContext,
             machineAdmission,
             secretSources: dependencies.secretSources,
             // Shared lazy preparation materializes profile secrets strictly under
@@ -888,7 +891,7 @@ export async function invokeCliPreflightMethod(
                 runtimeCacheKey,
                 expectedRuntimeOccurrenceId: dependencies.agentRuntimeCacheKey,
                 acpCatalogSnapshot,
-                savedSecretOperationContext: dependencies.savedSecretOperationContext,
+                savedSecretOperationContext,
                 secretSources: dependencies.secretSources,
                 machineAdmission,
                 ...(requestContext.signal ? { signal: requestContext.signal } : {}),
@@ -965,7 +968,7 @@ export async function invokeCliPreflightMethod(
         registrySnapshot,
         runtimeCacheKey,
         acpCatalogSnapshot,
-        savedSecretOperationContext: dependencies.savedSecretOperationContext,
+        savedSecretOperationContext,
         secretSources: dependencies.secretSources,
         machineAdmission,
         ...(operationSignal ? { signal: operationSignal } : {}),

@@ -369,6 +369,7 @@ export type MachineRpcHandlerDeps = Readonly<{
     Parameters<typeof registerCapabilitiesHandlers>[1]
   >['attestTeamControllerArmingKey'];
   secretSources?: NonNullable<Parameters<typeof registerCapabilitiesHandlers>[1]>['secretSources'];
+  installedSignInToken?: string;
   savedSecretOperationContext?: NonNullable<Parameters<typeof registerCapabilitiesHandlers>[1]>['savedSecretOperationContext'];
   createCapabilitiesApiClient?: NonNullable<
     Parameters<typeof registerCapabilitiesHandlers>[1]
@@ -646,6 +647,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   // no Admin target picker, Session projection, or parallel daemon registry.
   const hostCapabilities = registerCapabilitiesHandlers(rpcHandlerManager, {
     warmOnRegister: true,
+    installedSignInToken: params.deps?.installedSignInToken,
     ...(params.deps?.attestTeamControllerArmingKey ? { attestTeamControllerArmingKey: params.deps.attestTeamControllerArmingKey } : {}),
     ...(params.deps?.secretSources ? { secretSources: params.deps.secretSources } : {}),
     ...(params.deps?.savedSecretOperationContext ? { savedSecretOperationContext: params.deps.savedSecretOperationContext } : {}),

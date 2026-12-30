@@ -63,7 +63,7 @@ describe('resolveProbeBackendContext', () => {
           'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
         },
       },
-    });
+    }, { installedSignInToken: credentials.token });
 
     expect(mocks.readStoredCredentials).not.toHaveBeenCalled();
     expect(mocks.bootstrapAccountSettingsContext).not.toHaveBeenCalled();

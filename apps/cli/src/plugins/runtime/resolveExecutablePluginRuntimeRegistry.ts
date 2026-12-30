@@ -247,6 +247,7 @@ import {
 } from '@/session/presentation/currentSessionUiBindings';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { materializePluginSessionAttachment } from '@/session/attachments/materializePluginSessionAttachment';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, hasInstalledRuntimeAccountCustody, hasOriginalRuntimeAccountAuthorities, readAdmittedActionRequesterAccountId, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { bindDaemonDesignRenderAction } from '@/daemon/browser/sidecar/designRenderRoute';
@@ -2590,7 +2591,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
     };
     const refreshCurrentGlobalExternalSessionsAuthorUnlocked = async (): Promise<void> => {
         if (scopedActionRuntime) return;
-        if (!sessionCredentials) return;
+        // This author publishes Account-wide sources and opens their saved settings.
+        if (!sessionCredentials || readRestrictedMachineCredentialScope(sessionCredentials.token) !== undefined) return;
         const runtimeRegistry = resolvedRuntimeRegistryOwner;
         if (!runtimeRegistry) return;
         const activeAgents = authoritativeContributes.agents.flatMap((agent) => {
