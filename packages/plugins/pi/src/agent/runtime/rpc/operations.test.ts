@@ -3214,9 +3214,10 @@ describe('createPiRuntimeOperations', () => {
       errorMessage: 'Provider failure detail must remain private',
     });
     await emit(capture, { type: 'auto_retry_start', attempt: 2 });
-    expect(parseEvents(events).filter(event => event.kind === 'turn-progress')).toEqual([
+    const retries = parseEvents(events).filter(event => event.kind === 'turn-progress');
+    expect(retries).toEqual([
       expect.objectContaining({ kind: 'turn-progress', turnId: 'host-retry-turn',
-        retry: { attempt: 1, reason: 'unknown' } }),
+        retry: { attempt: 1, reason: 'unknown', nextRetryAtMs: retries[0]!.emittedAtMs + 2000 } }),
       expect.objectContaining({ kind: 'turn-progress', turnId: 'host-retry-turn',
         retry: { attempt: 2, reason: 'unknown' } }),
     ]);

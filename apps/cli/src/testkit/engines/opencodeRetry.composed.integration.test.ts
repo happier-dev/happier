@@ -32,10 +32,11 @@ it.each([
                         expect(turn).toMatchObject({ status: 'in_progress' });
                         return turn!.turnId;
                     }, waitOptions);
+                    const nextRetryAtMs = Date.now() + waitMs;
                     await vendor.replay!([{
                         type: 'session.status',
                         properties: { sessionID: vendor.prompts[0]!.conversation,
-                            status: { type: 'retry', attempt: 1, message: 'Service Unavailable', next: Date.now() + waitMs } },
+                            status: { type: 'retry', attempt: 1, message: 'Service Unavailable', next: nextRetryAtMs } },
                     }]);
                     const readSharedProgress = async () => {
                         const { data } = await axios.get<{ session: { metadata: string } }>(
@@ -43,11 +44,12 @@ it.each([
                         return StoredSessionSharedMetadataV1Schema.parse(JSON.parse(data.session.metadata)).sessionTurnProgressV1;
                     };
                     const expectedRetry = { turnId: firstTurn, phase: 'retrying', attempt: 1, reason: 'unknown' };
-                    await vi.waitFor(async () => expect(await readSharedProgress()).toEqual(expectedRetry), waitOptions);
+                    await vi.waitFor(async () => expect(await readSharedProgress()).toMatchObject(expectedRetry), waitOptions);
+                    expect(await readSharedProgress()).toMatchObject({ nextRetryAtMs });
                     const nextInput = await fixture.enqueueOwnerInput('Next message');
                     expect((await fixture.readPending()).filter(row => row.localId === nextInput)).toMatchObject([{ status: 'queued' }]);
                     expect(promptTexts()).toEqual(['First message']);
-                    expect(await readSharedProgress()).toEqual(expectedRetry);
+                    expect(await readSharedProgress()).toEqual({ ...expectedRetry, nextRetryAtMs });
 
                     if (stop) {
                         await fixture.stopAndSendOwnerInput(nextInput);

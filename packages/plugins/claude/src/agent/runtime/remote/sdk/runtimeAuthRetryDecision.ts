@@ -49,6 +49,7 @@ function readProviderRetryAttempt(record: Readonly<Record<string, unknown>>): nu
 
 export function readClaudeAgentSdkRuntimeRetry(message: unknown): Readonly<{
     attempt: number | null;
+    retryAfterMs: number | null;
     reason: 'rate_limited' | 'server_error' | 'unknown';
 }> | null {
     if (!isRecord(message) || !readProviderWillRetry(message)) return null;
@@ -58,6 +59,7 @@ export function readClaudeAgentSdkRuntimeRetry(message: unknown): Readonly<{
     const status = readFiniteNumber(message.error_status ?? message.apiErrorStatus);
     return {
         attempt: attempt ?? null,
+        retryAfterMs: readFailureRetryAfterMs(message),
         reason: status === 429 ? 'rate_limited'
             : status !== null && status >= 500 && status <= 599 ? 'server_error' : 'unknown',
     };

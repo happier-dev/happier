@@ -4168,6 +4168,7 @@ export const zhHans: TranslationStructure = {
     lastTurnFailedBecause: ({ reason }: { reason: string }) => `上一轮失败：${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `更新于 ${time}`,
     tryingAgain: '正在重试',
+    tryingAgainIn: ({ time }: { time: string }) => `${time}\u540e\u91cd\u8bd5`,
     cantReachAgent: ({ agent }: { agent: string }) => `无法连接到 ${agent}`,
     waitingForMcpServers: ({ names }: { names: string }) => `正在等待工具服务器：${names}`,
     waitingForStartupLock: '正在等待此机器上的另一个会话完成启动…',

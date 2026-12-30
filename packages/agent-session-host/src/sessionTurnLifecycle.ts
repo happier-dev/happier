@@ -179,7 +179,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     function projectTurnProgress(progress: SessionTurnProgressV1 | null, observedAt: number): void {
         if (turnProgress === progress || (turnProgress && progress
             && turnProgress.turnId === progress.turnId && turnProgress.phase === progress.phase
-            && turnProgress.attempt === progress.attempt && turnProgress.reason === progress.reason)) return;
+            && turnProgress.attempt === progress.attempt && turnProgress.reason === progress.reason
+            && turnProgress.nextRetryAtMs === progress.nextRetryAtMs)) return;
         turnProgress = progress;
         try {
             params.onTurnProgressChanged?.({ progress, observedAt });

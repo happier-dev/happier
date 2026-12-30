@@ -3,6 +3,7 @@ import type {
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeJsonValueSchema, parseMcpToolWireNameV1, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
+import { addSafeEpochMilliseconds } from '@happier-dev/plugin-sdk/connected-accounts';
 import { MCP_APP_TOOL_ITEM_META_KEY } from '@happier-dev/plugin-sdk/mcp';
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 
@@ -590,7 +591,10 @@ function projectPiRuntimeEvents(
     const base = turnEventBase(context);
     const attempt = readAgentSessionRuntimeRetryAttempt(raw.attempt);
     if (!base || attempt === undefined) return [];
-    return [{ ...base, kind: 'turn-progress', retry: { attempt, reason: 'unknown' } }];
+    const delayMs = readNonNegativeNumber(raw.delayMs);
+    const nextRetryAtMs = delayMs === null ? null : addSafeEpochMilliseconds(base.emittedAtMs, delayMs);
+    return [{ ...base, kind: 'turn-progress',
+      retry: { attempt, reason: 'unknown', ...(nextRetryAtMs === null ? {} : { nextRetryAtMs }) } }];
   }
   if (type === 'message_update') return projectMessageEvent(raw, context);
   if (type === 'tool_execution_start') return projectToolStartEvent(raw, context);

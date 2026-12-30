@@ -839,6 +839,79 @@ describe('SessionItem outer row accessible semantics', () => {
         standardCleanup();
     });
 
+    it('reopens the OpenCode retry at its original time, counts down and returns to the ordinary status', async () => {
+        const { createOpenCodeRetryProgress } = await import('../../../../../../packages/plugins/opencode/src/agent/runtime/server/retryProgress');
+        const { createOpenCodeServerRuntimeState } = await import('../../../../../../packages/plugins/opencode/src/agent/runtime/server/state');
+        const { createSessionTurnLifecycle } = await import('../../../../../../packages/agent-session-host/src/sessionTurnLifecycle');
+        const { AgentSessionRuntimeEventSchema } = await import('@happier-dev/protocol/runtime/agentSessionV1');
+        const { StoredSessionSharedMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const { observeServerTimestamp } = await import('@/sync/runtime/time');
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(NOW_MS + 300_000);
+        observeServerTimestamp(NOW_MS);
+        let stored = JSON.stringify({ v: 1 });
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId: 'retry-row' },
+            classifyTurnFailure: () => { throw new Error('Unexpected turn failure'); },
+            onTurnProgressChanged: ({ progress }) => {
+                stored = JSON.stringify(StoredSessionSharedMetadataV1Schema.parse({
+                    v: 1, ...(progress ? { sessionTurnProgressV1: progress } : {}),
+                }));
+            },
+        });
+        lifecycle.beginHandedOverTurn('turn-1');
+        const state = Object.assign(createOpenCodeServerRuntimeState(), {
+            turnInFlight: true, activeTurnId: 'turn-1', providerSessionId: 'native-session',
+        });
+        let sequence = 0;
+        const projector = createOpenCodeRetryProgress({
+            state, scope: { kind: 'session', sessionId: 'retry-row' },
+            publish: (event) => lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventSchema.parse({ ...event, sequence: ++sequence })),
+        });
+        const open = async () => {
+            const display = projectSessionDisplayV1({
+                sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(JSON.parse(stored)),
+                ownerMetadata: { v: 1 },
+            });
+            const session = createRowSession({ thinking: true, thinkingAt: NOW_MS }, 'retry-row');
+            const row = buildSessionListRenderableFromSession({ ...session, metadataLayoutVersion: 1, metadata: null, agentState: null },
+                undefined, undefined, undefined, display);
+            const screen = await renderScreen(<SessionItem session={row} statusWords rowViewModel={createSessionItemRowViewModel({
+                session: row, overrides: { sessionStatus: getSessionStatus(row, NOW_MS), secondaryLineMode: 'status' },
+            })} />);
+            return screen;
+        };
+        try {
+            projector.observeRetry({ type: 'retry', attempt: 1, next: NOW_MS + 45_000 });
+            const screen = await open();
+            expect(screen.getTextContent()).toContain('Trying again');
+            expect(screen.getTextContent()).toContain('Trying again in 45 s');
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+            expect(screen.getTextContent()).toContain('Trying again in 44 s');
+            standardCleanup();
+            const reopened = await open();
+            expect(reopened.getTextContent()).toContain('Trying again in 44 s');
+            await act(async () => { await vi.advanceTimersByTimeAsync(44_000); });
+            expect(reopened.getTextContent()).toContain('Trying again');
+            expect(reopened.getTextContent()).not.toContain('Trying again in');
+            standardCleanup();
+            projector.observeRetry({ type: 'retry', attempt: 2, next: NOW_MS + 57_000 });
+            const second = await open();
+            expect(second.getTextContent()).toContain('Trying again in 12 s');
+            standardCleanup();
+            projector.observeRetry({ type: 'retry', attempt: 3 });
+            const untimed = await open();
+            expect(untimed.getTextContent()).toContain('Trying again');
+            expect(untimed.getTextContent()).not.toContain('Trying again in');
+        } finally {
+            standardCleanup();
+            lifecycle.dispose();
+            observeServerTimestamp(Date.now());
+            vi.useRealTimers();
+        }
+    });
+
     it('hides a settled (stale) goal on the Session row while displaying an active goal', async () => {
         const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
         const activeGoalSession = createRowSession({

@@ -102,6 +102,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
     kind: zLiteral('turn-progress'),
     retry: zOptional(zStrictObject({
       attempt: zNumber().check(zInt(), zPositive()),
+      nextRetryAtMs: zOptional(zNumber().check(zInt(), zNonnegative())),
       reason: zEnum(['connection_failed', 'rate_limited', 'server_error', 'unknown']),
     })),
     typedInTerminal: zOptional(zLiteral(true)),

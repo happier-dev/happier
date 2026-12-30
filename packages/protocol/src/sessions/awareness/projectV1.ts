@@ -133,6 +133,11 @@ export function projectSessionAwarenessForPresentationV1(input: ProjectSessionAw
     + (runtimeFacts.freshness === 'live' ? runtimeFacts.reportedActiveCount : 0);
   const retry = showStatus && operational.primary === 'working' && input.turnRetry != null
     ? SessionTurnProgressV1Schema.safeParse(input.turnRetry) : null;
+  let turnRetry: SessionAwarenessProjectionV1['turnRetry'];
+  if (retry?.success) {
+    const { turnId, phase, ...payload } = retry.data;
+    turnRetry = payload;
+  }
 
   const awareness: SessionAwarenessProjectionV1 = {
     v: SESSION_AWARENESS_PROJECTION_VERSION_V1,
@@ -149,7 +154,7 @@ export function projectSessionAwarenessForPresentationV1(input: ProjectSessionAw
     ...(runtimeFacts.freshness === 'stale' && runtimeFacts.lastObservedAtMs !== null
       ? { staleSinceObservationAtMs: runtimeFacts.lastObservedAtMs } : {}),
     ...(progress ? { progress } : {}),
-    ...(retry?.success ? { turnRetry: { ...(retry.data.attempt === undefined ? {} : { attempt: retry.data.attempt }), reason: retry.data.reason } } : {}),
+    ...(turnRetry ? { turnRetry } : {}),
     lifecycle: resolveSessionAwarenessLifecycleV1(lifecycle, lifecycleUnavailable, runtimeFacts.scheduledWakeOutcome),
     ...(contentReadable && processTerminalState ? { processTerminalState } : {}),
     ...(contentReadable && runtimeFacts.scheduledWakeOutcome ? { scheduledWakeOutcome: runtimeFacts.scheduledWakeOutcome } : {}),

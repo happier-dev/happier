@@ -17,6 +17,7 @@ import type { CurrentSessionRunnerProcessIdentity } from '@/sync/domains/models/
 import { useSetting } from '@/sync/domains/state/storage';
 import type { ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { t } from '@/text';
+import { RetryStatusText } from '../../presentation/RetryStatusText';
 
 import type { AgentInputStatusBadge as AgentInputStatusBadgeDescriptor, AgentInputStatusRegion } from '../agentInputContracts';
 import { AgentInputStatusBadge } from '../status/AgentInputStatusBadge';
@@ -79,6 +80,8 @@ export type SessionInstrumentStripConnectionStatus = Readonly<{
     detail?: string;
     /** A coming stop (plan 50 G3-5): the text is followed by a countdown that ticks in its own leaf. */
     countdownTo?: number;
+    nextRetryAtMs?: number;
+    retryStatusSuffix?: string;
     /** The line's moment (the guard's warning, stopped, waking); a change cross-fades the line (plan 50 GM). */
     transitionKey?: string;
 }>;
@@ -453,7 +456,10 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             // Stacked at accessibility sizes or when the action needs its full explanation, let it wrap.
                             numberOfLines={lineStacks || props.connectionStatus.wrapText ? undefined : 1}
                         >
-                            {props.connectionStatus.text}
+                            {props.connectionStatus.nextRetryAtMs === undefined ? props.connectionStatus.text : (
+                                <RetryStatusText nextRetryAtMs={props.connectionStatus.nextRetryAtMs}
+                                    fallback={props.connectionStatus.text} suffix={props.connectionStatus.retryStatusSuffix} />
+                            )}
                             {props.connectionStatus.countdownTo !== undefined ? (
                                 <>
                                     {' '}

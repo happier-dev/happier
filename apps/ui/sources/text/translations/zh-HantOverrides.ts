@@ -4640,6 +4640,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         lastTurnFailedBecause: ({ reason }: { reason: string }) => `上一輪失敗：${reason}`,
         updatedAtTime: ({ time }: { time: string }) => `更新於 ${time}`,
         tryingAgain: '正在重試',
+        tryingAgainIn: ({ time }: { time: string }) => `${time}\u5f8c\u91cd\u8a66`,
         cantReachAgent: ({ agent }: { agent: string }) => `無法連線到 ${agent}`,
         waitingForMcpServers: ({ names }: { names: string }) => `正在等待工具伺服器：${names}`,
         waitingForStartupLock: '正在等待此機器上的另一個工作階段完成啟動…',

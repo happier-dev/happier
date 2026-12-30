@@ -6,7 +6,7 @@ import { SessionDiscussionParticipantV1Schema } from '../creation/sessionDiscuss
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { ExecutionRunIdSchema } from '../idsV1.js';
 import { SessionStatusProgressV1Schema, SessionTaskProgressV1Schema } from '../work/state/sessionWorkStatePrimary.js';
-import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
+import { AgentSessionRuntimeRetryV1Schema } from '../../runtime/agentSessionRuntimeRetryV1.js';
 import { SessionRuntimeScheduledWakeOutcomeSchema } from '../runtime/activity/sessionRuntimeActivity.js';
 
 import {
@@ -209,7 +209,7 @@ export const SessionAwarenessProjectionV1Schema = lazyZodSchema(() => z.strictOb
     nowLineKind: z.optional(z.enum(['note', 'task', 'goal'])),
     statusReasonSetAt: z.optional(z.number().check(z.int(), z.positive())),
     staleSinceObservationAtMs: z.optional(z.number().check(z.int(), z.positive())),
-    turnRetry: z.optional(z.pick(SessionTurnProgressV1Schema, { attempt: true, reason: true })),
+    turnRetry: z.optional(AgentSessionRuntimeRetryV1Schema),
     progress: z.optional(z.strictObject({
       ...SessionStatusProgressV1Schema.shape,
       dim: z.boolean(),

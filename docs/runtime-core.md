@@ -775,8 +775,10 @@ native connection retry policy. An app-server `error`, including one with
 or proven process loss releases ownership and publishes the typed failure.
 
 In 0.3 development, an Agent's correlated retry notification adds bounded
-`retry` evidence to `turn-progress`: a positive attempt count and a closed reason,
-never native error prose. The host turn lifecycle alone projects the current
+`retry` evidence to `turn-progress` with a closed reason, an attempt count when
+available, and `nextRetryAtMs` when the Agent supplies the next retry time in
+absolute Unix milliseconds. The payload excludes native error prose. The host
+turn lifecycle alone projects the current
 `retrying` phase through registered `runtime.turnProgress` into shared-only
 `sessionTurnProgressV1` metadata, so owners and shared editors read the same fact.
 Repeated evidence does not republish unchanged phase state. Matching foreground
@@ -785,7 +787,9 @@ turn-id observation alone is not recovery. This is visibility, not a retry budge
 or a new turn-settlement authority. Agents without a concrete retry signal do not
 manufacture one. The existing activity/phase presenter owns visible copy: “Can’t
 reach” with the Agent's name for `connection_failed` and `server_error`, “Trying
-again” for the rest.
+again” for the rest. The App displays “Trying again in …” while a supplied
+deadline is in the future, using the server-aligned clock. Reopening uses the
+persisted deadline, and expiry restores the ordinary label.
 
 ACP Agents can supply retry evidence through a Session update or the current
 turn's extension context. FX reports live recovery through

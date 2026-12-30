@@ -1,11 +1,11 @@
 import type { SessionConnectedServicesAuthSwitchRestartState } from '@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch';
-import type { SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip';
+import type { SessionInstrumentStripConnectionStatus, SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip';
 import type { SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { readSessionStopHoldAdmission } from '@/sync/domains/session/control/sessionStopHold';
 
 import type { SessionGuardComposerState } from './resolveSessionGuardComposerState';
 
-export type SessionViewConnectionStatus = Readonly<{
+export type SessionViewConnectionStatus = Pick<SessionInstrumentStripConnectionStatus, 'nextRetryAtMs' | 'retryStatusSuffix'> & Readonly<{
     text: string;
     color: string;
     dotColor: string;
@@ -147,6 +147,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     /** The canonical presented Session state (`presentSessionAwarenessV1`). */
     sessionStatusState: SessionAwarenessPresentationStateV1;
     sessionStatusText: string;
+    nextRetryAtMs?: number;
     /** Recovery for the Cloud reading refusal shown by the working status. */
     cloudSignInAction?: SessionInstrumentStripLineAction & Readonly<{ detail?: string }>;
     /** A Run's setup wait speaks in the line independently of transcript permission cards. */
@@ -341,11 +342,18 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
                 : (wakeOnMessageText || inactiveStatusText || notAnsweringText || input.sessionStatusText);
     const lastTurnFailureText = input.sessionStatusState === 'background_active' || input.sessionStatusState === 'thinking'
         ? input.lastTurnFailureText : null;
+    const retryCountdown = input.nextRetryAtMs !== undefined && !restartActive && !input.sessionStatusResuming
+        && !wakeOnMessageText && !inactiveStatusText && !notAnsweringText;
+    const statusDetails = [lastTurnFailureText, queueCountText].filter(Boolean);
     return {
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
         // and resuming speaks alone: the resume is what delivers the queue.
         text: restartActive || input.sessionStatusResuming ? statusText
-            : [statusText, lastTurnFailureText, queueCountText].filter(Boolean).join(' · '),
+            : [statusText, ...statusDetails].filter(Boolean).join(' · '),
+        ...(retryCountdown ? {
+            nextRetryAtMs: input.nextRetryAtMs,
+            ...(statusDetails.length ? { retryStatusSuffix: ` · ${statusDetails.join(' · ')}` } : {}),
+        } : {}),
         ...((lastTurnFailureText || wakeOnMessageText) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
         ...(!restartActive && input.sessionStatusState === 'thinking' && input.cloudSignInAction
             ? { action: input.cloudSignInAction, ...(input.cloudSignInAction.detail ? { detail: input.cloudSignInAction.detail } : {}) }

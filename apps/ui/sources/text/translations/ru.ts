@@ -10370,6 +10370,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     lastTurnFailedBecause: ({ reason }: { reason: string }) => `Последний ход не удался: ${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `Обновлено в ${time}`,
     tryingAgain: 'Пробуем снова',
+    tryingAgainIn: ({ time }: { time: string }) => `\u041f\u043e\u0432\u0442\u043e\u0440\u043d\u0430\u044f \u043f\u043e\u043f\u044b\u0442\u043a\u0430 \u0447\u0435\u0440\u0435\u0437 ${time}`,
     cantReachAgent: ({ agent }: { agent: string }) => `Не удаётся связаться с ${agent}`,
     waitingForMcpServers: ({ names }: { names: string }) => `Ожидание серверов инструментов: ${names}`,
     waitingForStartupLock: 'Ожидание завершения запуска другого сеанса на этой Машине…',

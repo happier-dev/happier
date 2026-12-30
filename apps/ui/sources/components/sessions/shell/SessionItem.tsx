@@ -88,6 +88,7 @@ import {
     sessionRowTitleInk,
     type SessionListActiveColorModeV1,
 } from './row/sessionRowTitleColorRole';
+import { RetryStatusText } from '../presentation/RetryStatusText';
 import { WorkStatusRowMark, WorkStatusRowWord } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { SessionRowAgentsChip, SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRowProgress, hasSessionRowProgressChip } from './row/SessionRowReportsChip';
@@ -1517,7 +1518,9 @@ const SessionItemContent = React.memo(
                     testID={`session-list-status-word-${occurrenceTestId}`} variant="meta" numberOfLines={1}
                     style={[styles.trailingStatusWord, workStatusWord ?? styles.statusTextQuiet,
                         themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'status', state: rowSurfaceState } : undefined)]}>
-                    {showBackgroundUnreadStatus ? t('status.unread') : word}
+                    {showBackgroundUnreadStatus ? t('status.unread') : workflowOccurrence || endReasonKey || sessionStatus.nextRetryAtMs === undefined ? word : (
+                        <RetryStatusText nextRetryAtMs={sessionStatus.nextRetryAtMs} fallback={word} />
+                    )}
                 </Text>
             )}</WorkStatusRowWord>
         ) : null;

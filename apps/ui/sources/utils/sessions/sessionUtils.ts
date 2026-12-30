@@ -11,7 +11,6 @@ import { readSessionAwarenessWorkStatusV1, SESSION_STATUS_LABEL_KEYS_V1, type Se
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionBotV1, readSessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import * as React from 'react';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -75,6 +74,7 @@ export type SessionAwarenessPresentationV1 = Readonly<{
     statusText: string;
     statusLabelKey?: SessionStatusLabelKeyV1;
     detailText?: string;
+    nextRetryAtMs?: number;
     /** The canonical owner's judgement that this state needs no badge (idle online, archived). */
     quiet: boolean;
 }>;
@@ -109,12 +109,13 @@ export interface SessionStatus {
     statusText: string;
     statusLabelKey?: SessionStatusLabelKeyV1;
     detailText?: string;
+    nextRetryAtMs?: number;
     shouldShowStatus: boolean;
     statusColor: string;
     statusDotColor: string;
     isPulsing?: boolean;
     /** The host-published retry of the working turn (unreachable Provider, rate limit…); Stop cancels it. */
-    turnRetry?: Readonly<Pick<SessionTurnProgressV1, 'attempt' | 'reason'>>;
+    turnRetry?: SessionAwarenessProjectionV1['turnRetry'];
 }
 export const OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS = SESSION_OPTIMISTIC_PENDING_THINKING_MS;
 export { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS };
@@ -466,6 +467,7 @@ export function presentSessionAwarenessStateV1(
             if (options?.turnRetry) return { state, statusText: options.turnRetryServiceLabel
                 ? t('status.cantReachAgent', { agent: options.turnRetryServiceLabel })
                 : t('status.tryingAgain'),
+                nextRetryAtMs: options.turnRetry.nextRetryAtMs,
                 ...(options.turnRetry.attempt === undefined ? {} : { detailText: t('status.retryingAttempt', { attempt: options.turnRetry.attempt }) }),
                 quiet: false };
             return options?.workingLabel !== undefined
@@ -547,6 +549,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
             : presented.statusLabelKey && { statusLabelKey: presented.statusLabelKey }),
         ...(presented.detailText ? { detailText: presented.detailText } : {}),
         ...(turnRetry ? { turnRetry } : {}),
+        ...(!setupWait && presented.nextRetryAtMs !== undefined ? { nextRetryAtMs: presented.nextRetryAtMs } : {}),
         ...(awareness.statusReason ? { statusReason: awareness.statusReason } : {}),
         isConnected: status.bucket === 'offline' ? false : connected,
         shouldShowStatus: !presented.quiet,

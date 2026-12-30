@@ -4719,6 +4719,7 @@ export const ja: TranslationStructure = {
     lastTurnFailedBecause: ({ reason }: { reason: string }) => `前回のターンは失敗しました: ${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `更新 ${time}`,
     tryingAgain: '再試行中',
+    tryingAgainIn: ({ time }: { time: string }) => `${time}\u5f8c\u306b\u518d\u8a66\u884c`,
     cantReachAgent: ({ agent }: { agent: string }) => `${agent} に接続できません`,
     waitingForMcpServers: ({ names }: { names: string }) => `ツールサーバーを待っています: ${names}`,
     waitingForStartupLock: 'このマシンで別のセッションの起動が完了するのを待っています…',

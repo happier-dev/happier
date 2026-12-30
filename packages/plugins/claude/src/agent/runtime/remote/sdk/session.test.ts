@@ -7310,9 +7310,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
               failureReason: 'authentication_required', httpStatus: 401 } });
         expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toEqual([]);
       } else {
-        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
-          kind: 'turn-progress', turnId: 'auth-turn', retry: { attempt: 1, reason: 'unknown' },
-        })));
+        await vi.waitFor(() => {
+          const retryEvent = events.find(event => event.kind === 'turn-progress' && event.turnId === 'auth-turn');
+          expect(retryEvent).toMatchObject({
+            retry: { attempt: 1, reason: 'unknown', nextRetryAtMs: (retryEvent?.emittedAtMs ?? 0) + 502 },
+          });
+        });
         await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Recovered',
           uuid: 'auth-result', session_id: 'native-auth-retry', queued_turn_count: 0, usage: {}, modelUsage: {} });
         await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'auth-turn' })));
@@ -7366,7 +7369,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await exec.emit({ type: 'system', subtype: 'api_retry', attempt: 2, max_retries: 2, retry_delay_ms: 1000,
         error_status: 401, error: 'authentication_failed' });
       await vi.waitFor(() => expect(progress()).toHaveLength(8));
-      expect(progress().at(-1)).toMatchObject({ turnId: 'retry-turn', retry: { attempt: 2, reason: 'unknown' } });
+      const sdkRetry = progress().at(-1)!;
+      expect(sdkRetry).toMatchObject({
+        turnId: 'retry-turn', retry: { attempt: 2, reason: 'unknown', nextRetryAtMs: sdkRetry.emittedAtMs + 1000 },
+      });
       await exec.emit({ type: 'assistant', uuid: 'retry-unknown', isApiErrorMessage: true, willRetry: true, retryAttempt: 9000,
         error: 'unclassified_error', message: { role: 'assistant', content: [{ type: 'text', text: 'Connection error.' }] } });
       await vi.waitFor(() => expect(progress()).toHaveLength(9));

@@ -52,7 +52,7 @@ describe('Session display content envelopes', () => {
 
   it('seals both fresh-create leaves before a final Session ID exists', async () => {
     const cipher = sessionCipher(sharedKey);
-    const retry = { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' } as const;
+    const retry = { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed', nextRetryAtMs: 1_767_000_045_000 } as const;
     const expectedSharedDisplay = { ...sharedDisplay, sessionTurnProgressV1: retry };
     const display = projectSessionDisplayV1({ sharedMetadata: {
       v: 1, summary: { text: 'Recipient title', updatedAt: 1 }, sessionTurnProgressV1: retry,
