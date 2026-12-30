@@ -265,7 +265,7 @@ function canReadManagedMachine({ roles, creator }: ManagedMachineActorFacts): bo
 }
 
 export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get">;
-    enrolledMachineId?: string; includeForegroundPairing?: boolean; includeBrokerRental?: boolean }>) {
+    enrolledMachineId?: string; includeForegroundPairing?: boolean; includeBrokerRental?: boolean }>): Promise<output<typeof ManagedGetOutputV1Schema>> {
     const { input, actorAccountId } = params;
     return await inReadSnapshot(async tx => {
         await requireHome(tx, input.homeId);

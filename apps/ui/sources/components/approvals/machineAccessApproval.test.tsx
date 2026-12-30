@@ -40,7 +40,7 @@ describe('machine sharing requests', () => {
         { principal: { kind: 'group', teamId, groupId }, resolved: group, name: groupName, id: groupId },
     ];
 
-    function MachineAccessApproval({ actionId, actionArgs, title, serverId }: Readonly<{ actionId: string; actionArgs: Readonly<{ machineId: string }>; title: string; serverId: string }>) {
+    function MachineAccessApproval({ actionId, actionArgs, title, serverId }: Readonly<{ actionId: string; actionArgs: Readonly<{ serverId: string; machineId: string; principal?: unknown; level?: string }>; title: string; serverId: string }>) {
         const preview = { actionId, actionArgs, summary: `${title}.` };
         const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },
             requestedSurface: 'cli', summary: storedShare(title, actionArgs.machineId), actionId, actionArgs, preview, approval: { flow: 'deferred', result: 'required' },

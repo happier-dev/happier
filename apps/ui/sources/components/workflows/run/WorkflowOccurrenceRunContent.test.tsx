@@ -444,6 +444,7 @@ describe('canonical Run page occurrence target', () => {
     it('offers renewal of an unsigned hosted occurrence in the installed app and says so on the web', async () => {
         const { Platform } = await import('react-native');
         const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
         try {
             const { row, artifactId } = await seedHostedViewOccurrence('data_view_rearm_required');
             const screen = await open(row);
