@@ -20,6 +20,8 @@ import { resolveTriggerEditorHref } from '@/components/workflows/triggers/trigge
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import type { UsageCoachRemedy } from '@happier-dev/protocol/usage/coach/coachRemedy';
 import { countUsageCheckedSessions } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
+import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -70,7 +72,7 @@ import {
   type UsageCoachController,
   type UsageCoachSnapshot,
 } from './usageCoachController';
-import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES, readUsageCoachDigestFailureOptions } from './usageCoachPresentation';
+import { orderUsageCoachFindings, projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachCategory, USAGE_COACH_CATEGORIES, type UsageCoachCategory, type UsageCoachOrder, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES, readUsageCoachDigestFailureOptions } from './usageCoachPresentation';
 import { isUsageCoachGlance, isUsageCoachStrip } from './usageWidgetFirstRead';
 export { isUsageCoachStrip };
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -366,6 +368,9 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     ? <UsagePooledValueDetails value={props.slice.planInsights?.pooledUnusedValue} testID={`${props.testID}.pooledValueDetails`} />
     : null;
   const coachState = readUsageCoachState(props.slice);
+  const phone = useDeviceType() === 'phone';
+  const [category, setCategory] = React.useState<UsageCoachCategory | null>(null);
+  const [order, setOrder] = React.useState<UsageCoachOrder>('urgent');
   const reading = coachState === 'reading';
   // Every sentence in the card takes the row's own subtitle size, as the digest beside them does.
   const { fontSize, lineHeight } = usePageRowMetrics('list').subtitle;
@@ -441,7 +446,27 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     ...(disabled.length ? [{ key: 'disabled', label: t('usage.board.coach.summaryOff'), value: disabled.length }] : []),
   ];
   // On Overview the Coach is a strip of up to three findings (lab wgusage-CD); its own view lists all.
-  const shown = glance ? visible.slice(0, STRIP_FINDINGS) : visible;
+  const counts = new Map(USAGE_COACH_CATEGORIES.map(id => [id, visible.filter(finding => readUsageCoachCategory(finding) === id).length]));
+  const categories = USAGE_COACH_CATEGORIES.filter(id => counts.get(id));
+  // A kind whose last finding left has nothing to filter to, so the list is whole again.
+  const picked = category !== null && counts.get(category) ? category : null;
+  const ordered = orderUsageCoachFindings(visible, glance ? 'urgent' : order);
+  const shown = glance ? ordered.slice(0, STRIP_FINDINGS)
+    : picked === null ? ordered : ordered.filter(finding => readUsageCoachCategory(finding) === picked);
+  // One kind, or one finding, has nothing to choose between.
+  const tools = glance || visible.length < 2 ? null : (
+    <View style={styles.tools} testID={`${props.testID}.tools`}>
+      {categories.length > 1 ? <View style={styles.toolsFilter}><SegmentedTabBar<UsageCoachCategory | 'all'> compact role="radiogroup"
+        segmentSizing="content" overflow="scroll" accessibilityLabel={t('usage.board.coach.filterLabel')} testIDPrefix={`${props.testID}.category`}
+        tabs={[{ id: 'all', label: t('usage.board.coach.categoryAll'), count: String(visible.length) },
+          ...categories.map(id => ({ id, label: t(`usage.board.coach.category_${id}`), count: String(counts.get(id)) }))]}
+        activeTabId={picked ?? 'all'} onSelectTab={id => setCategory(id === 'all' ? null : id)} /></View> : <View style={styles.toolsFilter} />}
+      {phone ? null : <PolicyValueSelect testID={`${props.testID}.order`} label={t('usage.board.coach.sortLabel')}
+        value={`${t('usage.board.coach.sortLabel')}: ${t(`usage.board.coach.sort_${order}`)}`} selectedId={order}
+        choices={(['urgent', 'saving'] as const).map(id => ({ id, title: t(`usage.board.coach.sort_${id}`) }))}
+        onSelect={id => setOrder(id === 'saving' ? 'saving' : 'urgent')} />}
+    </View>
+  );
   const allowanceLifetime = lifetime && areServerProfileIdentifiersEquivalent(props.serverId, lifetime.scope.serverId)
     ? lifetime : undefined;
   const appliedFinding = (finding: UsageCoachFinding) =>
@@ -496,6 +521,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
               : t('usage.board.coach.emptyReason')}
           />
         ) : null}
+        {tools}
         {/* No findings, no container: an empty one still takes the body's row gap, which grew the reading state past its settled height. */}
         {shown.length > 0 || (!glance && appliedOnly.length > 0) ? <UsageCoachAllowanceSessionScope
           lifetime={readsAllowanceSessions ? allowanceLifetime : undefined}>
@@ -504,7 +530,8 @@ export function UsageCoachWidget(props: UsageBodyProps) {
               {index > 0 ? <View style={styles.stripRule} /> : null}
               {row(finding)}
             </React.Fragment>) : shown.map(row)}
-            {glance ? null : appliedOnly.map((entry) => row(entry.finding))}
+            {glance ? null : appliedOnly.filter(({ finding }) => picked === null || readUsageCoachCategory(finding) === picked)
+              .map((entry) => row(entry.finding))}
           </View>
         </UsageCoachAllowanceSessionScope> : null}
         {glance && visible.length > shown.length ? <Text style={[styles.quiet, prose]}>
@@ -1115,6 +1142,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   // The glyph, trend, impact and menu stay on the finding's head when Why opens and the row grows.
   rowWide: { alignItems: 'flex-start' },
+  // Lab d2coach-A: what to look at on the left, its order at the end; the filter scrolls before it squeezes a word.
+  tools: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0 },
+  toolsFilter: { flex: 1, minWidth: 0 },
   // Overview strip: equal columns divided by hairlines, no boxes (lab wgusage-CD Coach).
   strip: { flexDirection: 'row', alignItems: 'stretch' },
   card: { flex: 1, minWidth: 0, borderTopWidth: 0, paddingVertical: theme.space.s4 },

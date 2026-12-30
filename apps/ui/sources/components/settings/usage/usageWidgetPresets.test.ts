@@ -88,9 +88,9 @@ describe('Usage host fragment presets', () => {
         // Overview's top band: the chart's half beside the figures and Capacity (lab d2top-A), then the lab's order (d2views-OV).
         expect(bandsOf('overview')).toEqual([[['usage_daily'], ['usage_period_summary', 'usage_capacity']],
             [['usage_coach']], [['usage_projections'], ['usage_efficiency']], [['usage_rhythm']]]);
-        // Costs: the daily cost bars beside the agents' costs, then what each plan is worth beside Efficiency (lab d2views-COST).
+        // Costs: the daily cost bars beside the agents' costs, then what each plan is worth beside the money by its basis, and cost per PR beside Efficiency (lab d2views-COST).
         expect(bandsOf('costs')).toEqual([[['usage_cost_facts']], [['usage_daily'], ['usage_breakdowns']],
-            [['usage_plan_fit'], ['usage_efficiency']], [['usage_outcomes']]]);
+            [['usage_plan_fit'], ['usage_cost_facts']], [['usage_outcomes'], ['usage_efficiency']]]);
         // Usage: Daily beside the token mix, tokens over time, models beside machines (lab d2views-TOK).
         expect(bandsOf('usage')).toEqual([[['usage_daily'], ['usage_efficiency']], [['usage_flow']],
             [['usage_breakdowns'], ['usage_breakdowns']]]);

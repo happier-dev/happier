@@ -64,6 +64,31 @@ export function projectUsageCoachFindings(findings: readonly UsageCoachFinding[]
     appliedOnly: snapshot.applied.filter(entry => !visible.some(finding => finding.evidenceKey === entry.evidenceKey)) };
 }
 
+/** What a finding is about, in the order the filter names them (lab `d2coach` A). */
+export const USAGE_COACH_CATEGORIES = ['waste', 'modelFit', 'caching', 'instructions', 'waiting'] as const;
+export type UsageCoachCategory = typeof USAGE_COACH_CATEGORIES[number];
+const DETECTOR_CATEGORY = {
+  anomalous_looping_usage: 'waste', repeated_file_reads: 'waste', mcp_overhead: 'waste', outside_usage: 'waste',
+  subagent_fanout: 'waste', unused_allowance: 'waste',
+  model_misfit: 'modelFit', effort_audit: 'modelFit',
+  idle_recaching: 'caching', cache_busting_prompt_changes: 'caching', cache_economics: 'caching',
+  duplicated_instructions: 'instructions', context_bloat: 'instructions', compaction_storms: 'instructions',
+  approval_friction: 'waiting',
+} as const satisfies Record<UsageCoachFinding['detectorId'], UsageCoachCategory>;
+export const readUsageCoachCategory = (finding: Pick<UsageCoachFinding, 'detectorId'>): UsageCoachCategory => DETECTOR_CATEGORY[finding.detectorId];
+
+export type UsageCoachOrder = 'urgent' | 'saving';
+/**
+ * Urgent findings first, then the larger estimated saving; or the saving alone. Only money in one currency compares:
+ * a finding without such an estimate keeps its evaluated place after those that have one.
+ */
+export function orderUsageCoachFindings(findings: readonly UsageCoachFinding[], order: UsageCoachOrder): readonly UsageCoachFinding[] {
+  const currency = findings.find(finding => finding.estimate?.unit === 'currency')?.estimate?.currency;
+  const saving = ({ estimate }: UsageCoachFinding) => estimate?.unit === 'currency' && estimate.currency === currency ? estimate.value : -1;
+  const urgent = (finding: UsageCoachFinding) => order === 'urgent' && finding.severity === 'warning' ? 1 : 0;
+  return [...findings].sort((left, right) => urgent(right) - urgent(left) || saving(right) - saving(left));
+}
+
 type UsageCoachEvidenceSeries = NonNullable<UsageCoachFinding['evidenceSeries']>[number];
 
 /**

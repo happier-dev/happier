@@ -14,7 +14,7 @@ export function projectUsageTimelineCosts(
   collectBucketFacts = false,
 ) {
   const amounts = new Map<string, number | null>();
-  let incomplete = false;
+  const incompleteKeys = new Set<string>();
   let unpriced = false;
   for (const leader of bucket.leaders) {
     const key = keyOf(leader.key);
@@ -22,8 +22,8 @@ export function projectUsageTimelineCosts(
     const reading = cost && collectBucketFacts ? projectUsageCostBucket(cost, selection) : null;
     const amount = reading ? reading.amountUsd : cost && selection ? resolveUsageCostForSelection(cost, selection) : null;
     amounts.set(key, addUsageMeasurements(amounts.get(key) ?? null, amount));
-    incomplete ||= amount === null || reading?.partial === true;
+    if (amount === null || reading?.partial === true) incompleteKeys.add(key);
     unpriced ||= usageHasRecordedUnpricedCost(leader.eventCount, reading?.unavailableReason);
   }
-  return { amounts, incomplete, unpriced };
+  return { amounts, incomplete: incompleteKeys.size > 0, incompleteKeys, unpriced };
 }

@@ -88,11 +88,12 @@ const arrangements: Readonly<Record<UsageWidgetPresetId, readonly Arrangement[]>
         // Preserve the persisted Reset layout from when stock Overview was seeded with Tokens.
         w('usage_rhythm', 'full', { metric: 'tokens' })] }],
     // Cost facts holds the money facts and the prices line behind them, so it takes the full band. The daily
-    // cost bars sit beside the agents' costs, and what each plan is worth beside Efficiency (lab d2views-COST).
-    // Outcomes follow.
+    // cost bars sit beside the agents' costs, then what each plan is worth beside the
+    // money by its basis, and what each PR cost beside Efficiency (lab d2views-COST).
     costs: [{ width: 'full', widgets: [w('usage_cost_facts', 'full', { metric: 'cost' }), w('usage_daily', 'tall', { metric: 'cost' }),
         w('usage_breakdowns', 'tall', { metric: 'cost', breakdown: ['agent'] }), w('usage_plan_fit', 'medium', { metric: 'cost' }),
-        w('usage_efficiency', 'medium', { metric: 'cost' }), w('usage_outcomes', 'full', { metric: 'cost' })] }],
+        w('usage_cost_facts', 'medium', { metric: 'cost', style: 'basis' }), w('usage_outcomes', 'medium', { metric: 'cost', style: 'perPr' }),
+        w('usage_efficiency', 'medium', { metric: 'cost' })] }],
     // What the period bought leads (lab `d2work` A). The flow closes the view with the ledger's own sums drawn from Agent to Project to outcome (lab `d2work` A); a phone
     // keeps the ledger's rows and leaves it out.
     work: [{ width: 'full', widgets: [w('usage_outcomes', 'full', { style: 'bought' }), w('usage_project_ledger', 'large'), w('usage_session_value', 'tall'), w('usage_outcomes', 'tall'),

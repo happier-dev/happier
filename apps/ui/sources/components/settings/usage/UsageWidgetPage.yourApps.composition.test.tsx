@@ -197,6 +197,9 @@ const visibleGeometry = {
     done: (x: number, y: number, width: number, height: number) => void,
   ) => done(0, 0, 1000, 300),
 };
+// One node for a card's whole life, as on a real host: React asks for it again on every render, and a card drops the
+// place it measured on another node.
+const cardGeometry = { ...visibleGeometry, style: {} };
 
 async function mountUsagePageWithApps(
   items: readonly ReturnType<typeof operand>[],
@@ -307,7 +310,7 @@ async function mountUsagePageWithApps(
         createNodeMock: (node) =>
           node.props.testID === 'usage-page'
             ? { getInnerViewRef: () => visibleGeometry }
-            : { ...visibleGeometry, style: {} },
+            : cardGeometry,
       },
     );
     await act(async () =>

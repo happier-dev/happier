@@ -1800,7 +1800,7 @@ describe('mounted Usage page scope commands', () => {
             const { UsageOutcomesWidget } = await import('./widgets/UsageOutcomesWidget');
             await waitForHomeGovernance(() => {
                 expect(workRequests).toHaveLength(1);
-                expect(screen.findByType(UsageCostFactsWidget).props.slice.accounting?.totals.eventCount).toBeGreaterThan(0);
+                expect(screen.findAllByType(UsageCostFactsWidget)[0]?.props.slice.accounting?.totals.eventCount).toBeGreaterThan(0);
                 expect(screen.findByTestId(`${outcomesId}.frame`)).toBeNull();
                 expect(screen.findByTestId('usage-page.header.reading')).toBeNull();
             });
@@ -2822,7 +2822,7 @@ describe('mounted Usage page scope commands', () => {
         await sync.awaitBootstrapForegroundAcquisition();
         const bar = () => screen.findByType(UsageFilterBar);
         await waitForHomeGovernance(() => {
-            expect(screen.findAllByType(UsageCostFactsWidget)).toHaveLength(1);
+            expect(screen.findAllByType(UsageCostFactsWidget)).toHaveLength(2);
             expect(bar().props.metricPending).toBe(false);
         });
         await flushHookEffects({ cycles: 20 });

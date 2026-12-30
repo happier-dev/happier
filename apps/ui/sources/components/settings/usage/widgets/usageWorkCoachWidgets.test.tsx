@@ -25,7 +25,7 @@ import { usageCostKindPhrase } from '../usageCostPresentation';
 import { Dimensions } from 'react-native';
 import { router } from 'expo-router';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageDayHorizon, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageDayHorizon, UsageOutcomesBody, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
 import { DEFAULT_USAGE_COACH_PREFERENCES_V1 } from '@happier-dev/protocol/account/settings/usageCoachPreferencesV1';
 import {
   getUsageQueryKey,
@@ -68,6 +68,8 @@ import { UsageWorkAutopsy } from './UsageWorkAutopsy';
 import { UsageHumanLoopWidget } from './UsageHumanLoopWidget';
 import { UsageParallelWidget } from './UsageParallelWidget';
 import { UsageOutcomesWidget } from './UsageOutcomesWidget';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { UsageChartInteractions } from '../usageChartInteractions';
 import { UsageEfficiencyWidget } from './UsageEfficiencyWidget';
 import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
@@ -1342,6 +1344,26 @@ describe('Work and Coach widget bodies', () => {
     // so and no figure stands for it (82F N6: an unknown takes no slot).
     expect(screen.getTextContent()).toContain(t('usage.board.coach.firstUseTitle'));
     expect(metric('findings')).toBeUndefined();
+  });
+  // Lab d2coach A: the findings filter by what they are about and lead with the urgent ones, then the larger saving.
+  it('filters the findings by what they are about, with a count on each kind', async () => {
+    const base = coach.findings[0]!;
+    const finding = (detectorId: typeof base.detectorId, severity: typeof base.severity, saving?: number): typeof base => ({
+      ...base, detectorId, severity, evidenceKey: `evidence-${detectorId}`, remedy: null, action: null, allowance: undefined, modelComparison: undefined,
+      estimate: saving === undefined ? undefined : { kind: 'observed_difference', value: saving, unit: 'currency', currency: 'USD',
+        method: 'matched_outcome_cost_v1', assumptions: [], period: base.period, evidenceIds: ['a'] } });
+    const findings = [finding('context_bloat', 'info'), finding('cache_economics', 'info', 3), finding('model_misfit', 'warning', 1), finding('idle_recaching', 'info', 9)];
+    const screen = await renderScreen(<UsageCoachWidget {...props} slice={{ ...slice, coach: { ...coach, findings } }} id="usage_coach" testID="kinds" />);
+    const listed = () => [...new Set(screen.findAll(node => /^kinds\.finding\.[a-z_]+$/.test(String(node.props?.testID ?? ''))).map(node => String(node.props.testID).split('.').at(-1)))];
+    expect(listed()).toEqual(['model_misfit', 'idle_recaching', 'cache_economics', 'context_bloat']);
+    const bar = () => screen.findAllByType(SegmentedTabBar).find(node => node.props.testIDPrefix === 'kinds.category')!.props;
+    expect(bar().tabs.map((tab: { id: string; count?: string }) => [tab.id, tab.count])).toEqual(
+      [['all', '4'], ['modelFit', '1'], ['caching', '2'], ['instructions', '1']]);
+    await act(async () => { bar().onSelectTab('caching'); });
+    expect(listed()).toEqual(['idle_recaching', 'cache_economics']);
+    await act(async () => { bar().onSelectTab('all'); });
+    await act(async () => { screen.findAllByType(PolicyValueSelect).find(node => node.props.testID === 'kinds.order')!.props.onSelect('saving'); });
+    expect(listed()).toEqual(['idle_recaching', 'cache_economics', 'model_misfit', 'context_bloat']);
   });
   it('lets the listed findings count themselves: no band figure repeats how many are listed (82F N6), never a row of dashes (USAGE-ACCEPT #8)', async () => {
     const pendingSlice = resolveUsagePageAggregation({ queries: [query],
@@ -3618,6 +3640,9 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(table.props.columns[at].label).toBe(t('usage.board.work.prColumn'));
     expect(table.props.rows[0][at]).toBe('#2493');
     expect(table.props.rowTags[0].label.toLowerCase()).toBe(t('usage.board.work.state_merged').toLowerCase());
+    // Costs keeps the usage linked to each PR and leaves the Session funnel to Work (lab d2views COST).
+    const perPr = await renderScreen(<UsageOutcomesWidget {...props} query={tokensQuery} slice={shipped} id="usage_outcomes" testID="costs" presentation={{ style: 'perPr' }} />);
+    expect(perPr.findByType(UsageOutcomesBody).props.model).toMatchObject({ kind: 'work', funnel: undefined, groups: [{ rows: [{ value: 14 }] }] });
   });
 
   it('names each typed cause the owner gives and the plain partial without a count', async () => {

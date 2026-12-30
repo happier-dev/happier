@@ -103,10 +103,10 @@ export function UsageWidgetFirstRead(
   const daily = useUsageDailyChartShape();
   const flowPx = useUsageFlowPlotPx();
   const phone = useDeviceType() === 'phone';
-  if (props.id === 'usage_cost_facts')
-    return <UsageCostFactsReading testID={props.testID} />;
   const style =
     typeof props.input.style === 'string' ? props.input.style : undefined;
+  if (props.id === 'usage_cost_facts' && style !== 'basis')
+    return <UsageCostFactsReading testID={props.testID} />;
   const measured = HOW_YOU_WORK_ROOM_PX[`${props.id}:${style ?? ''}`];
   const shape: UsageBodyReadingShape | undefined =
     measured ? { kind: 'measured', px: phone ? measured.phone : measured.wide }
@@ -134,7 +134,7 @@ export function UsageWidgetFirstRead(
                     ? PLANET
                     : props.id === 'usage_breakdowns' && style !== 'crew'
                       ? RANKED_FULL
-                      : props.id === 'usage_session_value'
+                      : props.id === 'usage_session_value' || props.id === 'usage_cost_facts'
                         ? RANKED_TILE
                         : undefined;
   const styleName = usageStyleCardName(props.id, style);

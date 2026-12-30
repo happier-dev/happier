@@ -30,7 +30,7 @@ import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSett
 import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
 import { formatUsageDurationCompact } from './usageHowYouWorkPresentation';
 import { UsageFootprintWidget } from './UsageFootprintWidget';
-import { formatTokenCount } from '@/utils/format/usageNumbers';
+import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { UsageCostFactsWidget } from './UsageCostFactsWidget';
 import { UsageWidgetBody } from './UsageWidgetBody';
 import { readUsageCoverageRows, UsageSourceCoverageWidget, UsageUnpricedWidget } from './UsageSourcePanels';
@@ -166,6 +166,35 @@ describe('one selected money basis across Usage bodies', () => {
       .toEqual({ 'parts-model': [10, false], 'second-model': [10, false] });
     expect(screen.getTextContent()).not.toContain(sharedQualifier);
     expect(screen.getTextContent()).not.toContain(localQualifier);
+  });
+  // Lab d2views COST: the money by its basis is a card of its own; the bases can count the same work, so no whole is drawn.
+  it('shows each money basis as its own bar and never one whole of them', async () => {
+    const props = mountedCosts(true);
+    const screen = await renderScreen(<UsageCostFactsWidget {...props} id="usage_cost_facts" testID="basis" presentation={{ style: 'basis' }} />);
+    const rows = screen.findByType(RankedRows).props;
+    expect(rows.rows.map((row: { id: string; value: number }) => [row.id, row.value]))
+      .toEqual(['invoice', 'reported', 'estimated'].flatMap(kind => props.slice.costFactTotals!
+        .filter(fact => fact.kind === kind).map(fact => [kind, fact.amountUsd])));
+    expect(rows.total).toBeUndefined();
+    expect(screen.getTextContent()).toContain(t('usage.board.page.factsOverlap'));
+    expect(screen.getTextContent()).toContain(t('usage.board.page.factUnpriced'));
+  });
+  it('says what each Agent\u2019s cost bars add up to beside its name', async () => {
+    const legend = async (unpriced: boolean, coverage?: NonNullable<UsageAnalyticsQueryResponse['coverage']>) => {
+      const props = mountedCosts(unpriced);
+      const slice = { ...props.slice, accounting: { ...props.slice.accounting!, coverage } };
+      const screen = await renderScreen(<UsageDailyWidget {...props} slice={slice} id="usage_daily" testID="legend" />);
+      const { series } = screen.findByType(StackedSeriesChart).props as { series: readonly { detail?: string }[] };
+      await screen.unmount();
+      return series.map(entry => entry.detail);
+    };
+    expect(await legend(false, periodCoverage(true))).toEqual([formatUsageCost(3, 'USD')]);
+    // Work without a price, or a day nobody could read, leaves what is known a lower bound.
+    const atLeast = (amount: number) => `${t('usage.board.page.atLeast')} ${formatUsageCost(amount, 'USD')}`;
+    expect(await legend(true, periodCoverage(true))).toEqual([atLeast(1)]);
+    expect(await legend(false, periodCoverage(false))).toEqual([atLeast(3)]);
+    // Records that can overlap make it off either way: no amount is claimed.
+    expect(await legend(false, { ...periodCoverage(false), reasons: ['ambiguous_overlap'] })).toEqual([undefined]);
   });
   it('ranks a model nobody reported last, in neutral ink, so a named model leads (USAGE-DESIGN-PASS-57 #11)', async () => {
     const props = mountedCosts();

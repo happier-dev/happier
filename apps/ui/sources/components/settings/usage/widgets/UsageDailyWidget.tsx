@@ -109,7 +109,12 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const costTrend = React.useMemo(() => metric === 'cost' && pageCost ? usagePageCostTrend(pageCost, true) : null, [metric, pageCost]);
   const series = React.useMemo<readonly HappierSeries[]>(() => {
     if (!view) return [];
-    if (sourceSeries.length > 0) return sourceSeries;
+    if (sourceSeries.length > 0) {
+      if (metric !== 'cost') return sourceSeries;
+      // Daily cost says what each Agent's bars add up to beside its name (lab `d2views` COST), as far as the series owner claims it.
+      return sourceSeries.map(entry => entry.costTotal ? { ...entry, detail: `${entry.costTotal.bound === 'at_least' ? `${t('usage.board.page.atLeast')} ` : ''}${
+        formatUsageCost(entry.costTotal.amount, currency)}` } : entry);
+    }
     if (byAgent) {
       const mix = range ? fillUsageMixCalendar(view.agentMix, range, coverage, recordedBucketStarts) : view.agentMix;
       return usageMixSeries(mix, {

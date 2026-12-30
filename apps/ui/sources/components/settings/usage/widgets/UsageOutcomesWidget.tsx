@@ -36,7 +36,7 @@ import {
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
 import { UsageShippedStyleBody } from './UsageChartStyleBodies';
-import { USAGE_WORK_BOUGHT_STYLE_NAME } from './usageRhythmStyle';
+import { usageStyleCardName } from './usageRhythmStyle';
 import { usageEfficiencyStyles } from './usageBodyReadingRoom';
 
 /** Open to merged, from the host's own two timestamps; absent when either was not reported. */
@@ -49,8 +49,8 @@ function mergedIn(row: UsageWorkOutcomeRow): string | null {
 export function UsageOutcomesWidget(props: UsageBodyProps) {
   const style = props.presentation?.style;
   // Decided here, so the card keeps its name while the body reads or has nothing to count.
-  const bought = style === 'bought';
-  useWidgetFrameBodyIdentity(React.useMemo(() => bought ? { title: t(USAGE_WORK_BOUGHT_STYLE_NAME) } : null, [bought]));
+  const name = usageStyleCardName('usage_outcomes', style);
+  useWidgetFrameBodyIdentity(React.useMemo(() => name ? { title: t(name) } : null, [name]));
   if (style === 'shipped') return <UsageShippedStyleBody {...props} />;
   return <UsageOutcomesWidgetOriginal {...props} />;
 }
@@ -184,11 +184,13 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   useWidgetFrameBodyCaption(props.slice.workSummary?.pullRequestsRead !== true ? joinUsageCaption(period)
     : linkedCount === 0 ? t('usage.board.page.noneLinkedByEvidence') : t('usage.board.work.outcomesCaption', { count: linkedCount }));
   const { funnel } = summary;
+  // Costs keeps the money each PR took and leaves the Session funnel to Work (lab `d2views` COST "Cost per PR").
+  const perPr = props.presentation?.style === 'perPr';
   const accent = usageSeriesColor(appTheme, 0);
   const byKey = new Map(summary.outcomes.map((row) => [row.key, row]));
   const moneyGroups = partitionUsageWorkMoneyRows(summary.outcomes, props.query.metric);
   const model: UsageOutcomesModel = { kind: 'work',
-      funnel: {
+      funnel: perPr ? undefined : {
         label: t('usage.board.work.funnelLabel'),
         testID: `${props.testID}.funnel`,
         valueFormatter: formatTokenCountLong,
@@ -297,9 +299,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   };
   const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   return <UsageOutcomesBody theme={theme} model={model} sectionGap={appTheme.space.s10} testID={`${props.testID}.outcomes`}
-      sectionTitle={<>
-        <UsageWorkSectionTitle>{t('usage.board.work.prLabel')}</UsageWorkSectionTitle>
-      </>}
+      sectionTitle={perPr ? undefined : <UsageWorkSectionTitle>{t('usage.board.work.prLabel')}</UsageWorkSectionTitle>}
       empty={<UsageBodyInsufficient testID={`${props.testID}.noPrs`} replacesContent={false}
         title={t('usage.board.work.noPrsTitle')} reason={notice.cause ?? t('usage.board.work.noPrsReason')} />}
       coverage={<UsageWorkPendingNotice notice={notice} testID={`${props.testID}.workProgress`} fallback={<UsageCoverageLine

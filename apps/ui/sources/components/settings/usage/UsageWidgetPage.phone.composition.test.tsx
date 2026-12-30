@@ -392,9 +392,9 @@ it.each([390, 1440])('holds the Cost facts lead during the first read and announ
     expect(announcements).toEqual([{ role: 'progressbar', label: t('usage.board.page.loading'), busy: true }]);
 
     await act(async () => { release(); });
-    await waitForHomeGovernance(() => expect(phone.findAllByType(UsageCostFactsWidget)).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(phone.findAllByType(UsageCostFactsWidget)).toHaveLength(2));
     expect(phone.findAllByType(UsageCostFactsReading)).toHaveLength(0);
-    expect(findAllHostTestInstances(phone.findByType(UsageCostFactsWidget), ({ props }) =>
+    expect(findAllHostTestInstances(phone.findAllByType(UsageCostFactsWidget)[0]!, ({ props }) =>
       (props.role ?? props.accessibilityRole) === 'progressbar')).toHaveLength(0);
   } finally { readHeld = null; release(); }
 });

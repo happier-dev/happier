@@ -5,7 +5,7 @@ import { type HappierSeries, type HappierSeriesBucket, type StackedSeriesChartPr
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { addUsageMeasurements, mergeUsageSelectedCosts, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageSelectedCostBucket,
-    resolveUsagePageCostSelectionMode, selectUsageCostBucket, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+    boundUsageCostTotal, resolveUsagePageCostSelectionMode, selectUsageCostBucket, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse, type UsageAnalyticsSourceContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import { ChartTooltip } from '@/components/ui/charts';
@@ -183,6 +183,8 @@ const USAGE_PATH_LABEL = {
 } as const satisfies Record<UsageSourcePath, string | undefined>;
 export type UsageSourceSeries = HappierSeries & Readonly<{ dimensionKey: string;
     sourceDetails?: Readonly<Record<string, readonly UsageSourceDetail[]>>;
+    /** What the series' money adds up to over the period, and whether that is exact or a lower bound; absent when neither can be claimed. */
+    costTotal?: Readonly<{ amount: number; bound: 'exact' | 'at_least' }>;
 }>;
 
 /** Present the producer's partitions; execution placement is never inferred from a source name. */
@@ -215,7 +217,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
         path: UsageSourcePath;
         selected: UsageSelectedCostAccumulator | undefined;
     };
-    type Series = { key: string; label: string; values: Map<number, number | null>;
+    type Series = { key: string; label: string; partialCost?: boolean; values: Map<number, number | null>;
         details: Record<string, Map<string, SourceDetail>> };
     const parts = new Map<string, Series>();
     const appendMeasurement = (entry: Series, startMs: number, value: number | null, partial?: boolean) => {
@@ -237,6 +239,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
             // money; source partitions are details, never another summation policy.
             if (costs) {
                 entry.values.set(bucket.bucketStartMs, costs.amounts.get(key) ?? null);
+                if (costs.incompleteKeys.has(key)) entry.partialCost = true;
             } else if (!leader.sources?.length) {
                 const tokens = leader.tokens ? resolveUsageMeasuredTokens(leader.tokens) : null;
                 appendMeasurement(entry, bucket.bucketStartMs, tokens?.total ?? null, tokens?.fromParts);
@@ -268,6 +271,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
         const tail: Series = { key: USAGE_MODEL_MIX_OTHER_KEY, label: t('usage.modelMix.other'), values: new Map(),
             details: {} };
         for (const { entry } of other) {
+            if (entry.partialCost) tail.partialCost = true;
             for (const [startMs, value] of entry.values) {
                 tail.values.set(startMs, addUsageMeasurements(tail.values.get(startMs) ?? null, value));
             }
@@ -310,9 +314,16 @@ export function usageSourceTimelineSeries(input: Readonly<{
             return { ...entry, label: path ? [parts[0], t(path), ...parts.slice(1)].filter(Boolean).join(' · ') : labels[index]! };
         });
     };
+    const costTotal = (entry: Series): UsageSourceSeries['costTotal'] => {
+        const amount = [...entry.values.values()].reduce(addUsageMeasurements, null);
+        // A ranking that was cut off may have left this one out of a day.
+        const bound = boundUsageCostTotal(input.coverage, entry.partialCost === true || input.coverage?.reasons.includes('ranked_truncation') === true);
+        return amount === null || (bound !== 'exact' && bound !== 'at_least') ? undefined : { amount, bound };
+    };
     const series = displayed.map((entry, index) => ({ id: entry.key, dimensionKey: entry.key, label: entry.label,
         sourceDetails: Object.fromEntries(Object.entries(entry.details).map(([bucket, details]) => [bucket, presentBucket(details.values())])),
         color: input.color(index, entry.key),
+        ...(input.metric === 'cost' ? { costTotal: costTotal(entry) } : {}),
         ...(entry.key === USAGE_MODEL_MIX_OTHER_KEY ? { foldedMembers: other.map(({ entry: member }) => ({
             id: member.key, label: member.label, valueByBucket: new Map(starts.map((startMs, index) =>
                 [String(startMs), valueAt(member, startMs, index)])),
