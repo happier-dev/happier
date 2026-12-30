@@ -1,6 +1,6 @@
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ManagedMachineFullV1 } from '@happier-dev/protocol';
 import type { ActionOperationGetV2Request } from '@happier-dev/protocol/actions/operations/v1';
-import { ManagedMachineActionOutputSchemasV1, waitForMachineSetupOperationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1, waitForMachineSetupOperationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { applyManagedMachineEnrollmentIsolationPolicy, prepareManagedMachineSetupApplyInput } from '@happier-dev/cli-common/machines/managed';
 import { dispatchLocalManagedMachineAgentIsolation, dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan } from '@/api/externalActionExecutionAuthorization';
@@ -39,11 +39,14 @@ export async function finishOwnCreationSetup(input: Pick<LocalSetupDispatch, 'cr
   const { homeId, machineId, credentials, serverHttpBaseUrl, signal } = input;
   const read = (await readManagedMachineReads({ credentials, serverHttpBaseUrl, homeId, enrolledMachineId: machineId, signal }))[0];
   if (!read) return null;
+  const { creationRequestId } = unwrapManagedMachineReadV1(read);
+  // A Run assigned to an existing computer inherits no setup from its previous creation.
+  // Older Homes can omit the request id. In that case the continuation still needs Home's proof.
+  if (creationRequestId !== undefined && creationRequestId !== input.requestId) return null;
   const machine = await openManagedMachineRead({ credentials, serverHttpBaseUrl, read, signal });
   if (machine.controller) return null;
   const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
     actionRequestId: input.requestId, serverIdentityId: homeId, signal };
-  // Home admits each Run onto its computer under the Run's own id, a reused computer included.
   const local = { context, credentials, serverHttpBaseUrl, isCurrent: input.isCurrent,
     managedContinuation: { managedId: machine.id, creationRequestId: input.requestId, expectedIntentRevision: machine.intentRevision } };
   try {
