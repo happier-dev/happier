@@ -197,7 +197,7 @@ export async function readPluginWebhookAccountStatusV1(
             by: ["endpointId", "state", "attemptCount"],
             where: { accountId: params.accountId, endpointId: { in: [...idChunk] } },
             _count: { _all: true },
-            _min: { receivedAt: true },
+            _min: { receivedAt: true, lastErrorCode: true },
         });
         const readTransferCountsChunk = (idChunk: readonly string[]) => tx.pluginWebhookDelivery.groupBy({
             by: [
@@ -284,13 +284,18 @@ export async function readPluginWebhookAccountStatusV1(
             let oldest: number | null = null;
             let queued = 0;
             let retrying = 0;
+            let retryErrorCode: string | null = null;
             let claimed = 0;
             let deadLetter = 0;
             for (const item of endpointCounts) {
                 const n = item._count._all;
                 if (item.state === "queued") {
                     if (item.attemptCount === 0) queued += n;
-                    else if (item.attemptCount > 0) retrying += n;
+                    else if (item.attemptCount > 0) {
+                        retrying += n;
+                        const code = item._min.lastErrorCode;
+                        if (code !== null && (retryErrorCode === null || code < retryErrorCode)) retryErrorCode = code;
+                    }
                     const minMs = item._min.receivedAt?.getTime() ?? null;
                     if (minMs !== null && (oldest === null || minMs < oldest)) oldest = minMs;
                 } else if (item.state === "claimed") {
@@ -369,6 +374,7 @@ export async function readPluginWebhookAccountStatusV1(
                 queue: {
                     queued,
                     retrying,
+                    ...(retryErrorCode === null ? {} : { retryErrorCode }),
                     claimed,
                     deadLetter,
                     oldestPendingAtMs: oldest,

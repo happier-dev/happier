@@ -9,7 +9,7 @@ import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ProviderObservedPowerV1Schema } from '../../machines/managed/providerFactsV1.js';
 import { PluginMachineMaterializationRefV1Schema } from '../availability/materializationRefV1.js';
 import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
-import { StoredPluginWebhookDeliveryContentV1Schema } from './deliveryV1.js';
+import { PluginWebhookDiagnosticCodeV1Schema, StoredPluginWebhookDeliveryContentV1Schema } from './deliveryV1.js';
 import {
   PluginWebhookEndpointIdV1Schema,
   PluginWebhookSourceInstanceIdV1Schema,
@@ -116,6 +116,8 @@ const PluginWebhookEndpointSafeStatusV1Schema = lazyZodSchema(() => z.strictObje
   queue: z.strictObject({
     queued: CountSchema,
     retrying: CountSchema,
+    /** A recorded cause from one delivery currently queued for retry on this endpoint. */
+    retryErrorCode: z.optional(PluginWebhookDiagnosticCodeV1Schema),
     claimed: CountSchema,
     deadLetter: CountSchema,
     oldestPendingAtMs: z.nullable(TimestampSchema),
@@ -203,7 +205,7 @@ export const PluginWebhookDeadLetterStatusV1Schema = lazyZodSchema(() => z.stric
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   revision: z.number().check(z.int(), z.nonnegative(), z.int()),
   deliveryIdentityDigestPrefix: z.string().check(z.regex(/^[a-f0-9]{12}$/u)),
-  errorCode: z.nullable(z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/u))),
+  errorCode: z.nullable(PluginWebhookDiagnosticCodeV1Schema),
   attemptCount: z.number().check(z.int(), z.nonnegative(), z.maximum(12)),
   replayCount: z.number().check(z.int(), z.nonnegative(), z.maximum(10)),
   receivedAtMs: TimestampSchema,

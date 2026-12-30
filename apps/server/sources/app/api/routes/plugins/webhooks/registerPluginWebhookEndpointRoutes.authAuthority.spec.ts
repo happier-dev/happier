@@ -48,9 +48,21 @@ describe("plugin webhook HTTP credential admission", () => {
         return route.id;
     }
 
-    it("returns only safe status to a signed Action and refuses delegated full-page disclosure", async () => {
+    it("reports a queued retry cause and keeps full endpoint status restricted to the present user", async () => {
         const endpointId = "wh_ep_IAECAwQFBgcICQoLDA0ODw";
-        await seedEndpoint(endpointId);
+        const routeId = await seedEndpoint(endpointId);
+        const now = new Date();
+        const retryCode = "gitlab.version-unavailable";
+        const delivery = await db.pluginWebhookDelivery.create({ data: {
+            endpointId, accountId: ACCOUNT_ID, routeId,
+            deliveryIdentityDigest: "a".repeat(64), verifierKind: "github_hmac_sha256_v1",
+            targetMachineId: "machine-1", targetMachineInstallationId: "installation-1",
+            targetMaterializationId: "materialization-1", targetPluginId: "acme.github", targetPluginVersion: "1.0.0",
+            endpointRevision: 1, endpointWebhookContributionId: "github-events", endpointHandlerActionId: "handle-webhook",
+            endpointSourceInstanceId: endpointId, payloadKind: "plain", payload: { t: "plain", v: {} }, payloadBytes: 64n,
+            wireVersion: 1, payloadVersion: 1, state: "queued", attemptCount: 2, nextAttemptAt: now,
+            lastErrorCode: retryCode, receivedAt: now, metadataDeleteAt: new Date(now.getTime() + 24 * 60 * 60 * 1_000),
+        } });
         const app = Fastify({ logger: false });
         enableSchemaValidation(app);
         const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
@@ -68,6 +80,7 @@ describe("plugin webhook HTTP credential admission", () => {
             expect(full.json().endpoints).toContainEqual(expect.objectContaining({
                 webhookEndpointId: endpointId,
                 publicUrl: expect.stringContaining("https://happier.example/"),
+                queue: expect.objectContaining({ retrying: 1, retryErrorCode: retryCode }),
             }));
 
             const delegated = { ...headers, [AUTHORITY_CEILING_HEADER_V1]: "account_automation" };
@@ -78,7 +91,10 @@ describe("plugin webhook HTTP credential admission", () => {
             for (const admitted of [headers, delegated]) {
                 const safe = await app.inject({ ...request, url: PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1, headers: admitted });
                 expect(safe.statusCode).toBe(200);
-                expect(safe.json().endpoints).toContainEqual(expect.objectContaining({ webhookEndpointId: endpointId }));
+                expect(safe.json().endpoints).toContainEqual(expect.objectContaining({
+                    webhookEndpointId: endpointId,
+                    queue: expect.objectContaining({ retrying: 1, retryErrorCode: retryCode }),
+                }));
                 expect(safe.json().endpoints.every((endpoint: object) => !("publicUrl" in endpoint))).toBe(true);
             }
             const unauthenticated = await app.inject({ ...request, url: PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1 });
@@ -120,6 +136,15 @@ describe("plugin webhook HTTP credential admission", () => {
             expect(JSON.parse(mcpSuccess.result.content[0].text)).toEqual((await app.inject({
                 ...request, url: PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1, headers: delegated,
             })).json());
+
+            await db.pluginWebhookDelivery.update({ where: { id: delivery.id }, data: { state: "dead_letter", deadLetteredAt: now } });
+            const afterRetry = await readStatus(scopedPat.token);
+            expect(afterRetry.statusCode).toBe(200);
+            expect(afterRetry.json().endpoints).toContainEqual(expect.objectContaining({
+                webhookEndpointId: endpointId,
+                queue: expect.objectContaining({ retrying: 0, deadLetter: 1 }),
+            }));
+            expect(afterRetry.json().endpoints[0].queue).not.toHaveProperty("retryErrorCode");
 
             const mcpRefusal = (await callStatus(unrelatedPat.token)).json();
             expect(mcpRefusal.result.isError).toBe(true);

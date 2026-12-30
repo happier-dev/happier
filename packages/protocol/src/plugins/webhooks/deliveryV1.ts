@@ -50,7 +50,7 @@ const SELECTED_EVENT_HEADER_BY_VERIFIER_V1 = {
   standard_webhooks_v1: undefined,
 } as const satisfies Record<z.infer<typeof SIGNED_WEBHOOK_VERIFIER_SCHEMA>, string | undefined>;
 const CONTENT_TYPE_SCHEMA = z.string().check(z.maxLength(128), z.regex(/^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u));
-const DIAGNOSTIC_CODE_SCHEMA = z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/u));
+export const PluginWebhookDiagnosticCodeV1Schema = z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/u));
 const ENDPOINT_REVISION_SCHEMA = z.number().check(z.int(), z.positive(), z.int());
 
 export const PluginWebhookSelectedHeaderV1Schema = lazyZodSchema(() => z.readonly(z.union([z.strictObject({
@@ -165,8 +165,8 @@ export const PluginWebhookActionInputV1Schema = lazyZodSchema(() => z.readonly(z
 
 export const PluginWebhookActionResultV1Schema = lazyZodSchema(() => z.readonly(z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('settled'), disposition: z.enum(['accepted', 'ignored']) }),
-  z.strictObject({ kind: z.literal('retry'), code: DIAGNOSTIC_CODE_SCHEMA }),
-  z.strictObject({ kind: z.literal('deadLetter'), code: DIAGNOSTIC_CODE_SCHEMA }),
+  z.strictObject({ kind: z.literal('retry'), code: PluginWebhookDiagnosticCodeV1Schema }),
+  z.strictObject({ kind: z.literal('deadLetter'), code: PluginWebhookDiagnosticCodeV1Schema }),
 ])));
 
 /** Action declarations project the same parsers that retain dispatch refinements. */
@@ -274,7 +274,7 @@ export const PluginWebhookRenewResultV1Schema = lazyZodSchema(() => z.readonly(z
     expiresAtMs: z.number().check(z.int(), z.nonnegative(), z.int()),
   }),
   z.strictObject({ kind: z.literal('leaseLost') }),
-  z.strictObject({ kind: z.literal('unavailable'), code: DIAGNOSTIC_CODE_SCHEMA }),
+  z.strictObject({ kind: z.literal('unavailable'), code: PluginWebhookDiagnosticCodeV1Schema }),
 ])));
 
 const PluginWebhookSettleBaseV1Shape = {
@@ -294,8 +294,8 @@ export const PluginWebhookCompleteRequestV1Schema = lazyZodSchema(() => z.readon
 export const PluginWebhookFailRequestV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
   ...PluginWebhookSettleBaseV1Shape,
   result: z.readonly(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('retry'), code: DIAGNOSTIC_CODE_SCHEMA }),
-    z.strictObject({ kind: z.literal('deadLetter'), code: DIAGNOSTIC_CODE_SCHEMA }),
+    z.strictObject({ kind: z.literal('retry'), code: PluginWebhookDiagnosticCodeV1Schema }),
+    z.strictObject({ kind: z.literal('deadLetter'), code: PluginWebhookDiagnosticCodeV1Schema }),
   ])),
   // Host-private daemon-to-server diagnostic carrier. Plugin-authored Action
   // results remain marker-only and cannot author this field.
@@ -313,7 +313,7 @@ export const PluginWebhookFailRequestV1Schema = lazyZodSchema(() => z.readonly(z
 export const PluginWebhookSettleResultV1Schema = lazyZodSchema(() => z.readonly(z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('settled'), state: z.enum(['queued', 'succeeded', 'dead_letter']) }),
   z.strictObject({ kind: z.literal('leaseLost') }),
-  z.strictObject({ kind: z.literal('unavailable'), code: DIAGNOSTIC_CODE_SCHEMA }),
+  z.strictObject({ kind: z.literal('unavailable'), code: PluginWebhookDiagnosticCodeV1Schema }),
 ])));
 
 export const PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1 = '/v1/daemon/plugins/webhooks/automation-reply-receipt';
