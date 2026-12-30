@@ -9,7 +9,7 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
 import { PLUGIN_MANIFEST } from '../src/manifest.js';
 import { readOfficeFile } from '../src/office/page/readOfficeFile.js';
-import type { OfficeSelection } from '../src/office/viewer/adapter.js';
+import type { OfficeAdapter, OfficeSelection } from '../src/office/viewer/adapter.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
 import { createTrackedCopy, type RuntimeLoader } from '../src/office/createTrackedCopy.js';
 import { createSurfaceContextFixture } from '../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
@@ -116,7 +116,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function setup() {
+async function setup(input: 'text' | 'number' = 'text') {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     dom = new JSDOM();
     vi.stubGlobal('window', dom.window);
@@ -139,14 +139,15 @@ async function setup() {
     });
     const goTo = vi.fn(async (_place: typeof places[number]) => {});
     const dispose = vi.fn();
-    const mark = vi.fn<import('../src/office/viewer/adapter.js').OfficeAdapter['mark']>();
+    const mark = vi.fn<OfficeAdapter['mark']>();
+    const following = vi.fn<NonNullable<OfficeAdapter['following']>>(async () => []);
     let select: ((selection: OfficeSelection | null) => void) | undefined;
     const loadAdapter = vi.fn<OfficeDocumentOptions['loadAdapter']>(async () => () => ({
         open, goTo, dispose,
         onSelect(listener) { select = listener; return () => { select = undefined; }; }, onParts: () => () => {}, showPart: async () => {},
         mark,
-        async read() { return { ok: true, input: 'text', typed: cell, shown: cell }; },
-        async following() { return []; },
+        async read() { return { ok: true, input, typed: cell, shown: cell }; },
+        following,
         async edit(edit) {
             if (edit.kind === 'setCells') cell = String(edit.cells[0].value);
         },
@@ -169,7 +170,7 @@ async function setup() {
     function Probe() { current = useOfficeDocument(options); return null; }
     let root: ReturnType<typeof createRoot>;
     return {
-        options, stat, read, action, open, goTo, mark, dispose, loadAdapter, save,
+        options, stat, read, action, open, goTo, mark, dispose, loadAdapter, save, following,
         view: () => current,
         select: (selection: OfficeSelection) => act(async () => { select?.(selection); }),
         async mount() {
@@ -178,7 +179,8 @@ async function setup() {
             await act(async () => root.render(createElement(Probe)));
             await settle(() => expect(current.content.status).not.toBe('loading'));
         },
-        changeFile: (changeId?: string) => act(async () => { revision = 'rev2'; watch?.(changeId); }),
+        changeFile: (changeId?: string, nextRevision = 'rev2') => act(async () => { revision = nextRevision; watch?.(changeId); }),
+        notifyFile: () => act(async () => { watch?.(); }),
         close: () => act(async () => { mounted.splice(mounted.indexOf(root), 1); root.unmount(); }),
         setBytes: (value: Uint8Array) => { bytes = value; },
     };
@@ -637,7 +639,7 @@ it('uses the returned revision on the next typing Save and reads the saved value
     expect(page.save.mock.calls.map(([request]) => request.expectedRevision)).toEqual(['rev1', first.revision]);
     expect(typing.get()).toMatchObject({ phase: { kind: 'saved' }, drafts: [] });
     expect(page.view().content).toMatchObject({ status: 'ready', revision: second.revision });
-    expect(page.stat).toHaveBeenCalledTimes(1);
+    expect(page.stat).toHaveBeenCalledTimes(3);
     expect(page.read).toHaveBeenCalledTimes(1);
 
     await page.close();
@@ -647,6 +649,64 @@ it('uses the returned revision on the next typing Save and reads the saved value
     expect(page.read).toHaveBeenLastCalledWith(expect.objectContaining({ ref: file.ref, expectedRevision: second.revision }), expect.anything());
     await act(async () => { await reopened.begin(places[0]); });
     expect(reopened.get()).toMatchObject({ drafts: [], editing: { editable: { shown: '20' } } });
+});
+
+it.each(['newer edition', 'own save'] as const)('handles notification of %s while reopening a typed save', async notice => {
+    const page = await setup('number');
+    await page.mount();
+    await settle(() => expect(page.view().viewer.status).toBe('ready'));
+    const typing = page.view().typing!;
+    const answer = Promise.withResolvers<Awaited<ReturnType<NonNullable<OfficeAdapter['following']>>>>();
+    page.following.mockReturnValueOnce(answer.promise);
+    await act(async () => { await typing.begin(places[0]); typing.type('19 per bag'); });
+
+    const reopening = Promise.withResolvers<void>();
+    const releaseOpen = Promise.withResolvers<void>();
+    const open = page.open.getMockImplementation()!;
+    page.open.mockImplementationOnce(async bytes => {
+        reopening.resolve();
+        await releaseOpen.promise;
+        await open(bytes);
+    });
+    let saved!: Promise<void>;
+    await act(async () => { saved = typing.save(); await reopening.promise; });
+    const result = await page.save.mock.results[0]!.value;
+    if (result.status !== 'saved') throw new Error('Expected the save to succeed');
+    try {
+        if (notice === 'newer edition') {
+            page.setBytes(workbookWithValue('29'));
+            await page.changeFile(undefined, 'rev3');
+        } else {
+            await page.notifyFile();
+        }
+        expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1' });
+        expect(typing.get().phase.kind).toBe('saving');
+        expect(page.read).toHaveBeenCalledTimes(1);
+    } finally {
+        await act(async () => { releaseOpen.resolve(); await saved; });
+        await act(async () => {
+            answer.resolve([{ place: places[1], label: 'Total', before: '17', after: '#VALUE!', broken: true, total: true }]);
+        });
+    }
+
+    if (notice === 'newer edition') {
+        expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev3' });
+        expect(page.view().viewer.status).toBe('ready');
+        expect(page.view().typing).not.toBe(typing);
+        expect(page.view().typing?.get().phase).toEqual({ kind: 'ready' });
+        expect(typing.get().phase).toEqual({ kind: 'saved' });
+    } else {
+        expect(page.view().content).toMatchObject({ status: 'ready', revision: result.revision });
+        expect(page.view().typing).toBe(typing);
+        expect(page.stat).toHaveBeenCalledTimes(3);
+        expect(page.read).toHaveBeenCalledTimes(1);
+        expect(page.open).toHaveBeenCalledTimes(2);
+        expect(page.action).toHaveBeenLastCalledWith(expect.anything(), {
+            source, observedSha256: computeSha256HexDigest(Buffer.from(page.save.mock.calls[0]![0].base64, 'base64')),
+        }, expect.anything());
+        expect(typing.get().phase).toMatchObject({ kind: 'saved', broken: { words: { number: { typed: '19' } } } });
+        expect(page.view().review).toBeNull();
+    }
 });
 
 it.each([

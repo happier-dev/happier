@@ -150,6 +150,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     publish({ content: { status: 'ready', revision, sha256, preview } });
                 }
             });
+            // A watch event may have been handled by typing while this edition was reopening.
+            void refresh();
         }
 
         function showReview(next: Review | null) {
@@ -311,15 +313,20 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             dirty = true;
             if (opening) return opening;
             opening = Promise.resolve().then(async () => {
-                while (dirty && !signal.aborted) {
-                    dirty = false;
-                    const requested = pendingChangeId;
-                    pendingChangeId = null;
-                    await openEdition(requested);
+                try {
+                    while (dirty && !signal.aborted) {
+                        dirty = false;
+                        const requested = pendingChangeId;
+                        pendingChangeId = null;
+                        await openEdition(requested);
+                    }
+                } catch (error) {
+                    publish({ content: { status: 'failed', code: documentFailureCode(error, 'unavailable') }, trackedCopy: null });
+                } finally {
+                    // In the loop's own step: a refresh asked right after its last look starts a new one.
+                    opening = undefined;
                 }
-            }).catch(error => {
-                publish({ content: { status: 'failed', code: documentFailureCode(error, 'unavailable') }, trackedCopy: null });
-            }).finally(() => { opening = undefined; });
+            });
             return opening;
         }
 

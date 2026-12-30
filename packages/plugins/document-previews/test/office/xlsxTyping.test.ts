@@ -143,20 +143,28 @@ it.each([['"€"0', '€19'], ['"€"0.00', '€19.00']])('offers the number as 
         async statOpenableContent() { throw new Error('unexpected stat'); },
         async readOpenableContent() { throw new Error('unexpected read'); },
     } satisfies Pick<PluginUiHostApi, 'saveOpenableContent' | 'statOpenableContent' | 'readOpenableContent'>;
+    let unsubscribe: (() => void) | undefined;
     try {
         adapter.opened(bytes, signal);
         const typing = createOfficeTyping({ adapter, host, ref: { kind: 'artifact', handle: 'opened' },
             bytes, revision: 'opened-revision', locale: 'nl-NL' });
         await typing.begin(input);
+        const correction = Promise.withResolvers<void>();
+        unsubscribe = typing.subscribe(() => {
+            const { phase } = typing.get();
+            if (phase.kind === 'saved' && phase.broken) correction.resolve();
+        });
         typing.type('19 per bag');
         await typing.save();
         expect(await adapter.read(input, 'current')).toMatchObject({ shown: '19 per bag' });
+        await correction.promise;
         expect(typing.get().phase).toMatchObject({
             kind: 'saved', broken: { words: { number: { typed: '19', shown } } },
         });
         await typing.useNumber();
         expect(await adapter.read(input, 'current')).toMatchObject({ shown });
     } finally {
+        unsubscribe?.();
         adapter.dispose();
         workbook.dispose();
     }

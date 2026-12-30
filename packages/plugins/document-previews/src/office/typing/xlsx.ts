@@ -86,9 +86,9 @@ export function xlsxTyping(editor: () => Editor) {
     /** The workbook as it was opened. It is made when a field opens, so the first digit doesn't wait for it. */
     function original(source: { bytes: Uint8Array; signal: AbortSignal }) {
         return baseline ??= (async () => {
+            source.signal.throwIfAborted();
             const { initWasm, openWorkbook } = await import('@betteroffice/xlsx');
             await initWasm();
-            source.signal.throwIfAborted();
             return openWorkbook(source.bytes);
         })();
     }
@@ -131,7 +131,7 @@ export function xlsxTyping(editor: () => Editor) {
             if (cell.value.kind === 'error') return { ok: false, reason: 'unsupported' };
             const cellValue = cell.value.kind === 'empty' ? null : cell.value.value;
             const typed = date ? cell.displayText : String(cellValue ?? '');
-            // A failure shows itself when the consequences are read.
+            // Warm the baseline without blocking the field.
             if (edition) void original(edition).catch(() => {});
             return { ok: true, input: typeof cellValue === 'number' && !date ? 'number' : 'text', typed, shown: cell.displayText,
                 name, numberFormat, cellValue, date1904: structured.content.dateSystem === '1904' };
@@ -185,20 +185,25 @@ export function xlsxTyping(editor: () => Editor) {
             for (const address of result.calculation.changed) changed.set(JSON.stringify([address.sheetId, address.a1]), address);
         },
         async following() {
-            if (!changed.size || !edition) return [];
-            const opened = await original(edition);
+            const source = edition;
+            if (!changed.size || !source) return [];
+            // Ask the live editor for its values now, before another edit or open can change them.
             const entries = [...changed];
             const ranges = entries.map(([, address]) => target(address.sheetId, address.a1));
-            const before = opened.readCells({ ranges });
+            // Read the baseline before its handle is disposed on the next open.
+            const [current, before] = await Promise.all([
+                readCells(ranges), original(source).then(workbook => workbook.readCells({ ranges })),
+            ]);
             if (!before.ok) throw new PluginError({ code: before.failure.code });
-            const current = await readCells(ranges);
             const sheets = new Map(current.sheets.map(sheet => [sheet.sheetId, sheet.name]));
             const effects = entries.flatMap(([key, address], index) => {
                 const was = before.ranges[index]?.cells[0]?.[0];
                 const after = current.ranges[index]?.cells[0]?.[0];
                 const sheet = sheets.get(address.sheetId);
                 if (!was || !after?.formula || !sheet || was.displayText === after.displayText) {
-                    if (was && after && was.displayText === after.displayText) changed.delete(key);
+                    if (was && after && was.displayText === after.displayText && edition === source && changed.get(key) === address) {
+                        changed.delete(key);
+                    }
                     return [];
                 }
                 return [{ formula: after.formula, sheet, ref: address.a1, before: was.displayText, after: after.displayText,

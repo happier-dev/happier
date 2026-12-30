@@ -11,11 +11,12 @@ type Edition = Readonly<{ bytes: Uint8Array; revision: string; ref: OpenableCont
 type Editable = Extract<OfficeEditable, { ok: true }>;
 type Entry = { draft: OfficeDraft; base: Editable; value: string | number | boolean | null };
 type Comparison = { edition: Edition; places: ReadonlyMap<string, OfficePlace | null> };
+type Following = Promise<readonly OfficeFollowing[]>;
 type Attempt = {
     request: OpenableContentSaveRequest;
     bytes: Uint8Array;
     savedEntries: readonly Entry[];
-    following: readonly OfficeFollowing[];
+    following?: Following;
     comparison?: Comparison;
 };
 type Refusal = { attempt: Attempt; approvalHash?: string };
@@ -80,6 +81,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
     let active: { place: OfficePlace; base: Editable; label: string; applied?: Entry; latest?: Entry } | undefined;
     let work: Promise<void> = Promise.resolve();
     let tinted = false;
+    let following: Following | undefined;
     const entries = new Map<string, Entry>();
     const listeners = new Set<() => void>();
     let state: OfficeTypingState = { canSave: typeof host.saveOpenableContent === 'function', phase: ready, editing: null, drafts: [], following: [] };
@@ -116,9 +118,30 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         return [...entries.values()].map(({ draft }) => draft);
     }
 
+    async function readFollowing(edits: readonly OfficeTypedEdit[]): Following {
+        try {
+            return await adapter.following(edits);
+        } catch {
+            return [];
+        }
+    }
+
+    function showFollowing(answer: Following) {
+        following = answer;
+        void answer.then(effects => {
+            if (following === answer && effects.length && entries.size) publish({ following: effects });
+        });
+    }
+
+    function clearFollowing() {
+        following = undefined;
+        if (state.following.length) publish({ following: [] });
+    }
+
     function reset(phase: OfficeTypingState['phase']) {
         entries.clear();
         active = undefined;
+        following = undefined;
         comparison = undefined;
         conflictRef = undefined;
         pending = undefined;
@@ -133,11 +156,12 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
     }
 
     function showConflict(latest: OpenableContentRef) {
+        following = undefined;
         pending = undefined;
         refused = undefined;
         conflictRef = latest;
         // Keep the last comparison bytes until the latest file replaces them or the person leaves.
-        publish({ phase: changed });
+        publish({ phase: changed, following: [] });
         void reviewLatest();
     }
 
@@ -206,7 +230,12 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         }
         entries.clear();
         for (const [key, entry] of current) entries.set(key, entry);
-        return edits.length ? adapter.following(edits) : [];
+        return edits;
+    }
+
+    function sameDraft(attempt: Attempt) {
+        return attempt.savedEntries.length === entries.size
+            && attempt.savedEntries.every(entry => entries.get(keyOf(entry.draft.place)) === entry);
     }
 
     async function finished(attempt: Attempt, revision: string, latest?: OpenableContentRef, copyName?: string, approved = false) {
@@ -222,10 +251,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         const edition = { bytes: attempt.bytes, revision, ref: latest ?? attempt.request.ref };
         await adapter.open(edition.bytes);
         adopt(edition);
-        const following = approved && !usedComparison ? await keepEditsAfterApproval(attempt) : [];
-        const brokenDraft = attempt.following.some(effect => effect.broken)
-            ? attempt.savedEntries.find(({ draft }) => draft.words)?.draft : undefined;
-        const broken = brokenDraft && { ...brokenDraft, place: usedComparison?.places.get(keyOf(brokenDraft.place)) ?? brokenDraft.place };
+        const edits = approved && !usedComparison ? await keepEditsAfterApproval(attempt) : [];
         if (!approved || usedComparison) for (const { draft } of attempt.savedEntries) entries.delete(keyOf(draft.place));
         pending = undefined;
         refused = undefined;
@@ -235,23 +261,40 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 drafts: drafts(), editing: null, following: [] });
         } else if (entries.size) {
             active = undefined;
-            publish({ phase: ready, drafts: drafts(), editing: null, following });
+            if (edits.length) showFollowing(readFollowing(edits));
+            publish({ phase: ready, drafts: drafts(), editing: null, following: [] });
         } else {
-            const candidate = broken?.words?.number;
-            if (broken && candidate && adapter.formatNumber) {
-                const value = recoveryNumber(candidate.typed, locale);
-                // A failed preview must leave the already successful save visible.
-                const shown = value === undefined ? undefined : await adapter.formatNumber(broken.place, value).catch(() => undefined);
-                broken.words = { number: shown === undefined ? null : { ...candidate, shown } };
-            }
-            reset({ kind: 'saved', ...(broken ? { broken } : {}) });
+            const saved = { kind: 'saved' } as const;
+            reset(saved);
+            const answer = attempt.following;
+            const words = attempt.savedEntries.find(({ draft }) => draft.words)?.draft;
+            if (!answer || !words) return;
+
+            // The correction belongs to this save, including while its number preview is loading.
+            following = answer;
+            const isCurrent = () => following === answer && state.phase === saved && !signal?.aborted;
+            void answer.then(async effects => {
+                if (!isCurrent() || !effects.some(effect => effect.broken)) return;
+                const broken = { ...words, place: usedComparison?.places.get(keyOf(words.place)) ?? words.place };
+                const candidate = broken.words?.number;
+                if (candidate && adapter.formatNumber) {
+                    const value = recoveryNumber(candidate.typed, locale);
+                    // A failed preview must leave the already successful save visible.
+                    const shown = value === undefined ? undefined : await adapter.formatNumber(broken.place, value).catch(() => undefined);
+                    broken.words = { number: shown === undefined ? null : { ...candidate, shown } };
+                }
+                if (isCurrent()) publish({ phase: { kind: 'saved', broken } });
+            });
         }
     }
 
     async function submit(attempt: Attempt) {
         if (canWrite?.() === false || !host.saveOpenableContent) {
             // The computer went off after the press: the changes stay, ready to be saved when it is back.
-            if (state.phase.kind === 'saving') publish({ phase: ready });
+            if (state.phase.kind === 'saving') {
+                if (attempt.following && sameDraft(attempt)) showFollowing(attempt.following);
+                publish({ phase: ready });
+            }
             return;
         }
         publish({ phase: { kind: 'saving' } });
@@ -283,18 +326,17 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
 
     async function saveEdition(
         as: 'replace' | 'copy', edition: Edition, candidate: Uint8Array, savedEntries: readonly Entry[],
-        following: readonly OfficeFollowing[] = [], usedComparison?: Comparison,
+        following?: Following, usedComparison?: Comparison,
     ) {
         await submit({ request: { ref: edition.ref, expectedRevision: edition.revision, base64: encodeBase64(candidate), as },
             bytes: candidate, savedEntries, following, comparison: usedComparison });
     }
 
-    async function saveDraft(as: Attempt['request']['as']) {
+    async function saveDraft(as: Attempt['request']['as'], answer?: Following) {
         const submitted = [...entries.values()];
         const savedBytes = as === 'copy' ? originalDraftBytes : undefined;
-        const following = as === 'replace' ? state.following : [];
         publish({ phase: { kind: 'saving' } });
-        await saveEdition(as, opened, savedBytes ?? await adapter.save(), submitted, following);
+        await saveEdition(as, opened, savedBytes ?? await adapter.save(), submitted, answer);
     }
 
     function editablePhase() {
@@ -304,7 +346,8 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
     /** The field closes at the press, before earlier work is through: a later keystroke would miss the saved bytes. */
     function closeField() {
         const typed = editablePhase() && entries.size > 0;
-        if (typed) publish({ phase: { kind: 'saving' } });
+        following = undefined;
+        if (typed) publish({ phase: { kind: 'saving' }, following: [] });
         return typed;
     }
 
@@ -344,6 +387,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         begin(place, label) {
             return enqueue(async () => {
                 if (canWrite?.() === false || !state.canSave || !editablePhase()) return;
+                if (state.phase.kind === 'saved') clearFollowing();
                 active = undefined;
                 if (!place) {
                     publish({ editing: { place: null, editable: null }, phase: ready });
@@ -371,9 +415,10 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             target.latest = entry;
             if (restored) entries.delete(key);
             else entries.set(key, entry);
-            publish({ phase: displayPhase(), drafts: drafts(), editing: { place, editable: { ...base, typed: text, shown: entry.draft.shown } } });
-            void enqueue(async () => {
-                const edit = editAt(place, value);
+            const edit = editAt(place, value);
+            const previousAnswer = following;
+            let applied = false;
+            const edited = enqueue(async () => {
                 try {
                     await adapter.edit(edit);
                 } catch {
@@ -390,15 +435,20 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                     return;
                 }
                 target.applied = restored ? undefined : entry;
-                const following = await adapter.following([edit]);
+                applied = true;
                 if (entries.get(key) === entry) {
                     const current = await adapter.read(place, 'current');
                     if (current.ok) entry.draft = { ...entry.draft, shown: current.shown };
                 }
-                publish({ drafts: drafts(), following: entries.size ? following : [] });
+                publish({ drafts: drafts() });
             });
+            // Start the snapshot after this edit and its current read, without putting the answer in work.
+            showFollowing(edited.then(() => applied ? readFollowing([edit]) : previousAnswer ?? []));
+            publish({ phase: displayPhase(), drafts: drafts(), following: [],
+                editing: { place, editable: { ...base, typed: text, shown: entry.draft.shown } } });
         },
         cancel() {
+            clearFollowing();
             return enqueue(async () => {
                 if (pending) return;
                 const latest = await newestEdition();
@@ -408,6 +458,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             });
         },
         save() {
+            const answer = following;
             const typed = closeField();
             return enqueue(async () => {
                 if (pending && state.phase.kind === 'unconfirmed' && state.phase.current === 'original' && !state.phase.canApplyAgain) {
@@ -424,11 +475,11 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                     const sameDraft = attempt.savedEntries.length === entries.size
                         && attempt.savedEntries.every(entry => entries.get(keyOf(entry.draft.place)) === entry);
                     if (comparison || sameDraft) await submit(attempt);
-                    else await saveDraft(attempt.request.as);
+                    else await saveDraft(attempt.request.as, attempt.request.as === 'replace' ? answer : undefined);
                     return;
                 }
                 if (!typed && !editablePhase()) return;
-                await saveDraft('replace');
+                await saveDraft('replace', answer);
             });
         },
         saveCopy() {
@@ -462,7 +513,8 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                     savedEntries.push(entry);
                 }
                 if (!savedEntries.length) return;
-                await saveEdition('replace', comparison.edition, await adapter.save(), savedEntries, await adapter.following(edits), comparison);
+                const answer = savedEntries.some(({ draft }) => draft.words) ? readFollowing(edits) : undefined;
+                await saveEdition('replace', comparison.edition, await adapter.save(), savedEntries, answer, comparison);
             });
         },
         useLatest() {
@@ -498,7 +550,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 await adapter.edit(edit);
                 entries.set(keyOf(draft.place), entry);
                 publish({ drafts: drafts() });
-                await saveEdition('replace', opened, await adapter.save(), [entry], await adapter.following([edit]));
+                await saveEdition('replace', opened, await adapter.save(), [entry]);
             });
         },
         dismiss() {
@@ -507,6 +559,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         fileChanged(nextRevision) {
             const awaiting = refused;
             if (awaiting?.approvalHash && nextRevision.endsWith(':' + awaiting.approvalHash)) {
+                clearFollowing();
                 void enqueue(async () => {
                     if (refused !== awaiting) return;
                     publish({ phase: { kind: 'saving' } });
@@ -514,8 +567,12 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 });
                 return true;
             }
-            if (!entries.size) return false;
+            if (!entries.size) {
+                if (nextRevision !== opened.revision) clearFollowing();
+                return false;
+            }
             if (nextRevision !== (comparison?.edition ?? opened).revision && !pending) {
+                clearFollowing();
                 // Nobody loses the field in the middle of a word: Save meets the newer version, Cancel opens it.
                 if (state.phase.kind === 'ready' || state.phase.kind === 'saving') conflictRef ??= opened.ref;
                 else showConflict(conflictRef ?? opened.ref);
