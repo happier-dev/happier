@@ -402,7 +402,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         </View>}
         <ArtifactResultFacts {...facts} earlier={earlier !== null} openThreadList={openThreadList} />
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
-            serverId={fileSourceServerId} readerAccountId={activeFileSourceScope?.accountId ?? null} />}
+            serverId={fileSourceServerId} />}
         <ArtifactMadeBy {...facts} />
     </>;
     if (props.presentation === 'pane') {

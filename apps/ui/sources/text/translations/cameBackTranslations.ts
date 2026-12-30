@@ -25,7 +25,7 @@ type CameBackCopy = Readonly<{
     /** The person pressed it and it didn't open: said by the Artifact page for every document. */
     couldNotOpen: Readonly<{ page: string; picture: string; document: string; file: string; other: string }>;
     /** What the maker checked on one version, in the maker's words. It never says that somebody else looked at it. */
-    checks: Readonly<{ by: (facts: CheckedFacts) => string; byYou: (facts: Pick<CheckedFacts, 'n'>) => string; onVersion: (facts: Pick<CheckedFacts, 'n'>) => string;
+    checks: Readonly<{ by: (facts: CheckedFacts) => string; onVersion: (facts: Pick<CheckedFacts, 'n'>) => string;
         failed: (facts: Pick<CheckedFacts, 'name'>) => string; skipped: (facts: Pick<CheckedFacts, 'name'>) => string }>;
     /** A file an older worker only named: it opens while that computer answers. */
     onWorkersComputer: string;
@@ -52,8 +52,8 @@ export const cameBackTranslations = {
         kind: { page: 'Web page', picture: 'Picture', document: 'Document', table: 'Table', file: 'File', preview: 'Preview', pullRequest: 'Pull request' },
         couldNotOpen: { page: 'Couldn’t open this page', picture: 'Couldn’t open this picture', document: 'Couldn’t open this document', file: 'Couldn’t open this file', other: 'Couldn’t open this' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Checked by ${name} on version ${n}`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Checked by you on version ${n}`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Checked on version ${n}`,
+            by: ({ name, n }: CheckedFacts) => `Checked by ${name} on version ${n}`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Checks on version ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Failed: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Skipped: ${name}`,
         },
         onWorkersComputer: 'On the worker’s computer',
@@ -85,8 +85,8 @@ export const cameBackTranslations = {
         kind: { page: 'Webseite', picture: 'Bild', document: 'Dokument', table: 'Tabelle', file: 'Datei', preview: 'Vorschau', pullRequest: 'Pull Request' },
         couldNotOpen: { page: 'Diese Seite ließ sich nicht öffnen', picture: 'Dieses Bild ließ sich nicht öffnen', document: 'Dieses Dokument ließ sich nicht öffnen', file: 'Diese Datei ließ sich nicht öffnen', other: 'Das ließ sich nicht öffnen' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Von ${name} an Version ${n} geprüft`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Von dir an Version ${n} geprüft`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `An Version ${n} geprüft`,
+            by: ({ name, n }: CheckedFacts) => `Von ${name} an Version ${n} geprüft`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Prüfungen an Version ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Nicht bestanden: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Ausgelassen: ${name}`,
         },
         onWorkersComputer: 'Auf dem Computer des Workers',
@@ -133,8 +133,8 @@ export const cameBackTranslations = {
         kind: { page: 'Página web', picture: 'Imagen', document: 'Documento', table: 'Tabla', file: 'Archivo', preview: 'Vista previa', pullRequest: 'Pull request' },
         couldNotOpen: { page: 'No se pudo abrir esta página', picture: 'No se pudo abrir esta imagen', document: 'No se pudo abrir este documento', file: 'No se pudo abrir este archivo', other: 'No se pudo abrir' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Comprobado por ${name} en la versión ${n}`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Comprobado por ti en la versión ${n}`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Comprobado en la versión ${n}`,
+            by: ({ name, n }: CheckedFacts) => `Comprobado por ${name} en la versión ${n}`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Comprobaciones en la versión ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Falló: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Omitido: ${name}`,
         },
         onWorkersComputer: 'En el ordenador del worker',
@@ -179,8 +179,8 @@ export const cameBackTranslations = {
         kind: { page: 'Page web', picture: 'Image', document: 'Document', table: 'Tableau', file: 'Fichier', preview: 'Aperçu', pullRequest: 'Pull request' },
         couldNotOpen: { page: 'Impossible d’ouvrir cette page', picture: 'Impossible d’ouvrir cette image', document: 'Impossible d’ouvrir ce document', file: 'Impossible d’ouvrir ce fichier', other: 'Impossible d’ouvrir ceci' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Vérifié par ${name} sur la version ${n}`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Vérifié par vous sur la version ${n}`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Vérifié sur la version ${n}`,
+            by: ({ name, n }: CheckedFacts) => `Vérifié par ${name} sur la version ${n}`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Vérifications sur la version ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Échec : ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Ignoré : ${name}`,
         },
         onWorkersComputer: 'Sur l’ordinateur du worker',
@@ -226,8 +226,8 @@ export const cameBackTranslations = {
         kind: { page: 'Pagina web', picture: 'Immagine', document: 'Documento', table: 'Tabella', file: 'File', preview: 'Anteprima', pullRequest: 'Pull request' },
         couldNotOpen: { page: 'Impossibile aprire questa pagina', picture: 'Impossibile aprire questa immagine', document: 'Impossibile aprire questo documento', file: 'Impossibile aprire questo file', other: 'Impossibile aprirlo' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Controllato da ${name} sulla versione ${n}`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Controllato da te sulla versione ${n}`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Controllato sulla versione ${n}`,
+            by: ({ name, n }: CheckedFacts) => `Controllato da ${name} sulla versione ${n}`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Controlli sulla versione ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Non riuscito: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Saltato: ${name}`,
         },
         onWorkersComputer: 'Sul computer del worker',
@@ -272,8 +272,8 @@ export const cameBackTranslations = {
         kind: { page: 'Página web', picture: 'Imagem', document: 'Documento', table: 'Tabela', file: 'Arquivo', preview: 'Prévia', pullRequest: 'Pull request' },
         couldNotOpen: { page: 'Não foi possível abrir esta página', picture: 'Não foi possível abrir esta imagem', document: 'Não foi possível abrir este documento', file: 'Não foi possível abrir este arquivo', other: 'Não foi possível abrir' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Verificado por ${name} na versão ${n}`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Verificado por você na versão ${n}`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Verificado na versão ${n}`,
+            by: ({ name, n }: CheckedFacts) => `Verificado por ${name} na versão ${n}`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Verificações na versão ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Falhou: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Ignorado: ${name}`,
         },
         onWorkersComputer: 'No computador do worker',
@@ -319,8 +319,8 @@ export const cameBackTranslations = {
         kind: { page: 'Pàgina web', picture: 'Imatge', document: 'Document', table: 'Taula', file: 'Fitxer', preview: 'Previsualització', pullRequest: 'Pull request' },
         couldNotOpen: { page: 'No s’ha pogut obrir aquesta pàgina', picture: 'No s’ha pogut obrir aquesta imatge', document: 'No s’ha pogut obrir aquest document', file: 'No s’ha pogut obrir aquest fitxer', other: 'No s’ha pogut obrir' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Comprovat per ${name} a la versió ${n}`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Comprovat per tu a la versió ${n}`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Comprovat a la versió ${n}`,
+            by: ({ name, n }: CheckedFacts) => `Comprovat per ${name} a la versió ${n}`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Comprovacions a la versió ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Ha fallat: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Omès: ${name}`,
         },
         onWorkersComputer: 'A l’ordinador del worker',
@@ -366,8 +366,8 @@ export const cameBackTranslations = {
         kind: { page: 'Strona internetowa', picture: 'Obraz', document: 'Dokument', table: 'Tabela', file: 'Plik', preview: 'Podgląd', pullRequest: 'Pull request' },
         couldNotOpen: { page: 'Nie udało się otworzyć tej strony', picture: 'Nie udało się otworzyć tego obrazu', document: 'Nie udało się otworzyć tego dokumentu', file: 'Nie udało się otworzyć tego pliku', other: 'Nie udało się tego otworzyć' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Sprawdzone przez ${name} w wersji ${n}`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Sprawdzone przez ciebie w wersji ${n}`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Sprawdzone w wersji ${n}`,
+            by: ({ name, n }: CheckedFacts) => `Sprawdzone przez ${name} w wersji ${n}`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Sprawdzenia wersji ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Nie przeszło: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Pominięto: ${name}`,
         },
         onWorkersComputer: 'Na komputerze workera',
@@ -413,8 +413,8 @@ export const cameBackTranslations = {
         kind: { page: 'Веб-страница', picture: 'Картинка', document: 'Документ', table: 'Таблица', file: 'Файл', preview: 'Предпросмотр', pullRequest: 'Pull request' },
         couldNotOpen: { page: 'Не удалось открыть эту страницу', picture: 'Не удалось открыть эту картинку', document: 'Не удалось открыть этот документ', file: 'Не удалось открыть этот файл', other: 'Не удалось открыть' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `Проверка версии ${n}: ${name}`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `Проверка версии ${n}: вы`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Проверено в версии ${n}`,
+            by: ({ name, n }: CheckedFacts) => `Проверка версии ${n}: ${name}`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Проверки версии ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Не пройдено: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Пропущено: ${name}`,
         },
         onWorkersComputer: 'На компьютере исполнителя',
@@ -460,8 +460,8 @@ export const cameBackTranslations = {
         kind: { page: 'Webページ', picture: '画像', document: 'ドキュメント', table: '表', file: 'ファイル', preview: 'プレビュー', pullRequest: 'プルリクエスト' },
         couldNotOpen: { page: 'このページを開けませんでした', picture: 'この画像を開けませんでした', document: 'このドキュメントを開けませんでした', file: 'このファイルを開けませんでした', other: '開けませんでした' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `${name}がバージョン${n}で確認`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `あなたがバージョン${n}で確認`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `バージョン${n}で確認`,
+            by: ({ name, n }: CheckedFacts) => `${name}がバージョン${n}で確認`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `バージョン${n}の確認`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `不合格：${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `スキップ：${name}`,
         },
         onWorkersComputer: 'ワーカーのコンピューター上',
@@ -504,8 +504,8 @@ export const cameBackTranslations = {
         kind: { page: '网页', picture: '图片', document: '文档', table: '表格', file: '文件', preview: '预览', pullRequest: '拉取请求' },
         couldNotOpen: { page: '无法打开此网页', picture: '无法打开此图片', document: '无法打开此文档', file: '无法打开此文件', other: '无法打开' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `由 ${name} 在版本 ${n} 上检查`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `由你在版本 ${n} 上检查`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `已在版本 ${n} 上检查`,
+            by: ({ name, n }: CheckedFacts) => `由 ${name} 在版本 ${n} 上检查`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `版本 ${n} 的检查`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `未通过：${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `已跳过：${name}`,
         },
         onWorkersComputer: '在工作会话的电脑上',
@@ -548,8 +548,8 @@ export const cameBackTranslations = {
         kind: { page: '網頁', picture: '圖片', document: '文件', table: '表格', file: '檔案', preview: '預覽', pullRequest: '拉取請求' },
         couldNotOpen: { page: '無法開啟此網頁', picture: '無法開啟此圖片', document: '無法開啟此文件', file: '無法開啟此檔案', other: '無法開啟' },
         checks: {
-            by: ({ name, n }: CheckedFacts) => `由 ${name} 在版本 ${n} 上檢查`, byYou: ({ n }: Pick<CheckedFacts, 'n'>) => `由你在版本 ${n} 上檢查`,
-            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `已在版本 ${n} 上檢查`,
+            by: ({ name, n }: CheckedFacts) => `由 ${name} 在版本 ${n} 上檢查`,
+            onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `版本 ${n} 的檢查`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `未通過：${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `已略過：${name}`,
         },
         onWorkersComputer: '在工作階段的電腦上',

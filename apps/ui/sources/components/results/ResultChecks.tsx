@@ -33,9 +33,8 @@ export function describeResultChecks(checks: readonly ReturnedCheckV1[] | undefi
 export const ResultChecks = React.memo(function ResultChecks(props: Readonly<{
     checks: VersionChecks | undefined;
     bodyVersion: number;
-    /** The Home the result is kept at, and who reads it there. */
+    /** The Home the result is kept at. */
     serverId: string | null;
-    readerAccountId: string | null;
 }>) {
     const { theme } = useUnistyles();
     const { checks, bodyVersion: n } = props;
@@ -43,8 +42,8 @@ export const ResultChecks = React.memo(function ResultChecks(props: Readonly<{
     const agent = useSessionSelector(by?.kind === 'agent' ? by.sessionId ?? '' : '', props.serverId, session => session
         ? resolveSessionActionDefaultBackendTitle({ session, fallbackTitle: resolveAgentCatalogTitle(resolveAgentIdFromSessionMetadata(session.metadata) ?? '') }) : '');
     if (!checks) return null;
-    const heading = by?.kind === 'person' && by.accountId === props.readerAccountId ? t('sessionWork.cameBack.checks.byYou', { n })
-        : agent ? t('sessionWork.cameBack.checks.by', { name: agent, n }) : t('sessionWork.cameBack.checks.onVersion', { n });
+    // Who checked is only what the document's writers say. An Agent's name is as strong as "Made by" on the same page; a person is never named, least of all the reader.
+    const heading = agent ? t('sessionWork.cameBack.checks.by', { name: agent, n }) : t('sessionWork.cameBack.checks.onVersion', { n });
     const color = { passed: theme.colors.state.success.textForeground, failed: theme.colors.state.danger.textForeground, skipped: theme.colors.text.secondary };
     return <View testID="artifact:checks" style={styles.checks}>
         <Text variant="meta" emphasis="medium" accessibilityRole="header" style={styles.heading}>{heading}</Text>

@@ -54,7 +54,7 @@ export function WhatCameBackSpecimen() {
         {REPORTS.map(update => <AppSessionTranscriptSourceProvider key={update.workerId} sessionId="lead" serverId="specimen">
             <View><WorkerUpdateCard update={update} serverId="specimen" at={Date.now() - 3 * 60_000} /></View>
         </AppSessionTranscriptSourceProvider>)}
-        {[EVERY_CHECK, FIRST_CHECKS, LONG_CHECKS].map((items, index) => <ResultChecks key={index} bodyVersion={3 - index} serverId="specimen" readerAccountId="nora"
+        {[EVERY_CHECK, FIRST_CHECKS, LONG_CHECKS].map((items, index) => <ResultChecks key={index} bodyVersion={3 - index} serverId="specimen"
             checks={{ by: index === 2 ? { kind: 'person', accountId: 'nora' } : { kind: 'agent', accountId: 'nora' }, at: 0, items }} />)}
     </ScrollView>;
 }
