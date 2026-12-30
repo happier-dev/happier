@@ -3,6 +3,7 @@ import { themeSurfaceDataSet, usePresentationNoticeRetirement } from '@happier-d
 import { Animated, Platform, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 
 import { Text } from '@/components/ui/text/Text';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -321,7 +322,10 @@ function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; 
                 accessibilityRole={notice.severity === 'error' ? 'alert' : 'text'}
                 accessibilityLiveRegion={leaving ? 'none' : notice.severity === 'error' ? 'assertive' : 'polite'}
             >
-                <GlassSurface surfaceGroup="floating" style={[StyleSheet.absoluteFill, { borderRadius: NOTICE_RADIUS_PX }]}>{null}</GlassSurface>
+                {/* It can stand over a web page or a picture of any brightness, and its words stay readable there. */}
+                <GlassLivePictureBackdropContext.Provider value>
+                    <GlassSurface surfaceGroup="floating" style={[StyleSheet.absoluteFill, { borderRadius: NOTICE_RADIUS_PX }]}>{null}</GlassSurface>
+                </GlassLivePictureBackdropContext.Provider>
                 {notice.leading ? <View style={styles.noticeLeading}>{notice.leading}</View> : null}
                 {notice.approval && !leaving ? <NoticeApproval key={notice.approval.artifactId} registration={notice.approval} />
                     : <Text style={styles.noticeText}>{renderNoticeMessage(notice.message, notice.emphasis, styles.noticeEmphasis)}</Text>}
