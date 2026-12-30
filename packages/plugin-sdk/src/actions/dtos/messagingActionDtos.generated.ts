@@ -97,6 +97,9 @@ export type MessagingActionInputById = {
             kind: 'artifact';
             artifactId: string;
             checks?: ActionDtoShape_f7b553881ba470ed;
+            notKept?: undefined | {
+                code: string;
+            };
             bodyVersion?: number | undefined;
             title?: string | undefined;
             mime?: string | undefined;

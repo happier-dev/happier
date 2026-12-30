@@ -6850,6 +6850,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `projectSourceId` (text, required): Project source id
 - `includeAskable` (boolean): Include askable
 - `includeCountedDetails` (boolean): Include counted details
+- `includeSteps` (boolean): Include steps
 
 ## `deployment.version.pause`
 
@@ -6909,6 +6910,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `key` (text, required): Key
 - `expectedRevision` (integer, required): Expected revision
 - `rules` (json, required): Rules
+- `steps` (json): Steps
 
 ## `deployment.version.start`
 
@@ -14171,6 +14173,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workspace` (json): Workspace
 - `memoryDemand` (json): Memory demand
 - `repository` (json): Repository
+- `startOrigin` (json): Start origin
 - `localRepositoryMachineIds` (json): Local repository machine ids
 
 ## `machines.pools.update`

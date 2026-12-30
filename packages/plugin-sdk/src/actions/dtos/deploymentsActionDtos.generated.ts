@@ -1344,6 +1344,12 @@ export type DeploymentsActionInputById = {
         environmentId: string;
         key: string;
         expectedRevision: number;
+        steps?: undefined | {
+            ruleId: string;
+            versionId: string;
+            percents: number[];
+            advance?: 'automatic' | 'manual' | undefined;
+        };
     };
     readonly "deployment.version.ask": {
         serverId: string;
@@ -1355,6 +1361,7 @@ export type DeploymentsActionInputById = {
         projectSourceId: string;
         includeAskable?: true | undefined;
         includeCountedDetails?: true | undefined;
+        includeSteps?: true | undefined;
     };
 };
 export type DeploymentsActionResultById = {
@@ -2984,6 +2991,28 @@ export type DeploymentsActionResultById = {
                 decision: 'automatic' | 'manual';
                 comparison: ActionDtoShape_5e7d9c3ddb9b0753;
             };
+            steps?: undefined | {
+                advance: 'manual';
+                activeIndex: null | number;
+                restore: null | {
+                    kind: 'everyone';
+                    versionId: string;
+                } | {
+                    kind: 'off';
+                    versionId: string;
+                    percent?: number | undefined;
+                } | {
+                    kind: 'off';
+                } | {
+                    kind: 'share';
+                    versionId: string;
+                    percent: number;
+                };
+                hold: 'deployment_version_test_running' | null;
+                ruleId: string;
+                versionId: string;
+                percents: number[];
+            };
             countedResults?: undefined | {
                 result: ActionDtoShape_d09fef688eb61a64;
                 choice: {
@@ -3005,5 +3034,6 @@ export type DeploymentsActionResultById = {
             countedCloseUnavailable?: true | undefined;
             countedCloseRefusal?: 'analytics_store_unavailable' | 'cloud_occurrence_superseded' | 'deployment_version_evidence_changed' | 'hosted_analytics_not_configured' | 'hosted_analytics_writes_pending' | undefined;
         })[];
+        supportsSteps?: true | undefined;
     };
 };
