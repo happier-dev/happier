@@ -67,6 +67,7 @@ import {
     SessionSummaryFreshnessLine,
     type SessionSummaryDestinationHandlers,
 } from './summary/SessionSummaryCard';
+import { resolveSessionSummaryDetailRows } from './summary/sessionSummaryProjection';
 import { SessionSummaryStatusTitle } from './summary/SessionSummaryStatusLine';
 import { SessionAgentPlanCard, type SessionAgentPlanActivity } from './plan/SessionAgentPlanCard';
 import { VoiceCompanionSection } from '@/components/voice/presence/VoiceCompanionSection';
@@ -485,7 +486,8 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
             const statusAbove = overview && (summary.needsYou !== null
                 || (summary.status?.state === 'background_active' && summary.statusProgress !== undefined));
             const summaryWhat = !summaryExact ? null : statusAbove ? summary.nowLine ?? null : resolveSessionSummaryWhatLine(summary);
-            if (statusAbove && !summaryWhat && !headerAccessory && summary.rows.every(row => row.kind === 'approvals')) return null;
+            if (statusAbove && !summaryWhat && summary.availability !== 'partial'
+                && resolveSessionSummaryDetailRows(summary, { kind: 'full' }).rows.every(row => row.kind === 'approvals')) return null;
             return (
                 <WidgetFrame
                     testID={`${testID}-status`}

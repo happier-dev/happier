@@ -7,6 +7,7 @@ import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/session
 import { SessionAgentActivitySummary } from '@/components/sessions/agents/presentation/SessionAgentActivitySummary';
 import type { SessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useSessionManagedWorkflowRunFlow } from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
@@ -39,7 +40,6 @@ import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStop
 export const WORK_ROW_TEXT_INSET = HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx;
 
 const stylesheet = StyleSheet.create((theme) => ({
-    workingEnd: { flexDirection: 'row', alignItems: 'center' },
     // The live mini-map (lab `.uws-mini`): an inset panel under the row, on the row's text edge — the
     // one box in the list besides the needs-you tint, because it holds live content.
     miniMap: {
@@ -377,9 +377,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
     const state = stopView ? describeWorkStopState(stopView) : pause.state ?? (saidInLine ? undefined : { word: item.status.word, tone: item.status.tone });
     // An operation's row keeps the menu its own control owns.
     const menu = item.open.kind === 'action_operation' ? undefined : <WorkRowEnd item={item} onOpen={() => onOpen(item)} actions={pause.actions} />;
-    const end = props.trailingAccessory ?? (presentation.statusShownByActivity ? (
-        <View style={stylesheet.workingEnd}><WorkStatusRowMark status={item.status} testIDSuffix={`session-work:${item.key}`} />{menu}</View>
-    ) : menu);
+    const end = props.trailingAccessory ?? menu;
     const localRowRef = React.useRef<View>(null);
     const rowRef = props.anchorRef ?? localRowRef;
     const liveMapRunId = readLiveMapRunId(item);
@@ -403,6 +401,8 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     titleTailStart={props.titleTailStart}
                     showTime={quietTime}
                     trailingState={hasOperation || quietTime ? undefined : state}
+                    trailingMark={!hasOperation && state === undefined && presentation.statusShownByActivity
+                        ? <WorkingMark item={item} /> : undefined}
                 />
             </WorkRowShell>
             <WorkRowPieces itemKey={item.key} />
@@ -414,6 +414,12 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
         </View>
     );
 });
+
+/** The ring turns while this Session's own computer can be reached; what was last heard before it went away stands still. */
+function WorkingMark({ item }: Readonly<{ item: WorkItem }>) {
+    const { machineReachability } = useSessionMachineReachability(item.open.kind === 'session' ? item.open.sessionId : '', useSessionWorkSources()?.serverId);
+    return <WorkStatusRowMark status={item.status} testIDSuffix={`session-work:${item.key}`} animationEnabled={machineReachability !== 'unreachable'} />;
+}
 
 /** A workflow run that is working keeps its compact live map under its row (INT §6 I4). */
 function readLiveMapRunId(item: WorkItem): string | null {

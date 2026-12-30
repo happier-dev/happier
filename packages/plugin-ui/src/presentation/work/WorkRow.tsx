@@ -407,6 +407,8 @@ export type HappierWorkSummaryProps = Readonly<{
   unread?: boolean;
   /** The owner's state word at the trailing edge: the row then says where the work stands once. */
   trailingState?: Readonly<{ word: string; tone: HappierWorkStatusTone }> | null;
+  /** The host's own status mark on the title line, in the column the time and the state word end in. */
+  trailingMark?: ReactNode;
   accessibilityLabel: string;
   accessibilityLiveRegion?: 'none' | 'polite' | 'assertive';
   /** Prefix for this instance's test ids. */
@@ -603,6 +605,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
           {trailingState.word}
         </HappierWorkStatusWord>
       ) : null}
+      {props.trailingMark}
     </View>
   );
 });

@@ -208,6 +208,17 @@ describe('WorkItemRow', () => {
         expect(JSON.stringify(head?.children)).not.toContain('child A');
     });
 
+    it("shows that a Session works at the row's edge, as in the Session list, and leaves the Agent's mark whole", async () => {
+        const { WorkItemRow } = await import('./WorkItemRow');
+        const item: WorkItem = { ...needsYouSession(), asks: undefined, status: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' } };
+        const screen = await renderScreen(<WorkItemRow item={item} onOpen={vi.fn()} />);
+        try {
+            expect(screen.findByTestId(`session-row-attention-indicator-session-work:${item.key}`)).not.toBeNull();
+            expect(screen.findByTestId(`session-work-summary:${item.key}:live`)).toBeNull();
+            expect(screen.getTextContent()).not.toContain('Working');
+        } finally { await screen.unmount(); }
+    });
+
     it('says what kind of work a row is first in its subtitle, then what it is doing', async () => {
         const { presentWorkItem } = await import('./WorkItemRow');
         const session = needsYouSession();

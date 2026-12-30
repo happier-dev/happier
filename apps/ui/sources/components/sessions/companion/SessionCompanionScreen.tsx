@@ -7,6 +7,7 @@ import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeader
 import { useMountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { useIsTablet } from '@/utils/platform/responsive';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useSessionWidgetSurface } from '@/components/widgets/surface/useWidgetInputsEditor';
@@ -96,9 +97,10 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
         [controller.preference, mutateCompanion, props.onRequestClose],
     );
 
-    // The cockpit's large title is the one heading (session-tabs lab Cp). The Companion tells it where
-    // it lives and how much it holds, and hands it the one menu (side, size, Hide).
-    const itemCount = controller.preference.items.length;
+    // The cockpit's large title is the one heading (session-tabs lab Cp). Beside the chat the Companion tells it
+    // where it lives (a phone shows it alone), and hands it the one menu (side, size, Hide).
+    const wide = useIsTablet();
+    const empty = controller.preference.items.length === 0;
     // Phone (lab CAp): + in the header opens the same picker as the rail's "Add to Companion" row.
     // The side, size and Hide options go to the header's one ⋯ (pane header slot contract), so a
     // Companion beside the chat (side panel) or on a phone never draws a second ⋯.
@@ -110,11 +112,9 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
             testID="session-companion-screen-add"
         />
     ) : null), [navAddBinding, ready]);
-    const headerLine = React.useMemo(() => ({
-        segments: itemCount > 0
-            ? [t('sessionBoard.companion.pane.besideChat'), t('sessionBoard.companion.pane.itemCount', { count: itemCount })]
-            : [t('sessionBoard.companion.pane.justForYou')],
-    }), [itemCount]);
+    const headerLine = React.useMemo(() => wide ? {
+        segments: [t(empty ? 'sessionBoard.companion.pane.justForYou' : 'sessionBoard.companion.pane.besideChat')],
+    } : null, [empty, wide]);
     usePaneHeaderSlotContent(React.useMemo(
         () => ({ line: headerLine, action: headerAction, ...(ready ? { menuActions } : {}) }),
         [headerAction, headerLine, menuActions, ready],

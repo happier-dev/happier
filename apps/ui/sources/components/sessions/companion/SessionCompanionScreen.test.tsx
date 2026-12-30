@@ -206,12 +206,12 @@ describe('SessionCompanionScreen (mounted, mobile Cockpit)', () => {
         expect(renderer.findByTestId('session-companion-content')).not.toBeNull();
         expect(renderer.findByTestId('session-companion-content-summary')).not.toBeNull();
         // The cockpit's large title is the one heading (session-tabs lab Cp): no uppercase eyebrow of
-        // its own, and the live line says where it lives and how much it holds.
+        // its own, and the live line says where it lives; it never counts widgets.
         expect(renderer.findAllByTestId('session-companion-screen-heading')).toHaveLength(0);
         expect(renderer.findByTestId('probe-header.subtitle')).toBeTruthy();
         const headerText = renderer.getTextContent();
         expect(headerText).toContain('sessionBoard.companion.pane.besideChat');
-        expect(headerText).toContain('sessionBoard.companion.pane.itemCount');
+        expect(headerText).not.toContain('sessionBoard.companion.pane.itemCount');
         expect(renderer.findByTestId('session-companion-content-item-builtin:session_summary')).not.toBeNull();
     });
 

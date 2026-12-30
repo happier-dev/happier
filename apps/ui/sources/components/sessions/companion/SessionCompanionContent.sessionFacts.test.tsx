@@ -9,6 +9,7 @@ import { listPendingPermissionRequests } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { storage, useSession } from '@/sync/domains/state/storage';
+import type { WorkItem } from '@/components/sessions/work/workProjection';
 import type { SessionCompanionController } from './state/useSessionCompanionController';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -18,17 +19,19 @@ const runtime = installSessionPaneRuntimeTestHarness();
 const { SessionCompanionContent } = await import('./SessionCompanionContent');
 const { useSessionCompanionController } = await import('./state/useSessionCompanionController');
 const { AGENT_PLAN_COMPANION_ITEM, SESSION_SUMMARY_COMPANION_ITEM } = await import('./state/sessionCompanionPreference');
+const { WorkItemRow } = await import('@/components/sessions/work/WorkItemRow');
+const { WorkStatusRowMark } = await import('@/components/work/status/WorkStatusRowMark');
 const { SessionSummaryCard } = await import('./summary/SessionSummaryCard');
 const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
 const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
 
 let controller: SessionCompanionController;
 const openFullSurface = () => {};
-function RailFacts() {
+function RailFacts({ presentation = 'rail' }: Readonly<{ presentation?: 'rail' | 'full' }>) {
     const session = useSession('s1', runtime.serverId);
     controller = useSessionCompanionController({ sessionId: 's1', serverId: runtime.serverId, openFullSurface });
     return session ? <SessionCompanionContent session={session} serverId={runtime.serverId}
-        controller={controller} boardBinding={null} presentation="rail" /> : null;
+        controller={controller} boardBinding={null} presentation={presentation} /> : null;
 }
 
 describe('Companion rail real Session facts', () => {
@@ -132,6 +135,26 @@ describe('Companion rail real Session facts', () => {
         } finally { await screen.unmount(); clearMachineRequestReachabilityForTest(); }
     });
 
+    it('turns the working ring only while the working Session\'s own computer can be reached', async () => {
+        const machine = createMachineFixture({ id: 'machine-away', active: true, activeAt: Date.now() });
+        const base = createSessionFixture();
+        storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
+        storage.getState().applySessions([createSessionFixture({ id: 'worker', serverId: runtime.serverId, active: true, activeAt: Date.now(),
+            metadata: { ...base.metadata!, machineId: machine.id, path: '/repo', host: 'Build computer' } })]);
+        const item: WorkItem = { key: 'session:worker', kind: 'session', level: 0, title: 'Compare routes', facts: [], parentKey: null, progress: null,
+            status: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+            open: { kind: 'session', sessionId: 'worker' } };
+        recordMachineRequestSucceeded({ serverId: runtime.serverId, accountId: 'account-a', machineId: machine.id });
+        const screen = await renderScreen(<runtime.Wrapper><WorkItemRow item={item} onOpen={() => {}} /></runtime.Wrapper>);
+        const turns = () => screen.findByType(WorkStatusRowMark).props.animationEnabled;
+        try {
+            expect(turns()).toBe(true);
+            await act(async () => { recordMachineRequestFailed({ serverId: runtime.serverId, accountId: 'account-a', machineId: machine.id }); });
+            await flushHookEffects({ cycles: 5 });
+            expect(turns()).toBe(false);
+        } finally { await screen.unmount(); clearMachineRequestReachabilityForTest(); }
+    });
+
     describe('a native permission request, in the chat tray and the Companion', () => {
         const nativeChoices = {
             requirementId: 'occurrence', source: 'native',
@@ -175,6 +198,17 @@ describe('Companion rail real Session facts', () => {
             await flushHookEffects({ cycles: 10 });
             return screen;
         }
+
+        it('draws no Session summary heading below the groups while there is nothing under it', async () => {
+            storage.getState().applySessions([nativeSession({ latestTurnStatus: 'in_progress', pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0 })]);
+            const screen = await renderScreen(<runtime.Wrapper><RailFacts presentation="full" /></runtime.Wrapper>);
+            try {
+                await act(async () => { controller.show(SESSION_SUMMARY_COMPANION_ITEM); });
+                await flushHookEffects({ cycles: 10 });
+                expect(screen.findByTestId('session-companion-content-overview')).not.toBeNull();
+                expect(screen.findByTestId('session-companion-content-status')).toBeNull();
+            } finally { await screen.unmount(); }
+        });
 
         it('offers the same answerable choices in both while the Session is live', async () => {
             storage.getState().applySessions([nativeSession()]);
