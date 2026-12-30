@@ -322,7 +322,8 @@ export function useInputFieldOptions(params: Readonly<{
         return key === undefined ? undefined : readIndexByKey.get(key);
     }, [activeReads.length, readIndexByKey, keys, defaultContexts]);
     const state = React.useCallback((field: InputFieldOptionsRequest['field'], context?: InputFieldOptionsContext): InputFieldOptionsState => {
-        if (!needsOptionsRead(field, params.declaredInputTypes) || unlistedFields.has(fieldKey(field))) return { options: field.options ?? EMPTY_INPUT_OPTIONS, status: 'ready' };
+        if (unlistedFields.has(fieldKey(field))) return { options: field.options ?? EMPTY_INPUT_OPTIONS, status: 'ready', unlisted: true };
+        if (!needsOptionsRead(field, params.declaredInputTypes)) return { options: field.options ?? EMPTY_INPUT_OPTIONS, status: 'ready' };
         const index = findReadIndex(field, context);
         return index === undefined ? INPUT_OPTIONS_LOADING : snapshot[index] ?? INPUT_OPTIONS_LOADING;
     }, [findReadIndex, snapshot, params.declaredInputTypes, unlistedFields]);

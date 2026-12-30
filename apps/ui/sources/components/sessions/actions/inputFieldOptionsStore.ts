@@ -14,6 +14,8 @@ import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionI
 export type InputFieldOptionsState = Readonly<Pick<PublicActionResultById['action.options.resolve'], 'nextCursor' | 'emptyAction'> & {
     options: readonly ActionFieldOption[];
     status: 'loading' | 'ready' | 'failed';
+    /** The host offers a picker without an option list that can establish availability. */
+    unlisted?: true;
     loadingMore?: boolean;
     errorCode?: string;
     diagnostic?: Readonly<{ reason: ActionRefusalReasonV1 }>;

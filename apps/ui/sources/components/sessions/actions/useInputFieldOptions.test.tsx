@@ -241,7 +241,7 @@ describe('qualified input field options scope', () => {
         }
         const screen = await renderScreen(<RecipientProbe />);
         try {
-            await waitForHomeGovernance(() => expect(readStates.at(-1)).toMatchObject({ status: 'ready', options: [] }));
+            await waitForHomeGovernance(() => expect(readStates.at(-1)).toMatchObject({ status: 'ready', options: [], unlisted: true }));
             expect(target).toMatchObject({ machineId: 'controller-a' });
         } finally { await screen.unmount(); }
     });

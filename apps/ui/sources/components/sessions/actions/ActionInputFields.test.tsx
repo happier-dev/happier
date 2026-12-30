@@ -169,6 +169,7 @@ describe('ActionInputFields', () => {
             { status: 'loading', options: [] },
             { status: 'failed', options: [], errorCode: 'target_unavailable' },
             { status: 'ready', options: [], nextCursor: 'another-page' },
+            { status: 'ready', options: [], unlisted: true },
         ] as const) {
             await screen.update(renderField(state));
             expect(screen.getTextContent()).not.toContain(missing);

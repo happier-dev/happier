@@ -243,7 +243,7 @@ export function ActionInputFields(props: Readonly<{
                     : [];
                 // A reader without edit access may only lack the right to list it.
                 const unavailableReading = inputTypePluginId && props.editable && waitingReading === undefined && !field.allowCustomValue
-                    && optionState?.status === 'ready' && optionState.nextCursor === undefined
+                    && optionState?.status === 'ready' && optionState.unlisted !== true && optionState.nextCursor === undefined
                     && selectedValues.some(selected => selected !== null && selected !== ''
                         && !options.some(option => isSameActionInputOptionValue(selected, option.value)))
                     ? t('agentInput.agent.noLongerAvailable') : undefined;
