@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
-import { canStartSession, nextMessageStartsSession } from './sessionStartAccess';
+import { answerStartsSession, canStartSession, nextMessageStartsSession } from './sessionStartAccess';
 
 describe('canStartSession', () => {
     it('lets a person start their own Session, also one that runs on somebody else’s computer', () => {
@@ -49,5 +49,23 @@ describe('nextMessageStartsSession', () => {
         expect(starts('asleep', 'asleep')).toBe(true);
         expect(starts(null, 'asleep')).toBe(false);
         expect(starts(null, null)).toBe(true);
+    });
+});
+
+describe('answerStartsSession', () => {
+    const lost = createSessionFixture({ access: createSessionAccessFixture('owner'), active: false, latestTurnStatus: 'failed',
+        lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost', source: 'stream_error', occurredAt: 2 } });
+
+    it('is true for the person’s own lost Session, also before its owner view is loaded, as in a list', () => {
+        expect(answerStartsSession(lost, 'online_only', true)).toBe(true);
+        expect(answerStartsSession({ ...lost, metadataLayoutVersion: 1, ownerMetadataView: undefined }, 'online_only', true)).toBe(true);
+    });
+
+    it('is false while the computer is away, when messages only queue, and once a person ended the Session', () => {
+        expect(answerStartsSession(lost, 'online_only', false)).toBe(false);
+        expect(answerStartsSession(lost, 'manual', true)).toBe(false);
+        expect(answerStartsSession({ ...lost, archivedAt: 1 }, 'online_only', true)).toBe(false);
+        expect(answerStartsSession({ ...lost, metadata: { ...lost.metadata!, sessionExplicitStopV1: {
+            v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 2 } } }, 'online_only', true)).toBe(false);
     });
 });

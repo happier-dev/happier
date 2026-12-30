@@ -6,7 +6,10 @@ import { useSessionMachineReachability, type SleepingComputer } from '@/componen
 import { Text } from '@/components/ui/text/Text';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { answerStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
-import { useSessionSelector, useSetting } from '@/sync/store/hooks';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { useSessionListRowAndDetailSelector, useSetting } from '@/sync/store/hooks';
+import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 
 /**
@@ -35,8 +38,12 @@ function ProcessLostNotice(props: Readonly<{ testID: string }>) {
     const { sessionId, serverId } = useSessionTranscriptSource();
     const { machineReachability } = useSessionMachineReachability(sessionId, serverId);
     const policy = useSetting('sessionInactiveResumePolicy');
-    const starts = useSessionSelector(sessionId, serverId, session => session !== null
-        && answerStartsSession(session, policy, machineReachability === 'reachable'));
+    // The Inbox shows Sessions nobody opened here: of those only the list row is known.
+    const starts = useSessionListRowAndDetailSelector(serverId ?? '', sessionId, React.useCallback((state: StorageState) => {
+        const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, serverId)
+            ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
+        return session !== null && answerStartsSession(session, policy, machineReachability === 'reachable');
+    }, [machineReachability, policy, serverId, sessionId]), Object.is);
     return starts ? null : <Text testID={props.testID} variant="body" style={styles.fact}>{t('session.pendingMessages.answerWaitsForResume')}</Text>;
 }
 

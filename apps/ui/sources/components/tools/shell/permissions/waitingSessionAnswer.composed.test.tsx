@@ -578,7 +578,7 @@ describe('an answer the Home keeps until the computer is back', () => {
 
         describe('in Needs you after its process was lost', () => {
             const RESUME = 'inbox.session_attention.resume';
-            async function renderRow(requests: Record<string, unknown>) {
+            async function renderRow(requests: Record<string, unknown>, opened = true) {
                 await goInactive({ ...LOST, encryptionMode: 'plain', viewer: VIEWER, pendingVersion: homeVersion, pendingUserActionRequestCount: Object.keys(requests).length }, true, requests);
                 const { storage } = await import('@/sync/domains/state/storageStore');
                 const { listPendingSessionRequests } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
@@ -588,6 +588,11 @@ describe('an answer the Home keeps until the computer is back', () => {
                 const entry = applyInboxPendingRequestRead({ candidate: { personalAttention: VIEWER!.attention } } as unknown as
                     Parameters<typeof applyInboxPendingRequestRead>[0], { kind: 'available', session, machineReachability: 'reachable', messages: [],
                     requests: listPendingSessionRequests(session, []) });
+                if (!opened) {
+                    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+                    const row = { ...buildSessionListRenderableFromSession(session), metadataLayoutVersion: 1 };
+                    await act(async () => storage.setState({ sessions: {}, sessionListRowsByServerId: { [home.homes.a!.id]: { [SESSION_ID]: row } } }));
+                }
                 const screen = await renderScreen(<AppPaneProvider><InboxSessionAttentionGroupCard session={session} requestSession={entry.requestSession}
                     serverId={home.homes.a!.id} identityDisplay="none" connected={false} permissionRequests={entry.pendingPermissions}
                     userActionRequests={entry.pendingUserActions} /></AppPaneProvider>);
@@ -599,6 +604,12 @@ describe('an answer the Home keeps until the computer is back', () => {
                 const row = await renderRow({ plan: PLAN });
                 expect(row.getTextContent()).toContain(t('errors.sessionNotRunning'));
                 expect(row.findByTestId(RESUME)).not.toBeNull();
+            });
+
+            it('promises no wait for an answer that starts the Session, also while only the list knows the Session', async () => {
+                const row = await renderRow({ question: QUESTION }, false);
+                expect(row.getTextContent()).toContain('Internal track');
+                expect(row.getTextContent()).not.toContain(resumes());
             });
 
             it('keeps a request closed that also asks for a secret, whose answer is never kept', async () => {

@@ -38,9 +38,10 @@ export function nextMessageStartsSession(session: SessionStartAccessFacts & Para
 
 /**
  * Whether this person's answer to a question also starts the Session: only once its process is lost, where their
- * message would start it and its computer is there to do so. Everywhere else the kept answer waits.
+ * message would start it and its computer is there to do so. Everywhere else the kept answer waits. A lost process
+ * already means that nobody stopped or archived the Session, so a list row can say so before its owner view is loaded.
  */
-export function answerStartsSession(session: Parameters<typeof nextMessageStartsSession>[0] & Parameters<typeof isSessionProcessLost>[0],
+export function answerStartsSession(session: SessionStartAccessFacts & Parameters<typeof isSessionProcessLost>[0],
     policy: SessionInactiveResumePolicy, machineReachable: boolean): boolean {
-    return machineReachable && isSessionProcessLost(session) && nextMessageStartsSession(session, policy);
+    return machineReachable && policy !== 'manual' && canStartSession(session) && isSessionProcessLost(session);
 }
