@@ -440,7 +440,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     approvalPresentation: { leadInputPaths: ['display.title', 'instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run',
-    description: `Start a new execution run. Resolve dependent model, config, and connected-service options with draftInput.backendTargetKey set to the selected backend option.value; then supply the schema-defined backendTarget object to start. Set waitForCompletion=true to wait for a terminal run result. waitTimeoutSeconds only bounds this observation; it never stops, retries, or starts the run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
+    description: `Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget and put the task in instructions. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: [],
     bindings: {

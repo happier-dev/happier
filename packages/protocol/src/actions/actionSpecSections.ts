@@ -261,10 +261,17 @@ function projectAgentInputSummary(
   const schema = Array.isArray(selected.anyOf)
     ? { anyOf: selected.anyOf.map(summarize) } : Array.isArray(selected.oneOf)
       ? { oneOf: selected.oneOf.map(summarize) } : summarize(selected);
+  // A field is required only when every accepted shape requires it; the invoking Session fills the others.
+  const arms = (Array.isArray(selected.anyOf) ? selected.anyOf : Array.isArray(selected.oneOf) ? selected.oneOf : [selected]) as JsonSchemaObject[];
+  const isRequired = (name: string) => arms.every(arm => Array.isArray(arm?.required) && arm.required.includes(name));
   return {
     inputSchema: { ...inputReference, ...schema },
     inputHints: definition.inputHints ? { ...definition.inputHints,
-      fields: fields.filter(field => common.has(field.path.split('.')[0]!)),
+      fields: fields.filter(field => common.has(field.path.split('.')[0]!)).map((field) => {
+        if (!field.required || isRequired(field.path.split('.')[0]!)) return field;
+        const { required: _filledByTheSession, ...optional } = field;
+        return optional;
+      }),
     } : null,
   };
 }

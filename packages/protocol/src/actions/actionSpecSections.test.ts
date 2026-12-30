@@ -32,6 +32,18 @@ describe('Action schema sections', () => {
     console.info(JSON.stringify({ surface, discoveryReads: 2, wireBytes }));
   });
 
+  it('marks an input required only when a start from a Session really needs it', () => {
+    const requiredFields = (id: Parameters<typeof getActionSpec>[0]) => {
+      const overview = projectActionSpecSchemaSections(
+        actionSpecToActionDefinitionV1(getActionSpec(id), { surface: 'mcp' }), undefined, { invocationContext: null });
+      return overview.actionSpec.inputHints?.fields.filter(field => field.required).map(field => field.path);
+    };
+    // The invoking Session supplies the computer, the folder and the Agent.
+    expect(requiredFields('session.spawn_new')).toEqual([]);
+    expect(requiredFields('subagents.delegate.start')).toEqual(['instructions']);
+    expect(requiredFields('execution.run.start')).toEqual(['intent', 'retentionPolicy', 'runClass', 'ioMode']);
+  });
+
   it('stores the frozen deploy terminal schema once across output and completion', () => {
     const definition = actionSpecToActionDefinitionV1(getActionSpec('deployments.deploy'));
     const contract = freezeWorkflowActionContractV1(definition)!;
