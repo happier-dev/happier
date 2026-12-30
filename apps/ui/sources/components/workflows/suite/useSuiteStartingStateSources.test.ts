@@ -5,7 +5,7 @@ import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DeploymentDataPreviewParentV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -38,6 +38,8 @@ const { resetLocalServiceLauncherStoreForTests } = await import('@/sync/domains/
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
 const { useSuiteStartingStateSources } = await import('./useSuiteStartingStateSources');
+const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+const { t } = await import('@/text');
 const { SUITE_BRANCH_PLUGIN_ID } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
 
 const PLACE = { machineId: 'machine-a', directory: '/repo' };
@@ -51,7 +53,7 @@ beforeEach(async () => {
     homeId = await homes.addHome({ name: 'Home', serverUrl: 'https://suite-start.test', accountId: 'account-a', serverIdentityId: 'srv_suite_start', currentAccount: true });
     const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
     serverId = resolveServerProfileScopeIdForIdentifier(homeId);
-    const machine = createPlainMachineRowFixture({ id: PLACE.machineId, accountId: 'account-a' });
+    const machine = { ...createPlainMachineRowFixture({ id: PLACE.machineId, accountId: 'account-a' }), presenceProtocolVersion: 1 as const };
     homes.answer(homeId, 'GET /v1/machines', { body: [machine] });
     homes.answer(homeId, `GET /v1/machines/${machine.id}`, { body: { machine } });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://suite-start.test', accountId: 'account-a', serverIdentityId: 'srv_suite_start',
@@ -144,6 +146,22 @@ it('preserves the typed Home refusal when reading saved answers', async () => {
 
     const sources = await openSources();
     await expect(sources.readFile('.happier/recordings/checkout.har', signal())).rejects.toMatchObject({ code: refusal.errorCode });
+});
+
+it.each(['target_unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE])('names the computer that is off when saved answers cannot be read (%s)', async errorCode => {
+    const refusal = { ok: false as const, error: 'Request failed.', errorCode };
+    rpc.machine.mockImplementation(async (request: Readonly<{ method: string }>) => request.method === RPC_METHODS.STAT_FILE
+        ? { success: true, exists: true, kind: 'file', sizeBytes: 10, modifiedMs: 1 } : undefined);
+    await answerExternalActionAccountForHome(homes, homeId, { machineId: PLACE.machineId, actionId: 'daemon.filesystem.readFile', tokenEpoch: 0,
+        execute: async () => refusal, failure: () => refusal });
+    const sources = await openSources();
+    const read = () => sources.readFile('.happier/recordings/checkout.har', signal()).then(() => null, (error: unknown) => resolveActionExecutionErrorMessage(error, ''));
+    const setActive = (active: boolean) => storage.getState().applyMachineActivityUpdates([{ id: PLACE.machineId, active, activeAt: Date.now() }], { sourceServerId: serverId });
+
+    setActive(true);
+    expect(await read()).toBe(t('errors.actionTargetUnavailable'));
+    setActive(false);
+    expect(await read()).toBe(t('errors.machineNotAnsweringNamed', { machine: sources.machineName! }));
 });
 
 it('compares the current recording to its exact committed file', async () => {

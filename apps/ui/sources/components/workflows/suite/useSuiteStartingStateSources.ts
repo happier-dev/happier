@@ -1,5 +1,7 @@
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -19,6 +21,7 @@ import { applyNewSessionDraftSeedV1 } from '@/components/sessions/new/newSession
 import { navigateToNewSessionSeedPage } from '@/components/sessions/new/newSessionSeedNavigation';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch';
 import { getLocalServiceLauncherState, readLocalServiceLauncherStore, subscribeLocalServiceLauncherStore } from '@/sync/domains/local/services/launch/sharedStore';
+import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -116,7 +119,16 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
         const filesystemScope = { machineId, rootPath: directory, serverId };
         const readProjectText = async (path: string, signal: AbortSignal) => {
             const file = await workspaceReadFile(filesystemScope, path, { wholeFile: true, signal });
-            if (!file.success) throw unavailable(file.errorCode ?? file.error);
+            if (!file.success) {
+                const code = file.errorCode ?? file.error;
+                const machine = storage.getState().machines[machineId];
+                // These refusals name no computer; its presence says whether it is off.
+                if ((code === 'target_unavailable' || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) && machine && isMachineOnline(machine) === false) {
+                    throw new HappyError(t('common.requestFailed'), true, { code: 'target_unavailable', details: { machineDisplayName: machineName,
+                        diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } satisfies MachineAvailabilityDiagnosticV1 } });
+                }
+                throw unavailable(code);
+            }
             const decoded = await decodeWorkspaceFileText(file.content);
             if (decoded.kind !== 'text') throw unavailable(decoded.kind);
             return decoded;
