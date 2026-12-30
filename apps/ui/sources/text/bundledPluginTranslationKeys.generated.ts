@@ -11721,6 +11721,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.complete'
     | 'plugins.triage.tasks.completed'
     | 'plugins.triage.tasks.create'
+    | 'plugins.triage.tasks.createAndStart'
     | 'plugins.triage.tasks.description'
     | 'plugins.triage.tasks.draft.fromSession'
     | 'plugins.triage.tasks.draft.leaveOutQuote'
@@ -11776,6 +11777,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.hold.allow'
     | 'plugins.triage.tasks.hold.pause'
     | 'plugins.triage.tasks.hold.reason'
+    | 'plugins.triage.tasks.hold.running'
     | 'plugins.triage.tasks.hold.shared'
     | 'plugins.triage.tasks.hold.title'
     | 'plugins.triage.tasks.hold.with'
@@ -11917,6 +11919,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.released.runEnded'
     | 'plugins.triage.tasks.released.title'
     | 'plugins.triage.tasks.reorder'
+    | 'plugins.triage.tasks.review.addedAtSave'
     | 'plugins.triage.tasks.review.findings.one'
     | 'plugins.triage.tasks.review.findings.other'
     | 'plugins.triage.tasks.review.origin'
@@ -11954,6 +11957,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.where.recent'
     | 'plugins.triage.tasks.where.search'
     | 'plugins.triage.tasks.where.suggested'
+    | 'plugins.triage.tasks.whoDoesIt'
     | 'plugins.triage.tasks.widget.empty.description'
     | 'plugins.triage.tasks.widget.inProgress'
     | 'plugins.triage.tasks.write.applied'
@@ -23972,6 +23976,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.complete",
   "plugins.triage.tasks.completed",
   "plugins.triage.tasks.create",
+  "plugins.triage.tasks.createAndStart",
   "plugins.triage.tasks.description",
   "plugins.triage.tasks.draft.fromSession",
   "plugins.triage.tasks.draft.leaveOutQuote",
@@ -24027,6 +24032,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.hold.allow",
   "plugins.triage.tasks.hold.pause",
   "plugins.triage.tasks.hold.reason",
+  "plugins.triage.tasks.hold.running",
   "plugins.triage.tasks.hold.shared",
   "plugins.triage.tasks.hold.title",
   "plugins.triage.tasks.hold.with",
@@ -24168,6 +24174,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.released.runEnded",
   "plugins.triage.tasks.released.title",
   "plugins.triage.tasks.reorder",
+  "plugins.triage.tasks.review.addedAtSave",
   "plugins.triage.tasks.review.findings.one",
   "plugins.triage.tasks.review.findings.other",
   "plugins.triage.tasks.review.origin",
@@ -24205,6 +24212,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.where.recent",
   "plugins.triage.tasks.where.search",
   "plugins.triage.tasks.where.suggested",
+  "plugins.triage.tasks.whoDoesIt",
   "plugins.triage.tasks.widget.empty.description",
   "plugins.triage.tasks.widget.inProgress",
   "plugins.triage.tasks.write.applied",
