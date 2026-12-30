@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 /** The public catalog origins a Run may disclose on the Home, including for encrypted Accounts. */
 export const IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN = 'builtin:improve-through-experiments';
