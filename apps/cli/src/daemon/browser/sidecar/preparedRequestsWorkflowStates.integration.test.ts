@@ -48,11 +48,28 @@ function actionContext(surface: 'agent' | 'cli', browserRequestRulesRun?: Runtim
 }
 
 describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across Workflow dispatches', () => {
-  async function setup(approvalDeps?: Partial<ActionExecutorDeps>) {
+  async function setup(approvalDeps?: Partial<ActionExecutorDeps>, machineAdmission?: RuntimeActionExecuteArgs['context']['machineAdmission']) {
     const root = await mkdtemp(join(tmpdir(), 'happier-probe-'));
     if (managedBrowserRuntimeHome) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserRuntimeHome);
     const leaked: string[] = [];
-    const sealed = createServer((q, r) => { leaked.push(q.url ?? ''); r.end('real service'); });
+    const profileVisits: string[] = [];
+    const sealed = createServer((q, r) => {
+      if (q.url?.startsWith('/profile/')) {
+        const seed = /^\/profile\/seed\/(member|admin)$/.exec(q.url)?.[1];
+        const user = /(?:^|; )suite_user=(member|admin)(?:;|$)/.exec(q.headers.cookie ?? '')?.[1] ?? 'signed out';
+        if (seed) r.setHeader('Set-Cookie', 'suite_user=' + seed + '; Path=/profile; Max-Age=86400; HttpOnly');
+        else profileVisits.push(user);
+        r.setHeader('Content-Type', 'text/html');
+        const stripe = q.url === '/profile/prepared'
+          ? '<script>addEventListener("DOMContentLoaded", () => fetch('
+            + JSON.stringify('http://127.0.0.1:' + (sealed.address() as AddressInfo).port + '/stripe')
+            + ').then(r=>r.text()).then(s=>document.body.textContent += " " + s))</script>'
+          : '';
+        r.end('<!doctype html><link rel="icon" href="data:,">' + stripe + '<body>' + (seed ?? user));
+        return;
+      }
+      leaked.push(q.url ?? ''); r.end('real service');
+    });
     sealed.listen(0, '0.0.0.0'); await once(sealed, 'listening');
     const address = 'http://localhost:' + (sealed.address() as AddressInfo).port;
     const profileStore = createBrowserProfileStore({ storageRootDirectory: root, partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
@@ -101,7 +118,9 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     }
     const missesOnList: string[] = [];
     let inspectView: ((browserSessionId: string, viewId: string) => Promise<void>) | undefined;
+    let beforeOpen: ((input: RuntimeActionExecuteArgs['input']) => Promise<void>) | undefined;
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...approvalDeps, runtimeActionExecute: async (args: RuntimeActionExecuteArgs) => {
+      if (args.actionId === 'browser.view.open') await beforeOpen?.(args.input);
       if (args.actionId === 'browser.view.list' && (missesOnList.length || inspectView)) {
         const { browserSessionId } = args.input as { browserSessionId: string };
         const [view] = runtime.adapter.listViews?.(browserSessionId) ?? [];
@@ -137,6 +156,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         return { kind: 'completed', result: 'opened' };
       },
       action: { executor, observeApproval, buildContext: async params => ({ ...buildWorkflowActionContext(params),
+        ...(machineAdmission ? { machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
         ...(approvalDeps ? { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
           expectedAccountId: 'account', defaultSessionMachineId: 'machine' } : {}),
         actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }) }),
@@ -153,8 +173,8 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       if (!a.ok) throw new Error(JSON.stringify(a.error));
       return a.snapshot;
     };
-    const answer = async () => { const row = store.list().find(r => r.blockId === 'ask')!;
-      await store.commitFact({ key: row.key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } }); };
+    const answer = async (target = store) => { const row = target.list().find(r => r.blockId === 'ask')!;
+      await target.commitFact({ key: row.key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } }); };
     const def = (blocks: WorkflowDefinitionV1['blocks'], more: Partial<WorkflowDefinitionV1> = {}): WorkflowDefinitionV1 =>
       ({ version: 1, defaults: {}, inputs: [], blocks, ...more });
     const rows = () => store.list().map(r => [r.blockId, r.lifecycle, r.reason]);
@@ -174,7 +194,8 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       process.kill(chromium.pid, 'SIGKILL');
       await exited;
     };
-    return { executor, agentInputs, crashChromium, inspectOpenView: (inspect: NonNullable<typeof inspectView>) => { inspectView = inspect; }, requestMissing, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
+    return { executor, profileStore, profileVisits, agentInputs, crashChromium,
+      beforeOpenView: (inspect: NonNullable<typeof beforeOpen>) => { beforeOpen = inspect; }, inspectOpenView: (inspect: NonNullable<typeof inspectView>) => { inspectView = inspect; }, requestMissing, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
       restart: async () => { await runtime.dispose?.(); ({ runtime, execute } = await start()); },
       close: async () => { await runtime.dispose?.(); await new Promise<void>(r => sealed.close(() => r())); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); } };
   }
@@ -739,6 +760,170 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       } finally { await t.close(); }
     },
   );
+
+  it.each(['inherited', 'override', 'cleared', 'own Browser', 'restart', 'deleted', 'other requester', 'prepared', 'prepared deleted', 'prepared other requester'] as const)(
+    'opens each saved test with its effective suite sign-in (%s)', async scenario => {
+      const prepared = scenario.startsWith('prepared');
+      const foreign = scenario.endsWith('other requester');
+      const deleted = scenario.endsWith('deleted');
+      const t = await setup(undefined, foreign ? {
+        role: 'use', actorAccountId: 'workflow-requester', custodianAccountId: 'installed-account',
+        machineId: 'machine', installationId: 'installation', encryptionMode: 'plain',
+      } : undefined);
+      try {
+        const open = t.open();
+        const target = (path: string) => ({ ...open.target, url: t.address + '/profile/' + path });
+        async function signIn(profileId: 'member' | 'admin') {
+          await t.profileStore.registerPersistentProfile({
+            profileId, storageMode: 'user', owner: { kind: 'user', id: 'installed-account' },
+          });
+          expect(await act(t, 'browser.view.open', { ...open, profileId, target: target('seed/' + profileId) }))
+            .toMatchObject({ status: 'dispatched' });
+          await t.readBody('b', 'v', profileId);
+          await t.runtime.stopSession?.('b');
+        }
+        await signIn('member');
+        if (deleted) {
+          expect(await t.profileStore.purgeForExplicitRequest({ profileIds: ['member'] }))
+            .toMatchObject({ purgedProfileIds: ['member'] });
+        }
+        if (scenario === 'override') await signIn('admin');
+        const { commandId, browserSessionId, viewId, ...automatic } = open;
+        const testOpen = (id: string, extra?: Record<string, string>) =>
+          t.leaf(id, 'browser.view.open', { ...automatic, target: target(prepared ? 'prepared' : 'page'), ...extra });
+        const check = (id: string, browserSessionId?: string) =>
+          t.leaf(id, 'browser.view.list', browserSessionId ? { browserSessionId } : {});
+        const child = t.def([testOpen('firstOpen'), check('firstCheck')], { purpose: 'test' });
+        const other = t.def([...(scenario === 'restart' ? [t.wait] : []),
+          testOpen('secondOpen', scenario === 'override' ? { profileId: 'admin' }
+            : scenario === 'own Browser' ? { browserSessionId: 'authored-browser' } : undefined),
+          check('secondCheck', scenario === 'own Browser' ? 'authored-browser' : undefined)], { purpose: 'test' });
+        const sibling = { id: randomUUID(), definition: other };
+        const called = [
+          { kind: 'workflow', id: 'firstTest', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
+          { kind: 'workflow', id: 'secondTest', workflowRef: sibling.id, input: {}, onFailure: { then: 'continue' } },
+        ] satisfies WorkflowNestedLeafV1[];
+        const runSuite = async (suiteDefaults: WorkflowDefinitionV1['defaults'], expectedPages: string[]) => {
+          const visitedBrowsers = new Set<string>();
+          t.inspectOpenView(async (browserSessionId, viewId) => {
+            const expected = expectedPages[visitedBrowsers.size];
+            if (expected === undefined) throw new Error('Opened a Browser when the profile should have been refused');
+            expect(visitedBrowsers.has(browserSessionId)).toBe(false);
+            await t.readBody(browserSessionId, viewId, prepared && suiteDefaults.browserProfileId ? expected + ' stripe answered' : expected);
+            visitedBrowsers.add(browserSessionId);
+          });
+          const rules = { v: 1, services: [{ id: 'outside', name: 'Stripe', mode: 'answers',
+            origins: [t.address.replace('localhost', '127.0.0.1')],
+            answers: [{ method: 'GET', path: '/stripe', status: 200, headers: { 'access-control-allow-origin': '*' },
+              body: { encoding: 'utf8', data: 'stripe answered' } }],
+          }] };
+          const definition = t.def(prepared && suiteDefaults.browserProfileId
+            ? [{ kind: 'group', id: 'setup', purpose: 'setup', body: [t.leaf('setSuiteRules', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { rules })] }, ...called]
+            : called, { purpose: 'suite', defaults: suiteDefaults });
+          const accepted = await t.accept(definition, child, sibling);
+          const run = { ...accepted, runId: randomUUID(), observesRunFromStart: true };
+          const store = createInMemoryWorkflowCoordinatorStore();
+          let result = await t.coordinator(store).run(run);
+          if (scenario === 'restart') {
+            expect(result.state).toBe('waiting_for_review');
+            expect(t.profileVisits).toEqual(['member']);
+            await t.restart();
+            await t.answer(store);
+            result = await t.coordinator(store).run({ ...run, observesRunFromStart: false });
+          }
+          expect(visitedBrowsers.size, JSON.stringify(store.list().map(({ blockId, lifecycle, reason, reasonMessage }) =>
+            ({ blockId, lifecycle, reason, reasonMessage })))).toBe(expectedPages.length);
+          expect(t.profileVisits.splice(0)).toEqual(expectedPages);
+          return { result, rows: store.list() };
+        };
+
+        // The same guest can use the same Browsers and page with their ordinary ephemeral profile.
+        if (scenario === 'other requester') {
+          expect((await runSuite({}, ['signed out', 'signed out'])).result.state).toBe('succeeded');
+        }
+        const denied = deleted || foreign;
+        const expectedPages = denied ? [] : scenario === 'cleared' ? ['signed out', 'signed out']
+          : ['member', scenario === 'override' ? 'admin' : scenario === 'own Browser' ? 'signed out' : 'member'];
+        const { result, rows } = await runSuite(scenario === 'cleared' ? {} : { browserProfileId: 'member' }, expectedPages);
+        if (denied) {
+          const opens = rows.filter(row => row.blockId === 'firstOpen' || row.blockId === 'secondOpen');
+          expect(opens).toHaveLength(2);
+          expect(opens.map(({ lifecycle, reason }) => [lifecycle, reason])).toEqual([
+            ['failed', 'profile_policy_denied'], ['failed', 'profile_policy_denied'],
+          ]);
+          expect(result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+          for (const [index, blockId] of ['firstTest', 'secondTest'].entries()) {
+            expect(rows.find(row => row.blockId === blockId)).toMatchObject({
+              lifecycle: 'failed', reason: 'workflow_not_set_up', reasonMessage: opens[index]!.reasonMessage,
+            });
+            expect(opens[index]!.reasonMessage).toBeTruthy();
+          }
+        } else {
+          expect(result.state).toBe('succeeded');
+        }
+        if (prepared) expect(t.leaked).toEqual([]);
+      } finally { await t.close(); }
+    });
+
+  it('reports an occupied suite sign-in as Not set up for the competing saved test', async () => {
+    const t = await setup();
+    const firstHasProfile = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    try {
+      const open = t.open();
+      const target = { ...open.target, url: t.address + '/profile/seed/member' };
+      await t.profileStore.registerPersistentProfile({
+        profileId: 'member', storageMode: 'user', owner: { kind: 'user', id: 'installed-account' },
+      });
+      expect(await act(t, 'browser.view.open', { ...open, profileId: 'member', target })).toMatchObject({ status: 'dispatched' });
+      await t.readBody('b', 'v', 'member');
+      await t.runtime.stopSession?.('b');
+      const { commandId, browserSessionId, viewId, ...automatic } = open;
+      const test = (prefix: string) => t.def([
+        t.leaf(prefix + 'Open', 'browser.view.open', {
+          ...automatic, target: { ...target, url: t.address + '/profile/page', targetId: prefix },
+        }),
+        t.leaf(prefix + 'Check', 'browser.view.list', {}),
+      ], { purpose: 'test' });
+      const sibling = { id: randomUUID(), definition: test('second') };
+      const accepted = await t.accept(t.def([{
+        kind: 'parallel', id: 'together', failurePolicy: 'collect_outcomes',
+        branches: [
+          { id: 'first', blocks: [{ kind: 'workflow', id: 'firstTest', workflowRef: t.childRef, input: {} }] },
+          { id: 'second', blocks: [{ kind: 'workflow', id: 'secondTest', workflowRef: sibling.id, input: {} }] },
+        ],
+      }], { purpose: 'suite', defaults: { browserProfileId: 'member' } }), test('first'), sibling);
+      t.beforeOpenView(async input => {
+        if (input && typeof input === 'object' && 'target' in input
+          && input.target && typeof input.target === 'object'
+          && 'targetId' in input.target && input.target.targetId === 'second') await firstHasProfile.promise;
+      });
+      t.inspectOpenView(async (browserId, viewId) => {
+        await t.readBody(browserId, viewId, 'member');
+        firstHasProfile.resolve();
+        await releaseFirst.promise;
+      });
+      const run = t.coordinator().run({ ...accepted, runId: randomUUID(), observesRunFromStart: true });
+      const sentence = 'This browser profile is already open in another Session.';
+      let result: Awaited<typeof run>;
+      try {
+        await vi.waitFor(() => expect(t.store.list().find(row => row.blockId === 'secondOpen')).toMatchObject({
+          lifecycle: 'failed', reason: 'profile_policy_denied', reasonMessage: sentence,
+        }), { timeout: 8000 });
+      } finally {
+        firstHasProfile.resolve();
+        releaseFirst.resolve();
+        result = await run;
+      }
+      expect(t.profileVisits).toEqual(['member']);
+      expect(t.rows()).toContainEqual(['firstTest', 'completed', undefined]);
+      const refused = t.store.list().find(row => row.blockId === 'secondTest')!;
+      expect(refused).toMatchObject({ lifecycle: 'failed', reason: 'workflow_not_set_up', reasonMessage: sentence });
+      const refusedBinding = await t.store.readInvocationBindingRow(refused.recordId);
+      expect(readWorkflowTestOutcomeV1(refusedBinding ? [refusedBinding] : [])).toBe('not_set_up');
+      expect(result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up', reasonMessage: sentence });
+    } finally { await t.close(); }
+  });
 
   it('applies the suite Setup answers before either saved test opens its own Browser', async () => {
     const t = await setup();

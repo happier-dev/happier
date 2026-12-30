@@ -153,7 +153,9 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             }
         }
         const processLaunch = processController.launch(proxy
-            ? { ...privateLaunch, args: [...privateLaunch.args, ...proxy.args, '--disable-extensions', '--disable-background-networking'] }
+            ? { ...privateLaunch, args: [...privateLaunch.args, ...proxy.args, '--disable-extensions', '--disable-background-networking',
+                // Only open targets after the prepared Fetch handlers are attached.
+                '--no-startup-window'] }
             : privateLaunch);
         if (!processLaunch.ok) {
             proxy?.close();

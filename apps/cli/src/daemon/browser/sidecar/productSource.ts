@@ -296,9 +296,6 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const occupied = profileAdmitted ? undefined : occupiedProfileFailure(sessionId, requestedProfileId);
             if (occupied) return occupied;
             const preparedRequests = requestRules.forBrowser(sessionId);
-            if (preparedRequests && requestedProfileId) {
-                return unavailable('browser_request_rules_unsupported', 'Prepared request rules require a managed Session Browser.');
-            }
             const profileId = requestedProfileId ?? deriveSessionBrowserProfileId(sessionId);
             const previousProfile = profileStore.getProfile(profileId);
             if (!requestedProfileId && previousProfile && previousProfile.lifecycleState !== 'active') {
@@ -382,6 +379,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     if (!extensions.ok) return unavailable('profile_policy_denied', `Browser profile extensions are unavailable: ${extensions.reason}.`);
                     profile = profileStore.register({ ...persistent, beforePurge });
                     session.extensionDirectories = extensions.extensions.filter(extension => extension.enabled).map(extension => extension.directory);
+                    if (preparedRequests && session.extensionDirectories.length) {
+                        return unavailable('browser_request_rules_unsupported',
+                            'This sign-in has an extension switched on. Turn off its extensions or choose another sign-in, then try again.');
+                    }
                 }
                 if (!profile) return unavailable('profile_policy_denied', 'Browser profile is unavailable.');
                 const remainingDeadlineMs = scope?.deadlineMs === undefined ? undefined : scope.deadlineMs - Date.now();

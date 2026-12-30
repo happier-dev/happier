@@ -212,9 +212,10 @@ export function readSuiteStartingState(draft: WorkflowEditorDraft): SuiteStartin
     const data: SuiteTestData = branch?.choice
         ?? (script ? { kind: 'script', when: script.when, script: script.script } : { kind: 'app' });
     const profile = valueOf(browser?.first.action.input.profileId);
-    const signedInAs = typeof profile === 'string' &&
+    const authoredProfile = typeof profile === 'string' &&
         browser?.opens.every(({ action }) => valueOf(action.input.profileId) === profile) ? profile : null;
-    const signInIds = signedInAs === null ? [] : browser?.opens.map(({ block }) => block.id) ?? [];
+    const signedInAs = draft.defaults.browserProfileId ?? authoredProfile;
+    const signInIds = authoredProfile === null ? [] : browser?.opens.map(({ block }) => block.id) ?? [];
     const hidden = new Set([script?.action.id, services.rules.success ? services.setter?.id : undefined, ...signInIds, ...branchOwnedIds(branch)]);
     const { shared } = layout;
     const perTestMoments = ['beforeEach', 'afterEach'] as const;
@@ -365,16 +366,21 @@ export function setSuiteOutsideServices(draft: WorkflowEditorDraft, services: Su
     return place ? insertWorkflowBlock(place.draft, { list: place.list, index: 0, block }) : draft;
 }
 
-/** Update authored opens without replacing a profile bound to a runtime expression. */
 export function setSuiteSignIn(draft: WorkflowEditorDraft, profile: SuiteSignIn): WorkflowEditorDraft {
     const browser = browserSetup(draft, suiteLayout(draft));
+    const { browserProfileId, ...defaults } = draft.defaults;
+    const callsTests = listWorkflowSuiteTestsV1(draft).length > 0;
+    const next = (callsTests || browserProfileId !== undefined) && profile !== (browserProfileId ?? null)
+        ? { ...draft, defaults: profile === null ? defaults : { ...defaults, browserProfileId: profile } }
+        : draft;
+    // Keep supporting authored Opens, including those with their own Browser ID.
     if (!browser || browser.opens.some(({ action }) =>
         (action.input.profileId && action.input.profileId.kind !== 'literal') ||
-        ['embedded', 'userBrowser'].some(engine => valueOf(action.input.engineOverride) === engine))) return draft;
-    return browser.opens.reduce((next, { action }) => {
+        ['embedded', 'userBrowser'].some(engine => valueOf(action.input.engineOverride) === engine))) return next;
+    return browser.opens.reduce((updated, { action }) => {
         const { profileId: _profileId, ...input } = action.input;
-        return patchAction(next, action, profile === null ? input : { ...input, profileId: literal(profile) });
-    }, draft);
+        return patchAction(updated, action, profile === null ? input : { ...input, profileId: literal(profile) });
+    }, next);
 }
 
 function momentPlace(draft: WorkflowEditorDraft, moment: SuiteMoment, index: number | undefined) {

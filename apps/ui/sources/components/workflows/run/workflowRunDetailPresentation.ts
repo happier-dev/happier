@@ -375,10 +375,11 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
     const headline = failed && params.progress?.reason
         ? deploymentRefusal ?? (params.progress.reason.code === 'browser_request_unanswered' && params.progress.reason.message
             ? t('workflowSuites.unanswered', { request: params.progress.reason.message }) : null)
-            // Browser rules that couldn't be installed carry their own message; the Workflow's refusal has none or the usual one.
+            // The Browser owner can report a specific setup remedy for rules it couldn't install.
             ?? (params.progress.reason.code === 'browser_request_rules_unsupported'
-                && (params.progress.reason.message ?? ANSWERS_GONE_MESSAGE) === ANSWERS_GONE_MESSAGE
-                ? t('workflowSuites.answersGone') : null)
+                ? params.progress.reason.message && params.progress.reason.message !== ANSWERS_GONE_MESSAGE
+                    ? params.progress.reason.message : t('workflowSuites.answersGone')
+                : null)
             ?? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
             ?? describeWorkflowStepEnding(params.progress)
             ?? describeWorkflowResultContractFailure(params.progress.reason.code)

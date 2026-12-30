@@ -209,6 +209,33 @@ it('offers no sign-in when told so, yet shows and takes out one the suite carrie
     expect(find('dropdown-option-sign-in')).toBeNull();
 });
 
+it('chooses, reopens, changes and clears sign-in for a suite with only called tests', async () => {
+    const draft = suite(test);
+    const store = await open(draft);
+    await press('start-add');
+    await choose('sign-in');
+    await choose('profile_accountant');
+    const expectProfile = async (profile: string) => {
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(find('start-sign-in')?.textContent).toContain(profile);
+        });
+    };
+    await expectProfile('Accountant');
+    const saved = await reopen(store.get());
+    expect(saved.blocks).toEqual(draft.blocks);
+    const reopened = await open(saved);
+    await expectProfile('Accountant');
+    await press('start-sign-in');
+    await choose('profile_viewer');
+    await expectProfile('Viewer');
+    expect(readSuiteStartingState(await reopen(reopened.get())).signedInAs).toBe('viewer');
+    await press('start-sign-in');
+    await choose('none');
+    await gone('start-line:sign-in');
+    expect(readSuiteStartingState(await reopen(reopened.get())).signedInAs).toBeNull();
+});
+
 it('opens with a saved profile and says which one after a reopen', async () => {
     const store = await open(suite(setup(browser), test));
     await press('start-add');

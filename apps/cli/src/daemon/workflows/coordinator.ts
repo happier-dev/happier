@@ -1735,6 +1735,7 @@ type ExecutionContext = Readonly<{
   source?: WorkflowAcceptedSnapshotV1['source'];
   definition: WorkflowDefinitionV1;
   authoredDefinition: WorkflowDefinitionV1;
+  suiteBrowserProfileId?: string;
   inputs: Readonly<Record<string, WorkflowJsonValue>>;
   authorization: WorkflowAcceptedAuthorizationV1;
   executionTarget: WorkflowRunExecutionTargetV1;
@@ -4383,6 +4384,11 @@ async function executeActionBlock(
         requesterRef: { kind: 'workflow', id: invocationId },
       };
       for (const field of browserFields) input[field] = defaults[field];
+      const browserProfileId = context.authoredDefinition.defaults.browserProfileId ?? context.suiteBrowserProfileId;
+      if (ownsBrowserOpen && browserProfileId !== undefined && input.engineOverride !== 'userBrowser'
+        && !Object.hasOwn(leaf.input, 'profileId')) {
+        input.profileId = browserProfileId;
+      }
     }
     if (!isWorkflowJsonObject(schema)) return await fail('invalid_input', 'failed', true);
     if (alertDetails && !heldInput) {
@@ -5143,6 +5149,9 @@ async function executeWorkflowBlock(
       blocks: workflowDefinitionInvocationBlocksV1(child), scope: childScope, collectedFailures: false };
     const childContext: ExecutionContext = { ...context, definition: childPurpose === child.purpose ? child : { ...child, purpose: childPurpose }, authoredDefinition: child,
       inputs: childInputs, sourceKey: selected.childRef!, rootOwnerKey: row.recordId,
+      suiteBrowserProfileId: context.definition.purpose === 'suite'
+        ? context.authoredDefinition.defaults.browserProfileId ?? context.suiteBrowserProfileId
+        : context.suiteBrowserProfileId,
       ...(ownBrowser ? { browserRun: createWorkflowBrowserRun(row.recordId) } : {}),
       ...(context.hasBrowserSet && (ownBrowser || child.purpose === 'suite')
         ? { browserPreparationScope: context.browserPreparations.enter(key, context.browserPreparationScope) } : {}),

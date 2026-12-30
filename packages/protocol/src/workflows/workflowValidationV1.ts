@@ -20,7 +20,7 @@ import {
   WorkflowPullRequestPolicyV1Schema,
   WorkflowTestPathPatternsV1Schema,
   WorkflowInputDefinitionSchema,
-  WorkflowStepSelectionV1Schema,
+  WorkflowDefaultsV1Schema,
   WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS,
   workflowChildLists,
   workflowDefinitionInvocationBlocksV1,
@@ -308,7 +308,7 @@ function normalizeIngressShape(
   // missing its id produces its exact path-addressed code instead of one
   // opaque union failure.
   const memberIssues: WorkflowValidationIssue[] = [];
-  const parsedDefaults = WorkflowStepSelectionV1Schema.safeParse(envelope.defaults ?? {});
+  const parsedDefaults = WorkflowDefaultsV1Schema.safeParse(envelope.defaults ?? {});
   if (!parsedDefaults.success) {
     for (const parsedIssue of issuesFromZodError(parsedDefaults.error, '/defaults')) {
       memberIssues.push(parsedIssue);

@@ -37,6 +37,30 @@ afterEach(async () => {
     for (const key of storedKeys()) getPersistenceStorage().delete(key);
 });
 
+it.each([false, true])('recovers a suite sign-in after remount (pending Run = %s)', async (pending) => {
+    const draft = deviceDraft('Checks');
+    const defaults = { browserProfileId: 'member' };
+    const stored: WorkflowDeviceDraft = {
+        ...draft,
+        snapshot: {
+            ...draft.snapshot,
+            draft: { ...draft.snapshot.draft, purpose: 'suite', defaults },
+        },
+        ...(pending ? {
+            pendingComputerRunId: 'pending-run',
+            pendingComputerRunPlace: { machineId: 'test-machine', directory: '/test' },
+            pendingComputerRunDefaults: defaults,
+        } : {}),
+    };
+    const mounted = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:suite'));
+    mounted.getCurrent().write(stored);
+    await mounted.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:suite'));
+    expect(reopened.getCurrent().recovered).toMatchObject(stored);
+    await reopened.unmount();
+});
+
 it('clears the draft a first Save moved, before the editor has rendered under its saved identity', async () => {
     const editor = await renderHook((props: { sourceKey: string }) => useWorkflowDeviceDraft(lifetime, props.sourceKey), { initialProps: { sourceKey: 'new' } });
     const saving = editor.getCurrent();

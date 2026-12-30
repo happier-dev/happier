@@ -12,7 +12,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
-import type { WorkflowAcceptedStepExecutionSelectionV1, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from './workflowV1.js';
+import type { WorkflowAcceptedStepExecutionSelectionV1, WorkflowDefaultsV1, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from './workflowV1.js';
 import type { WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
 import type { ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { readAuthoredSessionModelSelection, replaceProviderModelCredentialBinding } from '../teams/credentials/sessionBindingIntentV1.js';
@@ -31,7 +31,7 @@ export type WorkflowRoleSelectionContextV1 = Omit<ResolveRoleSelectionV1Input, '
 }>;
 
 export type ResolveWorkflowStepSelectionV1Input = Readonly<{
-  defaults: WorkflowStepSelectionV1;
+  defaults: WorkflowDefaultsV1;
   step?: WorkflowStepSelectionV1;
   roleSelection?: WorkflowRoleSelectionContextV1;
   runExecutionTarget?: WorkflowLeafExecutionTargetV1;
@@ -233,7 +233,7 @@ export function resolveWorkflowStepSelectionV1(input: Readonly<{
 export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelectionV1Input): ResolveWorkflowStepSelectionV1Result;
 export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelectionV1Input): ResolveWorkflowStepSelectionV1Result {
   const engine = resolveWorkflowEngineSelectionV1(input);
-  const { engine: _defaultEngine, roleId: _defaultRoleId, participant: defaultParticipant, executionTarget: defaultTarget, ...defaults } = input.defaults;
+  const { browserProfileId, engine: _defaultEngine, roleId: _defaultRoleId, participant: defaultParticipant, executionTarget: defaultTarget, ...defaults } = input.defaults;
   const { engine: _stepEngine, roleId: _stepRoleId, participant: stepParticipant, executionTarget: stepTarget, ...step } = input.step ?? {};
   const participant = stepParticipant ?? defaultParticipant;
   // Optional fields are unset when undefined; explicit null remains an override.
@@ -242,7 +242,7 @@ export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelecti
   }
   const inherited = replacesInheritedEngineV1(defaults, input.step) ? withoutWorkflowEngineFieldsV1(defaults)
     : step.modelSelection !== undefined ? withoutWorkflowModelBinding(defaults) : defaults;
-  let selection: WorkflowResolvedStepSelectionV1 = input.step === undefined && engine === undefined && participant === undefined && defaultTarget === undefined
+  let selection: WorkflowResolvedStepSelectionV1 = input.step === undefined && browserProfileId === undefined && engine === undefined && participant === undefined && defaultTarget === undefined
     ? input.defaults
     : { ...inherited, ...step };
   let role: ResolvedRoleV1 | undefined;

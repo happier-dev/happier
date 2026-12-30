@@ -163,6 +163,18 @@ describe('a suite of tests on its Run page', () => {
         expect(step.getTextContent(step.findHostByTestId('workflow-run-recovery-cause')!)).toContain('workflowSuites.answersGone');
     });
 
+    it('shows the specific reason the selected sign-in cannot use prepared answers', async () => {
+        const message = 'This sign-in has an extension switched on. Turn off its extensions or choose another sign-in, then try again.';
+        const suite = createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_not_set_up', tests: [
+            { id: 'a', name: 'Checkout', outcome: 'not_set_up', stop: { code: 'browser_request_rules_unsupported', message } }] });
+        const stopped = suite.firstFailedInvocationId!;
+        const list = await renderSuite(suite);
+        expect(outcomeOf(list)).toContain('workflowSuites.word.notSetUp');
+        expect(list.getTextContent(list.findHostByTestId('workflow-run-suite')!)).toContain(message);
+        const step = await renderSuite(suite, { selectedInvocationId: stopped, selectedInvocationProgress: suite.progressById.get(stopped) ?? null });
+        expect(step.getTextContent(step.findHostByTestId('workflow-run-recovery-cause')!)).toContain(message);
+    });
+
     it('says what it can without the content, on a device that cannot open it', async () => {
         const suite = createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_not_set_up', tests: [{ id: 'a', outcome: 'not_set_up' }] });
         const screen = await renderSuite(suite, { definition: null, suiteResults: null, invocationProgressById: undefined, mapUnavailable: 'locked' });

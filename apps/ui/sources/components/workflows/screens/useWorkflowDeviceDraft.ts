@@ -6,7 +6,7 @@ import { validateExecutionRunProfileResult } from '@happier-dev/protocol/executi
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { WorkflowDraftRoleV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { TeamPrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
-import { WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefaultsV1Schema, WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WorkflowDraftSettingsV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -14,7 +14,7 @@ import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happi
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1Schema } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema, WorkflowStepSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -60,7 +60,7 @@ const recordSchema = z.object({
     triggerBaseRevision: z.optional(z.nullable(z.number())),
     pendingComputerRunId: z.optional(z.string()),
     pendingComputerRunPlace: z.optional(WorkflowRunsOnTargetV1Schema),
-    pendingComputerRunDefaults: z.optional(WorkflowStepSelectionV1Schema),
+    pendingComputerRunDefaults: z.optional(WorkflowDefaultsV1Schema),
     snapshot: z.extend(WorkflowDraftSettingsV1Schema, {
         draft: draftSchema,
         incompleteTriggers: z.object({

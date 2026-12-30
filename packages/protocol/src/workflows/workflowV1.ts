@@ -1,4 +1,5 @@
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
+import { BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
 import { WorkflowReadingReportDeclarationV1Schema, isWorkflowReadingReportActionV1,
   omitWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
@@ -344,6 +345,11 @@ export const WorkflowStepSelectionV1Schema = lazyZodSchema(() => (<T extends z.Z
   }
 })));
 export type WorkflowStepSelectionV1 = z.infer<typeof WorkflowStepSelectionV1Schema>;
+export const WorkflowDefaultsV1Schema = lazyZodSchema(() => z.safeExtend(WorkflowStepSelectionV1Schema, {
+  browserProfileId: BrowserOpenViewCommandV1Schema.shape.profileId,
+}));
+export type WorkflowDefaultsV1 = z.infer<typeof WorkflowDefaultsV1Schema>;
+
 /** Retained pre-flat Runs keep their admitted engine choice at the stored-read boundary. */
 function projectStoredStepSelection(raw: unknown): unknown {
   const projected = projectStoredCapabilitySelection(raw);
@@ -364,7 +370,14 @@ function projectStoredStepSelection(raw: unknown): unknown {
   };
 }
 
-defineStoredReadProjection(WorkflowStepSelectionV1Schema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredStepSelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowStepSelectionV1Schema)))));
+for (const schema of [WorkflowStepSelectionV1Schema, WorkflowDefaultsV1Schema]) {
+  defineStoredReadProjection(schema, () => {
+    const stripped = lazyZodSchema(() => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }));
+    const input = z.transform(projectStoredStepSelection);
+    const output = createStoredReadSchema(stripped);
+    return new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<typeof input, typeof output>;
+  });
+}
 
 /** An authored block title; blank input restores the derived presentation label. */
 export const WorkflowBlockNameV1Schema = lazyZodSchema(() => z.optional(z.pipe(z.string().check(z.trim()), z.transform((name) => name || undefined))));
@@ -1050,7 +1063,7 @@ export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   ...WorkflowTestFieldsSchema.shape,
   starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   inputs: z._default(z.array(WorkflowInputDefinitionSchema), []),
-  defaults: z._default(WorkflowStepSelectionV1Schema, {}),
+  defaults: z._default(WorkflowDefaultsV1Schema, {}),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
   blocks: z.array(WorkflowBlockSchema).check(z.minLength(1)),
   onRunFailure: z.optional(z.array(WorkflowBlockSchema)),
@@ -1064,7 +1077,7 @@ export type WorkflowDefinitionV1 = Readonly<{
   version: 1;
   starterOrigin?: WorkflowStarterOriginV1;
   inputs: readonly WorkflowInputDefinition[];
-  defaults: WorkflowStepSelectionV1;
+  defaults: WorkflowDefaultsV1;
   roles?: readonly WorkflowRoleV1[];
   blocks: readonly WorkflowBlock[];
   onRunFailure?: readonly WorkflowBlock[];
@@ -1147,7 +1160,7 @@ export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   inputs: z.optional(z.array(WorkflowInputDefinitionSchema)),
   // The normalization owner treats null defaults as omitted authoring input.
-  defaults: z.optional(z.nullable(WorkflowStepSelectionV1Schema)),
+  defaults: z.optional(z.nullable(WorkflowDefaultsV1Schema)),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
   blocks: z.array(WorkflowIngressBlockSchema).check(z.minLength(1)),
   onRunFailure: z.optional(z.array(WorkflowIngressBlockSchema)),

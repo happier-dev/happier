@@ -61,6 +61,18 @@ const roundTrip = async (draft: WorkflowEditorDraft): Promise<WorkflowEditorDraf
 };
 
 describe('suite Starting state after saving and reopening', () => {
+    it('saves, changes and clears the sign-in for a suite with only saved test calls', async () => {
+        const draft = makeDraft('suite', [test]);
+        const selected = await roundTrip(setSuiteSignIn(draft, 'shop-accountant'));
+        expect(readSuiteStartingState(selected).signedInAs).toBe('shop-accountant');
+        expect(selected.blocks).toEqual(draft.blocks);
+        const changed = await roundTrip(setSuiteSignIn(selected, 'shop-viewer'));
+        expect(readSuiteStartingState(changed).signedInAs).toBe('shop-viewer');
+        const cleared = await roundTrip(setSuiteSignIn(changed, null));
+        expect(readSuiteStartingState(cleared).signedInAs).toBeNull();
+        expect(cleared.defaults).toEqual(draft.defaults);
+    });
+
     it('saves a named script once and then removes only that data choice', async () => {
         const first = makeDraft('first', [setup([unknown]), test]);
         const second = makeDraft('second', [test]);
