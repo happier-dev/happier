@@ -2594,16 +2594,31 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }, ({ result, before }) => {
       if (!isRecord(result) || !Array.isArray(result.frameIds) || typeof result.frameIds[0] !== 'string') return;
       frameId = result.frameIds[0];
-      if (before === undefined || readRevision(result).bodyVersion !== artifactBasis().revision.bodyVersion
-        || !committed?.frames[frameId]) return;
-      const step: RestoreStep = { restore: { bodyVersion: before, work: committed } };
-      layerHistory.record(step);
-      input.onStatus(say('plugins.design.ui.added3', 'Added {label}.', { label: template.label }), {
-        label: say('plugins.design.ui.undo', 'Undo'),
-        run: async () => { await replay('undo', step); },
-      });
+      if (committed?.frames[frameId]) recordWholeStep(result, before, say('plugins.design.ui.added3', 'Added {label}.', { label: template.label }));
     });
     return frameId !== undefined && work.frames[frameId] ? frameId : undefined;
+  }
+
+  /** A save that is no layer edit, as one step: Undo goes back to the version before it. `done` says so with that Undo beside it. */
+  function recordWholeStep(result: unknown, before: number | undefined, done?: string) {
+    if (before === undefined || !committed || readRevision(result).bodyVersion !== artifactBasis().revision.bodyVersion) return;
+    const step: RestoreStep = { restore: { bodyVersion: before, work: committed } };
+    layerHistory.record(step);
+    if (done) input.onStatus(done, { label: say('plugins.design.ui.undo', 'Undo'), run: async () => { await replay('undo', step); } });
+  }
+
+  /** Theme values are saved with the whole design, so Undo takes one save back whatever it changed. */
+  function saveThemes(what: 'mode' | 'token', send: (snapshot: DesignWorkV1) => Promise<unknown>, done?: string) {
+    return enqueueReopeningMutation(async (refuse, snapshot) => {
+      const before = repo ? undefined : artifactBasis().revision.bodyVersion;
+      const result = await send(snapshot);
+      if (result === undefined) return;
+      if (awaitingApproval(result, what, refuse)) {
+        if (!repo) await reopen(undefined, undefined, 'own-write');
+        return;
+      }
+      return { result, before };
+    }, ({ result, before }) => { recordWholeStep(result, before, done); });
   }
 
   const browseMedia = input.hostApi?.version?.().methods.includes('browseMedia') ? input.hostApi.browseMedia?.bind(input.hostApi) : undefined;
@@ -3219,13 +3234,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onCreatePage: addPage,
               onCreateFrame: createFrame,
               onAddViewport: addViewport,
-              onSetToken: (modeId: string, token: string, value: string) => enqueue(async (snapshot, refuse) => {
-                const { themeModes } = designWorkWithEffectiveTokens(snapshot, repoTokenModes);
-                const mode = themeModes.find(candidate => candidate.id === modeId);
-                const result = await input.executeAction(DESIGN_ACTION_IDS.setTokens, {
-                  ...mutationBasis(), modeId, tokens: { ...mode?.tokens, [token]: value },
-                }, options);
-                await adoptMutation(result, 'token', undefined, refuse);
+              onSetTokens: (changes: readonly Readonly<{ modeId: string; tokens: Readonly<Record<string, string>> }>[]) => saveThemes('token', async (snapshot) => {
+                const [only] = changes;
+                if (!only) return;
+                // Only the changed tokens arrive; the rest is what the Work holds now, a colleague's colours too.
+                const themeModes = designWorkWithEffectiveTokens(snapshot, repoTokenModes).themeModes.map((mode) => {
+                  const change = changes.find(({ modeId }) => modeId === mode.id);
+                  return change ? { ...mode, tokens: { ...mode.tokens, ...change.tokens } } : mode;
+                });
+                // Light and Dark together are one edit, so one Undo takes both back.
+                return changes.length === 1
+                  ? input.executeAction(DESIGN_ACTION_IDS.setTokens, { ...mutationBasis(), modeId: only.modeId,
+                    tokens: { ...(themeModes.find(({ id }) => id === only.modeId)?.tokens ?? only.tokens) } }, options)
+                  : input.executeAction(DESIGN_ACTION_IDS.modes, { ...mutationBasis(), themeModes }, options);
               }),
             } : {}),
             ...(artifact ? { onDecideProposal: decideProposal,
@@ -3507,12 +3528,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /** Add Dark mode: one `modes/update` with a Dark mode that starts from the light values. */
   function addDarkMode() {
-    enqueue(async (snapshot, refuse) => {
+    void saveThemes('mode', async (snapshot) => {
       const themeModes = designThemeModesWithDark(designWorkWithEffectiveTokens(snapshot, repoTokenModes));
-      if (!themeModes) return;
-      const result = await input.executeAction(DESIGN_ACTION_IDS.modes, { ...mutationBasis(), themeModes }, options);
-      await adoptMutation(result, 'mode', undefined, refuse);
-    });
+      return themeModes ? input.executeAction(DESIGN_ACTION_IDS.modes, { ...mutationBasis(), themeModes }, options) : undefined;
+    }, say('plugins.design.ui.addedDarkMode', 'Added Dark mode · every colour token has a Dark value'));
   }
 
   async function readSystemFonts() {

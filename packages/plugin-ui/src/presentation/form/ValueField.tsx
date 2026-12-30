@@ -54,6 +54,14 @@ function readNumber(text: string): { value: number; unit: string } | null {
   return Number.isFinite(value) ? { value, unit: match?.[2] ?? '' } : null;
 }
 
+/** A typed number outside its bounds is the nearest one it may be, in its own unit; any other text stays as typed. */
+function withinBounds(text: string, number: HappierValueFieldNumber | undefined): string {
+  const typed = number ? readNumber(text) : null;
+  if (!number || !typed) return text;
+  const kept = Math.min(number.max ?? Infinity, Math.max(number.min ?? -Infinity, typed.value));
+  return kept === typed.value ? text : `${kept}${typed.unit}`;
+}
+
 /** The value `steps` away, inside its bounds and in its own unit, or null when the text is not one number. */
 export function stepHappierValue(text: string, steps: number, number: HappierValueFieldNumber): string | null {
   const current = readNumber(text);
@@ -78,7 +86,7 @@ export function HappierValueField(props: HappierValueFieldProps) {
     value: props.value,
     committedValue: props.value,
     onCommit: (next) => { onCommit?.(next); },
-    trim: false,
+    normalize: (text) => withinBounds(text, number),
   });
   // RNW TextInput does not forward the DOM title. Keep truncated values readable on hover.
   useLayoutEffect(() => {

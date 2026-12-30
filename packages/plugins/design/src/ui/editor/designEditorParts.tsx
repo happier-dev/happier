@@ -9,6 +9,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -27,6 +28,8 @@ import {
 import {
   designColorLabel,
   designTokenLabel,
+  designTokenUse,
+  type DesignStylesOf,
   type DesignSelectionColor,
 } from './designWorkProjection.js';
 import { say, sayCount } from '../designText.js';
@@ -425,23 +428,26 @@ export const isColor = (value: string) =>
 
 export function DesignTokensBody(props: {
   work: DesignWorkV1;
+  /** Each layer's effective styles, class rules too. */
+  stylesOf?: (frameId: string) => DesignStylesOf;
   tokens: Readonly<Record<string, string>>;
   modeId: string | null;
   onMode: (id: string) => void;
   view: 'list' | 'grid';
   onView: (view: 'list' | 'grid') => void;
   selected: string | null;
-  onSelect: (token: string) => void;
+  /** Pressing the chosen token again closes it (`null`). */
+  onSelect: (token: string | null) => void;
   phone?: boolean;
   /** The person can change the Work, so an empty list says how tokens get there. */
   canEdit?: boolean;
   /** Gives every colour token a Dark value; offered where the Dark side of the Theme would be. */
   onAddDarkMode?: () => void;
   /**
-   * Write one token in this mode. Colours get a well (hex) or lightness, chroma and hue sliders (OKLCH); lengths and type
-   * values get a slider; spacing keeps its stepper. Each writes once, when its gesture ends.
+   * Write the changed tokens, mode by mode, as one edit. A colour is saved from its form; lengths and type values get a slider,
+   * spacing keeps its stepper, and each of these writes once, when its gesture ends.
    */
-  onSetToken?: (token: string, value: string) => void;
+  onSetTokens?: (changes: readonly DesignTokenChange[]) => void;
   /** Paint a token's in-gesture value on the frames directly (no React commit, no write) while a control moves. */
   onPreviewToken?: (token: string, value: string) => void;
 }) {
@@ -462,24 +468,29 @@ export function DesignTokensBody(props: {
   const name = (token: string) =>
     designTokenLabel(token);
   const selected = colors.find(([token]) => token === props.selected);
-  const light = props.work.themeModes.find(
-    (candidate) => candidate.kind === 'light',
-  );
-  const dark = props.work.themeModes.find(
-    (candidate) => candidate.kind === 'dark',
-  );
-  const write = mode && props.onSetToken;
-  const commit = (token: string, next: string) => write?.(token, next);
+  const dark = props.work.themeModes.find((candidate) => candidate.kind === 'dark');
+  // An imported design's own values carry the source's name; beside Dark they are the other half of its theme.
+  const light = props.work.themeModes.find((candidate) => candidate.kind === 'light')
+    ?? (dark ? props.work.themeModes.find((candidate) => candidate.kind !== 'dark') : undefined);
+  const write = mode && props.onSetTokens;
+  const commit = (token: string, next: string) => { if (mode) write?.([{ modeId: mode.id, tokens: { [token]: next } }]); };
   const preview = (token: string) => (next: string) => props.onPreviewToken?.(token, next);
-  const editor = selected ? (
-    <DesignColorTokenEditor
-      key={selected[0]}
-      name={name(selected[0])}
-      value={selected[1]}
-      onPreview={preview(selected[0])}
-      {...(write ? { onCommit: (next: string) => commit(selected[0], next) } : {})}
+  const form = (token?: string) => mode ? (
+    <DesignColorTokenForm
+      key={`${token ?? ''}:${mode.id}`}
+      {...(token === undefined ? {} : { token })}
+      work={props.work}
+      {...(props.stylesOf ? { stylesOf: props.stylesOf } : {})}
+      tokens={props.tokens}
+      modeId={mode.id}
+      modes={light || dark ? [light, dark].filter((candidate) => candidate !== undefined) : [mode]}
+      onPreview={(id, value) => props.onPreviewToken?.(id, value)}
+      {...(write ? { onSave: (changes: readonly DesignTokenChange[]) => write(changes) } : {})}
+      onClose={() => { if (token === undefined) setAdding(false); else props.onSelect(null); }}
     />
   ) : null;
+  const editor = selected ? form(selected[0]) : null;
+  const choose = (token: string | null) => { setAdding(false); props.onSelect(token); };
   const theme = mode && (light || dark) ? (
     <section className="dce-sec">
       <div className="dce-sh"><span>{say('plugins.design.ui.theme', 'Theme')}</span></div>
@@ -488,7 +499,7 @@ export function DesignTokensBody(props: {
           {light ? (
             <button type="button" role="radio" aria-checked={mode.id === light.id} aria-label={light.name}
               className={mode.id === light.id ? 'on' : ''} onClick={() => props.onMode(light.id)}>
-              <DesignIcon name="sun" size={14} />{say('plugins.design.ui.light', 'Light')}
+              <DesignIcon name="sun" size={14} />{light.kind === 'light' ? say('plugins.design.ui.light', 'Light') : light.name}
             </button>
           ) : null}
           {dark ? (
@@ -503,7 +514,7 @@ export function DesignTokensBody(props: {
             </button>
           ) : null}
         </div>
-        <span className="dce-tokmodes">{light && dark ? say('plugins.design.ui.lightAndDark', 'Light and Dark')
+        <span className="dce-tokmodes">{light && dark ? light.kind === 'light' ? say('plugins.design.ui.lightAndDark', 'Light and Dark') : null
           : light ? say('plugins.design.ui.lightOnly', 'Light only') : say('plugins.design.ui.darkOnly', 'Dark only')}</span>
       </div>
     </section>
@@ -516,13 +527,9 @@ export function DesignTokensBody(props: {
         <span>{say('plugins.design.ui.colors', 'Colors')}</span>
         {write ? (
           <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.addAColourToken', 'Add a colour token')} aria-expanded={adding}
-            onClick={() => setAdding(!adding)}><DesignIcon name={adding ? 'minus' : 'plus'} /></button>
+            onClick={() => { props.onSelect(null); setAdding(!adding); }}><DesignIcon name={adding ? 'minus' : 'plus'} /></button>
         ) : null}
       </div>
-      {adding && write ? (
-        <DesignNewColorToken taken={props.tokens} onClose={() => setAdding(false)}
-          onAdd={(token, value) => { commit(token, value); props.onSelect(token); setAdding(false); }} />
-      ) : null}
       {colors.length ? <>
       <div className="dce-seg dce-tokview" role="radiogroup" aria-label={say('plugins.design.ui.showTokensAs', 'Show tokens as')}>
         <button type="button" role="radio" aria-checked={props.view === 'list'} className={props.view === 'list' ? 'on' : ''}
@@ -535,14 +542,14 @@ export function DesignTokensBody(props: {
           const on = token === props.selected;
           return props.view === 'grid' ? (
             <button key={token} type="button" role="option" aria-selected={on} aria-label={`${name(token)} ${value}`}
-              className={on ? 'on' : ''} onClick={() => props.onSelect(token)}>
+              className={on ? 'on' : ''} onClick={() => choose(on ? null : token)}>
               <i style={{ background: value }} />
               <span className="mono">{designTokenLabel(token).slice(2)}</span>
             </button>
           ) : (
             <Fragment key={token}>
               <button type="button" role="option" aria-selected={on} className={`dce-tokrow${on ? ' on' : ''}`}
-                onClick={() => props.onSelect(token)}>
+                onClick={() => choose(on ? null : token)}>
                 <i className="sw" style={{ background: value }} />
                 <span className="n mono">{name(token)}</span>
                 <span className="v mono">{designColorLabel(value)}</span>
@@ -554,6 +561,7 @@ export function DesignTokensBody(props: {
       </div>
       {props.view === 'grid' ? editor : null}
       </> : null}
+      {adding && write ? form() : null}
       </section>
       {other.length ? (
         <div className="dce-tokother">
@@ -722,97 +730,170 @@ function wellHex(value: string) {
   return /^#[0-9a-f]{6}$/iu.test(value.trim()) ? value.trim().toLowerCase() : null;
 }
 
-/** Names a new colour token and picks its colour; nothing is written until Add token. */
-function DesignNewColorToken({ taken, onAdd, onClose }: {
-  taken: Readonly<Record<string, string>>;
-  onAdd: (token: string, value: string) => void;
-  onClose: () => void;
-}) {
-  const [name, setName] = useState('');
-  const [value, setValue] = useState('#808080');
-  const slug = name.trim().replace(/^--(sc-)?/u, '').replace(/[^a-zA-Z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '');
-  const token = `--sc-${slug}`;
-  const free = slug !== '' && !(token in taken);
-  return (
-    <form className="dce-tokcap" onSubmit={(event) => { event.preventDefault(); if (free) onAdd(token, value); }}
-      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
-      <label className="dce-ib dce-colwell" title={say('plugins.design.ui.colour', '{name} colour', { name: name || '--' })}>
-        <span className="sw" style={{ background: value }} />
-        <input type="color" aria-label={say('plugins.design.ui.colour', '{name} colour', { name: name || '--' })} value={value} onChange={(event) => setValue(event.target.value)} />
-      </label>
-      <label className="dce-f grow">
-        <i>--</i>
-        <input autoFocus value={name} placeholder="token-name" aria-label={say('plugins.design.ui.tokenName', 'Token name')} aria-invalid={slug !== '' && !free}
-          onChange={(event) => setName(event.target.value)} />
-      </label>
-      <div className="acts">
-        <button type="button" className="dce-btn ghost sm" onClick={onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
-        <button type="submit" className="dce-btn primary sm" disabled={!free}>{say('plugins.design.ui.addToken', 'Add token')}</button>
-      </div>
-    </form>
-  );
-}
+/** A complete colour: a hex of a valid length, or a colour function closed again. */
+const wholeColor = (value: string) => /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu.test(value)
+  || (!value.startsWith('#') && isColor(value) && value.endsWith(')'));
+
+type DesignTokenChange = Readonly<{ modeId: string; tokens: Readonly<Record<string, string>> }>;
 
 /**
- * The selected colour token, editable in place: a hex colour gets the platform colour well (its `input` events preview,
- * its `change` writes); an OKLCH colour gets lightness, chroma and hue sliders that rebuild the whole colour.
+ * One colour token under its row: a value for Light and for Dark, where it is used, and Cancel or Save. A new token
+ * also takes its name. The canvas follows the value of the mode in view while it is typed, picked or dragged, with no
+ * React commit; Save writes once, whatever changed, and leaving the form puts the canvas back.
  */
-function DesignColorTokenEditor(props: {
-  name: string;
-  value: string;
-  onPreview: (value: string) => void;
-  onCommit?: (value: string) => void;
+function DesignColorTokenForm(props: {
+  /** Absent while a new token is made. */
+  token?: string;
+  work: DesignWorkV1;
+  stylesOf?: (frameId: string) => DesignStylesOf;
+  /** The values in view, for a mode whose own list does not hold the token. */
+  tokens: Readonly<Record<string, string>>;
+  modeId: string;
+  modes: readonly DesignWorkV1['themeModes'][number][];
+  onPreview: (token: string, value: string) => void;
+  onSave?: (changes: readonly DesignTokenChange[], token: string) => void;
+  onClose: () => void;
 }) {
-  const hex = props.onCommit ? wellHex(props.value) : null;
-  const oklch = props.onCommit ? parseOklch(props.value) : null;
-  const well = useRef<HTMLInputElement>(null);
-  const swatch = useRef<HTMLSpanElement>(null);
+  const { token, modes } = props;
+  const [name, setName] = useState('');
+  const [wrong, setWrong] = useState<string | null>(null);
+  const saved = useRef(false);
+  const inputs = useRef(new Map<string, HTMLInputElement>());
+  const swatches = useRef(new Map<string, HTMLElement>());
   const latest = useRef(props);
   latest.current = props;
-  useEffect(() => {
-    const element = well.current;
-    if (!element) return;
-    const move = () => {
-      swatch.current?.style.setProperty('background', element.value);
-      latest.current.onPreview(element.value);
-    };
-    const end = () => latest.current.onCommit?.(element.value);
-    element.addEventListener('input', move);
-    element.addEventListener('change', end);
-    return () => {
-      element.removeEventListener('input', move);
-      element.removeEventListener('change', end);
-    };
-  }, [hex]);
-  const channel = (key: 'l' | 'c' | 'h', label: string, max: number, step: number) => oklch ? (
-    <div className="dce-tokrow other slider">
-      <span className="nm"><b>{label}</b></span>
-      <DesignLiveRange label={label} value={oklch[key]} min={0} max={max} step={step} unit=""
-        onPreview={(next) => props.onPreview(formatOklch({ ...oklch, [key]: Number(next) }))}
-        onCommit={(next) => props.onCommit?.(formatOklch({ ...oklch, [key]: Number(next) }))} />
-    </div>
-  ) : null;
+  const slug = name.trim().replace(/^--(sc-)?/u, '').replace(/[^a-zA-Z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '');
+  const free = slug !== '' && !modes.some((mode) => `--sc-${slug}` in mode.tokens) && !(`--sc-${slug}` in props.tokens);
+  // What each field opened with: a colleague's change meanwhile is not this person's edit.
+  const opened = useRef(new Map<string, string>());
+  const start = (mode: DesignWorkV1['themeModes'][number]) => {
+    const value = opened.current.get(mode.id) ?? (token === undefined ? '#808080'
+      : (mode.id === props.modeId ? props.tokens[token] : undefined) ?? mode.tokens[token] ?? '');
+    opened.current.set(mode.id, value);
+    return value;
+  };
+  const shown = token === undefined ? undefined : props.tokens[token];
+  // Closing puts back what the design holds now, before the canvas paints another mode's values.
+  useLayoutEffect(() => () => {
+    const { token, tokens, onPreview } = latest.current;
+    const value = token === undefined ? undefined : tokens[token];
+    if (token !== undefined && value !== undefined && !saved.current) onPreview(token, value);
+  }, []);
+  /** Shows a value where it is looked at: the swatch, and the canvas for the mode in view. */
+  const show = (modeId: string, value: string) => {
+    if (!wholeColor(value)) return;
+    swatches.current.get(modeId)?.style.setProperty('background', value);
+    if (token !== undefined && modeId === props.modeId) props.onPreview(token, value);
+  };
+  const put = (modeId: string, value: string) => {
+    const input = inputs.current.get(modeId);
+    if (input) input.value = value;
+    show(modeId, value);
+  };
+  const save = () => {
+    const changes: DesignTokenChange[] = [];
+    const id = token ?? `--sc-${slug}`;
+    for (const mode of modes) {
+      const value = inputs.current.get(mode.id)?.value.trim() ?? '';
+      if (token !== undefined && value === start(mode)) continue;
+      if (!wholeColor(value)) {
+        setWrong(mode.id);
+        inputs.current.get(mode.id)?.focus();
+        return;
+      }
+      changes.push({ modeId: mode.id, tokens: { [id]: value } });
+    }
+    saved.current = true;
+    if (changes.length) props.onSave?.(changes, id);
+    props.onClose();
+  };
+  const oklch = shown === undefined || !props.onSave ? null : parseOklch(shown);
+  const channel = (key: 'l' | 'c' | 'h', label: string, max: number, step: number) => {
+    if (!oklch) return null;
+    const move = (next: string) => put(props.modeId, formatOklch({ ...(parseOklch(inputs.current.get(props.modeId)?.value ?? '') ?? oklch), [key]: Number(next) }));
+    return (
+      <div className="dce-tokrow other slider">
+        <span className="nm"><b>{label}</b></span>
+        <DesignLiveRange label={label} value={oklch[key]} min={0} max={max} step={step} unit="" onPreview={move} onCommit={move} />
+      </div>
+    );
+  };
+  const use = useMemo(() => token === undefined ? null : designTokenUse(props.work, token, props.stylesOf), [props.work, props.stylesOf, token]);
   return (
-    <div className="dce-tokcap">
-      {hex ? (
-        <label className="dce-ib dce-colwell" title={say('plugins.design.ui.colour', '{name} colour', { name: props.name })}>
-          <span ref={swatch} className="sw" style={{ background: props.value }} />
-          <input ref={well} key={hex} type="color" aria-label={say('plugins.design.ui.colour', '{name} colour', { name: props.name })} defaultValue={hex} />
+    <form className="dce-tokform" onSubmit={(event) => { event.preventDefault(); if (props.onSave && (token !== undefined || free)) save(); }}
+      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); props.onClose(); } }}>
+      {token === undefined ? (
+        <label className="fld"><span>{say('plugins.design.ui.name2', 'Name')}</span>
+          <span className="dce-f"><i>--</i>
+            <input autoFocus value={name} placeholder="token-name" aria-label={say('plugins.design.ui.tokenName', 'Token name')} aria-invalid={slug !== '' && !free}
+              onChange={(event) => setName(event.target.value)} /></span>
         </label>
-      ) : (
-        <i style={{ background: props.value }} />
-      )}
-      <span className="mono">{props.name}</span>
-      <span className="sp" />
-      <span className="mono v">{designColorLabel(props.value)}</span>
+      ) : null}
+      <div className="vals">
+        {modes.map((mode) => {
+          const title = mode.kind === 'light' ? say('plugins.design.ui.light', 'Light') : mode.kind === 'dark' ? say('plugins.design.ui.dark', 'Dark') : mode.name;
+          return (
+            <div key={mode.id} className="fld">
+              <span>{mode.kind === 'light' ? <DesignIcon name="sun" size={12} /> : mode.kind === 'dark' ? <DesignIcon name="moon" size={12} /> : null}{title}</span>
+              <span className="dce-f">
+                <DesignTokenWell label={say('plugins.design.ui.colour', '{name} colour', { name: title })} value={start(mode)}
+                  swatch={(node) => { if (node) swatches.current.set(mode.id, node); else swatches.current.delete(mode.id); }}
+                  {...(props.onSave ? { onMove: (value: string) => put(mode.id, value) } : {})} />
+                <input ref={(node) => { if (node) inputs.current.set(mode.id, node); else inputs.current.delete(mode.id); }}
+                  className="mono" defaultValue={start(mode)} readOnly={!props.onSave} spellCheck={false} autoComplete="off"
+                  aria-label={say('plugins.design.ui.tokenValue', '{name} value', { name: title })} aria-invalid={wrong === mode.id}
+                  onInput={(event) => { if (wrong) setWrong(null); show(mode.id, event.currentTarget.value.trim()); }} />
+              </span>
+            </div>
+          );
+        })}
+      </div>
       {oklch ? (
-        <div className="dce-oklch" role="group" aria-label={`${props.name} OKLCH`}>
+        <div className="dce-oklch" role="group" aria-label={`${designTokenLabel(token!)} OKLCH`}>
           {channel('l', say('plugins.design.ui.lightness', 'Lightness'), 1, 0.01)}
           {channel('c', say('plugins.design.ui.chroma', 'Chroma'), 0.4, 0.005)}
           {channel('h', say('plugins.design.ui.hue', 'Hue'), 360, 1)}
         </div>
       ) : null}
-    </div>
+      <p>{use?.layers ? say('plugins.design.ui.tokenUsedBy', 'Used by {layers} on {frames}. Changing it repaints them.', {
+        layers: sayCount(use.layers, ['plugins.design.ui.1Layer', '1 layer'], ['plugins.design.ui.layers2', '{count} layers']),
+        frames: sayCount(use.frames, ['plugins.design.ui.1Frame', '1 frame'], ['plugins.design.ui.frames', '{count} frames']),
+      }) : say('plugins.design.ui.tokenUnused', 'No layer uses it yet.')}</p>
+      {props.onSave ? (
+        <div className="acts">
+          <button type="button" className="dce-btn ghost sm" onClick={props.onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+          {token === undefined
+            ? <button type="submit" className="dce-btn primary sm" disabled={!free}>{say('plugins.design.ui.addToken', 'Add token')}</button>
+            : <button type="submit" className="dce-btn primary sm">{say('plugins.design.ui.saveToken', 'Save token')}</button>}
+        </div>
+      ) : null}
+    </form>
+  );
+}
+
+/** The value's swatch, which opens the platform's picker where the colour has one; each step of the picker is reported. */
+function DesignTokenWell({ label, value, swatch, onMove }: {
+  label: string;
+  value: string;
+  swatch: (node: HTMLElement | null) => void;
+  onMove?: (value: string) => void;
+}) {
+  const well = useRef<HTMLInputElement>(null);
+  const move = useRef(onMove);
+  move.current = onMove;
+  const hex = onMove ? wellHex(value) : null;
+  useEffect(() => {
+    const element = well.current;
+    if (!element) return;
+    const report = () => move.current?.(element.value);
+    element.addEventListener('input', report);
+    return () => element.removeEventListener('input', report);
+  }, [hex]);
+  return (
+    <i className="well">
+      <span ref={swatch} className="sw" style={{ background: value }} />
+      {hex ? <input ref={well} type="color" aria-label={label} title={label} defaultValue={hex} /> : null}
+    </i>
   );
 }
 
@@ -999,7 +1080,7 @@ export function DesignOtherStylesSection(props: {
             </button>
           </div>
         </>
-      ) : (
+      ) : props.styles.length === 0 ? null : (
         <div className="dce-css">
           {props.styles.map(({ property, value }) => (
             <div key={property} className="r">
@@ -1410,15 +1491,22 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tokens.phone .dce-tokrow{height:32px}
 .dce-tokens.phone .dce-tokrow .sw{width:24px;height:24px;border-radius:6px}
 .dce-tokens.phone .dce-tokrow .n{font-size:14px}
-.dce-tokcap{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:30px;padding:12px;border-radius:10px;background:color-mix(in srgb,var(--dce-text) 4%,transparent);font-size:var(--dce-label-size)}
-.dce-toklist .dce-tokcap{margin:6px 6px 10px}
-.dce-tokcap .dce-f.grow{flex:1}
-.dce-tokcap .acts{flex-basis:100%;display:flex;justify-content:flex-end;gap:6px}
-.dce-tokcap .dce-colwell .sw{width:16px;height:16px}
-.dce-oklch{flex-basis:100%;display:grid;gap:2px}
+.dce-tokform{display:grid;gap:10px;padding:12px;border-radius:10px;background:color-mix(in srgb,var(--dce-text) 4%,transparent);font-size:var(--dce-meta-size)}
+.dce-toklist .dce-tokform{margin:6px 6px 10px}
+.dce-tokform .fld{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dce-tokform .fld > span:first-child{display:flex;align-items:center;gap:4px;font-weight:var(--dce-semi);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-tokform .dce-f{height:32px;background:var(--dce-base)}
+.dce-tokform .dce-f input{font-size:var(--dce-meta-size)}
+.dce-tokform .dce-f:has(input[aria-invalid=true]){box-shadow:inset 0 0 0 1.5px var(--happier-plugin-color-red,#d64545)}
+.dce-tokform .vals{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px}
+.dce-tokform .well{position:relative;display:grid;flex:none}
+.dce-tokform .well .sw{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
+.dce-tokform .well input{position:absolute;inset:-8px -4px;width:calc(100% + 8px);height:calc(100% + 16px);opacity:0;cursor:pointer}
+.dce-tokform .well:focus-within .sw{box-shadow:0 0 0 1.5px var(--dce-base),0 0 0 3px var(--dce-sel)}
+.dce-tokform p{margin:0;line-height:var(--dce-meta-line);color:var(--dce-text3)}
+.dce-tokform .acts{display:flex;justify-content:flex-end;gap:6px}
+.dce-oklch{display:grid;gap:2px}
 .dce-oklch .dce-tokrow.other.slider{padding:2px 0}
-.dce-tokcap i{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
-.dce-tokcap .sp{flex:1}.dce-tokcap .v{color:var(--dce-text3);font-size:var(--dce-meta-size)}
 .dce-tokgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 .dce-tokgrid button{display:flex;flex-direction:column;gap:4px;min-width:0;text-align:left}
 .dce-tokgrid i{display:block;width:100%;aspect-ratio:1;border-radius:8px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 10%,transparent)}

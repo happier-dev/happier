@@ -130,6 +130,21 @@ function boxed(element: Element, left: number, width: number) {
 }
 
 describe('Fill editor', () => {
+  it('ends the row with the colour’s opacity, which a new colour keeps', async () => {
+    const f = await mount({ background: 'var(--sc-card)' });
+    const opacity = () => f.container.querySelector<HTMLInputElement>('input[aria-label="Fill opacity"]')!;
+    expect(opacity().value).toBe('100');
+    await typeInto(opacity(), '40');
+    expect(f.patches.at(-1)).toEqual({ background: 'color-mix(in srgb, var(--sc-card) 40%, transparent)' });
+    expect(f.row().textContent).toContain('--card');
+    expect(opacity().value).toBe('40');
+    await f.open();
+    await f.press([...f.dialog()!.querySelectorAll('[role="menuitemradio"]')].find((row) => row.textContent?.includes('--primary'))!);
+    expect(f.patches.at(-1)).toEqual({ background: 'color-mix(in srgb, var(--sc-primary) 40%, transparent)' });
+    await typeInto(opacity(), '100');
+    expect(f.patches.at(-1)).toEqual({ background: 'var(--sc-primary)' });
+  });
+
   it('names the fill on its row and switches Token | Solid | Linear | Radial | Conic, one set_styles each', async () => {
     const f = await mount({ background: 'var(--sc-card)' });
     expect(f.row().textContent).toContain('--card');

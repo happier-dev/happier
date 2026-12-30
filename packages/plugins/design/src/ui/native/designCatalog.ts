@@ -201,7 +201,6 @@ export function designNativeSpecimen(
   const face = /^\s*["']?([^,"']+)/u.exec(palette.face)?.[1]?.trim();
   return {
     bg, ink, acc,
-    accInk: designNativeColour(palette.accInk) ?? bg,
     ink3: designNativeColour(palette.ink3) ?? ink,
     line: designNativeColour(palette.line) ?? ink,
     /** Whether the system's surface is light: Happier's own text reads on it only in the matching appearance. */

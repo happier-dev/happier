@@ -126,7 +126,8 @@ export function DesignTextAlignment({ frame, layerIds, stylesOf, onEdit }: {
   stylesOf: DesignStylesOf;
   onEdit: Edit | null;
 }) {
-  const values = new Set(layerIds.map(id => displayedDesignTextStyle(frame, id, stylesOf, 'text-align')));
+  // Text nobody aligned starts at the left, as the canvas draws it.
+  const values = new Set(layerIds.map(id => displayedDesignTextStyle(frame, id, stylesOf, 'text-align') ?? 'left'));
   const disabled = !onEdit || layerIds.some(id => designInspectorLock(frame, id).styleLocked);
   return (
     <div className="dce-seg" role="group" aria-label={say('plugins.design.ui.align', 'Align')}>

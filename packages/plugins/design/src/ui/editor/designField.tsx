@@ -11,6 +11,10 @@ const FIELD_COLORS = {
 };
 const FIELD_STYLE = { flex: 1, height: '100%', minHeight: 0, borderRadius: 'inherit' } as const;
 
+/** A measured number reads without the tail binary fractions leave on it (60.480000000000004px); the saved value keeps it. */
+const withoutFractionTail = (text: string) =>
+  text.replace(/^-?\d+\.\d{4,}(?=[a-z%]*$)/iu, (number) => String(Math.round(Number(number) * 1000) / 1000));
+
 /**
  * A value field that commits on Enter or blur (one edit per change, never per keystroke). With the Work's tokens, a
  * bound value reads by its token name (`--card`) and a typed token name writes its binding back.
@@ -42,7 +46,8 @@ export function Field({
   className?: string;
   trailing?: ReactNode;
 }) {
-  const shown = tokens ? designTokenText(value) : value;
+  const text = tokens ? designTokenText(value) : value;
+  const shown = number ? withoutFractionTail(text) : text;
   const Wrapper = trailing || !lead ? 'div' : 'label';
   return (
     <Wrapper className={`dce-f dce-value-field${num ? ' num' : ''}${className ? ` ${className}` : ''}`}>

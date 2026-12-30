@@ -4538,7 +4538,7 @@ describe('Studio tools on a brand-new Work', () => {
         expect(openWork).toHaveBeenCalledExactlyOnceWith('copy');
     });
 
-    it('the Work menu adds Dark mode through one modes/update', async () => {
+    it('the Work menu adds Dark mode through one modes/update, which one Undo takes back', async () => {
         const studio = await mountBlank();
         await act(async () => studio.button('Untitled design: rename or link to a Project').click());
         await act(async () => studio.button('Add Dark mode').click());
@@ -4546,6 +4546,11 @@ describe('Studio tools on a brand-new Work', () => {
         expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.modes, expect.objectContaining({
             ref: { serverId: 'home', artifactId: 'work' }, themeModes: [{ id: 'dark', name: 'Dark', kind: 'dark', tokens: {} }],
         })]]);
+        expect(studio.host.dataset.status).toContain('Added Dark mode');
+        await act(async () => studio.button('Undo').click());
+        await studio.settle();
+        expect(studio.calls.at(-1)).toEqual([DESIGN_ACTION_IDS.restore, expect.objectContaining({
+            expectedRevision: { headerVersion: 1, bodyVersion: 2 }, bodyVersion: 1 })]);
     });
 
     const type = (field: Element | null | undefined, value: string) => {
@@ -5125,7 +5130,7 @@ describe('Studio editing commands', () => {
                     services: { ...artifactBoundary.services, localInference: { run: infer, async status() { throw new Error('Unexpected status request'); } } },
                 } as Parameters<typeof designBackgroundRemovalActions[typeof id]['run']>[1]);
             }
-            if (id === DESIGN_ACTION_IDS.pages || id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
+            if (id === DESIGN_ACTION_IDS.pages || id === DESIGN_ACTION_IDS.viewports || id === DESIGN_ACTION_IDS.setTokens || id === DESIGN_ACTION_IDS.modes) return designActions[id].run(value, artifactBoundary);
             if (handoffs) {
                 if (id === DESIGN_ACTION_IDS.duplicate) return { artifactId: 'copy' };
                 if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
@@ -7518,6 +7523,39 @@ describe('Studio editing commands', () => {
         expect(undo().disabled).toBe(true);
     });
 
+    it.each(['Light', 'Light and Dark'] as const)('a token form saves %s beside the colours a colleague added while it was open', async edited => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true, mountOptions: { editorOptions: { initialSelection: null } } });
+        const mode = (kind: 'light' | 'dark') => f.scene().themeModes.find(candidate => candidate.kind === kind)!;
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll('button')]
+            .find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === label)!.click());
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
+            .find(row => row.querySelector('.n')?.textContent === '--primary')!.click());
+        const enter = (label: string, value: string) => act(async () => {
+            const field = f.host.querySelector<HTMLInputElement>(`.dce-tokform input[aria-label="${label} value"]`)!;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await enter('Light', '#112233');
+        if (edited !== 'Light') await enter('Dark', '#445566');
+
+        const colleague = { kind: 'person', accountId: 'collaborator' } as const;
+        const binding = (modeId: string, token: string, value: string): DesignLayerEditV1[] => [
+            { op: 'restore_token_binding', modeId, token, value, layers: { [f.layerId]: { background: `var(${token})` } } },
+        ];
+        await f.saveObservedEdit(binding(mode('light').id, '--sc-team', '#654321'), colleague, 'checkout');
+        await f.saveObservedEdit(binding(mode('dark').id, '--sc-team', '#fedcba'), colleague, 'checkout');
+        if (edited === 'Light') await f.saveObservedEdit(binding(mode('dark').id, '--sc-primary', '#0022ff'), colleague, 'checkout');
+        await act(async () => f.publishRevision());
+        expect(f.host.querySelector<HTMLInputElement>('.dce-tokform input[aria-label="Light value"]')?.value).toBe('#112233');
+        await press('Save token');
+
+        await vi.waitFor(() => expect(mode('light').tokens).toMatchObject({ '--sc-primary': '#112233', '--sc-team': '#654321' }));
+        expect(mode('dark').tokens).toMatchObject({ '--sc-primary': edited === 'Light' ? '#0022ff' : '#445566', '--sc-team': '#fedcba' });
+        await press('Undo');
+        await vi.waitFor(() => expect(mode('light').tokens['--sc-primary']?.toLowerCase()).toBe('#2d4a3e'));
+        expect(mode('light').tokens).toMatchObject({ '--sc-team': '#654321' });
+    });
+
     it.each(['before', 'after', 'after edit on the same frame'] as const)(
     'reconciles an Agent receipt %s a collaborator’s picture arrives', async timing => {
         const f = await studio({ observeSaves: 'plain' });
@@ -8146,13 +8184,14 @@ describe('Studio Inspector token saves', () => {
                 .find(node => node.querySelector('.n')?.textContent === name);
             expect(row, name).toBeDefined();
             await act(async () => row!.click());
-            const well = host.querySelector<HTMLInputElement>(`input[type="color"][aria-label="${name} colour"]`);
+            const well = host.querySelector<HTMLInputElement>('input[type="color"][aria-label="Light colour"]');
             expect(well, name).not.toBeNull();
             await act(async () => {
                 well!.value = value;
                 well!.dispatchEvent(new Event('input', { bubbles: true }));
                 well!.dispatchEvent(new Event('change', { bubbles: true }));
             });
+            await press('Save token');
         };
         const lightTokens = (current: typeof work) => current.themeModes.find(mode => mode.id === 'light')?.tokens;
 

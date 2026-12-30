@@ -77,6 +77,8 @@ const CARD = Object.freeze({
   /** The list row's transparent focus-ring edge (1 each side) around the card's own edge. */
   rowLayerEdge: 2 * HAPPIER_PAGE_METRICS.cardFocusEdgePx,
 });
+/** A card that is its picture: the words under it, close to it and on its edge (`CollectionAnatomy.card.picture`). */
+const PICTURE = Object.freeze({ gap: 8, inset: 2 });
 /** A dense Board (lab agents-at-work s=7, `.cls .clh .ac`): many small cards between hairlines. */
 const DENSE = Object.freeze({
   firstColumnMinWidth: 232, columnMinWidth: 196, firstColumnWeight: 1.25,
@@ -361,6 +363,25 @@ const passiveBodyStyle: HappierPortableStyle = { flexGrow: 1, minWidth: 0 };
 /** A title's ink on a row and on a dense card. */
 export const titleTone = <Item,>(anatomy: Readonly<{ titleQuiet?: boolean | ((item: Item) => boolean) }>, item: Item): 'secondary' | 'neutral' =>
   (typeof anatomy.titleQuiet === 'function' ? anatomy.titleQuiet(item) : anatomy.titleQuiet === true) ? 'secondary' : 'neutral';
+
+/** A card that is its picture: the band alone has an edge, and the name and one line of facts stand under it on the page. */
+function PictureCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; previewHeight: number; minHeight?: number }>): ReactElement {
+  const { item, anatomy } = props;
+  const { palette } = useCardColors();
+  const actionsCorner = useContext(HappierCardActionsCornerContext);
+  const testID = anatomy.testID?.(item);
+  const about = anatomy.card?.description?.(item) ?? anatomy.where?.(item);
+  return <View {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
+    style={[pictureCardStyle, { paddingTop: props.previewHeight + 2 + PICTURE.gap }, props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
+    <View pointerEvents="none" style={[pictureEdgeStyle, { height: props.previewHeight + 2, borderColor: palette.sheetBorder }]} />
+    <View pointerEvents="none" style={{ paddingEnd: actionsCorner?.height ?? 0 }}>
+      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={1} accessibilityRole="header" style={shrinkStyle}>{anatomy.title(item)}</HappierText>
+    </View>
+    {present(about) ? <Passive><Slot value={about} /></Passive> : null}
+  </View>;
+}
+const pictureCardStyle: HappierPortableStyle = { paddingHorizontal: PICTURE.inset, minWidth: 0, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
+const pictureEdgeStyle: HappierPortableStyle = { position: 'absolute', left: 0, right: 0, top: 0, borderWidth: 1, borderRadius: RADIUS - 1 };
 
 /** A dense Board's card: its title with the time at the end, and one quiet line of what is going on beneath. */
 function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; selected: boolean; minHeight?: number }>): ReactElement {
@@ -835,7 +856,7 @@ function readGridSlots<Item>(items: readonly Item[], anatomy: CollectionAnatomy<
  * has a description or a footer drops that band), so heights stay equal within a shelf.
  */
 function useGridGeometryResolver(width: number | null, minCardWidth: number, contentHeightAtNormalText: number | null,
-  previewAspectRatio?: number, dense = false): (slots: GridSlots) => GridGeometry {
+  previewAspectRatio?: number, dense = false, picture = false): (slots: GridSlots) => GridGeometry {
   const card = useCardLayout();
   const text = useCardText();
   const { textScale } = useHappierUiAccessibility();
@@ -853,6 +874,10 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
       // One line: the frame centres the mark on the title's line, so the line is the title's.
       return { compact: true, columns, cardWidth, cardHeight: CARD.rowLayerEdge + 2 + 2 * card.padding + text.title,
         previewHeight };
+    }
+    if (previewHeight > 0 && picture) {
+      return { compact: false, columns, cardWidth, previewHeight, fitContent: columns === 1,
+        cardHeight: CARD.rowLayerEdge + 2 + previewHeight + PICTURE.gap + text.description + text.meta };
     }
     if (previewHeight > 0) {
       // The band, the title beside the mark over its `where` line (reserved while any card has one), then the foot.
@@ -872,7 +897,7 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
       + (slots.facts ? (slots.body ? 0 : F.cardFactsGapPx) + factsLine + card.padding : slots.body ? 0 : card.padding);
     return { compact: false, columns, cardWidth, cardHeight, previewHeight,
       fitContent: columns === 1 };
-  }, [card, contentHeightAtNormalText, dense, gutter, minCardWidth, previewAspectRatio, text, textScale, width]);
+  }, [card, contentHeightAtNormalText, dense, gutter, minCardWidth, picture, previewAspectRatio, text, textScale, width]);
 }
 
 const EMPTY_GRID_ROW_ACTIONS: Readonly<Record<string, never>> = Object.freeze({});
@@ -926,12 +951,15 @@ function GridCardView<Item>(props: Readonly<{
   const hasRowActions = ((actions.secondaryActions !== undefined && actions.secondaryActions.length > 0)
     || (host?.renderDestinationRow !== undefined && anatomy.destination?.(item) != null));
   // Under a band there is no identity row: the corner centres on the title's own line instead.
-  const actionsTop = geometry.previewHeight > 0
+  const picture = geometry.previewHeight > 0 && anatomy.card?.picture === true;
+  const actionsTop = picture
+    ? CARD.rowLayerEdge / 2 + geometry.previewHeight + 2 + PICTURE.gap - (CARD.markSize - cardText.description) / 2
+    : geometry.previewHeight > 0
     ? geometry.previewHeight + cardLayout.padding - (CARD.markSize - cardText.title) / 2 : cardLayout.padding;
   const actionsCorner = useMemo(() => hasRowActions ? {
     top: actionsTop,
-    end: cardLayout.padding, height: CARD.markSize,
-  } : null, [actionsTop, cardLayout.padding, hasRowActions]);
+    end: picture ? 0 : cardLayout.padding, height: CARD.markSize,
+  } : null, [actionsTop, cardLayout.padding, hasRowActions, picture]);
   const select = useCallback((event?: import('../presentation/portableTypes.js').HappierGestureResponderEvent): 'handled' | 'open' => {
     if (singleChoice) {
       onFocus(itemKey);
@@ -971,6 +999,8 @@ function GridCardView<Item>(props: Readonly<{
     >
       {anatomy.card?.dense ? <DenseBoardCard item={item} anatomy={anatomy} selected={false}
         minHeight={geometry.fitContent ? undefined : geometry.cardHeight - CARD.rowLayerEdge} />
+        : picture ? <PictureCard item={item} anatomy={anatomy} previewHeight={geometry.previewHeight}
+          {...(geometry.fitContent ? {} : { minHeight: geometry.cardHeight - CARD.rowLayerEdge })} />
         : <BoardCard item={item} anatomy={anatomy} selected={false} previewInset={geometry.previewHeight} titleLines={geometry.titleLines} fillsCell
           minHeight={geometry.fitContent ? undefined : geometry.cardHeight - CARD.rowLayerEdge} />}
     </List.Item>
@@ -999,6 +1029,7 @@ function GridCardView<Item>(props: Readonly<{
             height: geometry.previewHeight,
             borderTopLeftRadius: RADIUS - 2,
             borderTopRightRadius: RADIUS - 2,
+            ...(picture ? { borderBottomLeftRadius: RADIUS - 2, borderBottomRightRadius: RADIUS - 2, borderBottomWidth: 0 } : {}),
             // On the card's own material (lab A1): a second fill made the foot under it read as a slab.
             borderBottomColor: palette.rowDivider,
           }]}
@@ -1029,7 +1060,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
   const [scrolledWidth, setScrolledWidth] = useState(0);
   const width = props.width === null || scrolledWidth <= 0 ? props.width : Math.min(props.width, scrolledWidth);
   const resolveGeometry = useGridGeometryResolver(width, props.minCardWidth ?? CARD.gridMinCardWidth,
-    anatomy.card?.body?.heightAtNormalText ?? null, anatomy.previewAspectRatio, anatomy.card?.dense);
+    anatomy.card?.body?.heightAtNormalText ?? null, anatomy.previewAspectRatio, anatomy.card?.dense, anatomy.card?.picture);
   const gridSlots = useGridSlots(model, anatomy);
   const { textScale } = useHappierUiAccessibility();
   const gutter = useGridGutterPx();

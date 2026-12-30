@@ -97,6 +97,15 @@ export function designSystemMeta(face: DesignSystemFace) {
     .join(' · ');
 }
 
+/** "Design system · 6 tokens · Instrument Sans": the one line under a system's cover. */
+export function designSystemLine(face: DesignSystemFace) {
+  return [
+    say('plugins.design.ui.designSystem', 'Design system'),
+    designCount(face.tokenCount, 'token'),
+    designNativeSpecimen(face.modes, 'light').face,
+  ].filter(Boolean).join(' · ');
+}
+
 async function readCover(
   execute: ReturnType<typeof designExecute>,
   row: DesignCatalogRow,
@@ -285,34 +294,9 @@ function Swatches(
   );
 }
 
-/** The system's primary action at specimen size: its accent, with its on-accent ink as the label's line. */
-function SpecimenAction(props: Readonly<{ fill: string; ink: string }>) {
-  return (
-    <Stack
-      align="center"
-      justify="center"
-      style={{
-        width: 72,
-        height: 24,
-        borderRadius: 999,
-        backgroundColor: props.fill,
-      }}
-    >
-      <Stack
-        style={{
-          width: 36,
-          height: 4,
-          borderRadius: 2,
-          backgroundColor: props.ink,
-        }}
-      />
-    </Stack>
-  );
-}
-
 /**
  * A design system's specimen from its stored tokens (lab "Aa" cover): its surface in the reader's appearance, every
- * colour token as a swatch, its type face and its primary action. `cover` fills a Home card's preview band; `mini` is
+ * colour token as a swatch. `cover` fills a Home card's preview band; `mini` is
  * the picture of the Project tab's row.
  */
 export function DesignSystemSpecimen(
@@ -332,15 +316,6 @@ export function DesignSystemSpecimen(
     specimen.light === (colorScheme === 'light')
       ? specimen.bg
       : theme.colors.surface;
-  const face = specimen.face ? (
-    <Text
-      variant="meta"
-      tone="secondary"
-      numberOfLines={1}
-      value={specimen.face}
-      testID={`${props.testID}.face`}
-    />
-  ) : null;
   if (props.layout === 'mini') {
     return (
       <Stack
@@ -369,23 +344,18 @@ export function DesignSystemSpecimen(
   }
   return (
     <Stack
-      justify="space-between"
+      justify="center"
+      gap="large"
       testID={props.testID}
-      style={{ flex: 1, padding: 16, backgroundColor: surface }}
+      style={{ flex: 1, padding: 24, paddingTop: 32, backgroundColor: surface }}
     >
+      <Text variant="display" value="Aa" />
       <Swatches
         colours={swatches}
         size={SWATCH.cover}
         border={specimen.line}
         testID={`${props.testID}.swatch`}
       />
-      <Row align="flex-end" justify="space-between" gap="small">
-        <Stack gap="small" style={{ flexShrink: 1 }}>
-          <SpecimenAction fill={specimen.acc} ink={specimen.accInk} />
-          {face}
-        </Stack>
-        <Text variant="display" value="Aa" />
-      </Row>
     </Stack>
   );
 }

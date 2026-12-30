@@ -266,7 +266,7 @@ export type DesignCanvasEditorProps = Readonly<{
     capture: (scene: SavedMarkupScene) => Promise<DesignMarkupImage>) => Promise<DesignHandoff>;
   history?: DesignHistoryActions;
   /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
-  onSetToken?: (modeId: string, token: string, value: string) => void;
+  onSetTokens?: (changes: readonly Readonly<{ modeId: string; tokens: Readonly<Record<string, string>> }>[]) => void;
   /** The app's appearance: the work opens in its matching mode when it has one. */
   appearance?: 'light' | 'dark';
   /**
@@ -1673,7 +1673,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       selectedToken={selectedToken}
       onSelectToken={setSelectedToken}
       onMakeToken={modeId === null || !editable ? null : makeToken}
-      onSetToken={live && props.onSetToken && modeId !== null ? (token, value) => props.onSetToken?.(modeId, token, value) : undefined}
+      onSetTokens={live && props.onSetTokens && modeId !== null ? props.onSetTokens : undefined}
       onPreviewToken={previewToken}
       work={work}
       frameId={inspectorTab === 'export' ? exportPlacement?.frameId ?? null : activeFrameId}
@@ -4451,7 +4451,7 @@ type InspectorProps = {
   removeBackground?: DesignCanvasEditorProps['removeBackground'];
   /** Null on a read-only canvas: every value reads, nothing commits. */
   onEdit: ((frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => void) | null;
-  onSetToken: ((token: string, value: string) => void) | undefined;
+  onSetTokens: DesignCanvasEditorProps['onSetTokens'];
   onPreviewToken: (token: string, value: string) => void;
   readCode: DesignCanvasEditorProps['readCode'] | undefined;
   presentExportFailure?: DesignCanvasEditorProps['presentExportFailure'];
@@ -4464,7 +4464,7 @@ type InspectorProps = {
   tokenView: 'list' | 'grid';
   onTokenView: (view: 'list' | 'grid') => void;
   selectedToken: string | null;
-  onSelectToken: (token: string) => void;
+  onSelectToken: (token: string | null) => void;
   onMakeToken: ((frameId: string, layerId: string, value: string, name: string) => void) | null;
   headerAction: ReactNode;
   /** Asks the canvas for one paint, which writes the selection's resolved size into the sizing fields. */
@@ -4566,6 +4566,7 @@ function InspectorBody(props: InspectorProps) {
         ) : props.tab === 'tokens' ? (
           <DesignTokensBody
             work={work}
+            stylesOf={props.stylesOf}
             tokens={props.tokens}
             modeId={props.modeId}
             onMode={props.onMode}
@@ -4576,7 +4577,7 @@ function InspectorBody(props: InspectorProps) {
             phone={props.phone}
             canEdit={props.onEdit !== null}
             {...(props.onAddDarkMode ? { onAddDarkMode: props.onAddDarkMode } : {})}
-            {...(props.onSetToken ? { onSetToken: props.onSetToken, onPreviewToken: props.onPreviewToken } : {})}
+            {...(props.onSetTokens ? { onSetTokens: props.onSetTokens, onPreviewToken: props.onPreviewToken } : {})}
           />
         ) : !frameId || !layerId || !layer ? (
           <p className="dce-empty">{say('plugins.design.ui.selectALayer', 'Select a layer')}</p>

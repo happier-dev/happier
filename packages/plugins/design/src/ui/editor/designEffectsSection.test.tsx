@@ -183,8 +183,8 @@ describe('Inspector v2 Effects', () => {
     expect(field.value).toBe(shown);
     commit(field, '60');
     expect(stylesOf(onEdit.mock.calls.at(-1))).toEqual({ opacity: '0.6' });
-    commit(field, '140');
-    expect(stylesOf(onEdit.mock.calls.at(-1))).toEqual({ opacity: '1' });
+    commit(field, '-10');
+    expect(stylesOf(onEdit.mock.calls.at(-1))).toEqual({ opacity: '0' });
   });
 
   it.each(['slider', 'reset'])('keeps the angle at zero over a stylesheet rotation via %s', (method) => {

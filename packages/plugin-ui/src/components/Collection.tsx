@@ -232,6 +232,11 @@ export type CollectionAnatomy<Item> = Readonly<{
   /** Bounded card content, shared by grid and Board; controls stay outside the open target. */
   card?: Readonly<{
     /**
+     * A grid card that is its picture (lab design-studio-v2, Home): only the preview has a surface, and the name with
+     * one line about it (`description`, else the place) stands under it on the page. For things people know by sight.
+     */
+    picture?: true;
+    /**
      * A Board for many small things (the work of a large job, lab agents-at-work s=7): columns between hairlines, each
      * with its group's mark and name, and cards of one small title with its `age` at the end and one quiet line of
      * `facts` (or the description) beneath.

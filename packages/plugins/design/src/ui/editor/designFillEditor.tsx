@@ -26,6 +26,8 @@ import {
   tokenOf,
 } from './designColorControls.js';
 import { isColor } from './designEditorParts.js';
+import { designColorAlpha, withDesignColorAlpha } from './designEffects.js';
+import { numberField } from './designEffectControls.js';
 import { Field } from './designField.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu, DesignMenuHead } from './DesignMenu.js';
@@ -147,11 +149,16 @@ export function DesignFillRow({
   /** The canvas's in-place preview of the layer (no React commit); `null` ends it. */
   onPreview?: (styles: Readonly<Record<string, string>> | null) => void;
 }) {
-  const fill = designFillOf(styles);
+  const painted = designFillOf(styles);
+  // The colour and how much of it shows are two values here: a new colour keeps the opacity, and the row names the colour.
+  const { color, alpha } = painted.color === undefined ? { color: undefined, alpha: 100 } : designColorAlpha(painted.color);
+  const fill = { ...painted, color };
   const label = fillLabel(fill);
   const paint = fill.gradient
     ? authored(styles[fill.gradientProperty!])
-    : (swatchOf(fill.color, tokens) ?? fill.color);
+    : alpha < 100 && color !== undefined
+      ? withDesignColorAlpha(swatchOf(color, tokens) ?? color, alpha)
+      : (swatchOf(color, tokens) ?? color);
   const follow = fill.gradientProperty
     ? {
         'data-design-gradient-follow': fill.gradientProperty,
@@ -174,7 +181,9 @@ export function DesignFillRow({
           ]),
         ),
       ));
-  return (
+  const patchFill = write && ((patch: Patch) => write(alpha >= 100 ? patch : Object.fromEntries(Object.entries(patch).map(
+    ([property, value]) => [property, property === fill.colorProperty && value !== null && !parseDesignGradient(value, BOX) ? withDesignColorAlpha(value, alpha) : value]))));
+  const menu = (
     <DesignMenu
       label={say('plugins.design.ui.fill', 'Fill')}
       role="dialog"
@@ -195,9 +204,19 @@ export function DesignFillRow({
     >
       {(close) => <>
         <DesignMenuHead title={say('plugins.design.ui.fill', 'Fill')} onClose={close} />
-        <DesignFillEditor fill={fill} tokens={tokens} onPatch={write!} {...(onPreview ? { onPreview } : {})} />
+        <DesignFillEditor fill={fill} tokens={tokens} onPatch={patchFill!} {...(onPreview ? { onPreview } : {})} />
       </>}
     </DesignMenu>
+  );
+  return (
+    <div className="dce-row2 dce-fillline">
+      {menu}
+      {fill.gradient || color === undefined ? null : <span className="dce-fx-alpha">
+        {numberField(say('plugins.design.ui.opacity2', '{name} opacity', { name: say('plugins.design.ui.fill', 'Fill') }), alpha,
+          write ? (next) => write(colorPatch(fill, withDesignColorAlpha(color, Math.min(100, Math.max(0, next))))) : undefined,
+          '%', { min: 0, max: 100 })}
+      </span>}
+    </div>
   );
 }
 

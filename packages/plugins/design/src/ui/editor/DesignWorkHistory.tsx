@@ -114,7 +114,8 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
             : author.kind === 'you' ? say('plugins.design.ui.historySavedByYou', 'Saved by you')
                 : say('plugins.design.ui.historySavedByUser', 'Saved by user');
         const face = author.kind === 'agent' ? <DesignIcon name="sparkle" size={12} />
-            : author.kind === 'member' ? initialsOf(author.name) : null;
+            : author.kind === 'member' ? initialsOf(author.name)
+            : author.kind === 'you' ? initialsOf(say('plugins.design.ui.you', 'You')) : null;
         return { text, face, agent: author.kind === 'agent' };
     };
     const current = () => {

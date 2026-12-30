@@ -533,6 +533,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 @media (pointer:fine){.dce-rowmenu .dce-mi2{padding-inline-start:7px}}
 .dce-tokmenu{width:240px;max-height:320px;overflow-y:auto;scrollbar-width:thin}
 .dce-sec .dce-crumbw:has(> .dce-fillrow){display:flex}
+.dce-fillline > .dce-crumbw{flex:1;min-width:0}
 .dce-fillrow{flex:1;display:flex;align-items:center;gap:8px;min-width:0;height:var(--dce-field-h);padding:0 var(--dce-field-pr) 0 var(--dce-field-pl);border-radius:var(--dce-seg-c-r);background:var(--dce-field);color:var(--dce-text);text-align:left}
 .dce-fillrow:hover:not(:disabled){background:var(--dce-row-sel)}
 .dce-fillrow[aria-expanded=true]{box-shadow:inset 0 0 0 1.5px var(--dce-sel);background:var(--dce-base)}

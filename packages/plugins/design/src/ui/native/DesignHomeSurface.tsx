@@ -44,6 +44,7 @@ import {
   useHappierCollection,
   useHappierCollectionLayout,
   usePluginTranslation,
+  usePluginTheme,
   useSurfaceContext,
   type CollectionAnatomy,
   type CollectionProps,
@@ -55,6 +56,7 @@ import {
   type TreeItem,
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
+import { HappierFilterChip, HappierText } from '@happier-dev/plugin-ui/components';
 import { PluginUiSurfaceNoticeContext, useOptionalArtifactCoverPresenter } from '@happier-dev/plugin-ui/advanced';
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import {
@@ -102,7 +104,7 @@ import {
 import {
   DesignSystemSpecimen,
   DesignWorkCoverView,
-  designSystemMeta,
+  designSystemLine,
   DesignCoverInView,
   useDesignCover,
   useDesignCovers,
@@ -150,6 +152,37 @@ const LIST_PICTURE = { widthPx: 40, heightPx: 40 } as const;
 const LIST_PICTURE_STYLE = { width: LIST_PICTURE.widthPx, height: LIST_PICTURE.heightPx, borderRadius: 6, overflow: 'hidden' } as const;
 /** The toolbar's sort, as the radio group that ends its folded ⋯. */
 const SORT_GROUP_ID = 'sort';
+
+/** Whose card it is, on the picture's corner (lab Home). */
+const TEAM_TAG_STYLE = { position: 'absolute', left: 8, top: 8 } as const;
+
+/** The scopes as pills, each with what it holds; on a phone they run past the edge. */
+function HomeScopes(props: Readonly<{
+  scope: DesignCatalogScope;
+  onScope(scope: DesignCatalogScope): void;
+  /** Absent while the designs are read: a total is not guessed. */
+  rows?: readonly DesignCatalogRow[];
+}>) {
+  const { colors, spacing } = usePluginTheme();
+  return (
+    <ScrollArea horizontal showsHorizontalScrollIndicator={false} accessibilityLabel={say('plugins.design.ui.showDesigns', 'Show designs')}>
+      <Row gap="xsmall" testID="design.home.scopes">
+        {designCatalogScopes().map(({ id, label }) => {
+          const on = id === props.scope;
+          const total = props.rows?.filter((row) => inDesignCatalogScope(row, id)).length;
+          return (
+            <HappierFilterChip key={id} gap={spacing.xsmall} accessibilityRole="radio" checked={on}
+              accessibilityLabel={total === undefined ? label : `${label}, ${total}`} onPress={() => props.onScope(id)} testID={`design.home.scope.${id}`}
+              style={{ flexShrink: 0, borderColor: on ? colors.text : colors.divider, backgroundColor: on ? colors.text : 'transparent' }}>
+              <HappierText variant="body" emphasis="medium" style={{ color: on ? colors.surface : colors.text }}>{label}</HappierText>
+              {total === undefined ? null : <HappierText variant="body" style={{ color: on ? colors.surface : colors.secondaryText }}>{total}</HappierText>}
+            </HappierFilterChip>
+          );
+        })}
+      </Row>
+    </ScrollArea>
+  );
+}
 
 /** A card's picture: the Work's frames or the system's specimen, or the quiet canvas while it is read. */
 function HomeCover(props: Readonly<{ row: HomeRow; covers: DesignCovers }>) {
@@ -883,14 +916,12 @@ export function DesignHomePage({
       openFolder === null || folders.index.placements.get(row.id) === openFolder,
     [folders.index.placements, openFolder],
   );
-  const visibleRows = useMemo(
-    () =>
-      searched.filter(
-        (row) => inOpenFolder(row) && inDesignCatalogScope(row, scope)
-          && (!ownerFilter || groupOfDesign(row) === ownerFilter.key),
-      ),
-    [inOpenFolder, ownerFilter, scope, searched],
+  // What each scope would show here, so its total never promises more than a press brings.
+  const scopedRows = useMemo(
+    () => searched.filter((row) => inOpenFolder(row) && (!ownerFilter || groupOfDesign(row) === ownerFilter.key)),
+    [inOpenFolder, ownerFilter, searched],
   );
+  const visibleRows = useMemo(() => scopedRows.filter((row) => inDesignCatalogScope(row, scope)), [scope, scopedRows]);
   const covers = useDesignCovers(hostApi, rows);
   const coverPresenter = useOptionalArtifactCoverPresenter();
   const usesNativeCovers = coverPresenter !== undefined;
@@ -1054,12 +1085,12 @@ export function DesignHomePage({
     },
   });
   const anatomy = useMemo<CollectionAnatomy<HomeRow>>(() => {
-    const description = (row: HomeRow, compact: boolean) => {
+    const description = (row: HomeRow) => {
       const { cover } = row;
       if (row.kind === 'system')
-        return cover?.kind === 'system' ? designSystemMeta(cover.face) : say('plugins.design.ui.designSystem', 'Design system');
+        return cover?.kind === 'system' ? designSystemLine(cover.face) : say('plugins.design.ui.designSystem', 'Design system');
       return [
-        projectLabel(row) ?? (compact ? say('plugins.design.ui.noProject', 'No Project') : say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project')),
+        projectLabel(row) ?? say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project'),
         cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
       ].filter(Boolean).join(' · ');
     };
@@ -1076,21 +1107,23 @@ export function DesignHomePage({
         ),
       ...(view === 'list' ? { glyphPicture: LIST_PICTURE } : {}),
       title: (row) => row.title,
-      description: (row) => description(row, false),
-      preview: (row) => usesNativeCovers && row.kind === 'work'
-        ? <PhoneDesignHomeCover row={row} covers={covers} aspect={COVER_ASPECT} />
-        : <HomeCover row={row} covers={covers} />,
+      description: (row) => description(row),
+      preview: (row) => <>
+        {usesNativeCovers && row.kind === 'work'
+          ? <PhoneDesignHomeCover row={row} covers={covers} aspect={COVER_ASPECT} />
+          : <HomeCover row={row} covers={covers} />}
+        {row.team ? <Stack style={TEAM_TAG_STYLE}><Badge tone="neutral">{say('plugins.design.ui.team', 'Team')}</Badge></Stack> : null}
+      </>,
       previewAspectRatio: COVER_ASPECT,
       age: (row) => designDateLabel(row.updatedAt) || null,
       card: {
-        description: (row) => <Text variant="meta" tone="secondary" numberOfLines={1} value={description(row, true)} />,
-        facts: (row) =>
-          row.team ? <Badge tone="neutral">{say('plugins.design.ui.sharedWithTeam', 'Shared with Team')}</Badge> : null,
+        picture: true,
+        description: (row) => <Text variant="meta" tone="secondary" numberOfLines={1} value={description(row)} />,
       },
       accessibilityLabel: (row) =>
         [
           row.title,
-          description(row, false),
+          description(row),
           row.team ? say('plugins.design.ui.sharedWithTeam', 'Shared with Team') : undefined,
         ]
           .filter(Boolean)
@@ -1213,18 +1246,8 @@ export function DesignHomePage({
         ]}
       />
     );
-  const scopeControl = (
-    <Select
-      presentation="segmented"
-      label={say('plugins.design.ui.showDesigns', 'Show designs')}
-      value={scope}
-      options={designCatalogScopes().map(({ id, label }) => ({
-        value: id,
-        label,
-      }))}
-      onChange={(value) => setScope(value as DesignCatalogScope)}
-    />
-  );
+  const scopeControl = <HomeScopes scope={scope} onScope={setScope}
+    {...(works.catalog.pending || systems.catalog.pending ? {} : { rows: scopedRows })} />;
   const emptyTitle =
     openFolder !== null && !search && scope === 'all'
       ? say('plugins.design.ui.noDesignsInThisFolder', 'No designs in this folder')

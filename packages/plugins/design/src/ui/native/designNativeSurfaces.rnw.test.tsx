@@ -547,13 +547,12 @@ describe('Design Home (native)', () => {
     // The Work's first three frames, at their viewports, with "{Project} · {n} frames" under its name.
     expect(testIds('design.home.cover.pricing.frame')).toHaveLength(3);
     expect(view.text()).toContain('landing · 4 frames');
-    // The system: every colour token as a swatch (not two role dots), its face, the "Aa" and its source.
+    // The system: every colour token as a swatch (not two role dots), the "Aa", and its face in the line under its name.
     expect(testIds('design.home.cover.northstar.swatch.')).toHaveLength(5);
-    expect(document.querySelector('[data-testid="design.home.cover.northstar.face"]')?.textContent).toBe('Instrument Sans');
     expect(view.text()).toContain('Aa');
-    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    expect(view.text()).toContain('Design system · 7 tokens · Instrument Sans');
     // A Work this page cannot draw keeps its card, named as before.
-    expect(view.text()).toContain('No Project');
+    expect(view.text()).toContain('Not linked to a Project');
     const reads = () => view.calls.filter((call) => call.id === 'artifact.get').map((call) => (call.input as { artifactId: string }).artifactId).sort();
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
     await view.pressStarting('Design systems', 'radio');
@@ -592,7 +591,7 @@ describe('Design Home (native)', () => {
     });
     expect(view.text()).toContain(title);
     expect(view.text()).toContain('landing · 4 frames');
-    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    expect(view.text()).toContain('Design system · 7 tokens · Instrument Sans');
     expect(view.calls.filter((call) => call.id === 'artifact.get')
       .map((call) => (call.input as { artifactId: string }).artifactId).sort())
       .toEqual(['northstar', 'pricing', 'scratch']);
@@ -623,7 +622,7 @@ describe('Design Home (native)', () => {
     }
     expect(waiting).toBe(true);
     // Another design's slow read holds no cover back.
-    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    expect(view.text()).toContain('Design system · 7 tokens · Instrument Sans');
     expect(view.text()).not.toContain('4 frames');
     // A card paints its cover from its record's modes and a list row writes its record's date each time it is drawn, so
     // what they are asked for names the designs drawn again.
@@ -1178,10 +1177,11 @@ describe('Design Home (native)', () => {
     const view = await mount(renderHome, catalog);
     // The Grid | List switch is a radio group of its own.
     expect((await view.page.getAllByRole('radio')).map((radio) => radio.name).filter((name) => name !== 'Grid' && name !== 'List')).toEqual([
-      'All',
-      'Design systems',
-      'Shared with Team',
-      'Linked to a Project',
+      // Each says what a press brings.
+      'All, 3',
+      'Design systems, 1',
+      'Shared with Team, 1',
+      'Linked to a Project, 1',
     ]);
     // Folded (a phone, or a page under the host's title) the chips still stand under the search, not behind a funnel.
     for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
@@ -1189,7 +1189,7 @@ describe('Design Home (native)', () => {
       if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
     }
     await view.settle();
-    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name)).toContain('Shared with Team');
+    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name)).toContain('Shared with Team, 1');
     await view.pressStarting('Shared with Team', 'radio');
     expect(view.text()).toContain('Northstar');
     expect(view.text()).not.toContain('Scratch');

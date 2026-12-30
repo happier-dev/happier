@@ -8532,6 +8532,27 @@ describe('grid', () => {
     phone.unmount();
   });
 
+  it('gives a card that is its picture an edge around the picture only, with the name and one line under it', () => {
+    const view = mount({
+      presentation: 'grid', grouped: false,
+      anatomy: { ...anatomy, preview: (entry) => <Text>{`Preview of ${entry.id}`}</Text>,
+        card: { picture: true, description: (entry) => <Text>{`About ${entry.id}`}</Text>, facts: () => <Text>Not shown</Text> } },
+    });
+    try {
+      view.measure(1440);
+      const card = view.query('row:a:card')!;
+      expect(card.textContent).toContain('Preview of a');
+      expect(card.textContent).toContain('About a');
+      expect(card.textContent).not.toContain('Not shown');
+      const band = Number.parseFloat(view.query('row:a:preview')!.style.height);
+      const edges = [...card.querySelectorAll<HTMLElement>('*')].filter(element => Number.parseFloat(getComputedStyle(element).borderBottomWidth) > 0);
+      // The edge goes round the picture alone, so the words under it stand on the page.
+      expect(edges.map(element => Number.parseFloat(element.style.height))).toContain(band + 2);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('reserves the action corner beside a long preview card title even without a header accessory', () => {
     const title = 'Acme checkout redesign with a long title that needs to truncate beside its actions';
     const view = mount({

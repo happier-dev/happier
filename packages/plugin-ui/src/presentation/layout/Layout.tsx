@@ -74,6 +74,8 @@ export type HappierScreenProps = Readonly<{
 export type HappierScrollAreaProps = Readonly<{
   children?: ReactNode;
   horizontal?: boolean;
+  /** `false` for a strip of short choices: the one cut at the edge says there is more. */
+  showsHorizontalScrollIndicator?: boolean;
   /** Clip web descendants at the laid-out content edge so their overflow cannot add scroll range. */
   clipContentOverflow?: boolean;
   scrollEnabled?: boolean;

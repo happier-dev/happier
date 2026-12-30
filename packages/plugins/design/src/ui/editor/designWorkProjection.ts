@@ -492,6 +492,18 @@ export function designOtherStyles(
     .map(([property, value]) => ({ property, value }));
 }
 
+/** How many layers bind the token, a frame's own surface among them, and on how many frames. */
+export function designTokenUse(work: DesignWorkV1, token: string, stylesOf: (frameId: string) => DesignStylesOf = () => inlineStyles): Readonly<{ layers: number; frames: number }> {
+  const binds = (values: Readonly<Record<string, string>>) => Object.values(values).some((value) =>
+    [...value.matchAll(TOKEN_REFERENCE)].some((match) => match[1] === token));
+  const perFrame = Object.entries(work.frames).map(([frameId, frame]) => {
+    const layerStyles = stylesOf(frameId);
+    return Number(binds(frame.styles)) + Object.entries(frame.layerTree.nodes).filter(([layerId, layer]) =>
+      layer.kind === 'element' && (binds(layerStyles(layerId, layer)) || binds(layer.attributes))).length;
+  });
+  return { layers: perFrame.reduce((sum, uses) => sum + uses, 0), frames: perFrame.filter((uses) => uses > 0).length };
+}
+
 /** `--sc-primary` → `--primary`: tokens read in the shadcn names people and agents use. */
 export function designTokenLabel(token: string): string {
   return token.replace(/^--sc-/u, '--');

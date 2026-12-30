@@ -61,6 +61,18 @@ describe('HappierValueField', () => {
     expect(input.value).toBe('0px');
   });
 
+  it('keeps a typed number inside its bounds, and shows the saved value again when nothing changed', () => {
+    const onCommit = vi.fn();
+    const { input } = mount({ value: '100', number: { min: 0, max: 100 }, onCommit });
+    act(() => type(input, '103'));
+    act(() => input.blur());
+    expect(input.value).toBe('100');
+    expect(onCommit).not.toHaveBeenCalled();
+    act(() => type(input, '-5'));
+    act(() => input.blur());
+    expect(onCommit.mock.calls).toEqual([['0']]);
+  });
+
   it('can step back before the caller acknowledges the previous step', () => {
     const onCommit = vi.fn();
     const { input } = mount({ onCommit });
