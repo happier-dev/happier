@@ -477,7 +477,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
     guestStarts.push(sent);
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(sent)));
     const root = mints.at(-1);
-    if (!guestManager || !root || !body.managedContinuation) return { status: 503, data: { error: 'unavailable' } };
+    const receivingManager = guestManager;
+    if (!receivingManager || !root || !body.managedContinuation) return { status: 503, data: { error: 'unavailable' } };
     const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
     const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(JSON.parse(JSON.stringify({
       actionId, envelope: body.envelope, placement: { machineId: 'guest', target: body.envelope.target },
@@ -493,12 +494,16 @@ async function runMemberAcquire(acquire: AcquireCase) {
           acquireRequestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(root.envelope) } } } })));
     const { servers } = await readSettings();
     if (acquire.computerJoins) await updateSettings(settings => ({ ...settings, servers: { [guestServerId]: savedHome(guestServerId) } }));
-    const result = await guestManager.handleRequest({ method: `guest:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
-      params: dispatch, authorization: ACTION_API_SERVER_ORIGIN, callerAuthority: 'account_automation',
-      ...(root.sessionActionOrigin ? { sessionActionOrigin: root.sessionActionOrigin } : {}),
-      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'guest',
-        installationId: controller.installationId, role: 'manage', encryptionMode: 'plain' } }, undefined, 'authenticated_home_socket');
-    await updateSettings(settings => ({ ...settings, servers }));
+    const guestHome = { serverId: acquire.computerJoins ? guestServerId : controllerServerId, serverApiUrl: sessionHomeUrl };
+    const result = await runWithServerHttpBaseUrl(guestHome, async () => {
+      // The simulated receiving daemon starts with its own Home’s Settings open.
+      await ensureCliActionPolicySettings(credentials, guestHome.serverApiUrl);
+      return await receivingManager.handleRequest({ method: `guest:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+        params: dispatch, authorization: ACTION_API_SERVER_ORIGIN, callerAuthority: 'account_automation',
+        ...(root.sessionActionOrigin ? { sessionActionOrigin: root.sessionActionOrigin } : {}),
+        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'guest',
+          installationId: controller.installationId, role: 'manage', encryptionMode: 'plain' } }, undefined, 'authenticated_home_socket');
+    }).finally(() => updateSettings(settings => ({ ...settings, servers })));
     homeRelayResults.push(result);
     const parsed = parseExternalActionDaemonDispatchResult(result);
     return parsed?.kind === 'response' ? { status: 200, data: JSON.parse(parsed.prepared.body) }
