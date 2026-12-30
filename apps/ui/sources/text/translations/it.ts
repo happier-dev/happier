@@ -10800,7 +10800,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       detailDescription: 'La conversazione recente resta come testo; immagini e file no. Non viene inviato nulla fino al prossimo messaggio.',
       detailDescriptionEmpty: 'Non c’è ancora una conversazione da conservare. Non viene inviato nulla fino al prossimo messaggio.',
       announcement: ({ agent }: { agent: string }) => `${agent} selezionato per il prossimo messaggio. Non è stato inviato nulla.`,
-      dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Questa sessione è continuata da ${from_} a ${to}`,
+      dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Passaggio da ${from_} a ${to}`,
       handedOver: {
           open: "Mostra il contesto trasferito qui",
           title: "Contesto trasferito",

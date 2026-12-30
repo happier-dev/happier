@@ -9078,7 +9078,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 detailDescription: '最近的對話會以文字形式保留；圖片和檔案不會。在你傳送下一則訊息前不會傳送任何內容。',
                 detailDescriptionEmpty: '目前還沒有可保留的對話。在你傳送下一則訊息前不會傳送任何內容。',
                 announcement: ({ agent }: { agent: string }) => `已選擇 ${agent} 用於下一則訊息，尚未送出任何內容。`,
-                dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `這個工作階段已從 ${from_} 轉由 ${to} 繼續`,
+                dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `已從 ${from_} 切換到 ${to}`,
                 handedOver: {
                     open: "檢視在此處移交的脈絡",
                     title: "移交的脈絡",

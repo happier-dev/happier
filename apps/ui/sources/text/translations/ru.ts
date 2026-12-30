@@ -11117,7 +11117,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       detailDescription: 'Недавний разговор сохраняется как текст; изображения и файлы — нет. Ничего не отправится до вашего следующего сообщения.',
       detailDescriptionEmpty: 'Разговора, который можно сохранить, пока нет. Ничего не отправится до вашего следующего сообщения.',
       announcement: ({ agent }: { agent: string }) => `${agent} выбран для следующего сообщения. Ничего не отправлено.`,
-      dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Эта сессия продолжена с ${from_} на ${to}`,
+      dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Переход с ${from_} на ${to}`,
       handedOver: {
           open: "Показать переданный здесь контекст",
           title: "Переданный контекст",
