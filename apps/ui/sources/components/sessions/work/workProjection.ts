@@ -57,7 +57,7 @@ export type WorkStatus = WorkStatusPresentation;
 
 export type WorkWorkflowCapacityRetry = Readonly<{
     runId: string;
-    requested: number;
+    requested: number | null;
     confirmed: number;
     serverId: string;
     accountId: string;

@@ -19453,6 +19453,8 @@ const en = Shared_sessionWorkTranslations.en;
 
 const ru: typeof en = {
     workflowCapacity: {
+        pendingLift: ({ confirmed }: { confirmed: number }) => `Снятие лимита ожидается · в этом рабочем процессе пока доступно ${confirmed}`,
+        raiseRefused: 'Лимит выполняющегося рабочего процесса можно только снизить или снять.',
         pending: ({ requested, confirmed }) => `Запрошено: ${requested} · этот рабочий процесс по-прежнему допускает ${confirmed}`,
         retry: 'Повторить попытку',
     },

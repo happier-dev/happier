@@ -4,6 +4,12 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as workflowStoredContent from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { z } from 'zod';
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  confirmSessionWorkflowWorkCapacityV1,
+  WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1,
+  readSessionWorkCapacityV1,
+  writeSessionWorkCapacityLimitV1ToMetadata,
+} from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import {
   openWorkflowCheckpointStoredEnvelopeV1,
@@ -111,25 +117,83 @@ async function fixture(blocks: readonly WorkflowBlock[], options: Readonly<{ pro
 }
 
 describe('recorded durable workflow frontier', () => {
-  it('only confirms a public Work share edit after the exact Run retains it', async () => {
+  async function publicCapacityEdit(initialShare: number) {
     const originSessionId = 'lead-session';
     const serverId = 'test-home';
-    const f = await fixture([step('work')], { projectProgress: true, workCapacityShareV1: 1, originSessionId });
+    let metadata: Record<string, unknown> = { workCapacityV1: { v: 1, limit: 6, workflowShares: { [runId]: initialShare } } };
+    const f = await fixture([step('work')], { projectProgress: true, workCapacityShareV1: initialShare, originSessionId });
+    let refuseSettlement = false;
+    let metadataWrites = 0;
     const owner = createWorkflowRunActionOwner({
       storage: f.boundary, resolveAccountId: async () => accountId,
       resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
       definitions: { get: async () => { throw new Error('test has no definition reads'); } },
+      canLiftWorkCapacityShare: async ({ originSessionId: target }) =>
+        target === originSessionId && typeof readSessionWorkCapacityV1(metadata)?.limit !== 'number',
+      updateWorkCapacityMetadata: async ({ originSessionId: target, update }) => {
+        if (target !== originSessionId) return false;
+        metadataWrites += 1;
+        if (refuseSettlement && metadataWrites === 2) throw new Error('Home rejected the versioned settlement');
+        metadata = update(metadata);
+        return true;
+      },
     });
-    const edit = () => owner.execute({ actionId: WORKFLOW_RUN_EDIT_ACTION_ID_V1, input: { runId, workCapacityShare: 0 },
-      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', serverId, runtimeAccountId: accountId } });
-    await expect(edit()).rejects.toMatchObject({ code: 'target_unavailable' });
-    const release = registerWorkflowWorkCapacityOwner({ serverId, accountId, originSessionId, runId }, await f.load());
+    const edit = (workCapacityShare: number | null) => owner.execute({
+      actionId: WORKFLOW_RUN_EDIT_ACTION_ID_V1, input: { runId, workCapacityShare },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', serverId, runtimeAccountId: accountId },
+    });
+    const attach = async () => registerWorkflowWorkCapacityOwner({ serverId, accountId, originSessionId, runId }, await f.load());
+    return {
+      edit, attach, load: f.load,
+      refuseFirstSettlement: () => { refuseSettlement = true; },
+      capacity: () => readSessionWorkCapacityV1(metadata),
+      clearLimit: () => { metadata = writeSessionWorkCapacityLimitV1ToMetadata(metadata, null); },
+      settle: (workCapacityShare: number | null) => {
+        metadata = confirmSessionWorkflowWorkCapacityV1(metadata, { runId, workCapacityShare });
+      },
+    };
+  }
+
+  it('returns an independently lowered share only after the Run retains it, and ignores a stale larger receipt', async () => {
+    const f = await publicCapacityEdit(4);
+    await expect(f.edit(2)).rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(f.capacity()?.workflowShares?.[runId]).toBe(4);
+    const release = await f.attach();
+    onTestFinished(release);
+    f.refuseFirstSettlement();
+    const receipt = await f.edit(2);
+    expect(receipt).toEqual({ runId, originSessionId: 'lead-session', workCapacityShare: 2 });
+    expect((await f.load()).checkpoint.workCapacityShareV1).toBe(2);
+    expect(f.capacity()).toMatchObject({ workflowShares: { [runId]: 4 }, requestedWorkflowShares: { [runId]: 2 } });
+    await expect(f.edit(2)).resolves.toMatchObject({ workCapacityShare: 2 });
+    f.settle(3);
+    expect(f.capacity()?.workflowShares?.[runId]).toBe(2);
+    expect(f.capacity()?.requestedWorkflowShares).toBeUndefined();
+    await expect(f.edit(3)).rejects.toMatchObject({
+      code: 'ineligible_state',
+      details: { reason: WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 },
+      message: 'The number of a running Workflow can only be lowered or lifted.',
+    });
+  });
+
+  it('keeps an unreachable lift pending and clears the checkpoint when the exact Run reopens', async () => {
+    const f = await publicCapacityEdit(4);
+    const release = await f.attach();
     try {
-      await expect(edit()).resolves.toEqual({ runId, originSessionId, workCapacityShare: 0 });
-      expect((await f.load()).checkpoint.workCapacityShareV1).toBe(0);
+      await expect(f.edit(null)).rejects.toMatchObject({ code: 'run_access_denied' });
+      expect((await f.load()).checkpoint.workCapacityShareV1).toBe(4);
     } finally {
-      release?.();
+      release();
     }
+    f.clearLimit();
+    expect(f.capacity()).toMatchObject({ limit: null, workflowShares: { [runId]: 4 }, requestedWorkflowShares: { [runId]: null } });
+    await expect(f.edit(null)).rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(f.capacity()?.requestedWorkflowShares?.[runId]).toBeNull();
+    onTestFinished(await f.attach());
+    await expect(f.edit(null)).resolves.toEqual({ runId, originSessionId: 'lead-session', workCapacityShare: null });
+    await expect(f.edit(null)).resolves.toMatchObject({ workCapacityShare: null });
+    expect((await f.load()).checkpoint.workCapacityShareV1).toBeUndefined();
+    expect(f.capacity()).toBeNull();
   });
 
   it('shares one place across parallel branches and wakes the waiting agent on completion', async () => {

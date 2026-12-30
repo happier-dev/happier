@@ -13,6 +13,11 @@ type Admission = Readonly<{
 }>;
 type Start = (capacity?: SessionWorkCapacityAdmissionV1, onStarted?: () => void) => Promise<ActionExecuteResult>;
 
+function exhaustedCapacity(workflowShares: SessionWorkCapacityAdmissionV1['workflowShares']): SessionWorkCapacityAdmissionV1 {
+  const held = Object.entries(workflowShares ?? {}).filter(([, share]) => share > 0);
+  return { freePlaces: 0, ...(held.length > 0 ? { workflowShares: Object.fromEntries(held) } : {}) };
+}
+
 class SessionWorkCapacity {
   private readonly loanAttempts = new Map<string, WorkflowLoanAttempt>();
   private nextAdmission = Promise.resolve();
@@ -28,12 +33,12 @@ class SessionWorkCapacity {
   ): Promise<ActionExecuteResult> {
     const admission = this.nextAdmission.then(async (): Promise<Admission | null> => {
       let current = readSessionWorkCapacityV1(client.getMetadataSnapshot?.());
-      if (current?.workflowShares && Object.keys(current.workflowShares).length > 0) {
+      if (current?.limit != null && current.workflowShares && Object.keys(current.workflowShares).length > 0) {
         const finished = await readFinished(Object.keys(current.workflowShares).filter(id => id !== runId));
         if (finished.size > 0) await client.updateMetadata(metadata => forgetSessionWorkflowWorkCapacityV1(metadata, finished));
         current = readSessionWorkCapacityV1(client.getMetadataSnapshot?.());
       }
-      if (!current) return { capacity: undefined, reservation: undefined };
+      if (current?.limit == null) return { capacity: undefined, reservation: undefined };
       const heldShare = runId === undefined ? undefined : current.workflowShares?.[runId];
       if (runId && heldShare !== undefined) {
         const loanAttempt = this.loanAttempts.get(runId);
@@ -47,31 +52,46 @@ class SessionWorkCapacity {
       }
       const lent = Object.values(current.workflowShares ?? {}).reduce((sum, share) => sum + share, 0);
       const unclaimed = current.limit - lent - this.starting.size;
-      if (unclaimed <= 0) return { capacity: { freePlaces: 0 }, reservation: undefined };
+      if (unclaimed <= 0) return { capacity: exhaustedCapacity(current.workflowShares), reservation: undefined };
       const workingSessions = await client.readWorkingManagedSessionCount?.(signal);
       const activeRuns = client.readActiveExecutionRunCount?.();
       if (workingSessions == null || activeRuns === undefined || signal?.aborted) return null;
       const freePlaces = Math.max(0, unclaimed - workingSessions - activeRuns);
-      if (freePlaces === 0) return { capacity: { freePlaces }, reservation: undefined };
+      if (freePlaces === 0) return { capacity: exhaustedCapacity(current.workflowShares), reservation: undefined };
       if (runId) {
-        let share: number | undefined;
+        let capacity: SessionWorkCapacityAdmissionV1 | undefined = exhaustedCapacity(current.workflowShares);
+        let granted = false;
         await client.updateMetadata(metadata => {
+          granted = false;
           const latest = readSessionWorkCapacityV1(metadata);
-          if (!latest || signal?.aborted) return metadata;
+          if (signal?.aborted) {
+            capacity = exhaustedCapacity(latest?.workflowShares);
+            return metadata;
+          }
+          if (latest?.limit == null) {
+            capacity = undefined;
+            return metadata;
+          }
           const existing = latest.workflowShares?.[runId];
           if (existing !== undefined) {
-            share = existing;
+            capacity = { freePlaces: existing, requestedPlaces: existing };
             return metadata;
           }
           const lentPlaces = Object.values(latest.workflowShares ?? {}).reduce((sum, places) => sum + places, 0);
-          share = latest.limit - lentPlaces - this.starting.size - workingSessions - activeRuns > 0 ? 1 : undefined;
-          return share === undefined ? metadata : { ...metadata, workCapacityV1: { ...latest,
+          const share = latest.limit - lentPlaces - this.starting.size - workingSessions - activeRuns;
+          if (share <= 0) {
+            capacity = exhaustedCapacity(latest.workflowShares);
+            return metadata;
+          }
+          capacity = { freePlaces: share, requestedPlaces: share };
+          granted = true;
+          return { ...metadata, workCapacityV1: { ...latest,
             workflowShares: { ...latest.workflowShares, [runId]: share },
           } };
         });
-        const loanAttempt = share === undefined ? undefined : { references: 1, mayReturn: true };
+        const loanAttempt = granted ? { references: 1, mayReturn: true } : undefined;
         if (loanAttempt) this.loanAttempts.set(runId, loanAttempt);
-        return { capacity: { freePlaces: share ?? 0, requestedPlaces: 1 }, reservation: undefined, loanAttempt };
+        return { capacity, reservation: undefined, loanAttempt };
       }
       const reservation = { references: 1 };
       this.starting.set(key, reservation);
@@ -127,7 +147,7 @@ export function withSessionWorkCapacity(
   readFinished: ReadFinishedWorkflowLoans,
   workflowRunId?: string,
 ): Promise<ActionExecuteResult> {
-  if (!readSessionWorkCapacityV1(client.getMetadataSnapshot?.())) return start();
+  if (readSessionWorkCapacityV1(client.getMetadataSnapshot?.())?.limit == null) return start();
   let capacity = capacityByHost.get(client.rpcHandlerManager);
   if (!capacity) {
     capacity = new SessionWorkCapacity();

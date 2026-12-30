@@ -19356,6 +19356,8 @@ const en = Shared_sessionWorkTranslations.en;
 
 const ja: typeof en = {
     workflowCapacity: {
+        pendingLift: ({ confirmed }: { confirmed: number }) => `上限の解除待ち · このワークフローでは引き続き ${confirmed} 件まで実行できます`,
+        raiseRefused: '実行中のワークフローの上限は、引き下げるか解除することだけができます。',
         pending: ({ requested, confirmed }) => `リクエストは ${requested} 件 · このワークフローでは引き続き ${confirmed} 件まで許可されています`,
         retry: '再試行',
     },

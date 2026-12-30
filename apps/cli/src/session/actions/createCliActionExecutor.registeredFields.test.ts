@@ -744,7 +744,8 @@ describe('headless registered Session field Actions', () => {
       expect(await owner.execute(actionId, { sessionId, limit: null }, workFor('owner')))
         .toMatchObject({ ok: true, result: { ok: true, sessionId, limit: null, version: 6 } });
       expect(readBotOwner().work).toEqual({ memoryEnabled: false });
-      expect(readBotOwner().workCapacityV1).toBeUndefined();
+      expect(readBotOwner().workCapacityV1).toEqual({ v: 1, limit: null,
+        workflowShares: { 'existing-run': 3 }, requestedWorkflowShares: { 'existing-run': null } });
       expect(boundary.patches).toHaveLength(2);
     });
 

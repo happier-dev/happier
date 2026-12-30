@@ -865,8 +865,8 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   resolveSubjectServerId?: (signal?: AbortSignal) => Promise<string | null>;
   storage: Storage;
   editWorkCapacityShare?: (input: Readonly<{
-    runId: string; accountId: string; originSessionId: string; workCapacityShare: number; context: ActionExecutorContext;
-  }>) => Promise<number>;
+    runId: string; accountId: string; originSessionId: string; workCapacityShare: number | null; context: ActionExecutorContext;
+  }>) => Promise<number | null>;
   definitions: DefinitionReader;
   /** What a contributed Action declares, read by the Machine that has the plugin. */
   listContributedActionDefinitions?: WorkflowTriggerActionsDependencies['listContributedActionDefinitions'];

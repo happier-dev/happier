@@ -6253,7 +6253,7 @@ function deferActionPort<T>(create: () => T): () => T {
           error: "Happier couldn't send this Approval Profile to the running Session. Try again when the computer is reachable.",
           effectAttempted: false };
       }
-      let requestedWorkflowShares: Readonly<Record<string, number>> | undefined;
+      let requestedWorkflowShares: Readonly<Record<string, number | null>> | undefined;
       const result = await writeUiSessionStateField({
         sessionId: sid, fieldId,
         value: fieldId === 'display.title' ? { title: String(value), updatedAt } : contextIntent ?? value,

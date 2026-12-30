@@ -19296,6 +19296,8 @@ const en = Shared_sessionWorkTranslations.en;
 
 const zhHans: typeof en = {
     workflowCapacity: {
+        pendingLift: ({ confirmed }: { confirmed: number }) => `正在等待取消限制 · 此工作流仍允许同时运行 ${confirmed} 项`,
+        raiseRefused: '正在运行的工作流只能降低或取消上限。',
         pending: ({ requested, confirmed }) => `已请求 ${requested} 个 · 此工作流仍允许 ${confirmed} 个`,
         retry: '重试',
     },

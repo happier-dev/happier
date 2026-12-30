@@ -26,7 +26,6 @@ import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECT
 import { SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
 import { SessionStatusResultSchema } from '../../../sessions/control/contract.js';
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '../../../sessions/permissions/nativeChoicesV1.js';
-import { WorkflowRunEditResultV1Schema, type WorkflowRunEditResultV1 } from '../../../workflows/actionsV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 
 export function readOfferedPermissionFollowUp(offer: NativePermissionChoicesV1 | undefined, answer: NativePermissionChoiceAnswerV1 | undefined) {
@@ -79,17 +78,11 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
           const reviewedBasis = ctx.approvedActionReplay?.sessionStateFieldBasis;
           const res = await deps.sessionStateFieldSet({ context: ctx, actionId, sessionId, ...write,
             ...(write.fieldId === 'intent.workCapacityLimit' ? {
-              offerWorkflowWorkCapacity: async (requested: Readonly<Record<string, number>>): Promise<WorkflowRunEditResultV1[]> => {
-                const confirmed: WorkflowRunEditResultV1[] = [];
+              offerWorkflowWorkCapacity: async (requested: Readonly<Record<string, number | null>>): Promise<void> => {
                 for (const [runId, workCapacityShare] of Object.entries(requested)) {
-                  const receipt: ActionExecuteResult | null = await inv.executeFollowUp(WORKFLOW_RUN_EDIT_ACTION_ID_V1, { runId, workCapacityShare },
+                  await inv.executeFollowUp(WORKFLOW_RUN_EDIT_ACTION_ID_V1, { runId, workCapacityShare },
                     { ...ctx, defaultSessionId: sessionId, ...(serverId ? { serverId } : {}) }).catch(() => null);
-                  if (!receipt?.ok) continue;
-                  const edit: ReturnType<typeof WorkflowRunEditResultV1Schema.safeParse> = WorkflowRunEditResultV1Schema.safeParse(receipt.result);
-                  if (edit.success && edit.data.originSessionId === sessionId && edit.data.runId === runId
-                    && edit.data.workCapacityShare === workCapacityShare) confirmed.push(edit.data);
                 }
-                return confirmed;
               },
             } : {}),
             ...(serverId ? { serverId } : {}),

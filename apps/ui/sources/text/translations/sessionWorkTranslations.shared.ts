@@ -5,6 +5,8 @@ import { cameBackTranslations } from './cameBackTranslations';
 
 export const en = {
     workflowCapacity: {
+        pendingLift: ({ confirmed }: { confirmed: number }) => `Limit removal pending · this Workflow still allows ${confirmed}`,
+        raiseRefused: 'The number of a running Workflow can only be lowered or lifted.',
         pending: ({ requested, confirmed }: { requested: number; confirmed: number }) => `${requested} asked for · this Workflow still allows ${confirmed}`,
         retry: 'Try again',
     },

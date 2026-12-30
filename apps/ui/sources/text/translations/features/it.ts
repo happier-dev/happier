@@ -19420,6 +19420,8 @@ const en = Shared_sessionWorkTranslations.en;
 
 const it: typeof en = {
     workflowCapacity: {
+        pendingLift: ({ confirmed }: { confirmed: number }) => `Rimozione del limite in attesa · questo workflow ne consente ancora ${confirmed}`,
+        raiseRefused: 'Il limite di un workflow in esecuzione può solo essere ridotto o rimosso.',
         pending: ({ requested, confirmed }) => `${requested} richiesti · questo flusso di lavoro ne consente ancora ${confirmed}`,
         retry: 'Riprova',
     },

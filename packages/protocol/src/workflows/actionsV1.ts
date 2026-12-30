@@ -946,7 +946,7 @@ export const WorkflowRunWaitResultV1Schema: z.ZodMiniDiscriminatedUnion<[
 ]));
 export const WorkflowRunEditRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema,
-  workCapacityShare: z.number().check(z.int(), z.nonnegative()),
+  workCapacityShare: z.nullable(z.number().check(z.int(), z.nonnegative())),
 }));
 export const WorkflowRunEditResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...WorkflowRunEditRequestV1Schema.shape,

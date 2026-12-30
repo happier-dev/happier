@@ -133,8 +133,8 @@ export type SessionStateFieldActionWrite = Readonly<{
   sessionId: string;
   serverId?: string | null;
   expectedFieldBasis?: SessionStateFieldApprovalBasisV1;
-  offerWorkflowWorkCapacity?: (requested: Readonly<Record<string, number>>) =>
-    Promise<readonly import('../workflows/actionsV1.js').WorkflowRunEditResultV1[]>;
+  offerWorkflowWorkCapacity?: (requested: Readonly<Record<string, number | null>>) =>
+    Promise<void>;
 }> & SessionStateFieldActionValue;
 
 export function isSessionStateFieldActionId(value: string): value is SessionStateFieldActionId {

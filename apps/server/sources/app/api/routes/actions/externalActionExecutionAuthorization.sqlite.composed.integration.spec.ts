@@ -1,3 +1,4 @@
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
@@ -12091,7 +12092,7 @@ describe("external Action execution authorization", () => {
     });
 
     it.each([['account', 'plain'], ['terminal', 'plain'], ['account', 'e2ee']] as const)(
-        'admits exact Workflow recovery roots from ordinary %s credentials in %s mode without a Session origin', async (kind, mode) => {
+        'admits exact Workflow edit and recovery roots from ordinary %s credentials in %s mode without a Session origin', async (kind, mode) => {
         const { createSignedAccountContentBinding, enrollE2eeFixtureAccount } = await import('@/testkit/accountEncryption');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { createAccountPqCurrentBindingSigningInput } = await import('@happier-dev/protocol/crypto/accountPqCurrentBinding');
@@ -12139,7 +12140,7 @@ describe("external Action execution authorization", () => {
             : { machineId: fixture.machine.id, installationId: fixture.machine.installationId!, keyPair: fixture.keyPair };
 
         const issue = async (actionId: 'workflow.run.start' | 'workflow.run.invocations.get'
-            | 'workflow.run.invocations.retry' | 'workflow.run.resume', rawInput: unknown) => {
+            | 'workflow.run.invocations.retry' | 'workflow.run.resume' | typeof WORKFLOW_RUN_EDIT_ACTION_ID_V1, rawInput: unknown) => {
             const input = getActionSpec(actionId).inputSchema.parse(rawInput);
             const plain = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target, input });
             const binding = { serverIdentityId: await getOrCreateServerIdentityId(), accountId: fixture.account.id,
@@ -12202,6 +12203,7 @@ describe("external Action execution authorization", () => {
             controller = true;
             target.machineId = controllerId;
             const inputs = [
+                [WORKFLOW_RUN_EDIT_ACTION_ID_V1, { runId, workCapacityShare: 1 }],
                 ['workflow.run.invocations.get', { runId, invocationId }],
                 ['workflow.run.invocations.retry', { runId, invocation: { recordId: invocationId }, expectedRevision: 0,
                     causalInvocationIds: [invocationId], conversation: 'fresh_agent', input: { kind: 'original' } }],
@@ -12214,6 +12216,12 @@ describe("external Action execution authorization", () => {
                 const opened = await post(authorization, read);
                 expect(opened.statusCode, `${actionId}: storage ${opened.statusCode}`).toBe(200);
                 expect(opened.json()).toMatchObject({ run: { id: runId, state: 'queued' } });
+                if (actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1) {
+                    const unrelatedSessionPath = `/v2/sessions/${crypto.randomUUID()}?accessProjectionVersion=1`;
+                    const headers = machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
+                        method: 'GET', path: unrelatedSessionPath, body: undefined, privateKey: publisher().keyPair.secretKey });
+                    expect((await app.inject({ method: 'GET', url: unrelatedSessionPath, headers })).statusCode).toBe(401);
+                }
                 if (actionId === 'workflow.run.invocations.retry' || actionId === 'workflow.run.resume') {
                     // A queued Run cannot recover yet, but its owner must reach
                     // the storage lifecycle decision rather than fail signed admission.

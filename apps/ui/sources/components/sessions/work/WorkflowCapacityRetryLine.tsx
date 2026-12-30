@@ -35,7 +35,9 @@ export function WorkflowCapacityRetryLine({ retry }: Readonly<{ retry: WorkWorkf
         }
     });
     return <View style={styles.line}>
-        <Text variant="meta" style={styles.text}>{t('sessionWork.workflowCapacity.pending', retry)}</Text>
+        <Text variant="meta" style={styles.text}>{retry.requested === null
+            ? t('sessionWork.workflowCapacity.pendingLift', { confirmed: retry.confirmed })
+            : t('sessionWork.workflowCapacity.pending', { requested: retry.requested, confirmed: retry.confirmed })}</Text>
         {sameScope ? <RoundButton testID={`session-work-capacity-retry:${retry.runId}`} size="small" display="secondary"
             title={t('sessionWork.workflowCapacity.retry')} loading={loading} onPress={submit} /> : null}
         {error ? <Text variant="meta" style={styles.error} accessibilityRole="alert">{error}</Text> : null}

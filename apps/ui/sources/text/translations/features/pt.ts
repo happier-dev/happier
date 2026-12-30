@@ -19405,6 +19405,8 @@ const en = Shared_sessionWorkTranslations.en;
 
 const pt: typeof en = {
     workflowCapacity: {
+        pendingLift: ({ confirmed }: { confirmed: number }) => `Remoção do limite pendente · este fluxo de trabalho ainda permite ${confirmed}`,
+        raiseRefused: 'O limite de um fluxo de trabalho em execução só pode ser reduzido ou removido.',
         pending: ({ requested, confirmed }) => `Foram pedidos ${requested} · este fluxo de trabalho ainda permite ${confirmed}`,
         retry: 'Tentar novamente',
     },

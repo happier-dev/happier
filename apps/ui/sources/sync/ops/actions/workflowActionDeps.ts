@@ -99,8 +99,6 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { invalidateAutomationReadAcquisitions } from '@/sync/api/automations/apiAutomationHttp';
 import { AutomationRunStateV3Schema } from '@happier-dev/protocol/automations/automationRunStateV3';
-import { confirmSessionWorkflowWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
-import { log } from '@/log';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { loadDaemonMergedProjectionCacheEntry, loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { projectedActionToDefinition } from '@/components/appShell/currentUiContext/contributedActionDefinition';
@@ -1415,19 +1413,6 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (!receipt.success || receipt.data.originSessionId !== capacityOriginSessionId
                 || receipt.data.runId !== args.input.runId || receipt.data.workCapacityShare !== args.input.workCapacityShare) {
                 return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-            }
-            const signal = args.signal ?? args.context.signal;
-            try {
-                await sync.patchSessionMetadataWithRetry(capacityOriginSessionId,
-                    metadata => confirmSessionWorkflowWorkCapacityV1(metadata, receipt.data), {
-                        serverId: account.serverId,
-                        accountLifetime: account.accountLifetime,
-                        ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
-                        shouldContinue: () => account.accountLifetime.isCurrent() && !signal?.aborted,
-                    });
-            } catch {
-                // The Run already confirmed its share. Keep the pending amount visible for retry.
-                log.log('Could not confirm the Workflow share in the lead Session.');
             }
             return receipt.data;
         }

@@ -42,7 +42,8 @@ import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
-import { parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { createActionExecuteFailureError, parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
   resolveWorkflowApprovalProfileSelectionV1,
@@ -2204,28 +2205,40 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return this.serialized(() => this.retainCheckpoint({ ...this.params.checkpoint, runSandboxProjectFiles: projectFiles }));
   }
 
-  retainWorkCapacityShare(workCapacityShareV1: number, options?: { decreaseOnly: true }): Promise<number> {
+  retainWorkCapacityShare(share: number | null, options?: { decreaseOnly: true; canLift?: () => Promise<boolean>; stageDecrease?: () => Promise<void> }): Promise<number | null> {
     return this.serialized(async () => {
       const current = this.params.checkpoint.workCapacityShareV1;
-      if (options?.decreaseOnly && (current === undefined || workCapacityShareV1 > current)) {
-        throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
+      const workCapacityShareV1 = share ?? undefined;
+      if (options?.decreaseOnly && share !== null && (current === undefined || share > current)) {
+        throw createActionExecuteFailureError({
+          ok: false, errorCode: 'ineligible_state', effectAttempted: false,
+          error: 'The number of a running Workflow can only be lowered or lifted.',
+          details: { reason: WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 },
+        });
       }
-      if (workCapacityShareV1 === current) return workCapacityShareV1;
+      if (share === null && !await options?.canLift?.()) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'run_access_denied', error: 'run_access_denied', effectAttempted: false });
+      }
+      await options?.stageDecrease?.();
+      if (workCapacityShareV1 === current) return share;
       const control = await this.readControl();
       if (control !== 'running') throw new WorkflowControlBoundary(control === 'cancel_requested' ? 'cancelled' : 'paused');
-      const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({ ...this.params.checkpoint, workCapacityShareV1 });
+      const updatedCheckpoint = { ...this.params.checkpoint };
+      if (workCapacityShareV1 === undefined) delete updatedCheckpoint.workCapacityShareV1;
+      else updatedCheckpoint.workCapacityShareV1 = workCapacityShareV1;
+      const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse(updatedCheckpoint);
       const previouslyUnlimited = this.params.checkpoint.workCapacityShareV1 === undefined;
       try {
         await this.retainCheckpoint(checkpoint);
       } catch (error) {
         const confirmed = await this.readCurrentCheckpoint().catch(() => null);
-        if (confirmed?.checkpoint.workCapacityShareV1 !== workCapacityShareV1) throw error;
+        if (!confirmed || confirmed.checkpoint.workCapacityShareV1 !== workCapacityShareV1) throw error;
         this.params.revision = Math.max(this.params.revision, confirmed.snapshot.run.revision);
         this.params.checkpoint = confirmed.checkpoint;
       }
       if (previouslyUnlimited) this.capacityReconstructed = false;
       this.wakeAgentStepCapacityWaiters();
-      return workCapacityShareV1;
+      return share;
     });
   }
 
@@ -2463,10 +2476,12 @@ export function registerWorkflowWorkCapacityOwner(scope: WorkflowWorkCapacitySco
   };
 }
 
-export async function editLiveWorkflowWorkCapacityShare(scope: WorkflowWorkCapacityScope, share: number): Promise<number> {
+export async function editLiveWorkflowWorkCapacityShare(
+  scope: WorkflowWorkCapacityScope, share: number | null, canLift?: () => Promise<boolean>, stageDecrease?: () => Promise<void>,
+): Promise<number | null> {
   const owner = liveWorkCapacityOwners.get(workCapacityOwnerKey(scope));
   if (!owner) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-  return await owner.retainWorkCapacityShare(share, { decreaseOnly: true });
+  return await owner.retainWorkCapacityShare(share, { decreaseOnly: true, canLift, stageDecrease });
 }
 
 export function createProductionWorkflowRunCoordinator(params: Readonly<{
@@ -4736,7 +4751,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
       const originSessionId = accepted.origin.originSessionId;
-      const releaseWorkCapacity = originSessionId && durableStore.checkpoint.workCapacityShareV1 !== undefined
+      const releaseWorkCapacity = originSessionId && (durableStore.checkpoint.workCapacityShareV1 !== undefined
+        || accepted.workCapacityShareV1 !== undefined)
         ? registerWorkflowWorkCapacityOwner({ serverId: params.execution.serverIdentityId ?? params.execution.serverId,
           accountId: params.accountId, originSessionId, runId: claim.runId }, durableStore)
         : undefined;

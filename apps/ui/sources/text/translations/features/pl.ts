@@ -19443,6 +19443,8 @@ const en = Shared_sessionWorkTranslations.en;
 
 const pl: typeof en = {
     workflowCapacity: {
+        pendingLift: ({ confirmed }: { confirmed: number }) => `Oczekuje na zniesienie limitu · w tym przepływie nadal obowiązuje limit ${confirmed}`,
+        raiseRefused: 'Limit uruchomionego przepływu pracy można tylko obniżyć lub znieść.',
         pending: ({ requested, confirmed }) => `Wnioskowana liczba: ${requested} · ten przepływ pracy nadal pozwala na ${confirmed}`,
         retry: 'Spróbuj ponownie',
     },

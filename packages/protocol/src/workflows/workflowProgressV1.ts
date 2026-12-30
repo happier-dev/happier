@@ -36,6 +36,7 @@ import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefu
 import { WorkflowInvocationPathV1Schema } from './workflowInvocationPathV1.js';
 export { WorkflowInvocationPathV1Schema, type WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
 import { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
+import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '../sessions/work/workCapacityV1.js';
 import type { FeatureDecision } from '../features/decision.js';
 import { isWorkflowNotSetUpCodeV1, PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WORKFLOW_TESTS_FAILED, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
 import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations/automationLegacyWorkflowConversionReasonV1.js';
@@ -1756,6 +1757,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: z.literal('legacy_conversion_unsupported'),
     details: z.strictObject({ reason: LegacyAutomationWorkflowConversionReasonV1Schema }),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('ineligible_state'),
+    details: z.optional(z.strictObject({ reason: z.literal(WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1) })),
   }),
   z.extend(envelope, {
     errorCode: z.literal('currentness_conflict'),

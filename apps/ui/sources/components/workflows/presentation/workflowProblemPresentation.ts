@@ -4,6 +4,7 @@ import { WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/w
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
 import {
@@ -578,6 +579,10 @@ function resolveWorkflowProblemCopy(
         return { ...present(null, { ...GENERIC_SHAPE, repair: 'none', accessibilitySemantics: 'status' }), message: t('workflows.runState.cancelled') };
     const workflowError = error instanceof WorkflowActionError ? error : null;
     const failure = workflowError?.failure;
+    if (failure?.errorCode === 'ineligible_state' && failure.details?.reason === WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1) {
+        return present(code, { ...workflowProblemShape('ineligible_state'), repair: 'none',
+            messageKey: 'sessionWork.workflowCapacity.raiseRefused' });
+    }
     const ownerChange = describeWorkflowEnvironmentOwnerChange(workflowError?.rawCode ?? code, failure?.error ?? workflowError?.actionFailure?.error);
     if (ownerChange) return { ...present(code, GENERIC_RUN_FAILURE), message: ownerChange };
     if (failure?.errorCode === 'currentness_conflict' || failure?.errorCode === 'invalid_input' || failure?.errorCode === 'run_access_denied') {

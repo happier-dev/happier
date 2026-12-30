@@ -19411,6 +19411,8 @@ const en = Shared_sessionWorkTranslations.en;
 
 const ca: typeof en = {
     workflowCapacity: {
+        pendingLift: ({ confirmed }: { confirmed: number }) => `Retirada del límit pendent · aquest flux de treball encara en permet ${confirmed}`,
+        raiseRefused: 'El límit d’un flux de treball en curs només es pot reduir o eliminar.',
         pending: ({ requested, confirmed }) => `Se n’han demanat ${requested} · aquest flux de treball encara en permet ${confirmed}`,
         retry: 'Torna-ho a provar',
     },

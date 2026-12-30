@@ -95,6 +95,8 @@ import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/ses
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
 import { isRestrictedWorkflowStartBindingV1, readAdmittedRequesterAccessClassV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 
 
 /** Signs the exact Home reads that open an origin Session with the API-token root's own projection. */
@@ -780,6 +782,17 @@ export function createCliWorkflowFamily(
           const sessionRequester = params.requesterSessionBootstrap;
           const readSessionRequesterCustody = async (requester: NonNullable<typeof sessionRequester>) =>
             (await import('@/daemon/workflows/requesterCustody')).createWorkflowSessionRequesterCustody(configuration.happyHomeDir, requester);
+          const leadMetadataAuthority = (accountId: string, context: ActionExecutorContext) => {
+            const authorization = context.externalActionExecutionAuthorization;
+            const requester = readRequesterAccountActionContext(authorization);
+            // A signed edit needs the admitted requester's own Account custody to open and write its Lead.
+            const credentials = requester?.credentials ?? (authorization || context.externalActionCredential ? undefined : params.credentials);
+            if (!credentials || readAccountIdFromToken(credentials.token) !== accountId
+              || (authorization && (authorization.binding.accountId !== accountId || !isSameActionHomeId(authorization.binding.serverIdentityId)))
+              || (context.serverId && !isSameActionHomeId(context.serverId))) return null;
+            const isCurrent = async () => requester ? await requester.isCurrent() : await params.isCredentialCurrent?.() ?? true;
+            return { credentials, isCurrent, serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl };
+          };
           const owner = createWorkflowRunActionOwner({
           ...(host.listContributedActionDefinitions ? { listContributedActionDefinitions: host.listContributedActionDefinitions } : {}),
           ...(combinedRun ? { readCombinedRunHost } : {}),
@@ -813,6 +826,30 @@ export function createCliWorkflowFamily(
               retire: async (scope, options) => await (await readSessionRequesterCustody(sessionRequester)).retire(scope, options),
             } } : {}),
           resolveServerProfileScopeId: identifier => isSameActionHomeId(identifier) ? actionHomeId : null,
+          canLiftWorkCapacityShare: async ({ originSessionId, accountId, context }) => {
+            const authority = leadMetadataAuthority(accountId, context);
+            if (!authority || !await authority.isCurrent()) return false;
+            const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
+            const session = await runWithServerHttpBaseUrl(authority.serverHttpBaseUrl, () => resolveSessionTransportContext({
+              reason: 'session-control', usage: 'owner-read', exact: true, idOrPrefix: originSessionId,
+              credentials: authority.credentials, signal: context.signal,
+            }));
+            if (!session.ok || session.sessionId !== originSessionId || session.rawSession.id !== originSessionId
+              || readSessionAccessProjectionRoleV1(session.rawSession) !== 'owner') return false;
+            const metadata = session.historyView?.ownerMetadata;
+            return !!metadata && typeof readSessionWorkCapacityV1(metadata)?.limit !== 'number' && await authority.isCurrent();
+          },
+          updateWorkCapacityMetadata: async ({ originSessionId, accountId, context, update }) => {
+            const authority = leadMetadataAuthority(accountId, context);
+            if (!authority || !await authority.isCurrent()) return false;
+            const { updateSessionMetadataForTarget } = await import('@/session/services/updateSessionMetadataForTarget');
+            const result = await runWithServerHttpBaseUrl(authority.serverHttpBaseUrl, () => updateSessionMetadataForTarget({
+              credentials: authority.credentials, idOrPrefix: originSessionId, expectedSessionId: originSessionId,
+              updater: update, currentness: { signal: context.signal, verifyCurrent: authority.isCurrent },
+            }));
+            if (!result.ok) throw Object.assign(new Error(result.code), { code: result.code });
+            return true;
+          },
           resolveDiscussionOrigin: async ({ origin, context }) => {
             const [{ readRequesterAccountActionContext }, { resolveWorkflowDiscussionOrigin }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/daemon/workflows/workflowDiscussion")]);
             const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);

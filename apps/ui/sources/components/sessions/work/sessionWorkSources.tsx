@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -315,6 +317,13 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     enabled?: boolean;
 }>): SessionWorkSources {
     const enabled = params.enabled ?? true;
+    const workCapacitySource = readRecord(params.ownerMetadata).workCapacityV1;
+    const workCapacity = React.useMemo(
+        () => enabled && workCapacitySource !== undefined
+            ? readSessionWorkCapacityV1({ workCapacityV1: workCapacitySource })
+            : null,
+        [enabled, workCapacitySource],
+    );
     const operationServerId = enabled && params.serverId
         ? resolveServerProfileScopeIdForIdentifier(params.serverId) : null;
     const credentialHomes = React.useMemo(() => operationServerId ? [operationServerId] : [], [operationServerId]);
@@ -487,6 +496,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             sessionId: params.sessionId,
             serverId: operationServerId,
             accountId: operationAccountId,
+            workCapacity,
             actionOperations,
             describeOperationStatus,
             reportSessions: mapReportInputs(reportSessions, params.serverId, input => toWorkReportSessionSource(input, nowMs, {
@@ -514,7 +524,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             ? previous.projection : null);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, lastWords, leadCanWrite, leadLocation, managedRuns, operationAccountId, operationBinding, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readSubagentForEntry, reportContexts, reportSessions, subagents, workerUpdates, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, lastWords, leadCanWrite, leadLocation, managedRuns, operationAccountId, operationBinding, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readSubagentForEntry, reportContexts, reportSessions, subagents, workCapacity, workerUpdates, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({

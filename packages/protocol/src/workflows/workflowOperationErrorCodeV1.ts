@@ -73,7 +73,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'placement_cannot_install_setup_apps',
   // This Home has no capacity set for scheduled database queries.
   'hosted_sql_concurrency_unavailable',
-  'ineligible_state', 'custody_pending', 'requester_custody_unavailable',
+  'custody_pending', 'requester_custody_unavailable',
   'access_denied',
   PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE,
   'github_webhook_home_unreachable',
@@ -92,7 +92,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   'requester_account_material_unavailable',
   ...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1,
   ...AGENT_START_REFUSAL_CODES_V1,
-  'invalid_input', 'currentness_conflict', 'workflow_http_error', 'feature_disabled',
+  'invalid_input', 'ineligible_state', 'currentness_conflict', 'workflow_http_error', 'feature_disabled',
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
   'content_unavailable', 'legacy_conversion_unsupported', 'role_policy_unenforceable', 'review_fix_requires_workspace_writes',
   'placement_requires_session_machine',
