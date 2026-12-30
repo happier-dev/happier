@@ -504,7 +504,6 @@ it('reviews only explicit private Search Console enrollment as a Workflow update
   const scope = { automationId: 'automation-test', triggerId: 'trigger-test', expectedRevision: 7 };
   const enrollment = spec.inputSchema.parse({ ...scope, patch: { cloudGrowth: {
     jobKind: 'gsc_sync', siteId: 'site-test', gscProperty: 'sc-domain:example.test', connectedAccountId: 'profile-test',
-    secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 1 },
   } } });
   const ordinary = spec.inputSchema.parse({ ...scope, patch: { enabled: false } });
   const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;

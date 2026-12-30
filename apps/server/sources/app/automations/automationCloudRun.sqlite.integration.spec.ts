@@ -352,11 +352,17 @@ describe('Cloud Automation occurrence', () => {
             expect(paused).toMatchObject({ enabled: false, cloudGscSchedule: { siteId, issuer },
                 triggers: [{ id: triggerId, enabled: false }] });
             const resumedAt = startsAt + schedule.everyMs;
-            const resumeResponse = await app.inject({ method: 'PUT', url, headers, payload: {
-                ...reconcile, expectedTemplateVersion: paused.templateVersion, enabled: true, cloudGrowth,
+            const resume = (target: object) => app.inject({ method: 'PUT', url, headers, payload: {
+                ...reconcile, expectedTemplateVersion: paused.templateVersion, enabled: true, cloudGrowth: target,
                 triggers: [{ kind: 'existing', triggerId, expectedRevision: paused.triggers[0]!.revision,
                     enabled: true, intervalStartsAt: resumedAt, trigger: { kind: 'schedule', advanceRevision: true, schedule } }],
             } });
+            // The retired form names a private account without the person's signed permission.
+            const { broker: _broker, ...unsigned } = { broker: undefined, ...cloudGrowth };
+            const retired = await resume({ ...unsigned,
+                secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 1 } });
+            expect(retired.statusCode, retired.body).toBe(400);
+            const resumeResponse = await resume(cloudGrowth);
             expect(resumeResponse.statusCode, resumeResponse.body).toBe(200);
             const resumed = AutomationDefinitionDetailSchema.parse(resumeResponse.json());
             expect(resumed).toMatchObject({ id: created.id, enabled: true, cloudGscSchedule: { siteId, issuer },
