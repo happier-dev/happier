@@ -28,7 +28,7 @@ import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 import { getDeviceType } from '@/utils/platform/responsive';
 
-type TaskPeople = Pick<Extract<PluginUiSelectActionInputRequestV1, { people: unknown }>, 'people' | 'includeAccountPeople'>;
+type TaskPeople = Pick<Extract<PluginUiSelectActionInputRequestV1, { people: unknown }>, 'people' | 'includeAccountPeople' | 'discussionAccountIds' | 'discussionHasCollectiveGrant'>;
 type TaskParticipantResult = Extract<PluginUiSelectActionInputResultV1, { kind: 'taskParticipant' }>;
 type TaskParticipantSettlement = TaskParticipantResult | Extract<PluginUiSelectActionInputResultV1, { kind: 'cancelled' }>;
 
@@ -52,7 +52,7 @@ function CrewLineup({ crew, agentIds, roles }: Readonly<{
     })}</View>;
 }
 
-function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeople, choose, close }: TaskPeople & Readonly<{
+function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, choose, close }: TaskPeople & Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     close(): void;
     choose(choice: TaskParticipantResult['choice']): void;
@@ -95,11 +95,16 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
             onSelect: () => choose({ kind: 'person', id, label }),
         });
         if (!includeAccountPeople) return people.map(({ id, label }) => toOption(id, label));
+        const discussionPeople = discussionAccountIds == null ? null : new Set(discussionAccountIds);
         // Oneself first.
         const options = [...directory.people].sort((a, b) => Number(b.accountId === scope.accountId) - Number(a.accountId === scope.accountId))
             .map(person => person.accountId === scope.accountId
                 ? { ...toOption(person.accountId, t('shareSheet.you'), t('session.collaboration.discussion.controls.taskParticipantSelf')), searchText: person.name }
-                : toOption(person.accountId, person.name, person.handle));
+                : { ...toOption(person.accountId, person.name, discussionAccountIds === null ? undefined
+                    : discussionPeople === null || discussionPeople.has(person.accountId)
+                        ? t('session.collaboration.discussion.controls.taskParticipantAsk')
+                        : discussionHasCollectiveGrant ? t('sessionWork.cameBack.person.getsTask')
+                            : t('session.collaboration.discussion.controls.taskParticipantOutsideDiscussion')), searchText: person.handle });
         if (directory.status === 'failed') {
             options.push({ id: 'people:retry', label: t('common.retry'), command: true, onSelect: directory.retry });
         } else if (directory.continuation) {
@@ -109,7 +114,7 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
             options.push({ id: 'people:loading', label: t('common.loading'), command: true, disabled: true });
         }
         return options;
-    }, [choose, directory, includeAccountPeople, people, scope.accountId]);
+    }, [choose, directory, discussionAccountIds, discussionHasCollectiveGrant, includeAccountPeople, people, scope.accountId]);
     const crewState: SelectionListOption | undefined = failure ? {
         id: 'crews:retry', label: t('common.retry'), subtitle: t('crews.loadFailed'), onSelect: cursor ? more : refresh,
     } : cursor ? {
@@ -147,7 +152,7 @@ const styles = StyleSheet.create(theme => ({
 }));
 
 /** Opens only the shared Who list. Task creation and start remain with their Action owners. */
-export function presentTaskParticipantSelection(accountLifetime: ServerAccountScopeLifetime, { people, includeAccountPeople }: TaskPeople, anchor?: PopoverAnchor) {
+export function presentTaskParticipantSelection(accountLifetime: ServerAccountScopeLifetime, { people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant }: TaskPeople, anchor?: PopoverAnchor) {
     const deferred = createDeferredOnce<TaskParticipantSettlement>();
     let modalId = '';
     let closed = false;
@@ -160,7 +165,7 @@ export function presentTaskParticipantSelection(accountLifetime: ServerAccountSc
     const close = () => settle({ kind: 'cancelled' });
     modalId = Modal.show({
         component: TaskParticipantPickerBody,
-        props: { accountLifetime, people, includeAccountPeople, choose: choice => settle({ kind: 'taskParticipant', choice }), close },
+        props: { accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, choose: choice => settle({ kind: 'taskParticipant', choice }), close },
         chrome: {
             ...createAnchoredPickerChrome({ anchor, testID: 'task-participant-picker', title: t('session.collaboration.discussion.controls.taskParticipantTitle') }),
             // At its button the search leads; the sheet on a phone says what is being chosen.

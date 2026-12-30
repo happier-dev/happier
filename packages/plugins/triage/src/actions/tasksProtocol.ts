@@ -43,6 +43,8 @@ const TriageTaskDraftDiscussionOriginV1Schema = defineProtocolObject({
     serverId: defineProtocolString({ minLength: 1 }),
     discussionId: defineProtocolString({ minLength: 1 }),
     title: defineProtocolString().optional(),
+    participantAccountIds: defineProtocolArray(defineProtocolString({ minLength: 1 })).optional(),
+    hasCollectiveGrant: defineProtocolLiteral(true).optional(),
     quotes: defineProtocolArray(defineProtocolObject({
         messageId: defineProtocolString({ minLength: 1 }),
         author: defineProtocolString(),

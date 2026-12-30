@@ -211,7 +211,7 @@ import { useDiscussionDraft, useDiscussionDraftComposerValue, useDiscussionDraft
 import { useDiscussionRepository as useRepository, useNewDiscussionCreate } from './useNewDiscussionCreate';
 import { formatDiscussionPresenceLine } from '@/components/discussions/discussionPresenceLine';
 import { answerPolicyLabel } from './discussionAnswerPolicyLabels';
-import { DiscussionAgentsPanel, DiscussionParticipantsPanel, DiscussionParticipantsPopover, DiscussionRosterFaces, formatDiscussionRosterLine, ParticipantAgentMark, summarizeDiscussionRoster } from '@/components/discussions/DiscussionParticipantsPopover';
+import { collectDiscussionRosterPeopleAccountIds, DiscussionAgentsPanel, DiscussionParticipantsPanel, DiscussionParticipantsPopover, DiscussionRosterFaces, formatDiscussionRosterLine, ParticipantAgentMark, summarizeDiscussionRoster } from '@/components/discussions/DiscussionParticipantsPopover';
 import { readDiscussionAnchorArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { discussionAllowsDefaultResponderV1 } from '@happier-dev/protocol/discussions/settings';
 import { DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
@@ -1703,6 +1703,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     serverId: prepared.source.serverId,
                     discussionId: prepared.source.discussionId,
                     ...(discussionTitleForDraft == null ? {} : { title: discussionTitleForDraft }),
+                    ...(roster == null ? {} : {
+                        participantAccountIds: collectDiscussionRosterPeopleAccountIds(roster.ownerAccountId, roster.grants, props.scope.accountId),
+                        ...(roster.grants.some(({ principal }) => principal.kind === 'team' || principal.kind === 'group')
+                            ? { hasCollectiveGrant: true } : {}),
+                    }),
                     quotes: prepared.entries.map(({ id, label, text, authorAccountId }) => ({
                         messageId: id, author: label, text,
                         ...(authorAccountId === undefined ? {} : { authorAccountId }),
@@ -1716,7 +1721,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         if (taskExecution.isCurrent()) Modal.alert(t('common.error'), t('session.collaboration.discussion.selection.makeTaskError'));
         return false;
-    }, [discussionTitleForDraft, participantProfiles.accounts, prepareSelection, props.scope.accountId, resolveAccountLabel, taskDetailsTarget, taskExecution.execute, taskExecution.isCurrent, viewer]);
+    }, [discussionTitleForDraft, participantProfiles.accounts, prepareSelection, props.scope.accountId, resolveAccountLabel, roster, taskDetailsTarget, taskExecution.execute, taskExecution.isCurrent, viewer]);
     const selectionActions = React.useMemo<readonly TranscriptSelectionToolbarAction[]>(() => [
         ...(canAskAgent ? [{ testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), primary: !canMakeTask, onPress: askAgentAboutSelection }] : []),
         ...(canMakeTask ? [{ testID: 'session-discussion-selection-make-task', label: t('session.collaboration.discussion.selection.makeTask'), icon: 'list-checks' as const, primary: true, onPress: makeTaskFromSelection }] : []),

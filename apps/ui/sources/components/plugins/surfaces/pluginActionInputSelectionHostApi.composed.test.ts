@@ -6,7 +6,7 @@ import {
     EMPTY_PLUGIN_UI_PROJECTION,
     type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
-import { preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { EMAIL_SETUP_INPUT_SCHEMA } from '../../../../../../packages/plugins/channel-email/src/config';
@@ -706,9 +706,18 @@ describe('New Task participant selection through the App Host API', () => {
         });
         const served = await serveActionHomes({
             homes: [{ key: 'task', serverUrl: 'https://task-participant.test', accountId: ownerAccountId, currentAccount: true }],
-            route: request => artifacts.handle(request.path + request.url.search, {
-                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
-            }) ?? undefined,
+            route: request => {
+                if (request.path === '/v1/user/search') return Response.json({
+                    users: [['in-discussion', 'Sam'], ['outside-discussion', 'Kim']].map(([id, firstName]) => ({
+                        id, firstName, lastName: null, avatar: null, username: id,
+                        bio: null, badges: [], status: 'none', publicKey: null,
+                    })),
+                    nextCursor: null,
+                });
+                return artifacts.handle(request.path + request.url.search, {
+                    method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+                }) ?? undefined;
+            },
         });
         onTestFinished(served.dispose);
         const homeId = served.homes.task!.id;
@@ -726,9 +735,11 @@ describe('New Task participant selection through the App Host API', () => {
             hostAction: { action: 'session.spawn_new', projection: 'taskParticipant' },
             people: [{ id: 'connector-kim', label: 'Kim' }],
         } };
-        const open = async () => {
+        const open = async (payload: typeof selectionRequest.payload & {
+            includeAccountPeople?: true; discussionAccountIds?: string[] | null; discussionHasCollectiveGrant?: true;
+        } = selectionRequest.payload) => {
             const count = show.mock.calls.length;
-            const pending = handler(selectionRequest);
+            const pending = handler({ ...selectionRequest, payload });
             await Promise.race([
                 vi.waitFor(() => expect(show.mock.calls).toHaveLength(count + 1)),
                 pending.then(settlement => { throw new Error(`The picker settled before opening: ${JSON.stringify(settlement)}`); }),
@@ -761,6 +772,35 @@ describe('New Task participant selection through the App Host API', () => {
         const dismissed = await open();
         dismissed.dismiss?.();
         await expect(dismissed.pending).resolves.toEqual({ kind: 'cancelled' });
+
+        const accountPicker = { ...selectionRequest.payload, includeAccountPeople: true as const };
+        const hint = {
+            self: t('session.collaboration.discussion.controls.taskParticipantSelf'),
+            inside: t('session.collaboration.discussion.controls.taskParticipantAsk'),
+            outside: t('session.collaboration.discussion.controls.taskParticipantOutsideDiscussion'),
+            collective: t('sessionWork.cameBack.person.getsTask'),
+        };
+        const byRoster: Array<{ roster?: string[] | null; collective?: true; inside: string | null; outside: string | null }> = [
+            { roster: ['in-discussion'], inside: hint.inside, outside: hint.outside },
+            { roster: ['in-discussion'], collective: true, inside: hint.inside, outside: hint.collective },
+            { roster: null, inside: null, outside: null },
+            { inside: hint.inside, outside: hint.inside },
+        ];
+        for (const { roster, collective, inside, outside } of byRoster) {
+            const picker = await open({ ...accountPicker, ...(roster === undefined ? {} : { discussionAccountIds: roster }),
+                ...(collective === undefined ? {} : { discussionHasCollectiveGrant: collective }) });
+            const personRow = (id: string) => picker.screen.findByTestId('task-participant-person:' + id);
+            await vi.waitFor(() => expect(personRow('outside-discussion'), picker.screen.getTextContent()).toBeTruthy());
+            for (const [id, expected] of [[ownerAccountId, hint.self], ['in-discussion', inside], ['outside-discussion', outside]] as const) {
+                const row = personRow(id);
+                expect(row).toBeTruthy();
+                const displayed = picker.screen.getTextContent(row ?? undefined);
+                expect(Object.values(hint).filter(value => displayed.includes(value))).toEqual(expected === null ? [] : [expected]);
+            }
+            picker.dismiss?.();
+            await expect(picker.pending).resolves.toEqual({ kind: 'cancelled' });
+            await picker.screen.update(React.createElement(React.Fragment));
+        }
     });
 
     it('opens the requester-scoped picker and cancels it when its mounted surface retires', async () => {

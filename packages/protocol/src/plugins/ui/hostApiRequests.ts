@@ -1246,6 +1246,10 @@ export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => 
     hostAction: z.strictObject({ action: z.literal(SESSION_SPAWN_NEW_ACTION_ID_V1), projection: z.literal('taskParticipant') }),
     /** Use the mounted Home's Account directory for a Happier Task place. */
     includeAccountPeople: z.optional(z.literal(true)),
+    /** Omitted outside a Discussion, null until its roster is available. Presentation only. */
+    discussionAccountIds: z.optional(z.nullable(z.readonly(z.array(z.string().check(z.minLength(1)))))),
+    /** The Discussion roster includes a Team or Group, so absence from its Account list is inconclusive. */
+    discussionHasCollectiveGrant: z.optional(z.literal(true)),
     /** Display choices from the Task place's assignee directory. The choice carries no assignment authority. */
     people: z.readonly(z.array(z.strictObject({
       id: z.string().check(z.minLength(1)),
