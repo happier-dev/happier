@@ -163,6 +163,8 @@ export type FilesPaneTranslations = Readonly<{
         artifactAudienceUnavailable: string;
         /** Saved, then sharing with the Team failed: the Artifact exists and can be opened. */
         artifactShareFailed: (params: Readonly<{ team: string }>) => string;
+        artifactSourceChanged: string;
+        artifactOpenLatest: string;
         fromMachine: (params: Readonly<{ machine: string }>) => string;
     }>;
     /** P7 language features on the File page: the card, the state note, Problems and References. */
@@ -394,6 +396,8 @@ export const filesPaneTranslationsEnglish = { en: {
             eolMixed: "Mixed",
             artifactAudienceUnavailable: "Teams for this file couldn’t be read, so only you will see it.",
             artifactShareFailed: ({ team }) => "Saved for you, but it couldn’t be shared with " + team + ".",
+            artifactSourceChanged: "This file changed after you opened it, so nothing was shared. Open the newest version, then share it.",
+            artifactOpenLatest: "Open newest version",
             fromMachine: ({ machine }) => "from " + machine,
         },
         intelligence: {

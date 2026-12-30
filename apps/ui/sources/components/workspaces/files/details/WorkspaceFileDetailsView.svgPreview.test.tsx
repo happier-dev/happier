@@ -742,6 +742,29 @@ describe('SVG File page preview dispatch', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('shares nothing when the file was replaced after its viewer opened it, says why and opens the newest version', async () => {
+        const bytes = new TextEncoder().encode('opened version');
+        const onOpenLatest = vi.fn();
+        const { FilePagePluginViewerHeader } = await import('../file/FilePagePluginViewerHeader');
+        const { FilePageHeader } = await import('../file/FilePageHeader');
+        const screen = await fixture.render(<ModalProvider>
+            <FilePagePluginViewerHeader scope={fixture.scope} filePath={filePath} targetKind="project" onOpenLatest={onOpenLatest}
+                readOpenedEdition={() => ({ bytes, sha256: bytesToHex(sha256(bytes)), mimeType: 'image/svg+xml' })} />
+        </ModalProvider>);
+        try {
+            const share = () => screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === 'saveAsArtifact');
+            await vi.waitFor(() => expect(share()).toBeDefined());
+            await act(async () => { await share().onSelect(); });
+            await vi.waitFor(() => expect(screen.findByTestId('save-as-artifact-save')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('save-as-artifact-save');
+            await vi.waitFor(() => expect(screen.findByTestId('save-as-artifact-source-changed')).not.toBeNull());
+            expect(screen.findByTestId('save-as-artifact-save')).toBeNull();
+            expect(actionRequests.filter(path => path.includes('artifacts'))).toEqual([]);
+            await screen.pressByTestIdAsync('save-as-artifact-open-latest');
+            expect(onOpenLatest).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['assets/logo-dark.svg', 'docs/page.html'])('offers Find for the source, not for a preview that has no text to search (%s)', async path => {
         const screen = await fixture.render(<ModalProvider>
             <WorkspaceFileDetailsView scopeId="project:preview-find" scope={fixture.scope} filePath={path} sessionIdForAugmentation={null} />

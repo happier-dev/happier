@@ -7570,6 +7570,8 @@ const filesPaneTranslations = { ja: {
             eolMixed: "混在",
             artifactAudienceUnavailable: "このファイルのチームを読み込めなかったため、あなただけに表示されます。",
             artifactShareFailed: ({ team }) => "あなた用に保存しましたが、" + team + " と共有できませんでした。",
+            artifactSourceChanged: "このファイルは開いたあとに変更されたため、何も共有されていません。最新版を開いてから共有してください。",
+            artifactOpenLatest: "最新版を開く",
             fromMachine: ({ machine }) => machine + " から",
         },
         intelligence: {

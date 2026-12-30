@@ -7510,6 +7510,8 @@ const filesPaneTranslations = { 'zh-Hans': {
             eolMixed: "混合",
             artifactAudienceUnavailable: "无法读取此文件的团队，因此只有你能看到。",
             artifactShareFailed: ({ team }) => "已为你保存，但无法与 " + team + " 共享。",
+            artifactSourceChanged: "你打开此文件后它已更改，因此没有共享任何内容。请打开最新版本，然后再共享。",
+            artifactOpenLatest: "打开最新版本",
             fromMachine: ({ machine }) => "来自 " + machine,
         },
         intelligence: {

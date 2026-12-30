@@ -7531,6 +7531,8 @@ const filesPaneTranslations = { 'zh-Hant': {
             eolMixed: "混合",
             artifactAudienceUnavailable: "無法讀取此檔案的團隊，因此只有你能看到。",
             artifactShareFailed: ({ team }) => "已為你儲存，但無法與 " + team + " 共用。",
+            artifactSourceChanged: "你開啟此檔案後它已變更，因此沒有共用任何內容。請開啟最新版本，然後再共用。",
+            artifactOpenLatest: "開啟最新版本",
             fromMachine: ({ machine }) => "來自 " + machine,
         },
         intelligence: {

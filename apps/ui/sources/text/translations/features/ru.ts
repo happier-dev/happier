@@ -7645,6 +7645,8 @@ const filesPaneTranslations = { ru: {
             eolMixed: "Смешанные",
             artifactAudienceUnavailable: "Не удалось прочитать команды этого файла, поэтому его увидите только вы.",
             artifactShareFailed: ({ team }) => "Сохранено для вас, но поделиться с " + team + " не удалось.",
+            artifactSourceChanged: "Файл изменился после того, как вы его открыли, поэтому ничего не отправлено. Откройте последнюю версию и поделитесь ею.",
+            artifactOpenLatest: "Открыть последнюю версию",
             fromMachine: ({ machine }) => "с " + machine,
         },
         intelligence: {

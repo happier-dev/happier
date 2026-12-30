@@ -7637,6 +7637,8 @@ const filesPaneTranslations = { pl: {
             eolMixed: "Mieszane",
             artifactAudienceUnavailable: "Nie udało się odczytać zespołów tego pliku, więc zobaczysz go tylko ty.",
             artifactShareFailed: ({ team }) => "Zapisano dla ciebie, ale nie udało się udostępnić zespołowi " + team + ".",
+            artifactSourceChanged: "Ten plik zmienił się po otwarciu, więc nic nie zostało udostępnione. Otwórz najnowszą wersję, a potem ją udostępnij.",
+            artifactOpenLatest: "Otwórz najnowszą wersję",
             fromMachine: ({ machine }) => "z " + machine,
         },
         intelligence: {

@@ -471,7 +471,10 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     const hasViewerDemand = hasExtensionDefault || hasSnapshotDemand;
     const binding = React.useMemo(() => (
         props.scope && host && hasViewerDemand
-            ? createWorkspaceFileOpenableContentBinding({ target: workspaceFileSystemTargetFromScope(props.scope), filePath: props.filePath })
+            ? createWorkspaceFileOpenableContentBinding({
+                target: workspaceFileSystemTargetFromScope(props.scope), filePath: props.filePath,
+                retainOpenedEdition: resolveFileViewerKind({ path: props.filePath }).labelKey === 'files.kind.office',
+            })
             : null
     ), [hasViewerDemand, host?.targetKind, props.filePath, props.scope]);
     const [stat, setStat] = React.useState<OpenableContentStatResultV1 | null>(null);
@@ -518,12 +521,17 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath} sizeBytes={sizeBytes}
             sessionId={props.sessionId} workspaceRefId={props.workspaceRefId} targetKind={host?.targetKind}
             onRevealInFilesTree={onRevealInFilesTree}
+            readOpenedEdition={binding?.readOpenedEdition}
+            onOpenLatest={binding?.readOpenedEdition && originalBuiltinTab && originalBuiltinTabState ? () => {
+                context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
+                    { intent: detailsTabIntent(originalBuiltinTabState) });
+            } : undefined}
             onEdit={textContent && requestEdit && originalBuiltinTab && originalBuiltinTabState ? () => {
                 requestEdit();
                 context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
             } : undefined} />
-    ) : null), [scope, filePath, fileRootPath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
+    ) : null), [binding, scope, filePath, fileRootPath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
         props.sessionId, props.workspaceRefId, host?.targetKind]);
 
     const selectCandidate = React.useCallback(async (

@@ -208,6 +208,33 @@ describe('plugin surface openable content', () => {
         })).resolves.toMatchObject({ status: 'ready', content: { kind: 'utf8', text } });
     });
 
+    it('holds the complete opened Office edition for export until the viewer reads the replacement', async () => {
+        const first = new Uint8Array([80, 75, 3, 4, 0]);
+        const second = new Uint8Array([80, 75, 3, 4, 1]);
+        const revisionOf = (bytes: Uint8Array) => bytesToHex(sha256(bytes));
+        const serve = (bytes: Uint8Array) => {
+            workspaceStatFileMock.mockResolvedValue({
+                success: true, exists: true, kind: 'file', sizeBytes: bytes.length, contentHash: revisionOf(bytes), modifiedMs: 100,
+            });
+            workspaceReadFileMock.mockResolvedValue({ success: true, content: btoa(String.fromCharCode(...bytes)) });
+        };
+        serve(first);
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'selected.xlsx', retainOpenedEdition: true });
+        const read = async () => {
+            const stat = await binding.stat();
+            if (stat.status !== 'ready') throw new Error('Expected the file revision');
+            await expect(binding.read({ ref: binding.ref, expectedRevision: stat.revision, maxBytes: first.length }))
+                .resolves.toMatchObject({ status: 'ready' });
+        };
+        await read();
+        serve(second);
+        await binding.stat();
+        expect(binding.readOpenedEdition?.()).toMatchObject({ bytes: first, sha256: revisionOf(first) });
+        expect(workspaceReadFileMock).toHaveBeenCalledTimes(1);
+        await read();
+        expect(binding.readOpenedEdition?.()).toMatchObject({ bytes: second, sha256: revisionOf(second) });
+    });
+
     it('changes the revision for an equal-size edit that preserved the modification time', async () => {
         // The failure this pins: a tool that rewrites a file in place and restores
         // its mtime — and any filesystem whose mtime granularity is coarser than

@@ -7613,6 +7613,8 @@ const filesPaneTranslations = { ca: {
             eolMixed: "Mixtos",
             artifactAudienceUnavailable: "No s’han pogut llegir els equips d’aquest fitxer, així que només tu el veuràs.",
             artifactShareFailed: ({ team }) => "Desat per a tu, però no s’ha pogut compartir amb " + team + ".",
+            artifactSourceChanged: "Aquest fitxer ha canviat després que l’obrissis, així que no s’ha compartit res. Obre la darrera versió i comparteix-la.",
+            artifactOpenLatest: "Obre la darrera versió",
             fromMachine: ({ machine }) => "des de " + machine,
         },
         intelligence: {

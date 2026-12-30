@@ -15,6 +15,7 @@ import { getFileLanguageFromPath } from '@/utils/code/fileLanguage';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { useFileViewCommands } from './useFileViewCommands';
 import type { FileViewActionOwner } from '@/sync/ops/actions/scopeActionFamily';
+import type { OpenedWorkspaceFileEdition } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 
 const noop = () => {};
 
@@ -35,6 +36,8 @@ export function FilePagePluginViewerHeader(
     /** Text files: leave the viewer for the built-in editor. */
     onEdit?: () => void;
     onRevealInFilesTree?: (path: string) => void;
+    readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
+    onOpenLatest?: () => void;
   }>,
 ) {
   const reachability = useCheckoutReachability(props.scope);
@@ -69,6 +72,8 @@ export function FilePagePluginViewerHeader(
     targetKind: props.targetKind,
     machineReachable,
     unavailableReason,
+    readOpenedEdition: props.readOpenedEdition,
+    onOpenLatest: props.onOpenLatest,
     sourceFacts: typeof props.sizeBytes === 'number' ? formatFilePageBytes(props.sizeBytes) : '',
   });
   const size = useSurfaceStateSize();

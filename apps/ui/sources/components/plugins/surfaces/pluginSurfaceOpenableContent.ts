@@ -52,6 +52,14 @@ export type PluginSurfaceOpenableContentBinding = Readonly<{
         request: OpenableContentReadRequestV1,
         options?: PluginSurfaceHostApiRequestOptions,
     ) => Promise<OpenableContentReadResultV1>;
+    readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
+}>;
+
+/** The exact bytes the mounted viewer read last. */
+export type OpenedWorkspaceFileEdition = Readonly<{
+    bytes: Uint8Array;
+    sha256: string;
+    mimeType: string;
 }>;
 
 export type PluginSurfaceOpenableWorkspaceFile = Readonly<{ target: WorkspaceFileSystemTarget; path: string }>;
@@ -409,6 +417,7 @@ function validatedReadResult(value: unknown): OpenableContentReadResultV1 {
 export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     target: WorkspaceFileSystemTarget;
     filePath: string;
+    retainOpenedEdition?: boolean;
 }>): PluginSurfaceOpenableContentBinding {
     const filePath = input.filePath;
     if (!filePath.trim()) {
@@ -422,6 +431,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     // replaces it rather than accumulating, so this binding never describes an
     // edit it has not read.
     const classification: OpenableContentClassificationMemo = { current: null };
+    let openedEdition: OpenedWorkspaceFileEdition | null = null;
 
     const stat = async (options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentStatResultV1> => (
         await statWorkspaceOpenableContent({
@@ -483,7 +493,8 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             // Metadata can return to an earlier value while the read is in
             // flight. Hash the delivered bytes at this owner boundary so an
             // ABA cannot be disclosed under the old revision.
-            if (revisionFromBytes(bytes) !== readyBefore.revision) return { status: 'changed' };
+            const digest = bytesToHex(sha256(bytes));
+            if (revisionFromWorkspaceStat(bytes.byteLength, digest) !== readyBefore.revision) return { status: 'changed' };
 
             // The bytes in hand are the authority, and they are classified by
             // the same rule the stat metadata used. A file the filename could
@@ -495,6 +506,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             const content: OpenableContentBodyV1 = text !== null && !isBinaryContent(text)
                 ? { kind: 'utf8', text }
                 : { kind: 'base64', base64: encodeBase64(bytes, 'base64') };
+            if (input.retainOpenedEdition) openedEdition = { bytes, sha256: digest, mimeType: derived.mimeType };
             return {
                 status: 'ready',
                 content,
@@ -505,7 +517,8 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         }
     };
 
-    return Object.freeze({ ref, workspaceFile: Object.freeze({ target: input.target, path: filePath }), stat, read });
+    return Object.freeze({ ref, workspaceFile: Object.freeze({ target: input.target, path: filePath }), stat, read,
+        ...(input.retainOpenedEdition ? { readOpenedEdition: () => openedEdition } : {}) });
 }
 
 /**

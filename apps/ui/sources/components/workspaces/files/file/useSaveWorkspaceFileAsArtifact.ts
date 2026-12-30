@@ -21,6 +21,8 @@ export function useSaveWorkspaceFileAsArtifact(input: Readonly<{
     sourceSessionId: string | null;
     sourceWorkspace?: ArtifactActionInputV1<'artifact.publish_from_file'>['workspace'] | null;
     filePath: string;
+    expectedSha256?: string;
+    mime?: string;
     /** Present for an HTML folder: the page the bundle opens with; every file under the folder travels with it. */
     entrypoint?: string;
     sourceProject?: WorkspaceRefV1 | null;
@@ -29,7 +31,7 @@ export function useSaveWorkspaceFileAsArtifact(input: Readonly<{
     const scope = React.useMemo(() => input.scope ? { serverId: input.scope.serverId, accountId: input.scope.accountId } : null,
         [input.scope?.serverId, input.scope?.accountId]);
     const identity = JSON.stringify([scope?.serverId, scope?.accountId, input.sourceSessionId,
-        input.sourceWorkspace?.machineId, input.sourceWorkspace?.rootPath, input.filePath, input.team?.teamId]);
+        input.sourceWorkspace?.machineId, input.sourceWorkspace?.rootPath, input.filePath, input.expectedSha256, input.team?.teamId]);
     const fileName = input.filePath.split(/[\\/]/).filter(Boolean).at(-1) ?? input.filePath;
     const folder = input.entrypoint !== undefined;
     const initial = (): Dialog => ({ identity, isOpen: false, title: fileName, entrypoint: input.entrypoint ?? '',
@@ -57,10 +59,11 @@ export function useSaveWorkspaceFileAsArtifact(input: Readonly<{
     const busy = dialog.status.kind === 'publishing' || dialog.status.kind === 'sharing';
     const receipt = 'receipt' in dialog.status ? dialog.status.receipt : undefined;
     const available = Boolean(scope && (input.sourceWorkspace || input.sourceSessionId));
+    const sourceChanged = dialog.status.kind === 'failed' && dialog.status.failure.code === 'artifact_source_digest_mismatch';
     const canSubmit = available && mounted.ready && dialog.isOpen && !sourceAudience.loading
         && (dialog.visibility === 'private' || dialog.selectedTeamId === team?.teamId)
         && (!folder || dialog.entrypoint.trim().length > 0)
-        && !busy && dialog.status.kind !== 'approval' && dialog.status.kind !== 'saved';
+        && !busy && !sourceChanged && dialog.status.kind !== 'approval' && dialog.status.kind !== 'saved';
     const submit = async (): Promise<string | null> => {
         const sessionId = input.sourceSessionId;
         const workspace = input.sourceWorkspace;
@@ -74,6 +77,8 @@ export function useSaveWorkspaceFileAsArtifact(input: Readonly<{
             if (!published) {
                 update({ kind: 'publishing' });
                 const result = await client.publishWorkspaceFile({ path: input.filePath, title: dialog.title,
+                    ...(input.expectedSha256 ? { expectedSha256: input.expectedSha256 } : {}),
+                    ...(input.mime ? { mime: input.mime } : {}),
                     ...(folder ? { entrypoint: dialog.entrypoint.trim() } : {}),
                     ...(workspace ? { workspace } : {}) }, sessionId ? { sessionId } : undefined);
                 if (!isCurrent()) return null;
@@ -105,7 +110,7 @@ export function useSaveWorkspaceFileAsArtifact(input: Readonly<{
         team, audienceLoading: sourceAudience.loading, audienceUnavailable: sourceAudience.unavailable,
         receipt: receipt ?? null, savedArtifactId: dialog.status.kind === 'saved' ? dialog.status.receipt.artifactId : null,
         available, unavailableReason: available ? null : 'artifact_source_unavailable',
-        busy, canSubmit, canEditFields: !busy && !receipt && dialog.status.kind !== 'approval',
+        busy, canSubmit, sourceChanged, canEditFields: !busy && !sourceChanged && !receipt && dialog.status.kind !== 'approval',
         open: () => { if (!busy) setDialog({ ...initial(), isOpen: true }); },
         dismiss: () => { if (!busy) setDialog(previous => ({ ...previous, isOpen: false })); },
         setTitle: (title: string) => { if (!busy && !receipt && dialog.status.kind !== 'approval') setDialog(previous => ({ ...previous, title })); },

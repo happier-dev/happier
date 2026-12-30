@@ -7646,6 +7646,8 @@ const filesPaneTranslations = { fr: {
             eolMixed: "Mixtes",
             artifactAudienceUnavailable: "Impossible de lire les équipes de ce fichier, vous seul le verrez.",
             artifactShareFailed: ({ team }) => "Enregistré pour vous, mais le partage avec " + team + " a échoué.",
+            artifactSourceChanged: "Ce fichier a changé depuis que vous l’avez ouvert, rien n’a donc été partagé. Ouvrez la dernière version, puis partagez-la.",
+            artifactOpenLatest: "Ouvrir la dernière version",
             fromMachine: ({ machine }) => "depuis " + machine,
         },
         intelligence: {

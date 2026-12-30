@@ -7508,6 +7508,8 @@ const filesPaneTranslations = { es: {
             eolMixed: "Mixtos",
             artifactAudienceUnavailable: "No se pudieron leer los equipos de este archivo, así que solo tú lo verás.",
             artifactShareFailed: ({ team }) => "Guardado para ti, pero no se pudo compartir con " + team + ".",
+            artifactSourceChanged: "Este archivo cambió después de que lo abrieras, así que no se ha compartido nada. Abre la última versión y compártela.",
+            artifactOpenLatest: "Abrir la última versión",
             fromMachine: ({ machine }) => "desde " + machine,
         },
         intelligence: {
