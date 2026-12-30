@@ -129,6 +129,13 @@ describe('a conversation beside the Session on a phone, as a browser lays it out
         });
         if (!scroller) throw new Error('The helper transcript did not mount a scroll container');
         scroller.dataset.testid = 'helper-transcript-scroller';
+        // The frame paints the surface the conversation lies on (a page, a sheet); nothing between them covers it.
+        const covers: string[] = [];
+        for (let box = scroller.parentElement!; box !== region; box = box.parentElement!) {
+            const ground = window.getComputedStyle(box).backgroundColor;
+            if (ground && ground !== 'transparent' && ground !== 'rgba(0, 0, 0, 0)') covers.push(ground);
+        }
+        expect(covers).toEqual([]);
         Object.defineProperty(scroller, 'scrollBy', { value: ({ top = 0, left = 0 }: ScrollToOptions) => {
             scroller.scrollTop += top;
             scroller.scrollLeft += left;

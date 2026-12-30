@@ -420,7 +420,6 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
 const styles = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.surface.base,
         paddingTop: theme.space.s12,
     },
     contentWrapper: {
