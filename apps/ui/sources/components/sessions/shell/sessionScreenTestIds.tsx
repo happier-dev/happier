@@ -1,10 +1,9 @@
 import * as React from 'react';
 import { View, type ViewProps } from 'react-native';
 
-import { useOptionalSessionSurfacePresenceSignal } from './sessionSurfacePresence';
+import { useOptionalSessionSurfaceFocused } from './sessionSurfacePresence';
 
 const SessionScreenTestIdsEnabledContext = React.createContext<boolean | null>(null);
-const subscribeToConstant = () => () => {};
 
 export function SessionScreenTestIdsProvider(props: Readonly<{ enabled: boolean; children: React.ReactNode }>) {
     return (
@@ -16,9 +15,8 @@ export function SessionScreenTestIdsProvider(props: Readonly<{ enabled: boolean;
 
 export function useSessionScreenTestIdsEnabled(): boolean {
     const enabled = React.useContext(SessionScreenTestIdsEnabledContext);
-    const presence = useOptionalSessionSurfacePresenceSignal();
-    const getEnabled = React.useCallback(() => enabled ?? presence?.get().focused ?? true, [enabled, presence]);
-    return React.useSyncExternalStore(presence?.subscribe ?? subscribeToConstant, getEnabled, getEnabled);
+    const focused = useOptionalSessionSurfaceFocused();
+    return enabled ?? focused ?? true;
 }
 
 export function useOptionalSessionScreenTestId(id: string): string | undefined {

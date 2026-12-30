@@ -32,6 +32,7 @@ export type SessionSurfacePresence = Readonly<{
 }>;
 
 const SessionSurfaceHostPresenceContext = React.createContext<SessionSurfaceHostPresence | null>(null);
+const SessionSurfaceFocusedContext = React.createContext<boolean | null>(null);
 
 /**
  * {@link SessionSurfacePresence} as a stable subscription, for work that only starts or stops with it or
@@ -80,8 +81,7 @@ export function SessionSurfacePresenceProvider(props: Readonly<SessionSurfaceHos
     const value = React.useMemo<SessionSurfaceHostPresence>(() => ({
         sessionId, focusedOverride, visibleOverride, sceneActive, routeAnchorOverride, presentedWhileVisible,
     }), [focusedOverride, presentedWhileVisible, routeAnchorOverride, sceneActive, sessionId, visibleOverride]);
-    // The provider follows presence itself and publishes it; its children element is unchanged, so a
-    // switch renders only this provider and the readers of useSessionSurfacePresence.
+    // The provider follows presence itself and publishes it without replacing the body element.
     const presence = useResolvedSessionSurfacePresence(value);
     const [signal] = React.useState(() => {
         let current = presence;
@@ -101,10 +101,17 @@ export function SessionSurfacePresenceProvider(props: Readonly<SessionSurfaceHos
         [transcriptAddressKey]);
     React.useLayoutEffect(() => signal.set(presence), [presence, signal]);
     return <SessionSurfaceHostPresenceContext.Provider value={value}>
-        <SessionSurfacePresenceSignalContext.Provider value={signal}>
-            <SessionTranscriptPresentationContext.Provider value={transcript}>{props.children}</SessionTranscriptPresentationContext.Provider>
-        </SessionSurfacePresenceSignalContext.Provider>
+        <SessionSurfaceFocusedContext.Provider value={presence.focused}>
+            <SessionSurfacePresenceSignalContext.Provider value={signal}>
+                <SessionTranscriptPresentationContext.Provider value={transcript}>{props.children}</SessionTranscriptPresentationContext.Provider>
+            </SessionSurfacePresenceSignalContext.Provider>
+        </SessionSurfaceFocusedContext.Provider>
     </SessionSurfaceHostPresenceContext.Provider>;
+}
+
+/** For UI leaves that must draw the new focus in the same commit, including before a retained scene freezes. */
+export function useOptionalSessionSurfaceFocused(): boolean | null {
+    return React.useContext(SessionSurfaceFocusedContext);
 }
 
 /**
