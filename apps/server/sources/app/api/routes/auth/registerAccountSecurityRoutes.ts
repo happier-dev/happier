@@ -27,6 +27,7 @@ import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBound
 import { replaceAccountPasswordCredentialAtRevisionInTx } from "@/app/auth/password/recoveryRotationPasswordCredential";
 import { PasswordHashOverloadedError } from "@/app/auth/password/passwordHashAdmission";
 import { linkIdentityInTx, ProviderAlreadyLinkedError, unlinkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
+import { readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import { countActiveHomeOwnersInTx } from "@/app/home/governance/homeCapabilities";
 import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { db, getDbProviderFromEnv, isPrismaUniqueConstraintError } from "@/storage/db";
@@ -39,6 +40,7 @@ import {
 import { isTrulyKeylessPlainAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { z } from "zod/mini";
 import type { Fastify } from "../../types";
+import { buildHomeLoginEligibilityEnv, readHomeConfigSnapshotInTx } from "@/app/home/settings/homeSettings";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 class InvalidResetMutation extends Error {}
@@ -476,7 +478,6 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
     });
 
     app.post(ACCOUNT_PASSWORD_REMOVE_PATH_V1, { preHandler: authenticated, attachValidation: true, config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.password.mutate"), connectionAuthFailureError: "invalid_token" }, schema: { body: AccountPasswordRemoveRequestV1Schema, response: { 200: AccountPasswordMutationResponseV1Schema, ...ACCOUNT_SECURITY_ROUTE_ERROR_RESPONSES } } }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         const body = request.body;
         const snapshot = await db.account.findUnique({ where: { id: request.userId }, select: { status: true, encryptionMode: true, AccountIdentity: { where: { provider: "email" }, select: { id: true, providerUserId: true } }, AccountPasswordCredential: { select: { revision: true, credential: true } } } });
@@ -509,7 +510,12 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 && !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
                     accountId: request.userId, publicKey: account.publicKey, envelope: parsedCurrent.credential.envelope,
                 }))) return "inconsistent" as const;
-            const homeAvailability = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, { env: requestHomeEnv });
+            const signInPolicyGeneration = readSignInPolicyGeneration();
+            const home = await readHomeConfigSnapshotInTx(tx);
+            const homeEnv = buildHomeLoginEligibilityEnv(home, signInPolicyGeneration);
+            const homeAvailability = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, {
+                env: homeEnv, homeGovernancePolicy: home.homeGovernancePolicy,
+            });
             const { loginDecisions } = homeAvailability;
             if (loginDecisions === null) return "last_login_method" as const;
             const accountFactSource = {
@@ -520,17 +526,17 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 identities: account.AccountIdentity,
             };
             const facts = buildAccountLoginViabilityFactsAfterProviderRemoval(accountFactSource, {
-                env: requestHomeEnv, excludedProviderId: "email", identityEligibility: "current",
+                env: homeEnv, excludedProviderId: "email", identityEligibility: "current",
             });
             const otherActiveOwners = account.homeRole === "owner" ? await countActiveHomeOwnersInTx(tx, { excludeAccountId: request.userId }) : 0;
             const viability = checkAccountRetainsLoginRouteForDecisions(loginDecisions, { ...facts, hasPasswordCredential: false, isLastHomeAdministrator: account.homeRole === "owner" && otherActiveOwners === 0 }, { requireLastAdministratorProof: true });
             if (!viability.ok) return "last_login_method" as const;
             const teamSignIn = await captureAccountTeamSignInRemovalInTx(tx, {
-                accountId: request.userId, account: accountFactSource, env: requestHomeEnv, homeAvailability,
+                accountId: request.userId, account: accountFactSource, env: homeEnv, homeAvailability,
             });
             const { requiredByTeams } = teamSignIn.evaluateRemoval("email");
             if (requiredByTeams.length > 0) return "last_login_method" as const;
-            if (body.kind === "e2ee" && !await consumePasswordMutationKeyChallengeInTx(tx, { mutation: passwordMutation, proof: body.proof, env: requestHomeEnv })) return "authentication" as const;
+            if (body.kind === "e2ee" && !await consumePasswordMutationKeyChallengeInTx(tx, { mutation: passwordMutation, proof: body.proof, env: homeEnv })) return "authentication" as const;
             const deleted = await tx.accountPasswordCredential.deleteMany({ where: { accountId: request.userId, revision: body.expectedCredentialRevision } });
             if (deleted.count !== 1) throw new CredentialMutationConflict();
             await unlinkIdentityInTx(tx, { accountId: request.userId, provider: "email" });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import {
     AccountPasswordMutationResponseV1Schema,
@@ -9,6 +9,7 @@ import {
 import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 
 import { registerAccountSecurityRoutes } from "./registerAccountSecurityRoutes";
+import { registerNativeEmailPasswordRoutes } from "./registerNativeEmailPasswordRoutes";
 import { connectConnectExternalRoutes } from "../connect/connectRoutes.connectExternal";
 import { registerAccountProfileRoute } from "../account/registerAccountProfileRoute";
 import { enableAuthentication } from "../../utils/enableAuthentication";
@@ -29,6 +30,24 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createApiServer } from "../../apiServer";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import type { Fastify } from "../../types";
+
+const hashBoundary = vi.hoisted(() => ({ pauseNext: undefined as (() => Promise<void>) | undefined }));
+
+vi.mock("node:crypto", async (importOriginal) => {
+    const crypto = await importOriginal<typeof import("node:crypto")>();
+    return {
+        ...crypto,
+        scrypt: (...args: Parameters<typeof crypto.scrypt>) => {
+            const [material, salt, keyLength, options, callback] = args;
+            const pause = hashBoundary.pauseNext;
+            hashBoundary.pauseNext = undefined;
+            crypto.scrypt(material, salt, keyLength, options, (error, derived) => {
+                if (pause) void pause().then(() => callback(error, derived));
+                else callback(error, derived);
+            });
+        },
+    };
+});
 
 describe("saved certificate gateway withdrawal (integration)", () => {
     let harness: LightSqliteHarness;
@@ -429,4 +448,72 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         );
     });
 
+
+    it.each(["gateway first", "password first"])("preserves the final sign-in method when both changes overlap (%s)", async (first) => {
+        const { enter, restart, withdraw } = await startHomeWithSavedGateway();
+        const email = "member@example.test";
+        const password = "member password fixture";
+        const login = await enter(email, true);
+        expect(login.statusCode).toBe(200);
+        const { accountId } = await db.accountIdentity.findFirstOrThrow({
+            where: { provider: "mtls", providerUserId: email },
+        });
+        await db.accountIdentity.create({ data: { accountId, provider: "email", providerUserId: email } });
+        const { kdf, authKey } = passwordSignInFixture(password);
+        await db.accountPasswordCredential.create({ data: { accountId, credential: {
+            v: 1, kind: "password_verifier", kdf,
+            authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) },
+        } } });
+
+        const createPasswordApp = () => {
+            const app = createTestApp();
+            enableAuthentication(app);
+            registerNativeEmailPasswordRoutes(app);
+            return app;
+        };
+        const passwordApp = createPasswordApp();
+        const signInWithPassword = (app: ReturnType<typeof createPasswordApp>) => app.inject({
+            method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email, authKey },
+        });
+        expect((await signInWithPassword(passwordApp)).statusCode).toBe(200);
+        const headers = { authorization: `Bearer ${login.json<{ token: string }>().token}` };
+        const release = Promise.withResolvers<void>();
+        const hashing = Promise.withResolvers<void>();
+        hashBoundary.pauseNext = () => {
+            hashing.resolve();
+            return release.promise;
+        };
+        const removal = Promise.resolve(passwordApp.inject({
+            method: "POST", url: "/v1/account/password/remove", headers,
+            payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: authKey },
+        }));
+        try {
+            await Promise.race([hashing.promise, removal.then(response => {
+                throw new Error(`Removal ended before password verification with status ${response.statusCode}`);
+            })]);
+            if (first === "gateway first") {
+                expect(await withdraw()).toMatchObject({ status: "applied" });
+            }
+        } finally {
+            hashBoundary.pauseNext = undefined;
+            release.resolve();
+            await removal;
+        }
+        const removed = await removal;
+        if (first === "gateway first") {
+            expect(removed.statusCode).toBe(409);
+            expect(AccountSecurityRouteErrorV1Schema.parse(removed.json())).toEqual({ error: "last_login_method" });
+            await expect(db.accountPasswordCredential.count({ where: { accountId } })).resolves.toBe(1);
+            await expect(db.accountIdentity.count({ where: { accountId, provider: "email" } })).resolves.toBe(1);
+            const enterAfterRestart = await restart();
+            expect((await enterAfterRestart(email)).statusCode).toBe(404);
+            expect((await signInWithPassword(createPasswordApp())).statusCode).toBe(200);
+        } else {
+            expect(removed.statusCode).toBe(200);
+            expect(AccountPasswordMutationResponseV1Schema.parse(removed.json())).toMatchObject({ status: "removed" });
+            expect(await withdraw()).toMatchObject({ status: "refused", code: "account_would_lose_all_login_routes" });
+            const enterAfterRestart = await restart();
+            expect((await enterAfterRestart(email)).statusCode).toBe(200);
+        }
+    });
 });
