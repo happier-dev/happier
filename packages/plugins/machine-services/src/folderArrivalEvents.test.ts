@@ -14,7 +14,10 @@ import {
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     FOLDER_FILE_ARRIVED_EVENT,
+    FOLDER_WATCH_SETUP_ACTION_ID,
     createFolderArrivalEventSourceAdapter,
+    createFolderPendingReadAction,
+    folderArrivalEventActions,
     validateFolderWatchPathV1,
 } from './folderArrivalEvents.js';
 
@@ -430,19 +433,42 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('returns the newest twenty pending arrivals and counts the rest across selected folders', async () => {
+    it.each(['one watch', 'two watches'])('returns the newest twenty unique pending files and counts the rest (%s)', async watchCount => {
         const folders = await Promise.all([makeTempWatchDir(), makeTempWatchDir()]);
         const { context } = createMemoryStorageContext();
         const reader = { ...context, chosenMachine: { machineId: 'machine-1', installationId: 'host-installation' } };
-        const definitions = folders.map(path => makeDefinition(path, 10_000));
-        const watchers = new Map<string, EventEmitter>();
+        const setup = folderArrivalEventActions[FOLDER_WATCH_SETUP_ACTION_ID];
+        const watches = folders.map(path => ({ path, settleMs: 10_000 }));
+        if (watchCount === 'two watches') watches.push({ path: folders[0]!, settleMs: 12_000 });
+        const definitions = await Promise.all(watches.map(async ({ path, settleMs }, index) => {
+            const definition = makeDefinition(path, settleMs);
+            const source = await setup.run(definition.sourceConfig, reader as unknown as Parameters<typeof setup.run>[1]);
+            return {
+                ...definition,
+                triggerId: `folder-trig-${index + 1}`,
+                sourceInstanceId: source.sourceInstanceId,
+                sourceContractVersion: source.sourceContractVersion,
+                sourceConfig: source.sourceConfig,
+            };
+        }));
+        const canonicalFolders = definitions.slice(0, 2).map(definition => definition.sourceConfig.directoryPath);
+        const watchers = new Map<string, EventEmitter[]>();
         const watchAtBoundary = ((path: string, callback: (event: string, filename: string) => void) => {
             const watcher = Object.assign(new EventEmitter(), { close() {} });
-            watchers.set(path, watcher);
+            watchers.set(path, [...(watchers.get(path) ?? []), watcher]);
             watcher.on('change', callback);
             return watcher;
         }) as unknown as typeof watch;
         const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        const action = createFolderPendingReadAction(adapter);
+        const invoke = {
+            ...reader, requesterAccount: { accountId: 'guest-account' },
+            services: { ...reader.services, actions: {
+                async execute() {
+                    return { kind: 'page', revision: '1', definitions, nextCursor: null };
+                },
+            } },
+        } as unknown as Parameters<typeof action.run>[1];
         const observer = adapter.subscribeWake!(async () => {});
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
@@ -452,20 +478,24 @@ describe('settled machine-local folder file-arrival observer', () => {
                 await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
             }
             const checkpointReads = vi.spyOn(context.services.storage.daemon, 'get');
-            for (let index = 0; index < 1000; index += 1) {
-                const folder = folders[index % folders.length]!;
-                const name = `arrival-${index}.pdf`;
-                await writeFile(join(folder, name), 'transfer');
-                watchers.get(folder)!.emit('change', 'change', name);
+            const written: Array<{ directoryPath: string; relativePath: string }> = [];
+            for (const fileCount of [4, 1000]) {
+                for (let index = written.length; index < fileCount; index += 1) {
+                    const directoryPath = canonicalFolders[index % canonicalFolders.length]!;
+                    const relativePath = `arrival-${Math.floor(index / canonicalFolders.length)}.pdf`;
+                    await writeFile(join(directoryPath, relativePath), 'transfer');
+                    for (const watcher of watchers.get(directoryPath)!) watcher.emit('change', 'change', relativePath);
+                    written.push({ directoryPath, relativePath });
+                }
+                vi.mocked(lstat).mockClear();
+                const result = await action.run({}, invoke);
+                expect.soft(vi.mocked(lstat)).toHaveBeenCalledTimes(fileCount);
+                expect.soft(result).toMatchObject({
+                    files: written.slice(-20).reverse(),
+                    remainingCount: Math.max(0, fileCount - 20),
+                });
             }
-            vi.mocked(lstat).mockClear();
-            const result = await adapter.readPending(reader, definitions);
-            expect.soft(vi.mocked(lstat)).toHaveBeenCalledTimes(1000);
-            expect.soft(checkpointReads).not.toHaveBeenCalled();
-            expect(result).toMatchObject({
-                files: Array.from({ length: 20 }, (_, offset) => ({ relativePath: `arrival-${999 - offset}.pdf` })),
-                remainingCount: 980,
-            });
+            expect(checkpointReads).not.toHaveBeenCalled();
         } finally {
             observer.dispose();
             vi.useRealTimers();
@@ -610,7 +640,6 @@ describe('settled machine-local folder file-arrival observer', () => {
                 expect(invalidated).toHaveBeenCalledTimes(1);
                 expect(wake).not.toHaveBeenCalled();
 
-                const { createFolderPendingReadAction } = await import('./folderArrivalEvents.js');
                 const action = createFolderPendingReadAction(adapter);
                 const denied = new PluginError({ code: 'forbidden', message: 'Machine access unavailable' });
                 // The daemon host binds its catalog service to the authenticated requester.
@@ -1577,7 +1606,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 isCurrent: async () => true,
             });
             expect(retryAttempt.observations).toHaveLength(1);
-            expect(retryAttempt.observations[0]?.observedDelta).toBe(0);
+            expect(retryAttempt.observations[0]?.observedDelta).toBe(1);
             expect(retryAttempt.observations[0]?.observationReceivedAt).toBe(firstAttempt.observations[0]?.observationReceivedAt);
             expect(retryAttempt.observations[0]?.payload).toMatchObject({ relativePath: 'invoice.pdf' });
 
@@ -1602,6 +1631,152 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(afterCommit.observations).toHaveLength(0);
         } finally {
             sub.dispose();
+        }
+    });
+
+    it.each(['catalog adoption and failed checkpoint save', 'daemon restart while capacity is full'] as const)('preserves arrivals through %s', async scenario => {
+        const dir = await makeTempWatchDir();
+        const { context: storageContext, store, readExecutionRouting } = createMemoryStorageContext();
+        const controller = new AbortController();
+        const first = makeDefinition(dir);
+        const second = { ...first, triggerId: 'folder-trig-2' };
+        let definitions = [first];
+        let revision = '1';
+        let invalidate!: () => void;
+        let nativeChange!: (type: 'change' | 'rename', name: string) => void;
+        let nativeWakes = 0;
+        let adoptedSecondTrigger = false;
+        const admissions: { file: string; triggers: string[] }[] = [];
+        const reportedCodes: string[] = [];
+        let atCapacity = scenario === 'daemon restart while capacity is full';
+        const sleeps: (() => void)[] = [];
+        let clock = 1_000;
+        const context = {
+            ...storageContext, signal: controller.signal, plugin: { id: pluginId },
+            services: {
+                ...storageContext.services,
+                events: { host: { subscribe(_input: unknown, handler: typeof invalidate) {
+                    invalidate = () => Reflect.apply(handler, undefined, [{ payload: {} }]);
+                    return { dispose() {} };
+                } } },
+                actions: {
+                    ...storageContext.services.actions,
+                    async execute(id: string, value: unknown) {
+                        if (id === 'automation.event.sources.list') {
+                            return { kind: 'page', revision, definitions, nextCursor: null };
+                        }
+                        if (id === 'automation.event.admit') {
+                            const input = AutomationEventAdmitInputV1Schema.parse(value);
+                            admissions.push({ file: (input.payload as { relativePath: string }).relativePath,
+                                triggers: input.definitions.map(definition => definition.triggerId) });
+                            if (atCapacity) return { results: input.definitions.map(() => ({
+                                kind: 'blocked', reason: 'capacity', checkpointSafe: false,
+                            })) };
+                            return { results: input.definitions.map(() => ({
+                                kind: 'admitted', runId: 'run-1', checkpointSafe: true,
+                            })) };
+                        }
+                        if (id !== 'automation.event.source.status.report') throw new Error(`Unexpected action ${id}`);
+                        const report = value as { state?: string; code?: string };
+                        if (report.code) reportedCodes.push(report.code);
+                        return {};
+                    },
+                },
+            },
+        } as unknown as BackgroundServiceContext;
+        const watchDirectory = ((_dir: string, listener: typeof nativeChange) => {
+            nativeChange = listener;
+            return Object.assign(new EventEmitter(), { close() {}, unref() {} });
+        }) as unknown as typeof watch;
+        const startObserver = (signal: AbortSignal) => {
+            const adapter = createFolderArrivalEventSourceAdapter(() => clock, watchDirectory);
+            return runCheckpointedPluginEventObserverV1({
+                context: { ...context, signal }, now: () => clock,
+                source: {
+                    ...adapter,
+                    subscribeWake: wake => adapter.subscribeWake!(async sourceInstanceId => {
+                        nativeWakes += 1;
+                        await wake(sourceInstanceId);
+                    }),
+                    async retire(attempt) {
+                        const result = await adapter.retire!(attempt);
+                        adoptedSecondTrigger = attempt.definitions.some(definition => definition.triggerId === second.triggerId);
+                        return result;
+                    },
+                },
+                sleep: (ms, signal) => new Promise(resolve => {
+                    signal.addEventListener('abort', () => resolve(), { once: true });
+                    sleeps.push(() => { clock += ms; resolve(); });
+                }),
+            });
+        };
+        const running = startObserver(controller.signal);
+        const savedFiles = () => Object.keys(([...store.values()][0]?.value as { files: Record<string, unknown> } | undefined)?.files ?? {});
+        const file = async (name: string) => {
+            await writeFile(join(dir, name), name);
+            nativeChange('rename', name);
+        };
+        try {
+            await vi.waitFor(() => expect(store.size).toBe(1));
+            const routing = await readExecutionRouting();
+            if (!atCapacity) readExecutionRouting.mockResolvedValue(null);
+            await file('a.pdf');
+            await vi.waitFor(() => expect(reportedCodes).toContain(atCapacity ? 'capacityBlocked' : 'target_unavailable'));
+            await vi.waitFor(() => expect(sleeps).toHaveLength(1));
+            if (atCapacity) {
+                expect(savedFiles()).toEqual([]);
+                expect(admissions).toEqual([{ file: 'a.pdf', triggers: [first.triggerId] }]);
+                controller.abort();
+                await running;
+                atCapacity = false;
+                const nextController = new AbortController();
+                const restarted = startObserver(nextController.signal);
+                try {
+                    await vi.waitFor(() => expect(reportedCodes).toContain('observation_gap'));
+                    await vi.waitFor(() => expect(savedFiles()).toEqual(['a.pdf']));
+                    expect(admissions).toEqual([{ file: 'a.pdf', triggers: [first.triggerId] }]);
+                } finally {
+                    nextController.abort();
+                    await restarted;
+                }
+                return;
+            }
+
+            // B settles while A still has no routing and only the first trigger watches.
+            await file('b.pdf');
+            await vi.waitFor(() => expect(nativeWakes).toBe(2));
+            // E is still settling when the second trigger becomes current.
+            await file('e.pdf');
+            definitions = [first, second];
+            revision = '2';
+            invalidate();
+            // The new catalog replaces the old sleeping cycle, while routing is still unavailable.
+            await vi.waitFor(() => expect(adoptedSecondTrigger).toBe(true));
+            await writeFile(join(dir, 'b.pdf'), 'edited while parked');
+            nativeChange('change', 'b.pdf');
+            readExecutionRouting.mockResolvedValue(routing);
+            const failSave = vi.spyOn(storageContext.services.storage.daemon, 'set')
+                .mockRejectedValueOnce(new Error('transient checkpoint write failure'));
+            // C is a new arrival under both triggers. The wake also releases the pending batch.
+            await file('c.pdf');
+            await vi.waitFor(() => expect(failSave).toHaveBeenCalled());
+            let releasedSleeps = 0;
+            await vi.waitFor(() => {
+                if (releasedSleeps < sleeps.length) {
+                    releasedSleeps = sleeps.length;
+                    sleeps.at(-1)!();
+                }
+                expect(savedFiles().sort()).toEqual(['a.pdf', 'b.pdf', 'c.pdf', 'e.pdf']);
+            });
+            expect(admissions.toSorted((left, right) => left.file.localeCompare(right.file))).toEqual([
+                { file: 'a.pdf', triggers: [first.triggerId] },
+                { file: 'b.pdf', triggers: [first.triggerId] },
+                { file: 'c.pdf', triggers: [first.triggerId, second.triggerId] },
+                { file: 'e.pdf', triggers: [first.triggerId] },
+            ]);
+        } finally {
+            controller.abort();
+            await running;
         }
     });
 

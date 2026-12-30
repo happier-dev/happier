@@ -32,8 +32,17 @@ export type PluginCheckpointedEventAttemptContextV1<TSource> = Readonly<{
     isCurrent(): Promise<boolean>;
 }>;
 
+type CheckpointedObservation = PluginEventObservationV1 & Readonly<{
+    /**
+     * Restricts a live observation to the definitions that were watching when
+     * it arrived. Removed definitions settle without admission, and retries
+     * preserve any already-settled disposition until checkpoint save.
+     */
+    selectDefinition?: (definition: PluginCheckpointedEventSourceDefinitionV1) => boolean;
+}>;
+
 export type PluginCheckpointedEventAttemptResultV1<TCheckpoint> = Readonly<{
-    observations: readonly PluginEventObservationV1[];
+    observations: readonly CheckpointedObservation[];
     /** Opaque provider-owned cursor/CAS witness; the SDK never changes its format. */
     checkpoint?: TCheckpoint;
     complete: boolean;
@@ -92,9 +101,11 @@ export async function processCheckpointedPluginEventAttemptV1(
     return processCheckpointedAttempt(input);
 }
 
+type PendingObservations = Map<string, NonNullable<PluginEventDispositionV1['admissions']> | null>;
+
 async function processCheckpointedAttempt(
-    input: PluginCheckpointedEventAttemptProcessingV1,
-    pendingObservations?: Set<string>,
+    input: Omit<PluginCheckpointedEventAttemptProcessingV1, 'observations'> & Readonly<{ observations: readonly CheckpointedObservation[] }>,
+    pendingObservations?: PendingObservations,
     checkpointOnOccurrenceConflict?: true,
 ): Promise<PluginEventDispositionV1> {
     const admissions: NonNullable<PluginEventDispositionV1['admissions']>[number][] = [];
@@ -102,6 +113,12 @@ async function processCheckpointedAttempt(
     if (!(await input.isCurrent())) return { kind: 'unsettled', admissions };
     for (const observation of input.observations) {
         input.context.signal.throwIfAborted();
+        const occurrenceKey = JSON.stringify([observation.eventRef.localId, observation.occurrenceId]);
+        const retainedAdmissions = pendingObservations?.get(occurrenceKey);
+        if (retainedAdmissions) {
+            admissions.push(...retainedAdmissions);
+            continue;
+        }
         const matching = input.definitions.filter(definition => (
             definition.eventRef.pluginId === observation.eventRef.pluginId
             && definition.eventRef.localId === observation.eventRef.localId
@@ -109,11 +126,11 @@ async function processCheckpointedAttempt(
             && definition.sourceContractVersion === observation.sourceContractVersion
         ));
         if (matching.length === 0) return { kind: 'unsettled', admissions };
-        const occurrenceKey = JSON.stringify([observation.eventRef.localId, observation.occurrenceId]);
-        const accountedObservation = pendingObservations?.has(occurrenceKey)
+        const selected = observation.selectDefinition ? matching.filter(observation.selectDefinition) : matching;
+        const accountedObservation = retainedAdmissions === null
             ? { ...observation, observedDelta: 0 as const } : observation;
         const scopes = new Map<string, PluginEventAdmissionScope>();
-        for (const definition of matching) {
+        for (const definition of selected) {
             const transport = definition.observationTransport;
             if (transport.kind === 'socket') return { kind: 'unsettled', admissions };
             const scope: PluginEventAdmissionScope = transport.kind === 'durablePush'
@@ -121,14 +138,16 @@ async function processCheckpointedAttempt(
                 : { kind: 'checkpointedPull' };
             scopes.set(JSON.stringify(scope), scope);
         }
+        const firstAdmission = admissions.length;
         for (const scope of scopes.values()) {
-            pendingObservations?.add(occurrenceKey);
-            const disposition = await admitPluginEventObservationUnderScopeV1(accountedObservation, input.context, scope, matching, {
+            pendingObservations?.set(occurrenceKey, null);
+            const disposition = await admitPluginEventObservationUnderScopeV1(accountedObservation, input.context, scope, selected, {
                 reportCatalogCurrent: false, checkpointOnOccurrenceConflict,
             });
             if (disposition.admissions !== undefined) admissions.push(...disposition.admissions);
             if (disposition.kind !== 'checkpointSafe') return { ...disposition, admissions };
         }
+        if (observation.selectDefinition) pendingObservations?.set(occurrenceKey, admissions.slice(firstAdmission));
     }
     input.context.signal.throwIfAborted();
     if (!input.complete) return { kind: 'unsettled', admissions };
@@ -147,7 +166,7 @@ type ObserverSourceState = {
 type ObserverState = {
     catalogs: Map<string, CurrentSourceCatalog>;
     sources: Map<string, ObserverSourceState>;
-    pendingObservations: Map<string, Set<string>>;
+    pendingObservations: Map<string, PendingObservations>;
     retiredRevision: string | null;
     owner: string | null;
     adoptedRevision: string | null;
@@ -475,7 +494,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         }
                         let pending = state.pendingObservations.get(key);
                         if (pending === undefined && result.observations.length > 0) {
-                            pending = new Set(); state.pendingObservations.set(key, pending);
+                            pending = new Map(); state.pendingObservations.set(key, pending);
                         }
                         const detached = input.mode !== 'once' && source.observeWhileAdmissionPending === true && result.observations.length > 0;
                         const processing = processCheckpointedAttempt({ context: cycleContext, definitions: group, observations: result.observations, complete: result.complete,

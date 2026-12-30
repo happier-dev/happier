@@ -42,13 +42,15 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFolderArrivalEventSourceAdapter, FOLDER_FILE_ARRIVED_EVENT, FolderFileArrivedPayloadV1Schema } from "../../../../../packages/plugins/machine-services/src/folderArrivalEvents";
+import { createFolderArrivalEventSourceAdapter, FOLDER_FILE_ARRIVED_EVENT, FOLDER_WATCH_SETUP_ACTION_ID, folderArrivalEventActions, FolderFileArrivedPayloadV1Schema } from "../../../../../packages/plugins/machine-services/src/folderArrivalEvents";
 import { projectMachineServiceObservationForSource, projectNativeEventObservationAdmissionInput } from "../../../../../packages/plugins/machine-services/src/machineOutcomeEvents";
 import { MACHINE_SERVICES_PLUGIN_ID } from "../../../../../packages/plugins/machine-services/src/healthSetup";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
+import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext } from "@happier-dev/plugin-sdk/background-services";
+import type { PluginInvocationContext } from "@happier-dev/plugin-sdk";
 import { buildAutomationRunSummaryChangeEntityIdV1, buildAutomationTriggerDispositionChangeEntityIdV1, readWorkflowRunChangeHintV1 } from "@happier-dev/protocol/changes";
 
 import {
@@ -63,6 +65,7 @@ import {
     AutomationEventAdmitHostEvidenceV1Schema,
     AutomationEventAdmitResultV1Schema,
     AutomationEventStoredDefinitionsReadHttpRequestV1Schema,
+    AutomationEventSourcesListInputV1Schema,
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
@@ -163,7 +166,11 @@ import {
 import { claimAutomationRun } from "./automationClaimService";
 import { readAutomationEventStoredDefinitionsV1 } from "./automationEventStoredDefinitionService";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
-import { createAutomation, setAutomationEnabled } from "./automationCrudService";
+import { createAutomation, getAutomation, setAutomationEnabled } from "./automationCrudService";
+import { incrementAutomationEventCatalogRevisionsTx } from "./automationEnabledTransition";
+import { loadAutomationEventStatusProjections } from "./automationEventStatusProjection";
+import { AutomationEventSourceStatusReportError, reportAutomationEventSourceStatusV1 } from "./automationEventSourceStatusService";
+import type { AutomationEventAdoptedDefinitionSetV1 } from "../../../../cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSet";
 import { startAutomationRun } from "./automationRunService";
 import { failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
 import { appendAutomationTriggerDispositionsInTx, listAutomationTriggerDispositionsInSnapshot } from "./automationTriggerDispositionStore";
@@ -238,7 +245,7 @@ type StoredGithubCheckpointRow = Readonly<{
     value: GithubCheckpointRow;
 }>;
 type DynamicEventActionExecutor = (args: DynamicRecord) => Promise<unknown>;
-type DynamicAdoptedDefinitionSet = DynamicRecord & Readonly<{
+type DynamicAdoptedDefinitionSet = DynamicRecord & Pick<AutomationEventAdoptedDefinitionSetV1, "invalidate" | "listPublicProjection"> & Readonly<{
     refresh(signal?: AbortSignal): Promise<unknown>;
     prepareAdmission(params: DynamicRecord): Promise<AsyncIterable<unknown> | null>;
 }>;
@@ -5657,6 +5664,273 @@ describe("Automation Event admission", () => {
         })).resolves.toEqual({ results: [{ kind: "skipped", reason: "occurrenceRejected", checkpointSafe: true }] });
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
     });
+
+    it.each(["retry", "counts", "replacement", "alongside", "failed save"] as const)(
+        "preserves real Folder Watch admission across %s", async scenario => {
+        const directoryPath = await mkdtemp(join(tmpdir(), "happier-folder-full-"));
+        const eventRef = { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: FOLDER_FILE_ARRIVED_EVENT };
+        const materialization = { pluginId: eventRef.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
+        const folderCaller = { ...caller, pluginId: eventRef.pluginId };
+        const controller = new AbortController();
+        const signal = controller.signal;
+        const initialFiles = ["a.pdf", "b.pdf", "c.pdf"];
+        const attempts: Array<{ relativePath: string; triggerIds: string[]; results: readonly Readonly<{ kind: string; reason?: string }>[] }> = [];
+        const checkpoints: unknown[] = [];
+        const actionErrors: unknown[] = [];
+        let failSave = false;
+        let failedSaves = 0;
+        let now = Date.now();
+        let retry: (() => void) | undefined;
+        let invalidateCatalog: (() => void) | undefined;
+        let adoptedSecondTrigger = false;
+        let nextWakeBatch = 0;
+        let observer: Promise<void> | undefined;
+        let releaseAfterAdmission = false;
+
+        // Coalesce the native file settle notifications so this really is a three-file batch.
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const adapter = createFolderArrivalEventSourceAdapter(() => now, (_path, callback) => {
+            if (typeof callback === "function") watcher.on("change", callback);
+            return watcher as ReturnType<NonNullable<Parameters<typeof createFolderArrivalEventSourceAdapter>[1]>>;
+        });
+        const source = { ...adapter, subscribeWake: (wake: Parameters<NonNullable<typeof adapter.subscribeWake>>[0]) =>
+            adapter.subscribeWake!(async sourceInstanceId => {
+                if (nextWakeBatch > 0 && --nextWakeBatch > 0) return;
+                await wake(sourceInstanceId);
+            }) };
+        const drop = async (names: readonly string[]) => {
+            await Promise.all(names.map(name => writeFile(join(directoryPath, name), name)));
+            nextWakeBatch = names.length;
+            for (const name of names) watcher.emit("change", "rename", name);
+        };
+        const completeRuns = async () => {
+            await db.automationRun.updateMany({
+                where: { accountId: ACCOUNT_ID, state: { in: ["queued", "running"] } },
+                data: { state: "succeeded", finishedAt: new Date() },
+            });
+        };
+        const status = async (automationId = AUTOMATION_ID, triggerId = TRIGGER_ID) => {
+            const automation = await getAutomation({ accountId: ACCOUNT_ID, automationId });
+            if (!automation) throw new Error("Missing Folder Watch Workflow");
+            return (await loadAutomationEventStatusProjections({ automations: [automation] })).get(triggerId)?.sourceStatus;
+        };
+        const admitted = (triggerId: string) => attempts.flatMap(attempt =>
+            attempt.results.flatMap((result, index) =>
+                result.kind === "admitted" && attempt.triggerIds[index] === triggerId ? [attempt.relativePath] : [],
+            ),
+        ).sort();
+        const waitFor = async (expectation: () => unknown) => await vi.waitFor(() => {
+            expect(actionErrors).toEqual([]);
+            return expectation();
+        }, { timeout: 2_500 });
+
+        try {
+            await writeFile(join(directoryPath, "before-setup.pdf"), "already present");
+            const chosenMachine = { machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID };
+            const setup = () => folderArrivalEventActions[FOLDER_WATCH_SETUP_ACTION_ID].run(
+                { v: 1, machineId: MACHINE_ID, directoryPath, settleMs: 10 },
+                { chosenMachine, signal } as PluginInvocationContext,
+            );
+            const configured = await setup();
+            const savedDefinition = { eventRef, sourceInstanceId: configured.sourceInstanceId, sourceConfig: configured.sourceConfig };
+            await seed({ ...savedDefinition, payloadSchema: FolderFileArrivedPayloadV1Schema.jsonSchema });
+            const manifest = readStoredPluginManifestV2(readIndexedBundledDeclarationManifest(new URL(
+                "../../../../cli/assets/bundled-plugin-manifests/machine-services.json", import.meta.url,
+            )), eventRef.pluginId);
+            if (!manifest) throw new Error("Missing Machine Services declaration");
+            await db.accountPluginRelease.updateMany({
+                where: { accountId: ACCOUNT_ID, pluginId: eventRef.pluginId },
+                data: { normalizedManifest: { ...manifest, version: PLUGIN_VERSION } },
+            });
+            vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1));
+
+            const sources = await loadCurrentAutomationAdmissionSources();
+            const adopted = sources.createAdoptedDefinitionSet({
+                credentials: { token: "test-token", encryption: null },
+                caller: materialization,
+                occurrenceId: folderCaller.occurrenceId,
+                sourceCustody: folderCaller.sourceCustody,
+                transport: { kind: "checkpointedPull" },
+                occurrenceSignal: signal,
+                isOccurrenceCurrent: () => true,
+                revalidateCallerMaterialization: async () => true,
+                revalidateCallerOccurrence: async () => true,
+                readStoredDefinitions: async ({ input }: DynamicRecord) => {
+                    const page = await readAutomationEventStoredDefinitionsV1({ accountId: ACCOUNT_ID, caller: folderCaller, input });
+                    return Object.defineProperty(page, sources.workflowSubjectIndexSupport, { value: true });
+                },
+                resolveAccountEncryptionCurrentness: async (): Promise<AccountEncryptionCurrentnessResponse> => {
+                    const account = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true, updatedAt: true } });
+                    return { mode: "plain", version: account.seq, updatedAt: account.updatedAt.getTime(),
+                        signingKeyFingerprint: null, contentKeyFingerprint: null, accountScopedWriteV2At: null,
+                        recipientEnvelopeReadiness: { status: "available" } };
+                },
+                resolveAccountEncryptionMaterial: async () => null,
+            });
+            await expect(adopted.refresh()).resolves.toMatchObject({ kind: "adopted" });
+            const context = {
+                plugin: { id: eventRef.pluginId, version: PLUGIN_VERSION },
+                materialization, signal, services: {
+                    events: { host: { subscribe(_scope: unknown, notify: (event: unknown) => void) {
+                        invalidateCatalog = () => notify({ payload: { definitionsChanged: true } });
+                        return { dispose() {} };
+                    } } },
+                    storage: {
+                        daemon: {
+                            get: async () => checkpoints.at(-1) ?? null,
+                            async set(_key: string, value: unknown) {
+                                if (failSave) {
+                                    failSave = false;
+                                    failedSaves += 1;
+                                    throw new Error("Folder checkpoint write failed");
+                                }
+                                checkpoints.push(value);
+                            },
+                        },
+                        account: { kv: { get: async () => null } },
+                    },
+                    actions: {
+                        getCurrentExecutionRouting: async () => ({ machineId: MACHINE_ID, serverIdentityId: SERVER_IDENTITY_ID }),
+                        async execute(id: string, raw: unknown) {
+                            try {
+                                if (id === "automation.event.sources.list") {
+                                    const page = await adopted.listPublicProjection({
+                                        accountId: ACCOUNT_ID, input: AutomationEventSourcesListInputV1Schema.parse(raw), signal,
+                                    });
+                                    if (page.kind === "page" && page.definitions.some(item => item.triggerId === SECOND_TRIGGER_ID)) {
+                                        adoptedSecondTrigger = true;
+                                    }
+                                    return page;
+                                }
+                                if (id === "automation.event.source.status.report") {
+                                    return await reportAutomationEventSourceStatusV1({ accountId: ACCOUNT_ID, caller: folderCaller, input: raw });
+                                }
+                                if (id !== "automation.event.admit") throw new Error(`Unexpected Folder Watch Action: ${id}`);
+                                const request = AutomationEventAdmitInputV1Schema.parse(raw);
+                                const result = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller: folderCaller, input: raw });
+                                const payload = FolderFileArrivedPayloadV1Schema.parse(request.payload);
+                                attempts.push({ relativePath: payload.relativePath, triggerIds: request.definitions.map(item => item.triggerId),
+                                    results: result.results });
+                                if (releaseAfterAdmission) await completeRuns();
+                                return result;
+                            } catch (error) {
+                                // A status in flight while the old Workflow is turned off can
+                                // legitimately lose its Home currentness check.
+                                if (!(scenario === "replacement" && id === "automation.event.source.status.report"
+                                    && error instanceof AutomationEventSourceStatusReportError && error.code === "definition_not_current")) {
+                                    actionErrors.push(error);
+                                }
+                                throw error;
+                            }
+                        },
+                    },
+                },
+            } as unknown as BackgroundServiceContext;
+            observer = runCheckpointedPluginEventObserverV1({ context, source, now: () => now,
+                sleep: async (delay, waiting) => await new Promise<void>(resolve => {
+                    const cancel = () => { retry = undefined; resolve(); };
+                    waiting.addEventListener("abort", cancel, { once: true });
+                    retry = () => {
+                        waiting.removeEventListener("abort", cancel);
+                        retry = undefined;
+                        now += delay;
+                        resolve();
+                    };
+                }),
+            });
+            await waitFor(() => expect(checkpoints).toHaveLength(1));
+            expect(attempts).toEqual([]);
+            await drop(["control.pdf"]);
+            await waitFor(() => expect(checkpoints).toHaveLength(2));
+            expect(admitted(TRIGGER_ID)).toEqual(["control.pdf"]);
+            expect(await status()).toMatchObject({ observedCount: 1, admittedCount: 1 });
+
+            if (scenario === "failed save") {
+                failSave = true;
+                await drop(initialFiles.slice(0, 2));
+                await waitFor(() => expect(failedSaves).toBe(1));
+                await waitFor(() => expect(retry).toBeDefined());
+                retry!();
+                await waitFor(() => expect(checkpoints).toHaveLength(3));
+                expect(attempts.map(attempt => attempt.relativePath).sort()).toEqual(["a.pdf", "b.pdf", "control.pdf"]);
+                expect(await status()).toMatchObject({ observedCount: 3, admittedCount: 3 });
+                return;
+            }
+
+            // The Free plan allows three active Runs. The control file has taken
+            // the first place; these earlier Runs occupy the other two.
+            const scheduledAt = new Date();
+            await db.automationRun.createMany({ data: ["already-running-1", "already-running-2"].map(id =>
+                pluginEventCapacityRunSeed({ id, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID,
+                    sourceSelectorId: SOURCE_SELECTOR_ID, occurrenceId: id, scheduledAt, dueAt: scheduledAt })) });
+            await drop(initialFiles);
+            await waitFor(() => expect(attempts.at(-1)?.results).toEqual([
+                { kind: "blocked", reason: "capacity", checkpointSafe: false },
+            ]));
+            await waitFor(async () => expect(await status()).toMatchObject({ code: "capacityBlocked", observedCount: 2, admittedCount: 1 }));
+            expect(checkpoints).toHaveLength(2);
+            await completeRuns();
+
+            if (scenario === "retry") {
+                await waitFor(() => expect(retry).toBeDefined());
+                retry!();
+                await waitFor(() => expect(checkpoints).toHaveLength(3));
+                expect(admitted(TRIGGER_ID)).toEqual([...initialFiles, "control.pdf"]);
+                expect(await status()).toMatchObject({ observedCount: 4, admittedCount: 4 });
+                expect(retry).toBeUndefined();
+                return;
+            }
+
+            releaseAfterAdmission = true;
+            if (scenario === "replacement" || scenario === "alongside") {
+                const configuredNext = await setup();
+                expect(configuredNext.sourceInstanceId).toBe(configured.sourceInstanceId);
+                await inTx(async tx => {
+                    if (scenario === "replacement") await tx.automation.update({ where: { id: AUTOMATION_ID }, data: { enabled: false } });
+                    await tx.automation.create({ data: {
+                        id: SECOND_AUTOMATION_ID, accountId: ACCOUNT_ID, name: "New Folder Workflow", enabled: true,
+                        targetType: "new_session", templateVersion: 1,
+                        templateCiphertext: strictEventDefinitionRecipe({ prompt: "New Folder Workflow" }),
+                        triggers: { create: {
+                            id: SECOND_TRIGGER_ID, kind: "pluginEvent", enabled: true, revision: 1,
+                            eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId: SECOND_SOURCE_SELECTOR_ID,
+                            sourceContractVersion: 1, observationTransport: "checkpointedPull", watcherMachineId: MACHINE_ID,
+                            watcherMachineInstallationId: MACHINE_INSTALLATION_ID, watcherPluginId: eventRef.pluginId,
+                            watcherMaterializationId: MATERIALIZATION_ID,
+                            definitionEnvelope: triggerDefinitionEnvelope({ ...savedDefinition, automationId: SECOND_AUTOMATION_ID,
+                                triggerId: SECOND_TRIGGER_ID, sourceSelectorId: SECOND_SOURCE_SELECTOR_ID,
+                                sourceInstanceId: configuredNext.sourceInstanceId, sourceConfig: configuredNext.sourceConfig }),
+                        } },
+                        assignments: { create: { enabled: true, machineId: MACHINE_ID } },
+                    } });
+                    await incrementAutomationEventCatalogRevisionsTx(tx, [ACCOUNT_ID]);
+                });
+                adopted.invalidate?.();
+                invalidateCatalog!();
+                await waitFor(() => expect(adoptedSecondTrigger).toBe(true));
+            }
+            await drop(["d.pdf"]);
+            const currentTrigger = scenario === "replacement" ? SECOND_TRIGGER_ID : TRIGGER_ID;
+            await waitFor(() => expect(admitted(currentTrigger)).toContain("d.pdf"));
+            if (scenario === "replacement" || scenario === "alongside") {
+                await waitFor(() => expect(admitted(SECOND_TRIGGER_ID)).toContain("d.pdf"));
+                expect(admitted(SECOND_TRIGGER_ID)).toEqual(["d.pdf"]);
+                await waitFor(async () => expect(await status(SECOND_AUTOMATION_ID, SECOND_TRIGGER_ID))
+                    .toMatchObject({ observedCount: 1, admittedCount: 1 }));
+            }
+            if (scenario !== "replacement") {
+                expect(admitted(TRIGGER_ID)).toEqual([...initialFiles, "control.pdf", "d.pdf"]);
+                await waitFor(async () => expect(await status()).toMatchObject({ observedCount: 5, admittedCount: 5 }));
+            } else {
+                expect(admitted(TRIGGER_ID)).toEqual(["control.pdf"]);
+            }
+        } finally {
+            controller.abort();
+            await observer;
+            vi.unstubAllEnvs();
+            await rm(directoryPath, { recursive: true, force: true });
+        }
+    }, 30_000);
 
     it("admits one Run for a folder arrival edited after a failed checkpoint save", async () => {
         const directory = await mkdtemp(join(tmpdir(), "happier-folder-admission-"));

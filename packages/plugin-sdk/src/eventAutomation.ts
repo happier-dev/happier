@@ -612,6 +612,10 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
             result,
         }];
     });
+    const retryCode = admitted.results.some(result => result.kind === 'blocked' && result.reason === 'temporarilyUnavailable')
+        ? 'temporarilyUnavailable'
+        : scope.kind === 'checkpointedPull' && admitted.results.some(result => result.kind === 'blocked' && result.reason === 'capacity')
+            ? 'capacityBlocked' : undefined;
     return {
         kind: admitted.results.length === matchingDefinitions.length && reports.every((report, index) => {
             const result = admitted.results[index];
@@ -621,8 +625,7 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
         })
             ? 'checkpointSafe' : 'unsettled',
         admissions,
-        ...(admitted.results.some(result => result.kind === 'blocked' && result.reason === 'temporarilyUnavailable')
-            ? { failure: { code: 'temporarilyUnavailable', retryable: true } } : {}),
+        ...(retryCode === undefined ? {} : { failure: { code: retryCode, retryable: true } }),
     };
 }
 
