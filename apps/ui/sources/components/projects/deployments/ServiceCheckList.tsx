@@ -32,7 +32,7 @@ import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
 import { ServiceCheckResponseTrend, serviceCheckHasResponseTrend } from './ServiceCheckResponseTrend';
 import { MetricCheckActionsContext, metricCheckByline, metricCheckListFacts, metricCheckRests, metricCheckState, metricCheckSummary, type MetricCheckListRow } from './metricCheckRows';
-import { openMetricCheckRow, useMetricCheckNow, useMetricCheckRowActions } from './useMetricCheckRowActions';
+import { useMetricCheckNow, useMetricCheckRowActions } from './useMetricCheckRowActions';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
@@ -256,7 +256,7 @@ function ServiceCheckListBody(
         key === null
           ? undefined
           : listed.find((candidate) => candidate.key === String(key));
-      if (row?.kind === 'metricCheck') void openMetricCheckRow(metricActions, row.metric);
+      if (row?.kind === 'metricCheck') metricActions?.openDetails(row.metric);
       else if (row) onSelect(row);
     },
     [listed, metricActions, onSelect],

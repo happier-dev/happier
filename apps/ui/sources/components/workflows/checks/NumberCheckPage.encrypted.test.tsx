@@ -6,7 +6,7 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { act, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -18,13 +18,14 @@ const TRIGGER = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
 // HTTP, credentials and native rendering are the boundaries; which checks there are and what the page says stay real.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
-    .createExpoRouterMock({ params: { automation: 'signups-check', trigger: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf' } }).module);
+const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => route.params }));
+vi.mock('expo-router', () => router.module);
 
 const account = createProviderSettingsAccountHarness();
 afterEach(async () => { await account.reset(); });
 
-it('finds an encrypted Account’s check by what its Home kept of it, and says that the numbers aren’t there', async () => {
+it('opens an encrypted Account’s check from Monitoring and says that the numbers aren’t there', async () => {
     const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: AUTOMATION, revision: 1, triggerId: TRIGGER });
     const home = createWorkflowAutomationHttpBoundary();
     // Nothing the Home hands out says that this delivery is a check: only its kept looks do.
@@ -38,11 +39,15 @@ it('finds an encrypted Account’s check by what its Home kept of it, and says t
     let looksAsked = false;
     let releaseLooks = () => {};
     const looksRead = new Promise<void>(resolve => { releaseLooks = resolve; });
+    const serverId = `srv_${'f'.repeat(32)}`;
     await account.restore({
-        accountId: 'owner-account', currentAccount: true, serverIdentityId: `srv_${'f'.repeat(32)}`, e2eeSecret: new Uint8Array(32).fill(7),
+        accountId: 'owner-account', currentAccount: true, serverIdentityId: serverId, e2eeSecret: new Uint8Array(32).fill(7),
         features, waivedActions: [WORKFLOW_TRIGGER_LIST_ACTION_ID],
         httpAnswers: {
             'POST /v3/automations/query': { select: async (_body, request) => {
+                if ((_body as { savedHealthWatchers?: unknown }).savedHealthWatchers) {
+                    return { status: 200, body: { savedHealthWatchers: [], nextCursor: null } };
+                }
                 const response = await home.handle(new URL(request.url), request.init);
                 if (!response) throw new Error('Expected the Home Automation census');
                 return { status: response.status, body: await response.json() };
@@ -57,14 +62,27 @@ it('finds an encrypted Account’s check by what its Home kept of it, and says t
             } },
         },
     });
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
+    const { WorkspaceRouteBody: Monitoring } = await import('@/app/(app)/monitoring/index');
+    const monitoring = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider><Monitoring /></AppPaneProvider></InboxArtifactSourceBoundary>);
+    const rowId = `monitoring.metric.row.${AUTOMATION}.${TRIGGER}`;
+    let openBeforeRetirement: (() => void) | undefined;
+    try {
+        await waitForHomeGovernance(() => expect(looksAsked).toBe(true));
+        expect(monitoring.findByTestId(rowId)).toBeNull();
+        releaseLooks();
+        await waitForHomeGovernance(() => expect(monitoring.findByTestId(rowId)).not.toBeNull());
+        openBeforeRetirement = monitoring.root.findAll(node => node.props.testID === rowId && typeof node.props.onPress === 'function')[0]?.props.onPress;
+        await monitoring.pressByTestIdAsync(rowId);
+        const [href] = router.spies.push.mock.lastCall ?? [];
+        expect(href).toBe(`/monitoring/check?automation=${AUTOMATION}&trigger=${TRIGGER}&serverId=${encodeURIComponent(serverId)}`);
+        route.params = Object.fromEntries(new URL(String(href), 'https://app.test').searchParams);
+    } finally { await monitoring.unmount(); }
+
     const { NumberCheckPage } = await import('./NumberCheckPage');
     const screen = await renderScreen(<NumberCheckPage />);
     try {
-        // The check is known, but not yet that it is one: the page keeps loading instead of denying it.
-        await waitForHomeGovernance(() => expect(looksAsked).toBe(true));
-        expect(screen.findByTestId('number-check.missing')).toBeNull();
-        expect(screen.findByTestId('number-check.loading')).not.toBeNull();
-        releaseLooks();
         await waitForHomeGovernance(() => expect(screen.findByTestId('number-check.sealed')).not.toBeNull());
         expect(screen.findByTestId('number-check.missing')).toBeNull();
         expect(screen.findByTestId('number-check.chart')).toBeNull();

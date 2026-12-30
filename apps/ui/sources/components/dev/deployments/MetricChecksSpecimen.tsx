@@ -103,14 +103,14 @@ export function MetricChecksSpecimen(props: Readonly<{ state: MetricChecksState;
     return [row.key, now ? [...readings, now] : readings];
   })), [asked, source]);
   const actions = React.useMemo((): MetricCheckRowActions => {
-    if (state === 'refused') return { open: REFUSED, pause: REFUSED, resume: REFUSED, stop: REFUSED,
+    if (state === 'refused') return { openDetails: NOTHING, open: REFUSED, pause: REFUSED, resume: REFUSED, stop: REFUSED,
       checkNow: { accountLifetime: NEVER_RETIRES, look: async () => { throw new WorkflowActionError({ rawCode: 'machine_offline', message: 'machine_offline' }); } } };
     const write = (key: string, next: MetricCheckRow['state'] | undefined) => setChanged((current) => {
       const copy = new Map(current);
       if (next === undefined) copy.delete(key); else copy.set(key, next);
       return copy;
     });
-    return { open: async () => {}, pause: async (row, until) => write(row.key, { kind: 'paused', until }),
+    return { openDetails: NOTHING, open: async () => {}, pause: async (row, until) => write(row.key, { kind: 'paused', until }),
       resume: async (row) => write(row.key, UNKNOWN),
       stop: async (row) => { write(row.key, { kind: 'stopped' }); return { undo: async () => write(row.key, row.state) }; },
       checkNow: { accountLifetime: NEVER_RETIRES, look: async (row) => {

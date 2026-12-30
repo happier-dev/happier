@@ -27,6 +27,8 @@ export type MetricCheckListRow = Readonly<{
 
 /** What a row's menu and its press do; the page binds them to the Account it shows. */
 export type MetricCheckRowActions = Readonly<{
+  openDetails: (row: MetricCheckRow) => void;
+  /** Open the editor for an explicit Change action. */
   open: (row: MetricCheckRow) => Promise<void>;
   /** Left out while a check can only be stopped: the menu then offers no pause. */
   pause?: (row: MetricCheckRow, until: number) => Promise<void>;

@@ -17,6 +17,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
 
 import { lookAtMonitoringMetricNow } from './monitoringCheckNow';
+import { buildNumberCheckHref } from './numberCheckRoute';
 
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
 export type MetricCheckValue<T> = Readonly<{ kind: 'available'; value: T }> | Readonly<{ kind: 'unavailable' }>;
@@ -375,6 +376,9 @@ export async function stopMonitoringMetricCheck(row: MetricCheckRow, lifetime: S
 
 /** What can be done with a check of a number of this Account, from Monitoring and from the notice it sent. */
 export const monitoringMetricCheckActions = (lifetime: ServerAccountScopeLifetime) => ({
+    openDetails: ({ automationId, triggerId }: MetricCheckRow) => {
+        if (lifetime.isCurrent()) router.push(buildNumberCheckHref({ automationId, triggerId, serverId: lifetime.scope.serverId }));
+    },
     open: (row: MetricCheckRow) => openMonitoringMetricCheck(row, lifetime),
     pause: (row: MetricCheckRow, until: number) => pauseMonitoringMetricCheck(row, until, lifetime),
     resume: (row: MetricCheckRow) => resumeMonitoringMetricCheck(row, lifetime),
