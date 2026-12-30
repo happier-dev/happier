@@ -451,6 +451,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
         built: (params: Readonly<{ n: number }>) => string;
         noPictureYet: string;
         notLookedAt: string;
+        historyGoesToo: (params: Readonly<{ file: string }>) => string;
         compare: (params: Readonly<{ n: number }>) => string;
     }>;
 }>;
@@ -918,5 +919,6 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             noPictureYet: 'No picture yet',
             notLookedAt: 'Not looked at',
             compare: ({ n }) => `Compare the design and Built ${n}`,
+            historyGoesToo: ({ file }) => `The Built history of ${file} goes with it.`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "en">;

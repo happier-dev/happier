@@ -5035,6 +5035,7 @@ const artifactsBrowserTranslations = { ru: {
             noPictureYet: 'Изображения пока нет',
             notLookedAt: 'Не просмотрено',
             compare: ({ n }) => `Сравнить дизайн и Сборка ${n}`,
+            historyGoesToo: ({ file }) => `История сборок файла ${file} тоже будет удалена.`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "ru">;
 

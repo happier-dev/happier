@@ -25,6 +25,7 @@ export const DESIGN_ACTION_IDS = {
     mixApply: 'mix/apply', mixHandoff: 'mix/handoff',
     commentsList: 'comments/list', commentsReply: 'comments/reply', commentsAskAgent: 'comments/ask-agent',
     proposalsCreate: 'proposals/create', proposalsDecide: 'proposals/decide',
+    builtPrepareRepo: 'built/prepare-repo',
     builtSave: DESIGN_BUILD_SAVE_ACTION_REF_V1.localId, builtList: 'built/list', builtRead: 'built/read', builtAccept: 'built/accept', builtDelete: 'built/delete',
     previewPublish: 'preview/publish', previewList: 'preview/list', previewFreeze: 'preview/freeze',
     assetsImport: 'assets/import', assetsAdd: 'assets/add', assetsRemoveBackground: 'assets/remove-background', fontsAdd: 'fonts/add',

@@ -44,11 +44,16 @@ export const DesignBuildObservationV1Schema = z.strictObject({
     continuity: z.strictObject({ placeId: designId, conditionId: designId }).optional()
         .describe("Give each new observation a placeId and conditionId. For a recurring observation, copy continuity unchanged from built/read. Keep reporting differences the person marked fine without changing them."),
 });
+export const DesignRepoBuildSelectionV1Schema = z.strictObject({
+    kind: z.literal('repo'), ref: DesignRepoRefSchema, revision: DesignRepoSaveBasisSchema,
+});
+export type DesignRepoBuildSelectionV1 = z.output<typeof DesignRepoBuildSelectionV1Schema>;
+
 const buildFacts = {
     selection: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('revision'), revision }),
         z.strictObject({ kind: z.literal('mix'), work: DesignWorkV1Schema }),
-        z.strictObject({ kind: z.literal('repo'), ref: DesignRepoRefSchema, revision: DesignRepoSaveBasisSchema }),
+        DesignRepoBuildSelectionV1Schema,
     ]),
     source: z.strictObject({ commit: z.string().optional(), workFolder: z.string().optional() }).optional(),
     title: z.string().optional(), note: z.string().optional(), pictureBy: z.literal('person').optional(),

@@ -269,7 +269,7 @@ describe('Artifacts browser folders view', () => {
         } else if (selected) {
             // The selection's one question named it already.
             expect(Modal.confirm).not.toHaveBeenCalled();
-            expect(describeSelectedArtifactRemoval('Notes', opened)).toBe('Notes: projects.dashboard.deleteConfirmBody');
+            expect(await describeSelectedArtifactRemoval('Notes', opened)).toBe('Notes: projects.dashboard.deleteConfirmBody');
         } else {
             expect(Modal.confirm).toHaveBeenCalledTimes(1);
             // A dashboard is confirmed as a dashboard, by name, not as an "artifact".

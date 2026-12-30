@@ -4927,6 +4927,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             noPictureYet: '还没有图片',
             notLookedAt: '尚未查看',
             compare: ({ n }) => `比较设计与成品 ${n}`,
+            historyGoesToo: ({ file }) => `${file} 的成品历史也会一并删除。`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "zh-Hans">;
 

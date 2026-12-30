@@ -10,6 +10,7 @@ import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema, openDesignArtifactRef } from './designActions.js';
 import { groupDesignProposalOperations, startsDesignDiscussion } from './designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema } from './designProposalContracts.js';
+import { requireEditableDesignArtifact } from '../artifacts/designRepoBuildSource.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { DesignImprovementRoundIdentitySchema, type DesignImprovementRoundIdentity } from '../ui/designDisplayedRevision.js';
 import { designId } from '../artifacts/designMarkup.js';
@@ -61,6 +62,7 @@ type CanvasEditCandidateArgs = Parameters<PrepareCanvasEditCandidateV1>;
 /** The Work with the proposed edit applied. Says why when the edit doesn't fit the design. */
 function applyCanvasEdit(proposal: Pick<CanvasEditCandidateArgs[0], 'target' | 'operations'>, artifact: CanvasEditCandidateArgs[1],
     bytes: CanvasEditCandidateArgs[2], options: Parameters<typeof decodeDesignWorkContent>[2]) {
+    requireEditableDesignArtifact(artifact.header);
     const { work, media } = decodeDesignWorkContent(artifact, bytes, options);
     const { target } = proposal;
     const frame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;

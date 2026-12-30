@@ -8,6 +8,7 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport, ProtocolComposerAttachmentAuthorValueV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
+import { DesignRepoBuildSelectionV1Schema, type DesignRepoBuildSelectionV1 } from '../artifacts/designBuildManifestV1.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designPackageAssetIdFromSha256, encodeDesignPackageV1, fontFaceIdentityKey, includeDesignWorkAssetIds, prepareDesignWorkMedia,
     type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
@@ -48,7 +49,10 @@ const mixReference = z.strictObject({
     destination: pinnedFrame,
     variants: z.array(variantReference),
 });
-type MixReferences = z.infer<typeof mixReference> & Readonly<{ intentNotes?: z.infer<typeof intentNotes> }>;
+type MixReferences = z.infer<typeof mixReference> & Readonly<{
+    intentNotes?: z.infer<typeof intentNotes>;
+    repoSelection?: DesignRepoBuildSelectionV1;
+}>;
 const authoredVariants = z.array(variantReference.extend({ instruction }));
 const intentNote = z.string().trim().min(1).optional();
 const intentNotes = z.strictObject({
@@ -68,6 +72,7 @@ const draftBundle = z.object({
     }),
 });
 const mixAttachmentValue = mixReference.extend({
+    repoSelection: DesignRepoBuildSelectionV1Schema.optional(),
     intent: z.enum(['mix', DESIGN_AUTOMATIC_BUILD_INTENT]).optional(),
     intentNotes,
     displayedSelection: displayedSelection.optional(),
@@ -113,6 +118,7 @@ const handoffTarget = {
 const handoffInput = z.union([z.strictObject({
     ...mixShape,
     intentNotes,
+    repoSelection: DesignRepoBuildSelectionV1Schema.optional(),
     draftFrame: DesignFrameV1Schema.optional(),
     breakpointProjection: DesignBreakpointProjectionSchema.optional(),
     displayedSelection: displayedSelection.optional(),
@@ -157,7 +163,7 @@ function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>) {
 
 function automaticBuildDispatchContext(value: z.infer<typeof mixAttachmentValue>) {
     if (!value.unsaved) {
-        return { ...value, selection: { kind: 'revision', revision: value.destination.revision } };
+        return { ...value, selection: value.repoSelection ?? { kind: 'revision', revision: value.destination.revision } };
     }
     const { destination: { frame, tokens, assetIds, viewports } } = draftBundle.parse(value.bundle);
     const { frameId, frameRevision } = value.destination;
@@ -202,8 +208,8 @@ function createPinnedDesignFrameReader(context: PluginAccountActionContext, read
         const key = designPanelVariantRevisionKey({ ...ref, revision });
         let pending = reads.get(key);
         if (!pending) {
-            pending = openDesignWorkRevision(context, ref, revision, readAssets ? undefined : prepareSnapshotRewrite
-                ? { prepareSnapshotRewrite: true } : { includeAssets: false });
+            pending = openDesignWorkRevision(context, ref, revision, prepareSnapshotRewrite
+                ? { purpose: 'edit', prepareSnapshotRewrite: true } : readAssets ? undefined : { includeAssets: false });
             reads.set(key, pending);
         }
         const basis = await pending;
@@ -467,6 +473,9 @@ export function designImplementMessage(references: MixReferences, composed: Read
     }
     // A saved frame can be opened by its pinned revision. Keep the chosen sizes and states in the fallback.
     const value = inline ? attachment : { ...attachment, value: { ...identity, views: { viewports, modeIds }, bundleStatus: 'attachment_limit' } };
+    if (!inline && references.repoSelection && !ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(value).success) {
+        refuse('attachment_too_large', 'This repository selection is too large to attach.');
+    }
     return {
         text: DESIGN_BUILD_MESSAGE,
         attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value }],
@@ -537,6 +546,9 @@ export const designMixActions = {
             if (input.draftFrame && (input.variants.length || input.draftFrame.frameId !== input.destination.frameId)) {
                 refuse('design_invalid_edit', 'Send the selected draft on its original frame.');
             }
+            if (input.repoSelection && (input.draftFrame || input.variants.length)) {
+                refuse('design_invalid_edit', 'Send the saved repository frame for this revision.');
+            }
             const opened = await openMix(context, input, 'handoff');
             const mix = input.variants.length ? prepareMix(input, opened) : undefined;
             if (mix?.media) unavailableAsset(mix.media.firstMissingPart);
@@ -545,6 +557,7 @@ export const designMixActions = {
                 destination: input.destination,
                 variants: input.variants.map(({ instruction: _instruction, ...variant }) => variant),
                 ...(input.intentNotes === undefined ? {} : { intentNotes: input.intentNotes }),
+                ...(input.repoSelection ? { repoSelection: input.repoSelection } : {}),
             };
             const message = designImplementMessage(references, { ...composed, breakpointProjection: input.breakpointProjection },
                 { selection: input.displayedSelection, instructions: authoredInstructions(input) }, input.draftFrame);

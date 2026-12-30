@@ -1094,7 +1094,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(studio.root.querySelector('#work')?.textContent).toContain('Pricing from Git');
   expect(studio.root.querySelector('#work [aria-label="Comments"]')).toBeNull();
   expect(studio.root.querySelector('#work')?.textContent).not.toContain('History');
-  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read]);
+  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read, DESIGN_ACTION_IDS.builtList]);
 
   await setRepoHeadline(studio.root, 'Edit one');
   await setRepoHeadline(studio.root, 'Edit two');
@@ -1352,6 +1352,8 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
       return presentations.filter(result => !result.ok && result.errorCode === 'version_mismatch').length === 1
         ? hostNotice.promise : lateNotice.promise;
     }, workAction: (id, value) => {
+    // Nothing was built of this one; the calls watched below are the editor's own.
+    if (id === DESIGN_ACTION_IDS.builtList) return Promise.resolve({ builds: [] });
     const firstRead = readPaths.length;
     const invoke = () => account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
     const hold = id === DESIGN_ACTION_IDS.viewports || id === DESIGN_ACTION_IDS.pages || id === DESIGN_ACTION_IDS.restore
@@ -2995,12 +2997,14 @@ it.each(['Back result', 'Back failure', 'checkout picker failure', 'checkout rou
 it.each(['project', 'session'] as const)('opens the exact File Tree manifest in the %s Studio destination', async owner => {
   const { workspaceId, machineId, path } = REPO;
   const studio = await mountStudio({ fileViewer: { owner, checkout: { workspaceId, machineId, path } }, async workAction(id, value) {
+    if (id === DESIGN_ACTION_IDS.builtList) return { builds: [] };
     expect(id).toBe(DESIGN_ACTION_IDS.read);
     expect(value).toEqual({ ref: REPO, includeAssets: 'scene' });
     return repoOpen(repoWork('File Tree work', 91), '9');
   } });
   expect(repoHeadline(studio.root).textContent).toBe('File Tree work');
-  expect(studio.executeAction).toHaveBeenCalledTimes(1);
+  // One read of the design, one of what was built of it.
+  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read, DESIGN_ACTION_IDS.builtList]);
 });
 
 it.each(['project', 'session'] as const)('reopens an alternate checkout from the %s File Tree in the Studio page', async owner => {

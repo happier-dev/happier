@@ -4948,6 +4948,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             noPictureYet: '還沒有圖片',
             notLookedAt: '尚未查看',
             compare: ({ n }) => `比較設計與成品 ${n}`,
+            historyGoesToo: ({ file }) => `${file} 的成品歷史也會一併刪除。`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "zh-Hant">;
 

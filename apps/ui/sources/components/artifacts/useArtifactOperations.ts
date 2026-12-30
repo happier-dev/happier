@@ -23,7 +23,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { createArtifactActionsClient, createMountedArtifactActionExecute } from './artifactActionsClient';
-import { artifactRemovalWithdrawsPublicLink, describePublicLinkRemoval } from './confirmSelectedRemoval';
+import { artifactRemovalWithdrawsPublicLink, describeArtifactRemoval, describePublicLinkRemoval } from './confirmSelectedRemoval';
 import { artifactViewRoute, classifyArtifactViewKind, isArtifactProseDocument, isArtifactTextDocument, opensInArtifactView, type ArtifactBrowserArtifact } from './artifactBrowserModel';
 import { artifactKindLabel } from './artifactKindPresentation';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
@@ -182,7 +182,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 confirmText: t('artifacts.delete'), destructive: true,
             })
             : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }),
-                describePublicLinkRemoval(t('approvals.irreversibleNote'), hasOpenPublicLink), {
+                describePublicLinkRemoval(await describeArtifactRemoval(artifact), hasOpenPublicLink), {
                 confirmText: t('artifacts.delete'), destructive: true,
             });
         if (!confirmed || !mounted.isCurrent() || !deletions.begin(artifact.id)) return null;

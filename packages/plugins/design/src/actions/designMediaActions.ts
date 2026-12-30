@@ -96,7 +96,7 @@ type OpenRepoDestination = Readonly<{ ref: DesignRepoRef; checkout: DesignRepoCh
 async function addDaemonMedia(context: PluginInvocationContext, input: MediaDestination,
     acquire: (destination?: OpenRepoDestination) => Promise<AcquiredMedia>) {
     if ('artifactId' in input) {
-        const basis = await openDesignWorkContent(context, input.artifactId);
+        const basis = await openDesignWorkContent(context, input.artifactId, { purpose: 'edit' });
         if (!basis.artifact.access || basis.artifact.access === 'view') {
             throw new PluginError({ code: 'forbidden', message: 'The Artifact is view-only.' });
         }
@@ -162,7 +162,7 @@ export const designMediaActions = {
             if ('repoSaveBasis' in input) {
                 return addRepoImage(context, input.ref, input.repoSaveBasis, asset);
             }
-            return addArtifactMedia(context, await openWork(context, input.ref), input.expectedRevision, async () => ({ assets: [asset], faces: [] }));
+            return addArtifactMedia(context, await openWork(context, input.ref, { purpose: 'edit' }), input.expectedRevision, async () => ({ assets: [asset], faces: [] }));
         }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref',
             // The question names the Design and the kind of picture; its bytes stay in the details.
             confirmationFields: [{ path: 'ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } },

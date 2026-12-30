@@ -5023,6 +5023,7 @@ const artifactsBrowserTranslations = { ca: {
             noPictureYet: 'Encara sense imatge',
             notLookedAt: 'Sense mirar',
             compare: ({ n }) => `Compara el disseny amb Versió construïda ${n}`,
+            historyGoesToo: ({ file }) => `L’historial de versions construïdes de ${file} també s’esborra.`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "ca">;
 

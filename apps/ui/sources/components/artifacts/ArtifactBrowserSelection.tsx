@@ -62,7 +62,7 @@ export function ArtifactBrowserSelection(props: Readonly<{
         setRunning(true);
         try {
             const targets = removable.map(artifact => ({ label: artifact.title || t('artifacts.untitled'), artifact }));
-            if (!await confirmSelectedRemoval(targets.map(({ label, artifact }) => describeSelectedArtifactRemoval(label, artifact)),
+            if (!await confirmSelectedRemoval(await Promise.all(targets.map(({ label, artifact }) => describeSelectedArtifactRemoval(label, artifact))),
                 t('artifacts.delete'), removable.some(artifactRemovalWithdrawsPublicLink))) return;
             await executeCatalogActionTargets(targets.map(({ label, artifact }) => ({ label,
                 execute: () => operations.removeArtifact(artifact, false, true, 'bulk') })));

@@ -4,11 +4,25 @@ import { Modal } from '@/modal';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
 
+/** What was built of a repository Design is kept with a copy at Home, and goes with that copy. */
+async function describeKeptBuilds(artifact: DecryptedArtifact): Promise<string | null> {
+    const header = artifact.rawHeader ?? artifact.header ?? {};
+    if (!('repoBuildSource' in header)) return null;
+    const { readDesignRepoBuildSource } = await import('@happier-dev/plugins-design/repo-build-source');
+    const source = readDesignRepoBuildSource({ ...header });
+    return source ? t('artifacts.browser.designBuild.historyGoesToo', { file: source.ref.path }) : null;
+}
+
+/** What the question before a document is deleted says under its name. */
+export async function describeArtifactRemoval(artifact: DecryptedArtifact): Promise<string> {
+    return [await describeKeptBuilds(artifact), t('approvals.irreversibleNote')].filter(Boolean).join('\n\n');
+}
+
 /** A selected document by its name; a dashboard also says what goes with it, as its own question does. */
-export function describeSelectedArtifactRemoval(label: string, artifact: DecryptedArtifact): string {
+export async function describeSelectedArtifactRemoval(label: string, artifact: DecryptedArtifact): Promise<string> {
     if (artifact.isDecrypted === false) return `${label}: ${t('artifacts.browser.locked.deleteBody')}`;
     return (artifact.rawHeader ?? artifact.header ?? {}).kind === WIDGET_SURFACE_ARTIFACT_KIND_V1
-        ? `${label}: ${t('projects.dashboard.deleteConfirmBody')}` : label;
+        ? `${label}: ${t('projects.dashboard.deleteConfirmBody')}` : [label, await describeKeptBuilds(artifact)].filter(Boolean).join(': ');
 }
 
 export function artifactRemovalWithdrawsPublicLink(artifact: Pick<DecryptedArtifact, 'publicAudience' | 'hasOpenDesignPreviewLink' | 'hasOpenLinkedPublication'>): boolean {

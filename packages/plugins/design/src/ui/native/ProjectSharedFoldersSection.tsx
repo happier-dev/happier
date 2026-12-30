@@ -5,6 +5,7 @@ import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 as folderActions, isPluginActionAp
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiActionResultFor, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
+import { withoutRepoBuildHistory } from '../../artifacts/designRepoBuildSource.js';
 import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
 import { errorText } from './designNativeActions.js';
 import { say } from '../designText.js';
@@ -56,6 +57,7 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
     artifactRequest.current = request.signal;
     setArtifacts({ folderId: selected, pending: true });
     void hostApi.executeAction('artifact.list', { sharedFolderId: selected }, { signal: request.signal })
+      .then(withoutRepoBuildHistory)
       .then(page => {
         if (!request.signal.aborted) setArtifacts({ folderId: selected, page, pending: false });
       })
@@ -79,7 +81,7 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
     const folderId = selected;
     setArtifacts(previous => previous?.folderId === folderId ? { ...previous, pending: true, issue: undefined } : previous);
     try {
-      const page = await hostApi.executeAction('artifact.list', { sharedFolderId: folderId, cursor }, { signal });
+      const page = withoutRepoBuildHistory(await hostApi.executeAction('artifact.list', { sharedFolderId: folderId, cursor }, { signal }));
       if (signal.aborted) return;
       setArtifacts(previous => previous?.folderId === folderId ? { folderId, pending: false,
         page: { ...page, items: [...(previous.page?.items ?? []), ...page.items] } } : previous);

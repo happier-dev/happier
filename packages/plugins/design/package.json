@@ -16,6 +16,11 @@
       "types": "./dist/actions/designActionIds.d.ts",
       "default": "./dist/actions/designActionIds.js"
     },
+    "./repo-build-source": {
+      "happier-source": "./src/artifacts/designRepoBuildSource.ts",
+      "types": "./dist/artifacts/designRepoBuildSource.d.ts",
+      "default": "./dist/artifacts/designRepoBuildSource.js"
+    },
     "./build-result": {
       "happier-source": "./src/artifacts/designBuildPairModel.ts",
       "types": "./dist/artifacts/designBuildPairModel.d.ts",

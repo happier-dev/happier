@@ -29,6 +29,7 @@ import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy,
 import { collectDesignFontFaces, designFrameFontTokens } from '../artifacts/designFontClosure.js';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, fontFaceIdentityKey, mergeDesignWorkMedia,
     type DesignPackageAssetV1, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
+import { designRepoBuildArtifactId, readDesignRepoBuildSource, requireEditableDesignArtifact, withoutRepoBuildHistory } from '../artifacts/designRepoBuildSource.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
 import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
@@ -42,11 +43,11 @@ import { deepestIssue,
     setDesignWorkModeTokens, setDesignWorkPages, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
-    DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
+    DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
     projectDesignMarkdown, projectDesignTokensCss, replaceDesignSystem,
 } from '../artifacts/designSystemV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
-import { designViewports, designViewportSize, designWithFrameViewport, designWithFrameViewports } from '../ui/editor/designWorkProjection.js';
+import { designViewports, designViewportSize, designWorkWithEffectiveViewports, designWithFrameViewport, designWithFrameViewports } from '../ui/editor/designWorkProjection.js';
 
 const positive = z.number().int().positive();
 // The SDK schema type permits draft extensions that this closed source descriptor does not use.
@@ -91,7 +92,10 @@ export function completed<T>(result: T, approvalMessage = 'This needs approval, 
 
 export { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 
-type WorkReadOptions = DesignPackageReadOptionsV1 & Readonly<{
+type ArtifactOpenPurpose = 'read' | 'edit';
+type ArtifactWorkReadOptions = DesignPackageReadOptionsV1 & Readonly<{ purpose?: ArtifactOpenPurpose }>;
+
+type WorkReadOptions = ArtifactWorkReadOptions & Readonly<{
     repoAssetDemand?: 'scene';
     includeAssetMimes?: true;
     linkedTokens?: true;
@@ -163,28 +167,34 @@ type WorkActionContext = Pick<PluginInvocationContext, 'signal'> & {
 };
 
 /** The Artifact owner opens the selected body and passes its decoded Blob to the local caller. */
-export async function openDesignWorkContent(context: WorkActionContext, artifactId: string, options?: DesignPackageReadOptionsV1,
+export async function openDesignWorkContent(context: WorkActionContext, artifactId: string, options?: ArtifactWorkReadOptions,
     expectedHomeServerId?: string, selected?: z.infer<typeof revision>) {
-    const { artifact, bytes } = await openDesignArtifact(context, artifactId, selected, expectedHomeServerId);
+    const { artifact, bytes } = await openDesignArtifact(context, artifactId, selected, { expectedHomeServerId, purpose: options?.purpose });
     return decodeDesignWorkContent(artifact, bytes, options);
 }
 
-async function readDesignArtifact(context: WorkActionContext, artifactId: string,
-    selected?: { bodyVersion: number; headerVersion?: number },
-    artifactBinaryTransfer?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']) {
+async function getDesignArtifact(context: WorkActionContext, artifactId: string, {
+    selected, artifactBinaryTransfer, purpose,
+}: {
+    selected?: { bodyVersion: number; headerVersion?: number };
+    artifactBinaryTransfer?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer'];
+    purpose?: ArtifactOpenPurpose;
+} = {}) {
     const { artifact } = completed(await context.services.actions.execute('artifact.get', {
         artifactId, ...(selected ? { revision: selected } : {}),
     }, { signal: context.signal, ...(artifactBinaryTransfer ? { artifactBinaryTransfer } : {}) }));
-    if (!artifact) fail('design_content_unavailable', 'The Design Artifact could not be opened.');
+    if (artifact && purpose === 'edit') requireEditableDesignArtifact(artifact.header);
     return artifact;
 }
 
 export async function openDesignArtifact(context: WorkActionContext, artifactId: string,
-    selected?: { bodyVersion: number; headerVersion?: number }, expectedHomeServerId?: string) {
+    selected?: { bodyVersion: number; headerVersion?: number },
+    { expectedHomeServerId, purpose }: { expectedHomeServerId?: string; purpose?: ArtifactOpenPurpose } = {}) {
     let bytes: Uint8Array | undefined;
-    const artifact = await readDesignArtifact(context, artifactId, selected, {
+    const artifact = await getDesignArtifact(context, artifactId, { selected, purpose, artifactBinaryTransfer: {
         expectedHomeServerId, opened: (id, value) => { if (id === artifactId) bytes = value; },
-    });
+    } });
+    if (!artifact) fail('design_content_unavailable', 'The Design Artifact could not be opened.');
     return { artifact, bytes };
 }
 
@@ -192,14 +202,15 @@ function requireDesignArtifactHome(context: PluginAccountActionContext, target: 
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
 }
 
-export function openDesignArtifactRef(context: PluginAccountActionContext, target: ArtifactRef, selected?: z.infer<typeof revision>) {
+export function openDesignArtifactRef(context: PluginAccountActionContext, target: ArtifactRef,
+    selected?: z.infer<typeof revision>, purpose?: ArtifactOpenPurpose) {
     requireDesignArtifactHome(context, target);
-    return openDesignArtifact(context, target.artifactId, selected);
+    return openDesignArtifact(context, target.artifactId, selected, { purpose });
 }
 
 export async function openDesignWorkRevision(context: PluginAccountActionContext, target: ArtifactRef,
-    selected: z.infer<typeof revision> | undefined, options?: DesignPackageReadOptionsV1) {
-    const { artifact, bytes } = await openDesignArtifactRef(context, target, selected);
+    selected: z.infer<typeof revision> | undefined, options?: ArtifactWorkReadOptions) {
+    const { artifact, bytes } = await openDesignArtifactRef(context, target, selected, options?.purpose);
     return decodeDesignWorkContent(artifact, bytes, options);
 }
 
@@ -384,7 +395,7 @@ export async function readMutation(context: PluginAccountActionContext, input: W
         return { ...basis, expectedRepoSaveBasis: expected, confirmUnsupportedMarkup: input.confirmUnsupportedMarkup };
     }
     const expected = requireArtifactMutationRevision(input);
-    const basis = await openWork(context, input.ref, options);
+    const basis = await openWork(context, input.ref, { purpose: 'edit', ...options });
     if (!pluginJsonValuesEqual(basis.artifact.revision, expected)) conflict(expected, basis.artifact.revision);
     return basis;
 }
@@ -425,7 +436,7 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         return applyDesignFrameOperations(work, input.frameId, operations, artifact.revision.bodyVersion + 1, allowLocked, asset?.assetId);
     }
 
-    const packageRead = asset ? undefined : { prepareSnapshotRewrite: true } as const;
+    const packageRead: WorkReadOptions = { purpose: 'edit', ...(!asset && { prepareSnapshotRewrite: true as const }) };
     let basis = await openWork(context, target, packageRead);
     let next = apply(basis, expected);
     let saved;
@@ -622,17 +633,76 @@ export function createDesignWork(context: PluginAccountActionContext, input: Des
 
 export function createDesignSnapshotArtifact(context: PluginAccountActionContext, header: Record<string, unknown>,
     snapshot: string, media?: DesignParameterMedia, id?: string, owner?: ArtifactOwner) {
+    const body = media ? encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces }) : snapshot;
+    return createDesignArtifactBody(context, header, body, id, owner);
+}
+
+function createDesignArtifactBody(context: PluginAccountActionContext, header: Record<string, unknown>,
+    body: string | Uint8Array, id?: string, owner?: ArtifactOwner) {
     const metadata = { header, ...(owner ? { owner } : {}) };
-    if (media) {
+    if (typeof body !== 'string') {
         const artifactId = id ?? globalThis.crypto.randomUUID();
-        const bytes = encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces });
-        const { uploadHandle, options } = designPackageUpload(context, artifactId, bytes);
+        const { uploadHandle, options } = designPackageUpload(context, artifactId, body);
         return context.services.actions.execute('artifact.create', { artifactId, ...metadata, uploadHandle }, options).then(completed);
     }
-    return context.services.actions.execute('artifact.create', { ...(id ? { artifactId: id } : {}), ...metadata, body: snapshot },
+    return context.services.actions.execute('artifact.create', { ...(id ? { artifactId: id } : {}), ...metadata, body },
         { signal: context.signal }).then(result => completed(result,
         // Approving this request creates the design itself, so a second call would create a second one.
         'The request to create this design is waiting for approval. Approving it saves the design, so do not send it again.'));
+}
+
+const prepareRepoBuildInput = z.strictObject({
+    ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis, breakpointProjection: DesignBreakpointProjectionSchema.optional(),
+});
+
+async function prepareRepoBuild(input: z.output<typeof prepareRepoBuildInput>, context: PluginAccountActionContext) {
+    const { serverId, accountId } = context.accountScope ?? {};
+    if (!serverId || !accountId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
+    const { ref, repoSaveBasis, breakpointProjection } = input;
+    const opened = await openWork(context, ref, {
+        includeAssets: true, repoAssetDemand: 'scene', repoSaveBasis, verifyAllObserved: true, requireSceneBasis: true,
+    });
+    const viewports = breakpointProjection ?? await readWorkBreakpoints(context, serverId, opened);
+    const { title, work, media } = prepareDesignRepoDraftCopy({
+        title: opened.header.title, draft: designWorkWithEffectiveViewports(opened.work, viewports),
+        repoTokenModes: opened.repoTokenModes, media: opened.media,
+    });
+    const snapshot = JSON.stringify(work);
+    const snapshotHash = computeSha256HexDigest(JSON.stringify([opened.repoSaveBasis, snapshot]));
+    const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title, repoBuildSource: { ref, snapshotHash } };
+    const artifactId = designRepoBuildArtifactId(accountId, ref);
+    const current = await getDesignArtifact(context, artifactId).catch(error => {
+        if (isPluginError(error) && error.code === 'artifact_not_found') return null;
+        throw error;
+    });
+    const home = { serverId, artifactId };
+    const encodeBody = () => media ? encodeDesignPackageV1({
+        snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces,
+    }) : snapshot;
+    if (!current) {
+        const body = encodeBody();
+        const created = await createDesignArtifactBody(context, header, body, artifactId);
+        // Create can acknowledge another writer's revision. The pinned read has the current header,
+        // so only its actual body proves the acknowledgement corresponds to this snapshot.
+        const pinned = await openDesignArtifact(context, artifactId, created.revision, { expectedHomeServerId: serverId });
+        const source = readDesignRepoBuildSource(pinned.artifact.header);
+        const sameBody = typeof body === 'string' ? body === pinned.artifact.body
+            : pinned.bytes !== undefined && computeSha256HexDigest(body) === computeSha256HexDigest(pinned.bytes);
+        if (!source || !pluginJsonValuesEqual(source.ref, ref) || !sameBody) {
+            fail('version_mismatch', 'The repository Build copy changed. Try again.');
+        }
+        return { ref: home, revision: created.revision, work };
+    }
+    const source = readDesignRepoBuildSource(current.header);
+    if (current.access !== 'owner' || !source || !pluginJsonValuesEqual(source.ref, ref)) {
+        fail('artifact_access_forbidden', 'The repository Build copy could not be updated.');
+    }
+    if (source.snapshotHash === snapshotHash) return { ref: home, revision: current.revision, work };
+    const target = { ...current, header: { ...current.header, ...header } };
+    const body = encodeBody();
+    const saved = typeof body === 'string' ? await saveDesignSnapshotContent(context, target, body)
+        : await saveDesignPackageContent(context, target, body, undefined, serverId);
+    return { ref: home, revision: saved.revision, work };
 }
 
 const workCreation = { title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId), owner: artifactOwner };
@@ -768,9 +838,9 @@ async function writeDesignPictureFrames(input: z.output<typeof putDesignPictureF
 export const designActions = {
     [ids.list]: action(ids.list, { key: 'plugins.design.actions.work.list', fallback: 'List Design work' }, z.strictObject({
         projectKey: z.optional(designId), cursor: z.optional(designId),
-    }), false, async ({ projectKey, cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
+    }), false, async ({ projectKey, cursor }, context) => withoutRepoBuildHistory(completed(await context.services.actions.execute('artifact.list', {
         kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(projectKey ? { projectKey } : {}), ...(cursor ? { cursor } : {}),
-    }, { signal: context.signal })), { invokingUi: true }),
+    }, { signal: context.signal }))), { invokingUi: true }),
     [ids.systemList]: action(ids.systemList, { key: 'plugins.design.actions.system.list', fallback: 'List Design systems' }, z.strictObject({
         cursor: z.optional(designId),
     }), false, async ({ cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
@@ -807,6 +877,9 @@ export const designActions = {
         }));
         return { ref: target, ...result };
     }, { checkoutDestination: 'target', changesAccount: false }),
+    [ids.builtPrepareRepo]: action(ids.builtPrepareRepo,
+        { key: 'plugins.design.built.buildThis', fallback: 'Build this' }, prepareRepoBuildInput, true, prepareRepoBuild,
+        { invokingUi: true, settings: true, changesAccount: true, surfaces: ['ui'] }),
     [ids.copyToAccount]: action(ids.copyToAccount, { key: 'plugins.design.actions.work.copy-to-account', fallback: 'Save Design copy to Happier Home' }, z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
         z.strictObject({
@@ -830,7 +903,7 @@ export const designActions = {
     }, { changesAccount: true }),
     [ids.read]: {
         ...action(ids.read, { key: 'plugins.design.actions.work.read', fallback: 'Read Design work' }, z.strictObject({
-            ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
+            ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
             assetChunk: DesignRepoAssetChunkRequestSchema.optional(),
             assetTransferClose: z.string().optional(),
             renderTarget: DesignReadRenderTargetSchema.optional(),
@@ -851,7 +924,8 @@ export const designActions = {
                 if (input.revision) fail('design_invalid_edit', 'Repository Work history is available in Git.');
                 const { breakpoints, alwaysIncludePersonalBreakpoints } = await preferences;
                 const result = await executeRepoAction(context, ids.repoRead, input.ref.machineId, {
-                    ref: input.ref, includeAssets: input.includeAssets ?? false,
+                    ref: input.ref, includeAssets: input.includeAssets ?? (input.repoSaveBasis ? 'scene' : false),
+                    ...(input.repoSaveBasis ? { repoSaveBasis: input.repoSaveBasis, verifyAllObserved: true, requireSceneBasis: true } : {}),
                     ...(input.renderTarget ? { renderTarget: input.renderTarget } : {}),
                     workReadPreferences: {
                         ...(breakpoints ? { breakpoints } : {}),
@@ -860,6 +934,7 @@ export const designActions = {
                 });
                 return DesignRepoWorkReadResultSchema.parse(result);
             }
+            if (input.repoSaveBasis) fail('design_invalid_edit', 'An exact repository revision needs a repository Design reference.');
             const basis = await openSelectedWork(context, input.ref, input.revision, { includeAssets: input.includeAssets === true });
             const { work } = basis;
             const { breakpoints, personalBreakpoints, sharedBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis, preferences);
@@ -877,7 +952,7 @@ export const designActions = {
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
                 breakpoints: mergedBreakpoints, breakpointProjection, sharedBreakpoints, ...(renderTarget ? { renderTarget } : {}) };
         }, { invokingUi: true, settings: true, returnsContent: 'files',
-            description: 'Start here to look at or change a Design. Pass ref { kind: "artifact", serverId, artifactId }. Returns the revision and, in work.frames, each frame’s id, frameRevision and layers.' }),
+            description: 'Start here to look at or change a Design. Pass ref { kind: "artifact", serverId, artifactId }. For an exact repository read, pass the repository ref and repoSaveBasis from the selected revision. Returns the revision and, in work.frames, each frame’s id, frameRevision and layers.' }),
         resultSchema: { type: 'object' } satisfies PluginJsonSchema,
     },
     [ids.update]: action(ids.update, { key: 'plugins.design.actions.work.update', fallback: 'Update Design work' }, z.strictObject({
@@ -890,7 +965,8 @@ export const designActions = {
             && input.title === undefined && input.breakpoints === undefined && input.parameters === undefined) {
             const expected = requireArtifactMutationRevision(input);
             requireDesignArtifactHome(context, input.ref);
-            const artifact = await readDesignArtifact(context, input.ref.artifactId);
+            const artifact = await getDesignArtifact(context, input.ref.artifactId, { purpose: 'edit' });
+            if (!artifact) fail('design_content_unavailable', 'The Design Artifact could not be opened.');
             if (artifact.header.kind !== DESIGN_WORK_ARTIFACT_KIND_V1) {
                 fail('design_content_unavailable', 'The selected Artifact is not a Design Work.');
             }
@@ -1114,8 +1190,7 @@ export const designActions = {
             })).work);
         }
         if (!input.expectedRevision || input.repoSaveBasis) fail('design_invalid_edit', 'Read the Artifact to get its revision.');
-        if (input.ref.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
-        const { artifact, bytes } = await openDesignArtifact(context, input.ref.artifactId);
+        const { artifact, bytes } = await openDesignArtifactRef(context, input.ref, undefined, 'edit');
         if (!pluginJsonValuesEqual(artifact.revision, input.expectedRevision)) conflict(input.expectedRevision, artifact.revision);
         if (artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
             const { system, media } = openDesignSystemSnapshot(artifact.body, bytes, { prepareSnapshotRewrite: true });
@@ -1176,7 +1251,7 @@ export const designActions = {
         }
         if ('store' in input) {
             const { kind, source } = input.store;
-            const { artifact, bytes: currentBytes } = await openDesignArtifactRef(context, input.ref);
+            const { artifact, bytes: currentBytes } = await openDesignArtifactRef(context, input.ref, undefined, 'edit');
             if (!pluginJsonValuesEqual(artifact.revision, input.expectedRevision)) conflict(input.expectedRevision, artifact.revision);
             const lineage = RegistryCopyLineageV1Schema.safeParse(artifact.header.storeLineage);
             const artifactKind = kind === 'designTemplate' ? DESIGN_WORK_ARTIFACT_KIND_V1 : DESIGN_SYSTEM_ARTIFACT_KIND_V1;

@@ -22,6 +22,7 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resource
 import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
 import { freezePublishedDesignSystemV1 } from '../artifacts/publishedDesignContentV1.js';
 import { projectDesignLibraryPlacements } from '../ui/editor/designLibraryPlacements.js';
+import { listDesignArtifacts } from '../ui/designArtifactReads.js';
 import { DEFAULT_DESIGN_BREAKPOINTS } from '../artifacts/designSystemV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
@@ -630,7 +631,7 @@ it('round-trips an independent Account Work with its media and saves an agent ed
     } finally { await store.dispose(); await rm(root, { force: true, recursive: true }); }
 });
 
-it.each(['page', 'viewport'] as const)('exports and publishes exactly the checkout picture seen after adding a %s', async mutation => {
+it.each(['page', 'viewport'] as const)('exports, publishes, and prepares Build from the checkout picture seen after adding a %s', async mutation => {
     const root = await mkdtemp(join(tmpdir(), 'happier-design-observed-picture-'));
     const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
     const transfers = createWorktreeReadTransferHost(store);
@@ -680,10 +681,90 @@ it.each(['page', 'viewport'] as const)('exports and publishes exactly the checko
         const preview = await invoke(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis: receipt.repoSaveBasis }) as { ref: { artifactId: string } };
         expect(decodeDesignPackageV1(created.get(preview.ref.artifactId)!.body as Uint8Array).assets.get(unusedImage.assetId)?.bytes)
             .toEqual(unusedImage.bytes);
+        const readSelected = () => invoke(DESIGN_ACTION_IDS.read, { ref: repoRef, repoSaveBasis: receipt.repoSaveBasis });
+        await expect(readSelected()).resolves.toMatchObject({
+            repoSaveBasis: {
+                manifestHash: receipt.repoSaveBasis.manifestHash,
+                files: { [picture]: receipt.repoSaveBasis.files[picture] },
+            },
+            work: { frames: { frame: { frameRevision: receipt.work.frames.frame!.frameRevision,
+                layerTree: { nodes: { image: { assetId: unusedImage.assetId } } } } } },
+        });
+        const prepareRepoBuild = (repoSaveBasis: typeof receipt.repoSaveBasis) =>
+            invoke(DESIGN_ACTION_IDS.builtPrepareRepo, { ref: repoRef, repoSaveBasis });
+        const built = await prepareRepoBuild(receipt.repoSaveBasis) as {
+            ref: { serverId: string; artifactId: string };
+            revision: { headerVersion: number; bodyVersion: number };
+        };
+        expect(built.ref.serverId).toBe(accountScope.serverId);
+        const firstCopy = created.get(built.ref.artifactId)!;
+        expect(decodeDesignPackageV1(firstCopy.body as Uint8Array).assets.get(unusedImage.assetId)?.bytes)
+            .toEqual(unusedImage.bytes);
+        created.set('ordinary-design', { ...firstCopy, header: sourceHeader });
+        const workList = await invoke(DESIGN_ACTION_IDS.list, {});
+        expect.soft(workList).toMatchObject({ items: [], nextCursor: 'next' });
+        await expect.soft(invoke(DESIGN_ACTION_IDS.list, { cursor: 'next' })).resolves.toMatchObject({
+            items: [expect.objectContaining({ artifactId: 'ordinary-design' })],
+        });
+        const listForDesignSurfaces = (cursor?: string) => listDesignArtifacts(
+            (id, input, options) => {
+                if (id !== 'artifact.list') throw new Error(id);
+                return actions.execute(id, ArtifactActionInputSchemasV1[id].parse(input), options);
+            }, DESIGN_WORK_ARTIFACT_KIND_V1, { cursor }, { signal },
+        );
+        await expect.soft(listForDesignSurfaces()).resolves.toMatchObject({ items: [], nextCursor: 'next' });
+        await expect.soft(listForDesignSurfaces('next')).resolves.toMatchObject({
+            items: [expect.objectContaining({ artifactId: 'ordinary-design' })],
+        });
+        await expect(prepareRepoBuild(receipt.repoSaveBasis)).resolves.toMatchObject({ ref: built.ref, revision: built.revision });
+
         await writeFile(join(dirname(workPath), picture), image.bytes);
+        await expect(prepareRepoBuild(receipt.repoSaveBasis)).rejects.toMatchObject({ code: 'version_mismatch', details: { file: picture } });
+        await expect(readSelected()).rejects.toMatchObject({ code: 'version_mismatch', details: { file: picture } });
+        expect(created.get(built.ref.artifactId)).toBe(firstCopy);
         await expect(exportCode()).rejects.toMatchObject({ code: 'version_mismatch', details: { file: picture } });
         await expect(invoke(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis: receipt.repoSaveBasis }))
             .rejects.toMatchObject({ code: 'version_mismatch', details: { file: picture } });
+
+        await writeFile(join(dirname(workPath), picture), unusedImage.bytes);
+        const saved = await invoke(DESIGN_ACTION_IDS.edit, {
+            ref: repoRef, mutationId: 'build-second-revision', frameId: 'frame',
+            expectedFrameRevision: receipt.work.frames.frame!.frameRevision, repoSaveBasis: receipt.repoSaveBasis,
+            operations: [{ op: 'set_frame_styles', styles: { width: '321px' } }],
+        });
+        expect(saved).toMatchObject({ frameRevision: expect.any(Number) });
+        const organizedHeader = { projectKey: 'existing-project', projectSourceId: 'existing-source', presentation: { note: 'keep' } };
+        created.set(built.ref.artifactId, { ...firstCopy, header: { ...firstCopy.header, ...organizedHeader } });
+        const reopened = await readRepoDesignEditor(invoke, repoRef, signal);
+        const nextBuilt = await prepareRepoBuild(reopened.repoSaveBasis) as typeof built;
+        expect(nextBuilt.ref).toEqual(built.ref);
+        expect(nextBuilt.revision.bodyVersion).toBeGreaterThan(built.revision.bodyVersion);
+        const secondCopy = created.get(built.ref.artifactId)!;
+        expect(JSON.parse(decodeDesignPackageV1(secondCopy.body as Uint8Array).snapshot)).toMatchObject({
+            frames: { frame: { styles: { width: '321px' } } },
+        });
+        expect.soft(secondCopy.header).toMatchObject(organizedHeader);
+
+        const agentEdit = (input: JsonValue) => kit.invokeAction(DESIGN_ACTION_IDS.edit, {
+            ref: nextBuilt.ref, expectedRevision: created.get(built.ref.artifactId)!.revision, ...Object(input),
+        }, { accountScope, surface: 'agent' });
+        const operations = [{ op: 'set_frame_styles', styles: { width: '600px' } }];
+        const refusal = { code: 'design_invalid_edit', message: expect.stringContaining(repoRef.path), details: { ref: repoRef } };
+        await expect.soft(agentEdit({
+            mutationId: 'agent-single', frameId: 'frame', expectedFrameRevision: reopened.work.frames.frame!.frameRevision, operations,
+        })).rejects.toMatchObject(refusal);
+        await expect.soft(agentEdit({ mutationId: 'agent-batch', edits: [{ frameId: 'frame', operations }] })).rejects.toMatchObject(refusal);
+        await expect.soft(kit.invokeAction(DESIGN_ACTION_IDS.update, {
+            ref: nextBuilt.ref, expectedRevision: created.get(built.ref.artifactId)!.revision, projectKey: 'another-project',
+        }, { accountScope, surface: 'agent' })).rejects.toMatchObject(refusal);
+        await expect.soft(prepareRepoBuild(reopened.repoSaveBasis)).resolves.toMatchObject({ ref: nextBuilt.ref, revision: nextBuilt.revision });
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.read, {
+            ref: nextBuilt.ref, revision: nextBuilt.revision,
+        }, { accountScope, surface: 'agent' })).resolves.toMatchObject({
+            work: { frames: { frame: { styles: { width: '321px' } } } },
+        });
+        expect(JSON.parse(decodeDesignPackageV1(firstCopy.body as Uint8Array).snapshot).frames.frame.styles.width)
+            .not.toBe('321px');
     } finally {
         await kit.dispose();
         await daemon.dispose();

@@ -388,6 +388,8 @@ export type DesignCanvasEditorProps = Readonly<{
   built?: DesignBuiltControls;
   /** The built version a link opens. */
   initialBuilt?: number;
+  /** The side that is on another page, as a repository Design and its saved builds are: a press goes there. */
+  elsewhere?: Readonly<{ design?: () => void; built?: (number?: number) => void }>;
   /** The size it opens at. */
   initialBuiltView?: string;
   /** True while the host shell has a docked Side Chat column beside the Design page (folds Inspector to icon strip). */
@@ -664,15 +666,20 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // Fill | Design: only on a Work that declares parameters, where the page can create from it (Studio and phone).
   const fillable = Boolean(props.fill && work.parameters?.length) && (chrome === 'studio' || chrome === 'touch');
   const built = chrome === 'studio' || chrome === 'touch' ? props.built : undefined;
-  const [surface, setSurface] = useState<'fill' | 'design' | 'built'>(props.initialBuilt === undefined ? 'design' : 'built');
+  const [surface, setSurface] = useState<'fill' | 'design' | 'built'>(props.initialBuilt === undefined && !props.elsewhere?.design ? 'design' : 'built');
   const [builtNumber, setBuiltNumber] = useState(props.initialBuilt);
   const [deletingBuilt, setDeletingBuilt] = useState(false);
   const [builtList, setBuiltList] = useState(false);
   const filling = fillable && surface === 'fill';
   const builtOpen = built !== undefined && surface === 'built';
   const openBuilt = builtNumber ?? built?.versions[0]?.number;
-  const showBuilt = (number: number) => { setDeletingBuilt(false); setBuiltNumber(number); setSurface('built'); };
+  const showBuilt = (number: number) => {
+    if (props.elsewhere?.built) { props.elsewhere.built(number); return; }
+    setDeletingBuilt(false); setBuiltNumber(number); setSurface('built');
+  };
   const pickSurface = (next: 'fill' | 'design' | 'built') => {
+    if (next === 'built' && props.elsewhere?.built) { props.elsewhere.built(openBuilt); return; }
+    if (next === 'design' && props.elsewhere?.design) { props.elsewhere.design(); return; }
     // Fill has no canvas selection: nothing selected can be moved or deleted from behind the form.
     if (next !== 'design') store.setSelection([]);
     setSurface(next);

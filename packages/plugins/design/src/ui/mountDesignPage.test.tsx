@@ -12,6 +12,7 @@ import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/
 
 import french from '../i18n/fr.json';
 import { DESIGN_STUDIO_ID, DESIGN_DETAILS_ID } from './designPage.js';
+import { designRepoBuildArtifactId } from '../artifacts/designRepoBuildSource.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
@@ -1104,6 +1105,94 @@ it.each(['new', 'existing'] as const)('hands the personal viewport shown in Desi
             } },
         },
     ]);
+});
+
+it.each(['new', 'existing'] as const)('hands the exact repository revision and frozen copy to the %s Session', async target => {
+    const { root, context, work, discussions } = studioFixture(1440);
+    const frame = Object.values(work.frames)[0]!;
+    frame.layerTree = importDesignHtml('<h1>Autumn sale</h1>');
+    const ref = { kind: 'repo', workspaceId: 'ws', machineId: 'desktop', path: '.happier/designs/pricing/work.json' } as const;
+    const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: { 'frames/pricing.html': 'b'.repeat(64) } };
+    const breakpointProjection = { breakpoints: [1440, 390], personalBreakpoints: [] };
+    const copy = { ref: { serverId: 'home', artifactId: 'build-history' }, revision: { headerVersion: 2, bodyVersion: 5 }, work };
+    const sessionId = 'receiving-session';
+    const home = await createDesignMixFixture({ targetSession: { serverId: 'home', sessionId } });
+    onTestFinished(() => home.dispose());
+    home.rows.set(copy.ref.artifactId, work);
+    home.revisions.set(copy.ref.artifactId, copy.revision);
+    const prepare = vi.fn(async (_input: JsonValue) => copy);
+    const openNewSession = vi.fn(async (_request: Parameters<PluginUiHostApi['openNewSession']>[0]) => ({ kind: 'opened' as const }));
+    await act(() => mountDesignPageFixture({
+        ...context,
+        subPath: `repo-work/ws/desktop/${ref.path}`,
+        launchInput: undefined,
+        ...(target === 'existing' ? { surface: { ...context.surface, target: { kind: 'session' as const, sessionId } } } : {}),
+        hostApi: {
+            openNewSession,
+            async watchResource() { return { dispose() {} }; },
+            async executeAction(id: string, input: JsonValue) {
+                if (id === DESIGN_ACTION_IDS.read) return { ref, title: 'From Git', work, repoSaveBasis, breakpointProjection,
+                    header: { kind: work.kind, title: 'From Git' }, diagnostics: [], breakpoints: breakpointProjection.breakpoints };
+                if (id === DESIGN_ACTION_IDS.builtPrepareRepo) return prepare(input);
+                if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main />' };
+                if (id === 'discussion.list') return discussions;
+                if (id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, input);
+                throw new Error(id);
+            },
+        },
+    }));
+    const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
+    if (!button('Build this')) await act(async () => button('Export / Code')!.click());
+    expect(button('Build this')).toBeDefined();
+    await act(async () => button('Build this')!.click());
+    expect(prepare).toHaveBeenCalledWith({ ref, repoSaveBasis, breakpointProjection });
+    const attachment = (target === 'new' ? openNewSession.mock.calls[0]?.[0].attachments : home.sends[0]?.input.attachments)?.[0];
+    const delivered = await home.resolveAttachment(attachment!);
+    expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
+        {
+            selection: { kind: 'repo', ref, revision: repoSaveBasis },
+            destination: { ref: copy.ref, revision: copy.revision, frameId: frame.frameId, frameRevision: frame.frameRevision },
+            bundle: { destination: { frame: { layerTree: frame.layerTree } } },
+        },
+    ]);
+});
+
+it('goes from a repository Design to what was built of it, and back', async () => {
+    const { root, lifetime, context, work, artifact, discussions } = studioFixture(1440);
+    const ref = { kind: 'repo', workspaceId: 'ws', machineId: 'desktop', path: '.happier/designs/pricing/work.json' } as const;
+    const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: { 'frames/pricing.html': 'b'.repeat(64) } };
+    const openSurface = vi.fn(async (..._args: Parameters<PluginUiHostApi['openSurface']>) => ({}) as never);
+    const replacePageLocation = vi.fn(async (subPath: string) => ({ subPath }));
+    const listed: JsonValue[] = [];
+    const historyId = designRepoBuildArtifactId('owner', ref);
+    const hostApi = {
+        openSurface, replacePageLocation,
+        async watchResource() { return { dispose() {} }; },
+        async executeAction(id: string, input: JsonValue) {
+            if (id === DESIGN_ACTION_IDS.read) return { ref, title: 'Pricing', work, repoSaveBasis, header: { kind: work.kind, title: 'Pricing' }, diagnostics: [], breakpoints: [1440] };
+            if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: historyId, header: { ...artifact.header, repoBuildSource: { ref, snapshotHash: 'c'.repeat(64) } } } };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === DESIGN_ACTION_IDS.builtList) { listed.push(input); return { builds: [{ number: 2, createdAt: 1, bytes: 10 }] }; }
+            if (id === 'discussion.list') return discussions;
+            throw new Error(id);
+        },
+    };
+    const button = (label: string, page = root) => [...page.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
+    await act(() => mountDesignPageFixture({ ...context, subPath: `repo-work/ws/desktop/${ref.path}`, launchInput: undefined, hostApi }));
+    await vi.waitFor(() => expect(button('Built 2')).toBeDefined());
+    expect(listed[0]).toMatchObject({ designArtifactRef: { serverId: 'home', artifactId: historyId } });
+    await act(async () => button('Built 2')!.click());
+    expect(openSurface).toHaveBeenCalledWith(DESIGN_STUDIO_ID, { built: { number: 2 } }, expect.objectContaining({ subPath: `work/${historyId}` }));
+    expect(button('Design')?.getAttribute('aria-pressed') ?? button('Design')?.getAttribute('aria-checked') ?? button('Design')?.getAttribute('aria-selected')).toBe('true');
+
+    await act(async () => lifetime.abort());
+    root.remove();
+    const kept = studioFixture(1440);
+    await act(() => mountDesignPageFixture({ ...kept.context, subPath: `work/${historyId}`, launchInput: { built: { number: 2 } }, hostApi }));
+    await vi.waitFor(() => expect(kept.root.querySelector('[data-built], .dce-band.built')).not.toBeNull());
+    expect(button('Build again', kept.root)).toBeUndefined();
+    await act(async () => button('Design', kept.root)!.click());
+    expect(replacePageLocation).toHaveBeenCalledWith(expect.stringContaining('repo-work/ws/desktop/'), expect.objectContaining({ backLocation: `work/${historyId}` }));
 });
 
 it('retries the same revision after a typed package transfer failure', async () => {

@@ -146,6 +146,16 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         expect(source.read(artifact.id)).not.toBeNull();
     });
 
+    it('says that what was built of a repository Design goes with its copy', async () => {
+        const { artifact } = await setup();
+        const ref = { kind: 'repo', workspaceId: 'ws', machineId: 'desktop', path: '.happier/designs/pricing/work.json' };
+        const hook = await renderOperations({ ...artifact, rawHeader: { kind: 'design_work.v1', title: 'Pricing', repoBuildSource: { ref, snapshotHash: 'a'.repeat(64) } } });
+        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        await act(async () => { await hook.getCurrent().remove(); });
+        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).toContain('artifacts.browser.designBuild.historyGoesToo');
+    });
+
     it('resolves a header-only delete and removes only the Artifact on its Home', async () => {
         const { home, artifact, source, focused } = await setup();
         const onDeleted = vi.fn();

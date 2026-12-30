@@ -11,6 +11,9 @@ import { ArtifactRevisionV1Schema, hasResourceAccessLevelV1, type ArtifactRevisi
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { ProjectsListOutputV1Schema, ProjectPagesListOutputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
+import type { DesignRepoBuildSelectionV1 } from '../artifacts/designBuildManifestV1.js';
+import type { DesignRepoBuildEditorSource } from './mountDesignEditor.js';
+import { designRepoBuildArtifactId, PreparedDesignRepoBuildSchema, readDesignRepoBuildSource } from '../artifacts/designRepoBuildSource.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { designBrowserMedia } from '../render/designBrowserMedia.js';
@@ -369,21 +372,22 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string,
-        original?: ArtifactRevisionV1, retained?: DesignPanelCandidateSelection['retainedDraft']) {
+        original?: ArtifactRevisionV1, retained?: DesignPanelCandidateSelection['retainedDraft'], repoSelection?: DesignRepoBuildSelectionV1) {
         const frame = opened.work.frames[frameId];
         if (!frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
         const destination = { ref: { serverId, artifactId: opened.artifactId }, revision: opened.revision, frameId,
             frameRevision: retained?.baseFrameRevision ?? frame.frameRevision };
         const displayedSelection = original && !retained ? sameDesignRevision(original, opened.revision) ? 'drawn' : 'refined' : undefined;
+        const repo = repoSelection ? { repoSelection } : {};
         if (!sessionId) {
             // Studio has no Session of its own: the person picks the project in New Session and sends it there.
-            const { text, attachments } = designImplementMessage({ destination, variants: [] }, { ...opened, frame },
+            const { text, attachments } = designImplementMessage({ destination, variants: [], ...repo }, { ...opened, frame },
                 { selection: displayedSelection }, retained ? frame : undefined);
             await hostApi.openNewSession({ prompt: text, attachments }, options);
             return;
         }
         const handoff = await deliverToAgent({
-            sessionId, idempotencyKey: globalThis.crypto.randomUUID(), variants: [],
+            sessionId, idempotencyKey: globalThis.crypto.randomUUID(), variants: [], ...repo,
             ...(retained ? { draftFrame: frame } : {}),
             ...(displayedSelection ? { displayedSelection } : {}),
             destination,
@@ -591,9 +595,25 @@ export async function mountDesignPage(context: RenderContext) {
             selected.replaceChildren();
             retryOpen = recover;
             const project = projectForRepo(ref);
-            detachEditor = mountWorkEditor({
+            const historyId = designRepoBuildArtifactId(accountId, ref);
+            const prepare = async (source: DesignRepoBuildEditorSource) => {
+                const result = await executeAction(DESIGN_ACTION_IDS.builtPrepareRepo,
+                    projectNativeJsonValueForTransport(source), { signal: readSignal });
+                readSignal.throwIfAborted();
+                return PreparedDesignRepoBuildSchema.parse(result);
+            };
+            const disposeEditor = mountWorkEditor({
                 element: selected,
                 opened,
+                async onImplementRepo(source, frameId) {
+                    const prepared = await prepare(source);
+                    return sendToAgent({ artifactId: prepared.ref.artifactId, revision: prepared.revision, work: prepared.work },
+                        frameId, undefined, undefined, { kind: 'repo', ref: source.ref, revision: source.repoSaveBasis });
+                },
+                repoBuildHistory: {
+                    ref: { serverId, artifactId: historyId },
+                    open: number => openDesignStudio(hostApi, designStudioWorkPath(historyId), number === undefined ? undefined : { built: { number } }, readSignal),
+                },
                 repoProjectName: project?.name,
                 repoMachineName: project?.checkout?.machineName,
                 watchReturn: listener => {
@@ -611,6 +631,7 @@ export async function mountDesignPage(context: RenderContext) {
                     folderPath: ref.path.slice(0, ref.path.lastIndexOf('/')),
                 }, options),
             });
+            detachEditor = () => { request.abort(); disposeEditor(); };
             selected.setAttribute('data-design-open', '');
             selected.style.cssText = 'position:fixed;inset:0;height:100%';
             showStatus('');
@@ -701,6 +722,7 @@ export async function mountDesignPage(context: RenderContext) {
         }
         // One decision from the opened Artifact's kind: a `design_preview.v1` is a frozen, read-only, roomless view.
         const frozen = basis.artifact.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1;
+        const repoHistory = readDesignRepoBuildSource(basis.artifact.header);
         const opened = () => ({ ...openedWork(basis), ...(originalRevision && selectedRevision ? { revision: selectedRevision } : {}) });
         async function reopen(requested?: ArtifactRevisionV1) {
             basis = await readWork(artifactId, requested);
@@ -824,17 +846,17 @@ export async function mountDesignPage(context: RenderContext) {
                 ...(panelRunId && sessionId ? {
                     improveFrom: { previous: { runId: panelRunId, round: Math.max(1, input.round?.round ?? 1) } },
                 } : {}),
-                ...(!frozen && !signedInLink ? {
+                ...(!repoHistory && !frozen && !signedInLink ? {
                     onSavedRevision: async (saved: ArtifactRevisionV1) => {
                         await displayed.write(ref, saved, { ...options, round: input.round }, 'refined', originalRevision);
                     },
                 } : {}),
-                ...(frameId || !sessionId && !frozen && !signedInLink ? {
+                ...(!repoHistory && (frameId || !sessionId && !frozen && !signedInLink) ? {
                     onImplement: implementPanelFrame(ref, panelScope, input.refinement ? undefined : redrawDetails),
                 } : {}),
                 ...(sourceId ? {
                     readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId),
-                    ...(!signedInLink && !frozen ? { async readProjectLibrarySetup() {
+                    ...(!repoHistory && !signedInLink && !frozen ? { async readProjectLibrarySetup() {
                         const current = await breakpointReadsForOpen.projectSource(sourceId);
                         const projectKey = opening.projectKey ?? (studioProject?.sourceId === sourceId ? studioProject.projectKey : undefined);
                         if (!projectKey || !current?.canManage || readProjectDesignSystemAttachmentV1(current.source)) return;
@@ -864,14 +886,17 @@ export async function mountDesignPage(context: RenderContext) {
                 ...(basis.breakpointProjection ? {
                     initialBreakpointProjection: basis.breakpointProjection,
                 } : {}),
-                ...(studioProject && !revision && !frozen ? { figmaImport: {
+                ...(!repoHistory && studioProject && !revision && !frozen ? { figmaImport: {
                     projectKey: studioProject.projectKey, ...projectSource,
                     onImported: async (id, issues) => { await open(id, { followLocation: true, diagnostics: issues }); },
                 } } : {}),
                 ...(input.refinement ? { refinement: true, startRefinement: input.refinementNote ?? true } : {}),
                 ...(input.round ? { refinementRound: input.round } : {}),
                 ...(input.proposal ? { initialProposalRef: input.proposal } : {}),
-                ...(frozen ? { readOnly: true, frozenPreview: true } : (revision && !input.refinement) || signedInLink ? { readOnly: true } : {
+                ...(repoHistory ? {
+                    readOnly: true, repoHistoryOnly: true, ...(['owner', 'admin'].includes(basis.artifact.access) ? { mayDeleteBuilt: true } : {}),
+                    openEditableRepo: () => openRepoLocation(repoHistory.ref, designStudioWorkPath(artifactId)),
+                } : frozen ? { readOnly: true, frozenPreview: true } : (revision && !input.refinement) || signedInLink ? { readOnly: true } : {
                     reopen,
                     async readHistoricalWork(selected: ArtifactRevisionV1) {
                         const historical = await readWork(artifactId, selected);
@@ -899,7 +924,7 @@ export async function mountDesignPage(context: RenderContext) {
                         onCopied: (ref: DesignRepoRef) => openRepoLocation(ref, designStudioWorkPath(artifactId)),
                     },
                 }),
-                ...(!frozen && !signedInLink && opening.canEdit ? {
+                ...(!repoHistory && !frozen && !signedInLink && opening.canEdit ? {
                     onRefineNote: refine,
                     ...(frameId && originalRevision && selectedRevision && !input.refinement ? { onRefine: refine } : {}),
                 } : {}),
@@ -910,7 +935,7 @@ export async function mountDesignPage(context: RenderContext) {
                     } : frameId ? focusFrame(opened(), frameId) : {}),
                     ...(input.built ? { initialBuilt: input.built.number, ...(input.built.viewId ? { initialBuiltView: input.built.viewId } : {}) } : {}),
                     ...(panelRunId && frameId && revision && !frozen && !input.refinement ? { panelMarkupFrameId: frameId } : {}),
-                    ...(!frozen && (signedInLink || !opening.canEdit) ? {
+                    ...(!repoHistory && !frozen && (signedInLink || !opening.canEdit) ? {
                         onDuplicate: () => duplicateSavedDesign(opened(), signal),
                     } : {}),
                     ...(panelRunId && sessionId && !input.round && !frozen && !signedInLink ? {

@@ -4982,6 +4982,7 @@ const artifactsBrowserTranslations = { ja: {
             noPictureYet: 'まだ画像がありません',
             notLookedAt: '未確認',
             compare: ({ n }) => `デザインと 実装 ${n} を比べる`,
+            historyGoesToo: ({ file }) => `${file} の実装の履歴も一緒に削除されます。`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "ja">;
 

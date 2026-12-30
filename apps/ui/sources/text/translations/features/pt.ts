@@ -5017,6 +5017,7 @@ const artifactsBrowserTranslations = { pt: {
             noPictureYet: 'Ainda sem imagem',
             notLookedAt: 'Não visto',
             compare: ({ n }) => `Comparar o design com Versão construída ${n}`,
+            historyGoesToo: ({ file }) => `O histórico de versões construídas de ${file} também é eliminado.`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "pt">;
 

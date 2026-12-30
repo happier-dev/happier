@@ -173,8 +173,9 @@ export const designPreviewActions = {
                 sourceRef = associatedRef;
             }
             if (!sourceRef) unavailableSource();
-            const previewRead = existingPreviewRef ? openDesignArtifact(context, existingPreviewRef.artifactId) : undefined;
-            const basisRead = 'ref' in input ? readMutation(context, input, previewReadOptions) : openWork(context, sourceRef, previewReadOptions);
+            const previewRead = existingPreviewRef ? openDesignArtifact(context, existingPreviewRef.artifactId, undefined, { purpose: 'edit' }) : undefined;
+            const basisRead = 'ref' in input ? readMutation(context, input, { ...previewReadOptions, purpose: 'read' })
+                : openWork(context, sourceRef, previewReadOptions);
             // Both reads use the verified association. Preserve the existing preview's refusal if both fail.
             void basisRead.catch(() => undefined);
             const preview = previewRead && await previewRead;

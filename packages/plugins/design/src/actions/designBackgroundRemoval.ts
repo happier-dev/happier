@@ -38,7 +38,7 @@ export const designBackgroundRemovalActions = {
             if (!localInference) {
                 throw new PluginError({ code: 'local_inference_unavailable', message: 'Local inference is unavailable on this Machine.' });
             }
-            const { artifact, work, media } = await openDesignWorkContent(context, ref.artifactId, undefined, ref.serverId);
+            const { artifact, work, media } = await openDesignWorkContent(context, ref.artifactId, { purpose: 'edit' }, ref.serverId);
             if (!pluginJsonValuesEqual(artifact.revision, expectedRevision)) conflict(expectedRevision, artifact.revision);
             if (artifact.access !== 'edit' && artifact.access !== 'owner') {
                 throw new PluginError({ code: 'forbidden', message: 'You do not have edit access to this Design Work.' });
@@ -80,7 +80,7 @@ export const designBackgroundRemovalActions = {
             });
             throwIfCancelledBeforeSave();
             const cutout = createDesignPackageAssetV1(image.mimeType, image.bytes);
-            const latest = await openDesignWorkContent(context, ref.artifactId, undefined, ref.serverId);
+            const latest = await openDesignWorkContent(context, ref.artifactId, { purpose: 'edit' }, ref.serverId);
             throwIfCancelledBeforeSave();
             const currentNode = latest.work.frames[frameId]?.layerTree.nodes[nodeId];
             if (currentNode?.kind !== 'element' || currentNode.namespace !== 'html'

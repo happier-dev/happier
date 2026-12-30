@@ -26,6 +26,7 @@ import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@
 
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { createSavedDesignBuildHandoff, type SavedDesignBuildRequest } from './built/savedDesignBuildHandoff.js';
+import { designBuiltName } from './built/DesignBuiltSwitch.js';
 import { createDesignBuiltSource, designBuiltActions, projectDesignBuiltThread, type DesignBuiltSource, type DesignBuiltThread } from './built/designBuiltSource.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
@@ -186,6 +187,12 @@ export type DesignRefinementNote = Readonly<{
   parentMessageRef: DiscussionOpenedMessageV1['messageRef'];
 }>;
 
+export type DesignRepoBuildEditorSource = Readonly<{
+  ref: DesignRepoRef;
+  repoSaveBasis: DesignRepoSaveBasis;
+  breakpointProjection?: DesignBreakpointProjection;
+}>;
+
 export type DesignEditorMountInput = Readonly<{
   accountEncryptionMode?: 'plain' | 'e2ee';
   binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'> & Partial<Pick<HostedWebArtifactBinaryClient, 'read' | 'releaseRead'>>;
@@ -224,6 +231,10 @@ export type DesignEditorMountInput = Readonly<{
   repoProjectName?: string;
   repoMachineName?: string;
   openRepoFile?(): Promise<void>;
+  /** What was built of a repository Design is kept with a copy at Home, which opens as a page of its own. */
+  repoBuildHistory?: Readonly<{ ref: Readonly<{ serverId: string; artifactId: string }>; open(number?: number): Promise<void> }>;
+  repoHistoryOnly?: true;
+  openEditableRepo?(): Promise<void>;
   copyToRepo?: Readonly<{
     /** The checkout this Work was opened from; without one the person chooses. */
     checkout?: CopyRepoCheckout;
@@ -297,6 +308,7 @@ export type DesignEditorMountInput = Readonly<{
   onInitialProposalDisposition?(result: { kind: 'accepted'; revision: ArtifactRevisionV1 } | { kind: 'declined' }): void;
   /** Implement the saved frame, or return the revision chosen elsewhere so the editor can show it first. */
   onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string): Promise<ArtifactRevisionV1 | void>;
+  onImplementRepo?(source: DesignRepoBuildEditorSource, frameId: string): Promise<void>;
   figmaImport?: Readonly<{
     projectKey?: string;
     projectSourceId?: string;
@@ -516,6 +528,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const observationLifetime = new AbortController();
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
   let builtSource: DesignBuiltSource | undefined;
+  const { repoBuildHistory: builtHistory } = input;
   const builtThreads = new Map<string, DesignBuiltThread>();
   /** The answer to a built version that the next accepted proposal on this frame settles. */
   let changing: Readonly<{ number: number; observationId: string; frameId: string; sessionId: string; askedAfter: number }> | undefined;
@@ -3151,7 +3164,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           {...(onBack ? { onBack: () => { void closeAfterSaves(onBack); } } : {})}
           onRefine={onRefine}
           keepImproving={keepImproving}
-          {...(input.onImplement ? { onImplement: implementFrame } : {})}
+          {...(input.onImplement || input.onImplementRepo ? { onImplement: implementFrame } : {})}
           {...(input.appearance ? { appearance: input.appearance } : {})}
           title={draftTitle?.value ?? title}
           {...(artifact && editable() ? { place: {
@@ -3172,7 +3185,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(input.sessionId ? { watchReconnect: watchPanelReconnect } : { choosePlacement: choosePanelPlacement }),
             } } : {}),
           } } : {})}
-          built={builtSource?.controls(input.onImplement && editable() && canWrite() ? implementFrame : undefined, !editable())}
+          built={builtSource?.controls(input.onImplement && editable() && canWrite() ? implementFrame : undefined, !input.repoHistoryOnly && !editable())}
+          {...(builtHistory ? { elsewhere: { built: (number?: number) => reportOperation(() => builtHistory.open(number), say('plugins.design.built.couldNotOpenIt', '{built} couldn’t be opened', { built: number === undefined ? say('plugins.design.built.built', 'Built') : designBuiltName(number) }))() } }
+            : input.openEditableRepo ? { elsewhere: { design: reportOperation(input.openEditableRepo, say('plugins.design.ui.couldNotOpenThisCheckout', 'Could not open this checkout file.')) } } : {})}
           onNotice={input.onStatus}
           chrome={appearance?.phone && !(input.chrome === 'details' && appearance.pane) ? 'touch' : input.chrome}
           {...(appearance?.headerEndInsetPx ? { headerEndInsetPx: appearance.headerEndInsetPx } : {})}
@@ -3769,8 +3784,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function implementFrame(frameId: string) {
     const saved = await savedWork({ leaveRetryVisible: true });
-    if (!saved?.artifact) return;
-    const chosen = await input.onImplement!({
+    if (!saved) return;
+    if ('repoSaveBasis' in saved.exportTarget) {
+      return input.onImplementRepo?.({ ...saved.exportTarget, breakpointProjection }, frameId);
+    }
+    if (!saved.artifact) return;
+    const chosen = await input.onImplement?.({
       artifactId: saved.artifact.ref.artifactId, revision: saved.artifact.revision, work: saved.work, breakpointProjection,
     }, frameId);
     if (chosen) {
@@ -4999,20 +5018,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   render();
-  if (artifact && !input.frozenPreview && input.chrome !== 'details') {
+  const builtRef = artifact?.ref ?? builtHistory?.ref;
+  if (builtRef && !input.frozenPreview && input.chrome !== 'details') {
     const builtHost = input.hostApi;
-    const mayAnswer = canEdit && !input.readOnly;
+    const answered = canEdit && (!input.readOnly || input.repoHistoryOnly) ? artifact : undefined;
     const source = builtSource = createDesignBuiltSource({
-      actions: designBuiltActions(input.executeAction, artifact.ref, {
-        mayDelete: input.mayDeleteBuilt === true, mayAnswer,
-        ...(mayAnswer && canWrite() ? { ask: askBuilder } : {}),
-        ...(mayAnswer ? { comment: {
-          revision: () => artifact.revision, posted: readChangedDiscussions,
+      actions: designBuiltActions(input.executeAction, builtRef, {
+        mayDelete: input.mayDeleteBuilt === true, mayAnswer: answered !== undefined,
+        ...(answered && canWrite() ? { ask: askBuilder } : {}),
+        ...(answered ? { comment: {
+          revision: () => answered.revision, posted: readChangedDiscussions,
           cleared(id, cleared) { const thread = builtThreads.get(id); if (thread) builtThreads.set(id, { ...thread, cleared }); },
         } } : {}),
-      }), work: () => work, designVersion: () => artifact.revision.bodyVersion, threads: () => [...builtThreads.values()],
-      ...(mayAnswer && canWrite() ? {
-        ...(builtHost ? { changeDesign: changeDesignAsBuilt } : {}),
+      }), work: () => work, designVersion: () => artifact?.revision.bodyVersion, threads: () => [...builtThreads.values()],
+      ...(answered && canWrite() ? {
+        // A repository Design is changed on its own page, where the button leads.
+        ...(builtHost ? { changeDesign: input.repoHistoryOnly ? async () => {} : changeDesignAsBuilt } : {}),
         async pin(frameId) {
           const saved = await savedWork({ leaveRetryVisible: true });
           const frame = saved?.work.frames[frameId];
@@ -5027,7 +5048,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         },
         // One that can't be followed any more is read again with the next build.
         watch(id, changed) { void builtHost.watchSession!(id, changed, { includeActivity: false, signal: observationSignal }).catch(() => {}); },
-        open(id) { void builtHost.openSideChat({ kind: 'existing', serverId: artifact.ref.serverId, sessionId: id }, { signal: observationSignal }).catch(() => {}); },
+        open(id) { void builtHost.openSideChat({ kind: 'existing', serverId: builtRef.serverId, sessionId: id }, { signal: observationSignal }).catch(() => {}); },
       } } : {}),
     });
     // A Home that keeps no builds leaves the editor as it is.

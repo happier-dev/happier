@@ -18,6 +18,7 @@ import {
 import { readDesignCanvasDiscussions } from '../actions/designCommentActions.js';
 import { decodeDesignWorkContent } from '../actions/designActions.js';
 import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
+import { withoutRepoBuildHistory } from '../artifacts/designRepoBuildSource.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { say } from './designText.js';
@@ -41,7 +42,7 @@ export function listDesignArtifacts(
   page: Readonly<{ projectKey?: string; cursor?: string; limit?: number; includeBinaryBodyPresence?: true }>,
   options: ReadOptions,
 ) {
-  return execute(
+  const listed = execute(
     'artifact.list',
     {
       kind,
@@ -52,6 +53,7 @@ export function listDesignArtifacts(
     },
     options,
   );
+  return kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? listed.then(withoutRepoBuildHistory) : listed;
 }
 
 /** Read a known System's catalog header independently of its position in the inventory. */
