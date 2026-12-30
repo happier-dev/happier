@@ -369,6 +369,7 @@ test('a lane cannot start a whole type check of the CLI, the App or the Server; 
   const refused = result => result.status === 64 && /ONE-LOOP\.md/.test(result.stderr);
   for (const app of ['cli', 'ui', 'server']) assert.ok(refused(run('--worker', '--', 'pnpm', '--dir', `apps/${app}`, 'run', 'typecheck')), app);
   assert.ok(refused(run('--cwd=apps/cli', '--script=typecheck:local')));
+  assert.ok(refused(run('--worker', '--', 'sh', '-c', 'cd apps/ui; pnpm run typecheck:local')));
   assert.ok(refused(run('--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/server/tsconfig.json')));
   // One package's own types, a test file of an app, a worker chosen by name, and the check after landing (CI) still start.
   assert.ok(!refused(run('--', 'echo', 'pnpm', '--dir', 'packages/protocol', 'run', 'typecheck')));
@@ -525,7 +526,8 @@ test('a run that names its test files does not wait for a large one', { skip }, 
     assert.match(own.stdout, new RegExp(`/runs/${size}-1(?:\\.own)?\n`), own.stderr);
   }
   // The checks of the documentation take less than 3 GB; an open checkout is no reason for a large place.
-  for (const command of ['pnpm --dir apps/docs run types:check', 'pnpm --dir apps/docs run check:content', 'pnpm run tsc -p packages/b/tsconfig.json --noEmit']) {
+  for (const command of ['pnpm --dir apps/docs run types:check', 'pnpm --dir apps/docs run check:content', 'pnpm run tsc -p packages/b/tsconfig.json --noEmit',
+    'node scripts/workspaces/runTypeScriptCli.mjs --noEmit -p packages/b/tsconfig.json']) {
     const docs = run('--target=w', '--', 'sh', '-c', `pwd; : ${command}`);
     assert.match(docs.stdout, /\/runs\/small-\d(?:\.own)?\n/, docs.stderr);
   }

@@ -27,7 +27,7 @@ say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 whole_app_types() { # command...
   for app in cli ui server; do
     case "${PWD#"$root"}/ $* " in */apps/$app/*' '*.test.*|*/apps/$app/*' '*.spec.*) ;;
-      *apps/$app[/\ ]*typecheck*|*apps/$app[/\ ]*runTypeScriptCli*|*runTypeScriptCli*apps/$app/*) return 0 ;; esac
+      *apps/$app[/\ \;\&]*typecheck*|*apps/$app[/\ \;\&]*runTypeScriptCli*|*runTypeScriptCli*apps/$app/*) return 0 ;; esac
   done
   return 1
 }
@@ -716,8 +716,8 @@ run_there() {
     *landed/check.mjs\ --types*) size=small ;;
     *apps/docs*types:check*|*apps/docs*typecheck*|*apps/docs*check:content*) size=small ;;
     # The types of one package take 2 GB of memory; those of an app and of the test package, which reads the apps, more.
-    *apps/*typecheck*|*apps/*runTypeScriptCli*|*packages/tests*typecheck*|*tsc\ -p\ packages/tests*) size=large ;;
-    *packages/*typecheck*|*packages/*runTypeScriptCli*|*tsc\ -p\ packages/*) size=small shift_by=-3600 ;;
+    *apps/*typecheck*|*apps/*runTypeScriptCli*|*packages/tests*typecheck*|*runTypeScriptCli*packages/tests*|*tsc\ -p\ packages/tests*) size=large ;;
+    *packages/*typecheck*|*packages/*runTypeScriptCli*|*runTypeScriptCli*\ packages/*|*tsc\ -p\ packages/*) size=small shift_by=-3600 ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   [ -z "$large" ] || size=large
