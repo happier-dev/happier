@@ -409,7 +409,7 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
       props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
     <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : checkAtRest ? { paddingEnd: 28 } : null]}>
       {present(mark) ? <View style={[boardMarkStyle, { height: text.description }]}>{mark}</View> : null}
-      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={4} accessibilityRole="header" style={denseNameStyle}>{anatomy.title(item)}</HappierText>
+      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={2} accessibilityRole="header" style={denseNameStyle}>{anatomy.title(item)}</HappierText>
       {!present(age) ? null : <View style={[boardMarkStyle, { height: text.description }, choice !== null && !checkAtRest && (chosen || hovered) ? { opacity: 0 } : null]}>
         {actionsCorner === null ? <Slot value={age} /> : <ListItemTrailingValue><Slot value={age} /></ListItemTrailingValue>}
       </View>}
