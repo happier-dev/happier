@@ -408,7 +408,7 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
           void execute('approval.request.get', { artifactId }).then(async result => {
             if (!result.ok || answer) return;
             const { request } = ApprovalRequestGetResultV1Schema.parse(result.result);
-            if (!request || request.kind !== 'plugin_target_action' || request.status !== 'open'
+            if (!request || !('kind' in request) || request.kind !== 'plugin_target_action' || request.status !== 'open'
               || request.qualifiedActionId !== qualifiedId || request.executionOriginV1?.sessionId !== sessionId
               || z.object({ requestId: z.string() }).safeParse(request.input).data?.requestId !== requestId) return;
             answer = stage('requester answers held Save Build approval', async () => {
@@ -620,14 +620,15 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
       const savedBuild = { designArtifactRef: designRef, number: 4, viewId: 'phone', intent: 'tell_agent',
         feedback: { kind: 'drawing', side: 'built', drawing: mark, text: answer } };
       const approvals = new Set<string>();
-      const handoff = (await design(entered, DESIGN_ACTION_IDS.mixHandoff, {
+      const handoff = await design(entered, DESIGN_ACTION_IDS.mixHandoff, {
         savedBuild, sessionId, repairAt, idempotencyKey: randomUUID(),
-      }, captureMachine, approvals)).result;
+      }, captureMachine, approvals);
       const accepted = z.object({ status: z.literal('accepted'), localId: z.string() });
-      expect(z.union([
+      const receipt = z.object({ result: z.union([
         accepted,
         z.object({ kind: z.literal('sendResult'), session: z.object({ sessionId: z.literal(sessionId) }), result: accepted }),
-      ]).safeParse(handoff).success, 'the CLI confirms that the repair was accepted').toBe(true);
+      ]) });
+      expect(receipt.safeParse(handoff).success, 'the CLI confirms that the repair was accepted').toBe(true);
       expect(approvals.size, 'one CLI approval covers the repair handoff').toBe(1);
       const followup = await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(answerLabel));
       const [data, afterReferences] = followup.split('</happier_references>');
