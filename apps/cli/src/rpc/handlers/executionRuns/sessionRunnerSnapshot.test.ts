@@ -21,7 +21,7 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ExecutionRunStartResponseSchema, ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartResponseSchema, ExecutionRunStartFailureDetailsV1Schema, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
@@ -739,7 +739,11 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
           expect(ownedVoice && composition.manager?.get(ownedVoice.runId)?.sessionId).toBe(sessionId);
         }, { timeout: 10_000 });
       } else {
-        expect(voice).toMatchObject({ ok: true });
+        expect(voice).toMatchObject({
+          ok: false,
+          errorCode: 'agent_isolation_unavailable',
+          failureCause: { phase: VOICE_RUNTIME_START_REFUSAL_PHASE },
+        });
         await vi.waitFor(() => expect(composition.manager?.listPublic().find(run => run.intent === 'voice_agent'))
           .toMatchObject({ status: 'failed' }), { timeout: 10_000 });
         expect(await readFile(join(home, 'native-opens.jsonl'), 'utf8').catch(() => null)).toBeNull();
