@@ -1845,9 +1845,9 @@ it.each([
 }, 480_000);
 
 it.each([
-  { mode: 'e2ee', caller: 'App' }, { mode: 'plain', caller: 'App' },
-  { mode: 'e2ee', caller: 'Agent' }, { mode: 'plain', caller: 'Agent' },
-] as const)('reviews the guest’s selected Document edition in $mode from $caller', async ({ mode, caller }) => {
+  { outcome: 'reviews', mode: 'e2ee', caller: 'App' }, { outcome: 'reviews', mode: 'plain', caller: 'App' },
+  { outcome: 'refuses', mode: 'e2ee', caller: 'Agent' }, { outcome: 'refuses', mode: 'plain', caller: 'Agent' },
+] as const)('$outcome the guest’s selected Document edition in $mode from $caller', async ({ mode, caller }) => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-document-review-${randomUUID()}`);
   await mkdir(workspaceDir, { recursive: true });
   const shared = await shareComputer('review-json', workspaceDir, { mode });
@@ -1959,8 +1959,8 @@ it.each([
     }, { timeoutMs: 120_000, intervalMs: 1_000, context: 'the guest Agent receives its Review start result' });
     return ActionExecuteResultSchema.parse(outcome);
   };
-  const readPrompts = async () => (await readFakeClaudeLogEvents(agent.logPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return [];
+  const readPrompts = async () => (await readFakeClaudeLogEvents(agent.logPath).catch((error: Error) => {
+    if (error.message.includes('ENOENT')) return [];
     throw error;
   })).flatMap(event => event.type === 'sdk_stdin' ? [String(event.userText)] : []);
   const refusesHost = async () => {
@@ -1988,6 +1988,22 @@ it.each([
     expect(prompts.some(prompt => prompt.includes(document.selected))).toBe(true);
     expect(prompts.some(prompt => prompt.includes(document.other))).toBe(false);
   });
+
+  if (caller === 'Agent') {
+    // A Session-origin start on somebody else's computer has no admission: the guest's Agent reads the refusal, no reviewer starts.
+    const started = await runAsGuest(execute => start(execute, guestDocument.subject));
+    if (mode === 'e2ee') {
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine' });
+    } else {
+      if (!started.ok) throw new Error(`Plain Review start returned no Review: ${JSON.stringify(started)}`);
+      expect(readReviewStartActionResultV1(started.result, { reviewers }), JSON.stringify(started)).toMatchObject({
+        kind: 'native', runs: [],
+        startRefusal: { ok: false, errorCode: 'execution_run_target_unavailable', details: { reason: 'local_account_admission_unavailable' } },
+      });
+    }
+    expect((await readPrompts()).filter(prompt => prompt.includes(guestDocument.selected))).toEqual([]);
+    return;
+  }
 
   await reviewsSelectedEdition(guestDocument);
   await refusesHost();
