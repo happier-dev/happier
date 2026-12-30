@@ -17,6 +17,7 @@ import type { QuestionFormRequest } from './useQuestionForm';
 export function describeQuestionResponseFailure(error: unknown): string {
     return readPermissionActionDisposition(error) === 'awaitingApproval' ? describeAnswerAwaitingApproval() : resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'), {
         retryIntent: 'send-question-answer',
+        transportTarget: 'home',
     });
 }
 

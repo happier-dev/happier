@@ -181,7 +181,7 @@ export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAp
     reviewStart?: boolean;
     boardDigestTest?: boolean;
     retryIntent?: 'send-question-answer';
-    /** The caller knows where a fetch without a typed refusal was sent. */
+    /** The caller knows where a request went whose own failure names no target. */
     transportTarget?: 'home';
     discussionInSession?: boolean;
     /** Replaces the generic "selected target is unavailable" sentence when the refusal names no more exact reason. */
@@ -500,7 +500,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         : { kind: 'off' });
     if (code === 'home_policy_widening_unconfirmed') return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
     if (code === 'team_seats_required' || isTeamSeatPriceConfirmationRequiredV1(code, record.details)) return t('teams.billing.neededOnSeats');
-    if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return t('errors.networkError');
+    if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE && options?.transportTarget !== 'home') return t('errors.networkError');
     // Refused before anything ran, for a cause the Machine could not name: the same press can simply be given again.
     if (code === 'action_not_admitted') return `${t('ui.pluginUi.actionFailed')} ${t('errors.tryAgain')}`;
     if (code === INPUT_STOPPED_BEFORE_READ) return t('session.runtimeFailure.inputStopped');
@@ -729,13 +729,15 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A raw fetch rejection only identifies a Home when the caller supplied that context.
     const fetchMessage = code == null || code === 'action_failed'
         ? record instanceof TypeError ? record.message
-            : cause?.errorCode == null && cause?.httpStatus == null && typeof record.error === 'string'
-                ? record.error : null
+            : cause?.errorCode == null && cause?.httpStatus == null
+                ? typeof record.error === 'string' ? record.error : record instanceof Error ? record.message : null
+                : null
         : null;
     // A failure can arrive without its cause; a browser's "Failed to fetch" is still told by its text.
     const fetchTransportFailed = fetchMessage !== null
         && isFetchTransportFailure(fetchMessage, record instanceof TypeError || cause?.errorClass === 'TypeError');
-    if (isHomeUnreachableFailureCode(code) || (fetchTransportFailed && options?.transportTarget === 'home')) {
+    if (isHomeUnreachableFailureCode(code)
+        || (options?.transportTarget === 'home' && (fetchTransportFailed || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE))) {
         return options?.retryIntent === 'send-question-answer'
             ? t('tools.askUserQuestion.offlineRetry')
             : t('settingsPlugins.targetSelection.unreachableThisHome');
