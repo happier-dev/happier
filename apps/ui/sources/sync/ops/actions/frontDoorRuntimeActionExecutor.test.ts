@@ -381,6 +381,7 @@ describe('composed UI Action front-door adapters', () => {
     ] as const)('settles mounted Webhook $operation with the native confirmation (accepted=$confirm)', async ({ operation, kind, confirm }) => {
         const serverId = await homes.addHome({ name: 'Webhook Home', serverUrl: 'https://webhook-recovery.test',
             serverIdentityId: 'webhook-recovery', accountId: 'alice' });
+        if (operation === 'replay') await homes.requireUiApproval(serverId, 'plugin.webhook.delivery.replay');
         const path = `/v1/plugins/webhooks/deliveries/${operation}`;
         const input = { deliveryId: 'delivery-1', expectedRevision: 3 };
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 }) });
