@@ -26,11 +26,12 @@ const emptyForm: QuestionFormState = {
     selections: new Map(), freeformAnswers: new Map(), notes: new Map(), busy: false, outcome: null,
 };
 
-export type QuestionPresentation = 'transcript' | 'tray' | 'surface';
+export type QuestionPresentation = 'transcript' | 'tray' | 'surface' | 'set';
 
 // A focused request surface can take over from the composer. Inline transcript
-// copies remain fallbacks, including a pending row that mounts after the tray.
-const presentationPriority: Record<QuestionPresentation, number> = { transcript: 0, tray: 1, surface: 2 };
+// copies remain fallbacks, including a pending row that mounts after the tray. Going through several
+// questions lies over the list they came from, whose rows may mount again behind it.
+const presentationPriority: Record<QuestionPresentation, number> = { transcript: 0, tray: 1, surface: 2, set: 3 };
 type QuestionFormPurpose = 'answer' | 'tellLead';
 type PresentedCopy = Readonly<{ identity: object; presentation: QuestionPresentation; purpose: QuestionFormPurpose }>;
 

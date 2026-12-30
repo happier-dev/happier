@@ -34,7 +34,7 @@ function BoundCard({ member, session }: Readonly<{ member: QuestionSetMember; se
             <InlineQuestionSet group={group} single={false} onResults={noop}>
                 <UserActionPromptCard session={session} request={request} location={null} sessionId={address.sessionId} serverId={address.serverId}
                     metadata={readSessionOwnerMetadataView(session)} canApprovePermissions={interaction.canApprovePermissions}
-                    disabledReason={interaction.permissionDisabledReason} chrome="inline" questionPresentation="surface"
+                    disabledReason={interaction.permissionDisabledReason} chrome="inline" questionPresentation="set"
                     waits={request.questionV1?.mode === 'wait' && request.currentHandler?.kind !== 'session' ? NO_ASKER : undefined} />
             </InlineQuestionSet>
         </AppSessionTranscriptSourceProvider>
