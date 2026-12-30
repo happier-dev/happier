@@ -588,12 +588,11 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                 };
 
                 if (Object.keys(nextSessionPatch).length > 0) {
-                    const applySession = () => applySessions([
-                        {
-                            ...sessionForApply,
-                            ...nextSessionPatch,
-                        },
-                    ]);
+                    const updatedSession = {
+                        ...sessionForApply,
+                        ...nextSessionPatch,
+                    };
+                    const applySession = () => applySessions([updatedSession]);
                     if (telemetryFields) {
                         syncPerformanceTelemetry.measure(
                             'sync.sessions.socket.message.applySession',
