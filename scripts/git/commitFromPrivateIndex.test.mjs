@@ -450,6 +450,25 @@ test('--merged covers only what had landed when the author merged', t => {
   assert.equal(landed('file.txt'), numbered);
 });
 
+test('a dry run waits for no landing, and asks Git no more often when more has landed', t => {
+  const { dir, a, b } = setup(t, { 'file.txt': numbered });
+  const lock = spawn('flock', [join(a.root, '.git/p03-commit-partial.lock'), 'sleep', '30'], { stdio: 'ignore', detached: true });
+  t.after(() => process.kill(-lock.pid));
+  while (!existsSync(join(a.root, '.git/p03-commit-partial.lock'))) execFileSync('sleep', ['0.05']);
+  writeFileSync(join(dir, 'message'), 'fix: change\n\nLane: TEST\n');
+  const calls = landings => {
+    for (let i = 0; i < landings; i += 1) { b.write('file.txt', `${b.read('file.txt')}more\n`); b.land(['file.txt'], others); }
+    a.git('fetch', '--quiet');
+    const seen = a.git('rev-parse', 'origin/v0.3').trim();
+    a.write('file.txt', `first\n${b.read('file.txt')}`);
+    const trace = join(dir, `trace-${landings}`);
+    execFileSync(process.execPath, [tool, '--message-file', join(dir, 'message'), '--dry-run', '--merged', `file.txt@${seen}`, '--', 'file.txt'],
+      { cwd: a.root, timeout: 20_000, stdio: 'pipe', env: { ...process.env, GIT_TRACE2_EVENT: trace } });
+    return readFileSync(trace, 'utf8').split('"event":"start"').length;
+  };
+  assert.equal(calls(1), calls(4));
+});
+
 test('lands changes of lines others landed, and lets a Lane take back its own', t => {
   const { a, b, landed } = setup(t, { 'file.txt': numbered });
   const theirs = numbered.replace('line 7\n', 'line 7 landed\nand more\n');

@@ -212,6 +212,8 @@ function undoneLandings(repo, base, tree, names, message, merged) {
   const last = new Map(names.map(name => [name, new Set()]));
   const log = git(['log', '--first-parent', '--since=2.days', '-z', '--name-only', '--no-renames',
     '--format=%x01%h%x09%ct%x09%(trailers:key=Lane,valueonly,separator=%x2C)%x09%s', base, '--', ...names]);
+  // Asked once for each commit somebody merged with: one question per landing and file held the lock for minutes.
+  const since = new Map([...new Set(merged.values())].map(known => [known, new Set(git(['log', '--first-parent', '--format=%h', `${known}..${base}`]).split('\n'))]));
   for (const entry of log.split('\x01').slice(1)) {
     const [head, ...files] = entry.split(/[\0\n]+/u);
     const [commit, time, by, subject] = head.split('\t');
@@ -219,7 +221,7 @@ function undoneLandings(repo, base, tree, names, message, merged) {
     landings.set(commit, { commit, by, subject, minutes: Math.round((Date.now() / 1000 - time) / 60) });
     for (const file of files) {
       const known = merged.get(file);
-      if (last.get(file)?.size < 5 && !(known && isAncestor(repo, commit, known))) last.get(file).add(commit);
+      if (last.get(file)?.size < 5 && (!known || since.get(known).has(commit))) last.get(file).add(commit);
     }
   }
   const commits = [...landings.keys()].filter(commit => names.some(name => last.get(name).has(commit)));
@@ -568,16 +570,17 @@ function readBlobs({ git }, blobs) {
   });
 }
 
-function withLock(repo, run) {
+/** A dry run changes nothing, so it need not be alone: waiting for the landings, and holding them up, helps nobody. */
+function withLock(repo, run, alone = true) {
   const scratch = mkdtempSync(join(tmpdir(), 'happier-land-'));
   const fd = openSync(join(repo.common, 'p03-commit-partial.lock'), 'a');
   try {
     // The kernel releases the lock when this process ends, however it ends.
-    if (process.platform === 'linux') {
+    if (alone && process.platform === 'linux') {
       const lock = spawnSync('flock', ['3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
       if (lock.status !== 0) throw new Error('Could not lock the checkout for landing');
     }
-    if (repo.follows) recoverSwap(repo);
+    if (alone && repo.follows) recoverSwap(repo);
     return run(scratch);
   } finally {
     closeSync(fd);
@@ -686,7 +689,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       tellTypeErrors(repo, message);
       return commit;
     }
-  });
+  }, !dry);
 }
 
 /** Brings a checkout of v0.3 to the newest landed version. */
