@@ -87,7 +87,7 @@ import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralShare
 import { renderSurface as renderShellSurface } from './surface.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { renderSurface as renderSessionWorkTasks } from '../sessions/work/sessionWorkTasksSection.js';
-import { TRIAGE_SHELL_LIST_REGION_TEST_ID_V1, TriageListShell } from './shell/root.js';
+import { TRIAGE_SHELL_FILL_TEST_ID_V1, TRIAGE_SHELL_LIST_REGION_TEST_ID_V1, TriageListShell } from './shell/root.js';
 import type { PluginUiDataClient, PluginUiCollectionQuerySnapshot } from '@happier-dev/plugin-ui/data';
 import { CORPUS_SOURCE_INSTANCES_COLLECTION, CORPUS_SESSION_LINKS_COLLECTION, CORPUS_USER_MARKS_COLLECTION } from '../corpus/collections/definitions.js';
 import { closeFilters, filterFacetOption, pressFilterFacetOption, pressToolbarMenuItem, toolbarMenuItem } from './shell/toolbarMenus.test-support.js';
@@ -1868,6 +1868,82 @@ describe('the mounted PRs & Issues surface', () => {
         await settleWindow('view', shell);
         expect(configuredSource()?.configurationRevision).toBe(original!.revision + 1);
         expect(queries()).toBe(2);
+    });
+
+    it('keeps three PRs & Issues and their complete status after visiting Tasks in another App tab', async () => {
+        const harness = createHarness({ taskSourceB: true });
+        const context = sourceContextFixture(harness);
+        let prsActive = true;
+        const prs = await mountSurface(surface => renderShellSurface({ ...surface, activity: { active: prsActive } }),
+            harness, 'prs-tab', context);
+        const footer = () => document.querySelector(`[data-testid="${TRIAGE_SHELL_FILL_TEST_ID_V1}:footer"]`)?.textContent;
+        const complete = /3 loaded\s*·\s*complete/;
+        await settleWindow('view', prs);
+        expect(footer()).not.toContain('complete');
+        await loadRemainingPage(prs);
+        const pullRequest = 'Replace the duplicated normalizer';
+        await visibleTexts(prs, [pullRequest]);
+        expect(footer()).toMatch(complete);
+
+        prsActive = false;
+        await act(async () => { await prs.updateSurface(prs.context.surface); });
+        let tasksActive = true;
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone' } });
+        const tasks = await mountSurface(surface => renderShellSurface({ ...surface, activity: { active: tasksActive } }),
+            harness, 'tasks-tab', context, { subPath, tasksDestination: true });
+        await settleWindow('view', tasks);
+        await visibleTexts(tasks, ['Middle change']);
+        const scansBeforeReturning = harness.scanCalls.count;
+
+        tasksActive = false;
+        await act(async () => { await tasks.updateSurface(tasks.context.surface); });
+        prsActive = true;
+        await act(async () => { await prs.updateSurface(prs.context.surface); });
+        await settleWindow('view', prs);
+        await expect.soft(prs.queryByText(pullRequest)).resolves.toBeDefined();
+        expect.soft(footer()).toMatch(complete);
+        expect(harness.scanCalls.count).toBe(scansBeforeReturning);
+    });
+
+    it('keeps the Tasks row after visiting PRs & Issues in another App tab, including during its own refresh', async () => {
+        const harness = createHarness({ taskSourceB: true });
+        const context = sourceContextFixture(harness);
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone' } });
+        let tasksActive = true;
+        const tasks = await mountSurface(surface => renderShellSurface({ ...surface, activity: { active: tasksActive } }),
+            harness, 'tasks-tab', context, { subPath, tasksDestination: true });
+        await settleWindow('view', tasks);
+        await visibleTexts(tasks, ['Middle change']);
+
+        tasksActive = false;
+        await act(async () => { await tasks.updateSurface(tasks.context.surface); });
+        let prsActive = true;
+        const prs = await mountSurface(surface => renderShellSurface({ ...surface, activity: { active: prsActive } }),
+            harness, 'prs-tab', context);
+        await settleWindow('view', prs);
+        await visibleTexts(prs, ['Replace the duplicated normalizer']);
+        const scansBeforeReturning = harness.scanCalls.count;
+
+        prsActive = false;
+        await act(async () => { await prs.updateSurface(prs.context.surface); });
+        tasksActive = true;
+        await act(async () => { await tasks.updateSurface(tasks.context.surface); });
+        await visibleTexts(tasks, ['Middle change']);
+        expect(harness.scanCalls.count).toBe(scansBeforeReturning);
+
+        const release = Promise.withResolvers<void>();
+        harness.state.scanGate = release.promise;
+        try {
+            await tasks.press(await tasks.getByRole('button', { name: 'Refresh' }));
+            expect(readTriageListWindowSnapshot(tasks.context.hostApi, harness.ephemeralSharedScope).pending).toBe('refresh');
+            await visibleTexts(tasks, ['Middle change']);
+        } finally {
+            release.resolve();
+            await settleWindow('view', tasks);
+        }
+        await visibleTexts(tasks, ['Middle change']);
     });
 
     it('opens Tasks with one row-producing list pass, without an initial default-lens pass', async () => {
