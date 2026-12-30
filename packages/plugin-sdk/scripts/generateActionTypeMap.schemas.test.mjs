@@ -1171,6 +1171,26 @@ test('nested imported Action spec owners supply generated DTO schemas', async t 
   const dto = [...derived.outputs.values()].join('\n');
   assert.match(dto, /query\?: string/u);
   assert.match(dto, /count: number/u);
+  // The owner can also be a function that makes its rows when they are first needed.
+  writeFileSync(resolve(actions, 'specs/widgets.ts'), `
+    import { widgetCatalogActionSpecsV1 } from './widgetCatalog.js';
+    export const WIDGET_ACTION_SPECS = widgetCatalogActionSpecsV1();
+  `);
+  writeFileSync(resolve(actions, 'specs/widgetCatalog.ts'), `
+    import { z } from 'zod';
+    const row = <T,>(spec: T): object => spec as object;
+    export function widgetCatalogActionSpecsV1() {
+      return [{ ...row({
+        id: 'widgets.catalog.list',
+        inputSchema: z.object({ query: z.string().optional() }).strict(),
+        outputSchema: z.object({ count: z.number() }).strict(),
+      }) }] as const;
+    }
+  `);
+  const made = await deriveActionDtoSchemas({ repoRoot: root, onlyFamilies: ['widgets'] });
+  const madeDto = [...made.outputs.values()].join('\n');
+  assert.match(madeDto, /query\?: string/u);
+  assert.match(madeDto, /count: number/u);
 });
 
 test('tuple-mapped imported Action spec owners supply generated DTO schemas', async t => {
