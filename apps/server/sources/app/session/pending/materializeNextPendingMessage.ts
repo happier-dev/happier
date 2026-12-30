@@ -53,6 +53,7 @@ import {
     type PendingProviderAction,
 } from "@/app/session/pending/selectPendingProviderInvocation";
 import { reconcilePendingActivationAuthorizationForRemovedRequestInTx } from "@/app/session/pending/pendingActivationAuthorization";
+import { isSessionFollowReport } from '@/app/session/follow/sessionFollowRuleProgress';
 import { readStoredSessionInputAdmissionReceipt, readVerifiedSessionInputActorAccountId, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
 import { settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -624,8 +625,9 @@ async function materializePendingTargetInTx(
         for (const row of retainedRows) {
             // The mute was read when the computer admitted the report. It says here how it holds it.
             const quietReport = params.retainedContext?.quietReportLocalIds?.includes(row.localId);
-            if (quietReport && readPendingFollowWakeCoalescingSource(row.inputAdmissionReceipt) === undefined) {
-                return { ok: false, error: 'invalid-params' };
+            if (quietReport) {
+                const delivery = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1;
+                if (!delivery || !isSessionFollowReport(delivery)) return { ok: false, error: 'invalid-params' };
             }
             const source = quietReport ? undefined : readPendingFollowWakeCoalescingSource(row.inputAdmissionReceipt, 'held_wake');
             if (source !== undefined) {

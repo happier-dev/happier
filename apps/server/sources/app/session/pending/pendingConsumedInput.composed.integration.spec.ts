@@ -636,7 +636,7 @@ describe('consumed ACP input → host turn → Pending', () => {
     });
 
     it.each(['retained', 'reconnect', 'reconnect-after-dispatch', 'successor', 'ordinary-head', 'person-hold', 'omitted', 'file-review', 'busy-wake',
-        'waiting report', 'two workers', 'people around the rows', 'report after finish', 'lost claim', 'old computer',
+        'waiting report', 'two workers', 'people around the rows', 'report after finish', 'report before finish', 'report before failure', 'report before another worker', 'person after report', 'lost claim', 'old computer',
         'quiet before a person', 'muted starter', 'muted dormant starter', 'unmuted between reports',
         'muted starter old host', 'muted observer', 'muted colleague manager', 'observer muted before claim',
         'starter muted before claim', 'manager reattached before unmuted claim', 'muted report before a person',
@@ -696,6 +696,8 @@ describe('consumed ACP input → host turn → Pending', () => {
             || scenario === 'muted starter old host' || scenario === 'unmuted between reports' || scenario === 'starter muted before claim' || scenario === 'muted report before a person';
         const observer = scenario === 'muted observer' || scenario === 'observer muted before claim';
         const colleagueManager = scenario === 'muted colleague manager';
+        const reportFirst = scenario === 'report before finish' || scenario === 'report before failure'
+            || scenario === 'report before another worker' || scenario === 'person after report';
         const muteSource = async () => {
             await db.session.update({ where: { id: session.id }, data: {
                 deliveryMutes: JSON.stringify([{ kind: 'source', source: { kind: 'session', sessionId: source.id } }]),
@@ -770,7 +772,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             return localId;
         }
         if (scenario === 'waiting report' || scenario === 'two workers' || scenario === 'people around the rows'
-            || scenario === 'report after finish' || scenario === 'lost claim' || scenario === 'old computer'
+            || scenario === 'report after finish' || reportFirst || scenario === 'lost claim' || scenario === 'old computer'
             || scenario === 'quiet before a person' || scenario === 'manager reattached before unmuted claim'
             || scenario === 'unreadable mute list' || scenario === 'failed effect question'
             || mutedStarter || observer || colleagueManager) {
@@ -778,7 +780,8 @@ describe('consumed ACP input → host turn → Pending', () => {
                 initialPermissionMode: 'default' }).messageQueue;
             const worker = { source, edge };
             const submitFinish = async ({ source, edge }: typeof worker) => {
-                const sourceTurn = { id: 'source-finished', status: 'completed' as const };
+                const failed = scenario === 'report before failure';
+                const sourceTurn = { id: 'source-finished', status: failed ? 'failed' as const : 'completed' as const };
                 await db.sessionTurn.create({ data: {
                     sessionId: source.id, turnId: sourceTurn.id, status: sourceTurn.status,
                     startedAt: 1n, updatedAt: 2n, terminalAt: 2n, initiator: 'host',
@@ -786,7 +789,7 @@ describe('consumed ACP input → host turn → Pending', () => {
                 await db.session.update({ where: { id: source.id }, data: {
                     latestTurnId: sourceTurn.id, latestTurnStatus: sourceTurn.status,
                 } });
-                return submitFollow(SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: 'finished' },
+                return submitFollow(SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: failed ? 'failed_or_stopped' : 'finished' },
                     original: { sourceSessionId: source.id, sourceTurn } }), edge);
             };
             const enqueueFinish = async (worker: { source: typeof source; edge: typeof edge }) => {
@@ -795,13 +798,27 @@ describe('consumed ACP input → host turn → Pending', () => {
                 return localId;
             };
             const enqueueReport = ({ source, edge }: typeof worker) => enqueueFollow(SessionFollowInputV1Schema.parse({
-                v: 1, delivery: scenario === 'report after finish' || scenario === 'people around the rows' ? 'wake' : 'next_turn',
+                v: 1, delivery: scenario === 'report after finish' || reportFirst || scenario === 'people around the rows' ? 'wake' : 'next_turn',
                 original: { sourceSessionId: source.id, sourceMessage }, event: { kind: 'update_posted' },
             }), edge);
             const enqueuePerson = async (localId: string) => {
                 expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, authentication, localId,
                     ciphertext: encodeBase64(encrypt(sessionKey, encryptionVariant, { role: 'user', content: { type: 'text', text: localId } })),
                     requestedAction: { v: 1, kind: 'enqueue' } })).toMatchObject({ ok: true });
+            };
+            const createOtherWorker = async () => {
+                const other = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), seq: 1, metadata: source.metadata } });
+                expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { sessionId: other.id,
+                    recipientAccountId: owner.id, encryptedDataKey: decodeBase64(sourceResource.dataEncryptionKey),
+                    markRecipientChanged: false }))).toMatchObject({ ok: true });
+                await db.sessionMessage.create({ data: { sessionId: other.id, ...sourceMessage, messageRole: 'agent',
+                    content: { t: 'encrypted', c: encodeBase64(encrypt(sourceResource.dataKey, 'dataKey', {
+                        role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'A different worker result' } },
+                    })) } } });
+                const otherEdge = await db.sessionFollowEdge.create({ data: { destinationSessionId: session.id, sourceSessionId: other.id,
+                    sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: other.id }),
+                    relation: 'manager', managerSourceSessionId: other.id, policyJson: edge.policyJson } });
+                return { source: other, edge: otherEdge };
             };
             const takeTurn = async (primary: string, reports: string[] = []) => {
                 await client.reconcilePendingQueueState({ force: true });
@@ -1004,6 +1021,22 @@ describe('consumed ACP input → host turn → Pending', () => {
                 queue.close();
                 return;
             }
+            if (reportFirst) {
+                // The lead was busy while its worker reported and then finished.
+                const report = await enqueueReport(worker);
+                if (scenario === 'person after report') await enqueuePerson('person');
+                const finish = await enqueueFinish(scenario === 'report before another worker' ? await createOtherWorker() : worker);
+                const turns = scenario === 'person after report' ? [[report], ['person'], [finish]]
+                    : scenario === 'report before another worker' ? [[report], [finish]] : [[report, finish]];
+                for (const [primary, ...joined] of turns) await takeTurn(primary!, joined);
+                // Everything is settled: nothing comes a second time.
+                expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).not.toMatchObject({ type: 'materialized' });
+                expect(queue.size()).toBe(0);
+                expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(turns.length);
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+                queue.close();
+                return;
+            }
             if (scenario === 'people around the rows') await enqueuePerson('before');
             const finish = await enqueueFinish(worker);
             if (scenario === 'report after finish') await takeTurn(finish);
@@ -1030,19 +1063,9 @@ describe('consumed ACP input → host turn → Pending', () => {
                 expect(discardedCompanion).toMatchObject({ ok: true, didMaterialize: true, message: { localId: report } });
             }
             if (scenario === 'two workers') {
-                const other = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), seq: 1, metadata: source.metadata } });
-                expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { sessionId: other.id,
-                    recipientAccountId: owner.id, encryptedDataKey: decodeBase64(sourceResource.dataEncryptionKey),
-                    markRecipientChanged: false }))).toMatchObject({ ok: true });
-                await db.sessionMessage.create({ data: { sessionId: other.id, ...sourceMessage, messageRole: 'agent',
-                    content: { t: 'encrypted', c: encodeBase64(encrypt(sourceResource.dataKey, 'dataKey', {
-                        role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'A different worker result' } },
-                    })) } } });
-                const otherEdge = await db.sessionFollowEdge.create({ data: { destinationSessionId: session.id, sourceSessionId: other.id,
-                    sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: other.id }),
-                    relation: 'manager', managerSourceSessionId: other.id, policyJson: edge.policyJson } });
-                const otherFinish = await enqueueFinish({ source: other, edge: otherEdge });
-                const otherReport = await enqueueReport({ source: other, edge: otherEdge });
+                const other = await createOtherWorker();
+                const otherFinish = await enqueueFinish(other);
+                const otherReport = await enqueueReport(other);
                 await takeTurn(finish, [report]);
                 await takeTurn(otherFinish, [otherReport]);
             } else if (scenario === 'people around the rows') {

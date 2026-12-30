@@ -14,8 +14,8 @@ afterEach(standardCleanup);
 
 describe('WhatCameBack', () => {
     it.each([
-        ['answers that it could not', async () => false],
-        ['fails', async () => { throw new Error('PRIVATE_CAUSE'); }],
+        ['answers that it could not', async (): Promise<boolean> => false],
+        ['fails', async (): Promise<boolean> => { throw new Error('PRIVATE_CAUSE'); }],
     ] as const)('says a result is unavailable when opening it %s, and opens it on the next press', async (_case, first) => {
         const onOpen = vi.fn<() => Promise<boolean>>().mockImplementationOnce(first).mockResolvedValue(true);
         const screen = await renderScreen(<WhatCameBack items={[{ key: 'page', testID: 'result', onOpen,

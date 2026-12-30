@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -101,7 +102,7 @@ it.each([
       admittedAccountEncryptionMode: mode, serverId, serverIdentityId, serverHttpBaseUrl,
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
       externalActionMachineInstallationId: installationId,
-      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: { features: {}, capabilities: {} } }),
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
       getCurrentSessionMetadata: () => metadata,
       postSessionUpdate: async report => {
         committed.push(...report.deliverables ?? []);
