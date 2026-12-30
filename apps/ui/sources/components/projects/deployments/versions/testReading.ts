@@ -32,7 +32,10 @@ export type TestMeasure = Readonly<{ title: string; kind: 'rate' | 'frequency' |
 export type DeploymentTestReading = Readonly<{ comparison: TestComparison; measures: Readonly<Record<string, TestMeasure>> }>;
 
 export function measureOf(reading: DeploymentTestReading, id: string): TestMeasure {
-    return reading.measures[id] ?? { title: id, kind: 'rate' };
+    const named = reading.measures[id];
+    if (named) return named;
+    const unit = [...reading.comparison.goals, ...reading.comparison.limits].find(measure => measure.id === id)?.unit;
+    return { title: id, kind: unit === 'ms' ? 'latency' : unit === 'count' ? 'frequency' : unit === 'rate' || !unit ? 'rate' : 'amount' };
 }
 
 /** "5.0", "€1.24" or "340 ms". */

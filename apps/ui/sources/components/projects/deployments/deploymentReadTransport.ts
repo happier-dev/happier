@@ -494,9 +494,9 @@ function getSharedDeploymentAccountHolder(lifetime: ServerAccountScopeLifetime):
 
 /** Prepare the exact private reference accepted by the version Save Action. */
 export async function prepareDeploymentVersionContent(lifetime: ServerAccountScopeLifetime, owner: ProjectSourceOwnerV1,
-    environmentId: string, draft: DeploymentVersionDraftV1) {
+    environmentId: string, draft: DeploymentVersionDraftV1, requireReference = false) {
     const account = await getSharedDeploymentAccountHolder(lifetime).acquire(new AbortController().signal);
-    if (owner.kind === 'account' && owner.accountId === account.accountId && await account.resolveAccountMode() === 'plain') {
+    if (!requireReference && owner.kind === 'account' && owner.accountId === account.accountId && await account.resolveAccountMode() === 'plain') {
         return { draft };
     }
     const { artifactId, revision } = await account.createArtifactDocument({

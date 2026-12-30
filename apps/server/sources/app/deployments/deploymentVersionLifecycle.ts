@@ -1,6 +1,8 @@
 import { DeploymentVersionServingV1Schema, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { copyPublishedDeploymentPageFiles, type DeploymentPageFileEffect } from './deploymentPagePublication';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { prismaRuntime } from '@/storage/prisma';
+import { cancelHostedDeploymentVersionCloseInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
 
 export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
     sourceEnvironmentId: string; environmentId: string; actorAccountId: string; preview: boolean; now: Date;
@@ -50,7 +52,7 @@ export function turnOffDeploymentVersionServing(
     serving: DeploymentVersionServingV1, nowMs: number, scope: 'tested' | 'all',
 ): DeploymentVersionServingV1 {
     const { test } = serving;
-    const running = test?.state === 'running' ? test : null;
+    const running = test?.state === 'running' || test?.state === 'finished' ? test : null;
     return {
         ...serving,
         rules: serving.rules.map(rule => scope === 'all' || !running || rule.id === running.ruleId
@@ -61,16 +63,23 @@ export function turnOffDeploymentVersionServing(
 
 /** Removing the runtime turns off every audience and ends its running test. */
 export async function endDeploymentVersionsInTx(tx: Tx, environmentId: string, actorAccountId: string, now: Date): Promise<void> {
-    const rows = await tx.deploymentVersion.findMany({ where: { environmentId }, select: { id: true, revision: true, serving: true } });
+    const rows = await tx.deploymentVersion.findMany({
+        where: { environmentId }, select: { id: true, key: true, revision: true, serving: true, countedPlan: true },
+    });
     for (const row of rows) {
         const parsed = DeploymentVersionServingV1Schema.safeParse(row.serving);
         if (!parsed.success) continue;
-        if (parsed.data.rules.every(rule => rule.off) && parsed.data.test?.state !== 'running') continue;
         const serving = turnOffDeploymentVersionServing(parsed.data, now.getTime(), 'all');
+        const test = parsed.data.test;
+        if (serving.test === test && parsed.data.rules.every(rule => rule.off)) continue;
         const revision = row.revision + 1;
         const write = await tx.deploymentVersion.updateMany({ where: { id: row.id, revision: row.revision },
-            data: { serving, revision, lastAskedOnDay: null } });
+            data: { serving, revision, lastAskedOnDay: null, countedPlan: prismaRuntime.DbNull } });
         if (write.count !== 1) throw new TransactionReplayRequiredError('deployment-version-revision-changed');
+        if (row.countedPlan !== null && test) {
+            await cancelHostedDeploymentVersionCloseInTx(tx, { environmentId, key: row.key,
+                allocationRevision: test.allocationRevision });
+        }
         await tx.deploymentVersionHistory.create({ data: {
             versionId: row.id, revision, actorAccountId, createdAt: now, kind: 'turnedOff',
         } });

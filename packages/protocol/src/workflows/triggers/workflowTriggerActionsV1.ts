@@ -24,7 +24,7 @@ import { HostedDataViewDeliverySelectionV1Schema } from '../../dataViews/hostedD
 import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
 import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
-import { AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationRunNowSocialTargetSchema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
+import { AutomationCloudDataViewTargetSchema, AutomationPublicCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationRunNowSocialTargetSchema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
 import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
 import { AutomationOnceScheduleSchema } from '../../automations/automationSchedule.js';
 import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
@@ -329,7 +329,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     workflow: zMini.ZodMiniOptional<typeof WorkflowAutomationDefinitionRefV1StringSchema>;
     target: zMini.ZodMiniOptional<typeof TriggerTargetV1Schema>;
     project: z.ZodMiniOptional<typeof WorkflowRunsOnTargetV1Schema>;
-    cloudGrowth: z.ZodMiniOptional<typeof AutomationCloudGrowthTargetSchema>;
+    cloudGrowth: z.ZodMiniOptional<typeof AutomationPublicCloudGrowthTargetSchema>;
     lifetimeSession: z.ZodMiniOptional<typeof WorkflowTriggerLifetimeSessionV1Schema>;
     observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
     armingCustody: z.ZodMiniOptional<typeof workflowTriggerArmingCustodySchema>;
@@ -344,7 +344,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   workflow: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
   target: zMini.optional(TriggerTargetV1Schema),
   project: z.optional(WorkflowRunsOnTargetV1Schema),
-  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  cloudGrowth: z.optional(AutomationPublicCloudGrowthTargetSchema),
   lifetimeSession: z.optional(WorkflowTriggerLifetimeSessionV1Schema),
   observationOnly: z.optional(z.never()),
   ...triggerArmingFields(),
@@ -466,7 +466,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   patch: z.strictObject({
     ...workflowTriggerDispatchFields(),
     project: zMini.optional(WorkflowRunsOnTargetV1Schema),
-    cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+    cloudGrowth: z.optional(AutomationPublicCloudGrowthTargetSchema),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
     brokerDelivery: AutomationObservationOnlyDraftV1Schema.shape.brokerDelivery,

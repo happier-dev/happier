@@ -259,7 +259,7 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
     if (placement === 'page' && location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags')) {
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
-                lens={location.lens} changeKey={location.key} open={open} />
+                lens={location.lens} changeKey={location.key} round={location.round} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment' && (location.lens === 'newTest' || location.lens === 'newFlag')) {

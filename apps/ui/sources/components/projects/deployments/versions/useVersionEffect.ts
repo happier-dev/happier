@@ -15,7 +15,8 @@ export function versionEffectNote(result: DeploymentVersionEffectResult, environ
         case 'changedMeanwhile': return { tone: 'refused', text: changedMeanwhile };
         case 'answerLost': return { tone: 'refused', text: t('visitorVersions.answerLost') };
         case 'failed': return { tone: 'refused', text: t('visitorVersions.failed') };
-        case 'refused': return { tone: 'refused', text: result.reason === 'noRight'
+        // The start window says it beside the filter, with the ways to go on.
+        case 'refused': return result.reason === 'countedFilterRequiresPlaintext' ? null : { tone: 'refused', text: result.reason === 'noRight'
             ? `${t('visitorVersions.noRight', { environment: environmentName })} ${t('visitorVersions.noRightNothing')}`
             : result.reason === 'testRunning' ? t('visitorVersions.testDecides', { environment: environmentName })
                 : t('visitorVersions.unavailable') };

@@ -1,8 +1,10 @@
 import {
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
-    DeploymentVersionSaveInputV1Schema, DeploymentVersionWriteResultV1Schema, type DeploymentVersionDraftV1,
+    DeploymentVersionDraftV1Schema, DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema,
+    DeploymentVersionWriteResultV1Schema, type DeploymentVersionDraftV1,
 } from '@happier-dev/protocol';
+import { deploymentVersionStartAllocationRevisionV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentVersionWriteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -17,7 +19,8 @@ import { projectDeploymentVersionAudienceRules } from './deploymentVersionAudien
 import { servedChangeId } from './servedChange';
 
 type SaveInput = ReturnType<typeof DeploymentVersionSaveInputV1Schema.parse>;
-type SaveDraftCopy = Readonly<Omit<DeploymentVersionDraftV1, 'choices'> & {
+type SaveDraftCopy = Readonly<Omit<DeploymentVersionDraftV1, 'choices' | 'pageEvents'> & {
+    pageEvents?: Readonly<DeploymentVersionDraftV1['pageEvents']>;
     choices: readonly Readonly<Omit<DeploymentVersionDraftV1['choices'][number], 'name'> & { name: string | null }>[];
 }>;
 type SaveOrigins = Readonly<{
@@ -52,23 +55,17 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
         });
     }
 
-    async function saveWithDraft(fields: Omit<SaveInput, 'serverId' | 'draft' | 'content'>, draft: SaveDraftCopy) {
+    async function withPrivateContent(environmentId: string, draft: DeploymentVersionDraftV1, requireReference: boolean,
+        apply: (content: Awaited<ReturnType<typeof prepareDeploymentVersionContent>>) => ReturnType<DeploymentVersionActions['start']>) {
         if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
-        const parsed = DeploymentVersionSaveInputV1Schema.safeParse({ ...fields, serverId: context.serverId, draft: {
-            title: draft.title, sentence: draft.sentence,
-            ...(draft.links === undefined ? {} : { links: draft.links }),
-            choices: draft.choices.map(({ id, name, sentence }) => ({ id, name: name ?? '', sentence })),
-        } });
-        if (!parsed.success || !parsed.data.draft) return refusal('invalid_parameters');
-        const { draft: copy, ...publication } = parsed.data;
         const source = await execute('projects.sources.read', { serverId: context.serverId, sourceId: projectSourceId }, context);
         if (!source.ok) return beforeWrite(source);
         const admitted = ProjectSourcesReadOutputV1Schema.safeParse(source.result);
         if (!admitted.success) return refusal('invalid_action_output');
         if (!admitted.data.ok) return beforeWrite({ ...failed(admitted.data.error), details: admitted.data });
         try {
-            const content = await prepareDeploymentVersionContent(lifetime, admitted.data.source.owner, fields.environmentId, copy);
-            return write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { ...publication, ...content });
+            const content = await prepareDeploymentVersionContent(lifetime, admitted.data.source.owner, environmentId, draft, requireReference);
+            return apply(content);
         } catch (error) {
             const cause = projectActionFailureCauseV1(error, 'deployment.artifact.prepare', { allowUnknownErrorCode: true });
             return beforeWrite({
@@ -78,6 +75,28 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
         }
     }
 
+    async function saveWithDraft(fields: Omit<SaveInput, 'serverId' | 'draft' | 'content'>, draft: SaveDraftCopy) {
+        if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
+        const parsed = DeploymentVersionSaveInputV1Schema.safeParse({ ...fields, serverId: context.serverId, draft: {
+            title: draft.title, sentence: draft.sentence,
+            ...(draft.links === undefined ? {} : { links: draft.links }),
+            ...(draft.pageAddress ? { pageAddress: draft.pageAddress } : {}),
+            ...(draft.pageEvents ? { pageEvents: draft.pageEvents } : {}),
+            ...(draft.testReading ? { testReading: draft.testReading } : {}),
+            choices: draft.choices.map(({ id, name, sentence }) => ({ id, name: name ?? '', sentence })),
+        } });
+        if (!parsed.success || !parsed.data.draft) return refusal('invalid_parameters');
+        const { draft: copy, ...publication } = parsed.data;
+        return withPrivateContent(fields.environmentId, copy, false,
+            content => write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { ...publication, ...content }));
+    }
+
+    const privateCopy = (row: ReturnType<typeof current>) => ({
+        ...(row?.links ? { links: row.links } : {}),
+        ...(row?.pageAddress ? { pageAddress: row.pageAddress } : {}),
+        ...(row?.testReading ? { testReading: row.testReading } : {}),
+        ...(row?.pageEvents ? { pageEvents: [...row.pageEvents] } : {}),
+    });
     return {
         async save({ environmentId, expectedRevision, draft, allowedOrigins, originDomains }:
             Parameters<DeploymentVersionActions['save']>[0] & SaveOrigins) {
@@ -97,18 +116,43 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             const requestedOrigins = allowedOrigins ?? approvedOrigins;
             const addedBindings = originDomains?.filter(({ origin }) => requestedOrigins.includes(origin) && !approvedOrigins.includes(origin));
             const links = (old ?? privateDraft)?.links;
+            const pageEvents = draft.pageEvents ?? old?.pageEvents?.filter(({ versionId }) => {
+                const before = old.choices.find(({ id }) => id === versionId)?.value;
+                const after = draft.choices.find(({ id }) => id === versionId)?.value;
+                return before?.kind === 'page' && after?.kind === 'page' && before.address === after.address;
+            });
             return saveWithDraft({ environmentId, key: draft.key, expectedRevision, serving: {
                 originalVersionId,
                 versions: draft.choices.map(({ id, value }) => ({ id, value })),
                 rules: publicationBefore?.rules ?? [],
                 allowedOrigins: [...requestedOrigins],
-            }, ...(addedBindings?.length ? { originDomains: addedBindings } : {}) }, { ...draft, links });
+            }, ...(addedBindings?.length ? { originDomains: addedBindings } : {}) }, {
+                ...privateCopy(old), ...draft, links, ...(pageEvents ? { pageEvents: [...pageEvents] } : {}),
+            });
         },
-        saveDraft: ({ environmentId, key, expectedRevision, draft }) => saveWithDraft({ environmentId, key, expectedRevision }, draft),
-        start: ({ environmentId, key, expectedRevision, shares, newVisitorsUntilMs, resultOnMs, ruleId }) =>
-            write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
-                environmentId, key, expectedRevision, shares, newVisitorsUntilMs, resultOnMs, ...(ruleId === undefined ? {} : { ruleId }),
-            }),
+        saveDraft: ({ environmentId, key, expectedRevision, draft }) => {
+            const row = current(environmentId, key);
+            return saveWithDraft({ environmentId, key, expectedRevision }, {
+                ...(row?.revision === expectedRevision ? privateCopy(row) : {}), ...draft,
+            });
+        },
+        async start({ counted, ...input }) {
+            if (!counted) return write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, input);
+            const { decision, comparison, measures } = counted.plan;
+            const draft = DeploymentVersionDraftV1Schema.safeParse({
+                ...counted.privateDraft,
+                testReading: { decision, comparison, measures, allocationRevision: deploymentVersionStartAllocationRevisionV1(input.expectedRevision) },
+            });
+            if (!draft.success) return refusal('invalid_parameters');
+            return withPrivateContent(input.environmentId, draft.data, true, ({ content }) => {
+                if (!content) return refusal('deployment_content_unavailable');
+                const admitted = DeploymentVersionStartInputV1Schema.safeParse({
+                    ...input, serverId: context?.serverId,
+                    counted: { kind: counted.kind, decision, comparison, content },
+                });
+                return admitted.success ? write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, admitted.data) : refusal('invalid_parameters');
+            });
+        },
         stop: input => write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, input),
         keep: input => write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, input),
         turnOff: input => write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, input),

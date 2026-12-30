@@ -1,3 +1,5 @@
+import type { DeploymentVersionDraftV1, DeploymentVersionPageEventV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { PreparedTestStart } from './testStartComparison';
 import type { DeploymentVersionAudienceView, DeploymentVersionDraftView, DeploymentVersionValueView } from '@happier-dev/deployments';
 import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -20,8 +22,13 @@ export type DeploymentVersionHistoryView = Readonly<{
     audience: DeploymentVersionAudienceView | null;
 }>;
 
+export type CountedStartFilterRefusal = Readonly<{
+    status: 'refused'; reason: 'countedFilterRequiresPlaintext'; code: 'counted_filter_requires_plaintext'; failure: ActionExecuteFailure;
+}>;
+
 /** What came of a press. The page words each one. */
 export type DeploymentVersionEffectResult =
+    | CountedStartFilterRefusal
     | Readonly<{ status: 'done' }>
     | Readonly<{ status: 'approval'; approvalId: string; approval: ActionApprovalRequestCreatedResult }>
     | Readonly<{ status: 'refused'; reason: 'noRight' | 'testRunning' | 'unavailable'; code: string; failure: ActionExecuteFailure }>
@@ -35,6 +42,7 @@ export type DeploymentVersionDraft = Readonly<{
     key: string;
     title: string;
     sentence: string | null;
+    pageEvents?: readonly DeploymentVersionPageEventV1[];
     choices: readonly Readonly<{ id: string; name: string | null; sentence: string | null; value: DeploymentVersionValueView }>[];
 }>;
 
@@ -44,7 +52,8 @@ export type DeploymentVersionActions = Readonly<{
     /** Private words only; nothing visitors get changes. */
     saveDraft(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; draft: Pick<DeploymentVersionDraftView, 'title' | 'sentence' | 'choices' | 'links'> }>): Promise<DeploymentVersionEffectResult>;
     start(input: Readonly<{ environmentId: string; key: string; expectedRevision: number;
-        shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; ruleId?: string }>): Promise<DeploymentVersionEffectResult>;
+        shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; ruleId?: string;
+        counted?: Readonly<{ kind: 'hosted'; plan: PreparedTestStart; privateDraft: DeploymentVersionDraftV1 }> }>): Promise<DeploymentVersionEffectResult>;
     stop(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;
     keep(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; versionId: string }>): Promise<DeploymentVersionEffectResult>;
     turnOff(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;

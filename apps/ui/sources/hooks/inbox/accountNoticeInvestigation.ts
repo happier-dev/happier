@@ -95,8 +95,8 @@ export function createAccountNoticeInvestigation(input: Readonly<{
         if (!header || header.status !== 'open' || header.resolved || header.healthPhase !== 'open'
             || header.source.kind !== 'host' || header.source.topic !== 'service_health'
             || !header.page || !('kind' in header.page)
-            || !areServerProfileIdentifiersEquivalent(header.page.page === 'environment' ? header.page.environment.serverId
-                : header.page.machine.serverId, input.scope.serverId)) return NO_RECOVERY_CHOICES;
+            || !areServerProfileIdentifiersEquivalent(header.page.page === 'machine_service' ? header.page.machine.serverId
+                : header.page.environment.serverId, input.scope.serverId)) return NO_RECOVERY_CHOICES;
         return entry.header.recoveryChoices && sameStrictJsonValue(entry.header.recoveryChoices, header.recoveryChoices)
             ? entry.header.recoveryChoices : NO_RECOVERY_CHOICES;
     };

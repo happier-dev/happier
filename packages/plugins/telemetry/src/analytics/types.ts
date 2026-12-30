@@ -21,6 +21,13 @@ export type AnalyticsWindow = Readonly<{
     signal?: AbortSignal;
 }>;
 
+/** The cohort consists of visitors whose first observed pageview has a complete goal window. */
+export type GoalRateQuery = Pick<AnalyticsWindow, 'partition' | 'since' | 'until' | 'signal'> & Readonly<{
+    goal: AnalyticsFunnelStepV1;
+    withinMs: number;
+    readAt: number;
+}>;
+
 /** A referral read, optionally attributing tagged publications to the goal events their visitors reached. */
 export type ReferralQuery = AnalyticsWindow & Readonly<{
     attribution?: ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1['referralChannels']['input']['parse']>['attribution'];
@@ -64,6 +71,7 @@ export interface AnalyticsStore {
     >;
     queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
     queryVersionComparison(input: VersionComparisonQuery): Promise<VersionComparisonResultV1>;
+    queryGoalRate(input: GoalRateQuery): Promise<Result<'goalRate'>>;
     queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[]; bucketMs?: number; rollingWindowDays?: 7 }): Promise<
         Pick<Result<'funnelRead'>, 'steps'> & {
             medianSecondsToConvert: number | null;

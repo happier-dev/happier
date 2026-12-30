@@ -1,6 +1,6 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, type AccountArmedWorkflowGrantV1, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, type AccountArmedWorkflowGrantV1, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { Prisma } from '@prisma/client';
 
@@ -316,7 +316,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 id: true, automationId: true, revision: true, scheduleKind: true,
                 scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
                 schedulePolicyEnvelope: true,
-                automation: { select: { accountId: true, scopeSessionId: true } },
+                automation: { select: { accountId: true, scopeSessionId: true, cloudJobKind: true } },
             },
         }));
     }
@@ -343,7 +343,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         }
     };
 
-    const matched = params.candidates.flatMap((candidate) => {
+    const dueMatches = params.candidates.flatMap((candidate) => {
         const trigger = triggerById.get(candidate.triggerId);
         if (
             !trigger
@@ -373,6 +373,19 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         }];
     });
 
+    const matched = [];
+    for (const match of dueMatches) {
+        const { trigger } = match;
+        if (trigger.automation.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) {
+            // Linearize admission with edits to this waiting cursor before freezing its bound target.
+            const locked = await params.tx.automationTrigger.updateMany({
+                where: { id: trigger.id, revision: trigger.revision, nextRunAt: trigger.nextRunAt, enabled: true },
+                data: { revision: { increment: 0 } },
+            });
+            if (locked.count === 0) continue;
+        }
+        matched.push(match);
+    }
     const admitted: ScheduleRunAdmissionResult[] = [];
     if (matched.length > 0) {
         const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;

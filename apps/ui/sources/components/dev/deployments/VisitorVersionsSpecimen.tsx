@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { DeploymentVersionEffectResult, DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
+import type { DeploymentVersionEffectResult, DeploymentVersionTestView, DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
 import { DeploymentDraftView } from '@/components/projects/deployments/versions/DeploymentDraftView';
 import { DeploymentFlagsView } from '@/components/projects/deployments/versions/DeploymentFlagsView';
 import { DeploymentFlagView } from '@/components/projects/deployments/versions/DeploymentFlagView';
@@ -16,7 +16,7 @@ import { openFlagWhy } from '@/components/projects/deployments/versions/openFlag
 import { createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 const VISITOR_ANSWERS = ['one-winner', 'several-winners', 'too-close', 'too-few', 'limit-uncertain', 'limit-exceeded', 'uneven', 'display-gap', 'missing-evidence', 'in-order'] as const;
-export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-two', 'start', 'start-slow', 'start-rule', ...VISITOR_ANSWERS, 'kept', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', 'flag', 'flag-half', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many'] as const;
+export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'kept', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', 'flag', 'flag-half', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many'] as const;
 export type VisitorVersionsSpecimenState = (typeof VISITOR_VERSIONS_STATES)[number];
 
 const NOOP = () => {};
@@ -87,13 +87,21 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
             } }} />;
 }
 
+const CLOSES: Readonly<Record<string, Partial<DeploymentVersionTestView>>> = {
+    'close-pending': { countedClosePending: true }, 'close-away': { countedClosePending: true, countedCloseRefusal: 'analytics_store_unavailable' },
+    'close-off': { countedCloseUnavailable: true, countedCloseRefusal: 'hosted_analytics_not_configured' }, 'close-nobody': { countedCloseUnavailable: true },
+};
+const FILTER_REFUSED: DeploymentVersionEffectResult = { status: 'refused', reason: 'countedFilterRequiresPlaintext', code: 'counted_filter_requires_plaintext',
+    failure: { ok: false, errorCode: 'counted_filter_requires_plaintext', error: 'counted_filter_requires_plaintext' } };
+
 const isAnswer = (state: string): state is (typeof VISITOR_ANSWERS)[number] => (VISITOR_ANSWERS as readonly string[]).includes(state);
 
 function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
-    const four = state === 'four' || state === 'start' || state === 'start-slow' || state === 'numbers' || state === 'kept' || isAnswer(state);
+    const four = state === 'four' || state === 'start' || state === 'start-slow' || state === 'start-filter' || state.startsWith('close') || state === 'numbers' || state === 'kept' || isAnswer(state);
     const [version, setVersion] = React.useState<DeploymentVersionView>(() => createVisitorVersion({
         test: createVisitorTest(state === 'running' || state === 'uncounted' || state === 'numbers-two' ? 'running' : state === 'choose' ? 'decide' : state === 'last-visitors' ? 'lastVisitors' : state === 'stopped' ? 'stopped' : 'draft'),
-        ...(four ? (({ choices, test }) => ({ choices, test: isAnswer(state) ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const }
+        ...(four ? (({ choices, test }) => ({ choices, test: state.startsWith('close') ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, ...CLOSES[state] }
+            : isAnswer(state) ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const }
             : state === 'kept' ? { ...test!, ...createVisitorTestDates(true), state: 'kept' as const, keptVersionId: 'b', endedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
                 : state === 'numbers' ? { ...test!, ...createVisitorTestDates(false) } : state.startsWith('start') ? createVisitorTest('draft', choices) : test }))(createVisitorChanges()[1]!.environments[0]!) : {}),
         ...(state === 'kept' ? { audience: { us: false, people: [], groups: [], share: 100 } } : {}),
@@ -109,8 +117,8 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const change = createVisitorChange(four ? { title: createVisitorChanges()[1]!.title } : {});
     const answer = createVisitorVersionActions(state === 'refused' ? REFUSED : undefined);
     const start = async () => {
-        await openTestStart({ change, version, counted, onAddEvent: NOOP, numbers: state === 'start' || state === 'start-slow' ? createVisitorStartNumbers(state === 'start-slow') : null, actions: { start: async (input) => {
-            const result = await answer.start(input);
+        await openTestStart({ change, version, counted, onAddEvent: NOOP, numbers: state === 'start-filter' ? { ...createVisitorStartNumbers(), events: createVisitorStartNumbers().events.map((event) => ({ ...event, conditions: [{ key: 'plan', value: 'pro', title: 'Plan is Pro' }] })) } : state === 'start' || state === 'start-slow' ? createVisitorStartNumbers(state === 'start-slow') : null, actions: { start: async (input) => {
+            const result = state === 'start-filter' && input.counted?.plan.comparison.goal.step?.propertyFilter ? FILTER_REFUSED : await answer.start(input);
             if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...createVisitorTest('running', current.choices), startedAtMs: VISITOR_VERSIONS_NOW, shares: input.shares } }));
             return result;
         } } });

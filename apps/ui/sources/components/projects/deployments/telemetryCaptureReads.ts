@@ -41,7 +41,9 @@ import {
   TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
   TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
   TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1,
   TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
   TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
   TELEMETRY_ANALYTICS_SCHEMAS_V1,
   TELEMETRY_METRICS_READ_ACTION_ID_V1,
@@ -115,7 +117,9 @@ const TELEMETRY_ANALYTICS_ACTION_IDS = {
   live: TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   export: TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
   deleteActor: TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
+  goalRate: TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1,
   funnelRead: TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  versionComparison: TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
   funnelSet: TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
 } as const satisfies Partial<Record<keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1, string>>;
 export type TelemetryAnalyticsRead = keyof typeof TELEMETRY_ANALYTICS_ACTION_IDS;
@@ -639,7 +643,9 @@ const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRea
   breakdown: 'breakdown',
   retention: 'retention',
   live: 'live',
+  goalRate: 'goalRate',
   funnelRead: 'funnel',
+  versionComparison: 'versionComparison',
 };
 
 async function defaultQueryHostedAnalytics(

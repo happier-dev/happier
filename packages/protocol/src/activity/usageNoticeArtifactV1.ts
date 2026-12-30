@@ -115,6 +115,7 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('host'), topic: z.literal('community_index_report') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('team_usage_budget') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('home_check') }),
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_result') }),
   ManagedComputerNoticeSourceV1Schema,
   ServiceHealthNoticeSourceV1Schema,
 ]));
@@ -214,6 +215,9 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && !value.recoveryChoices && !value.reviewAttention
     && (value.healthPhase === 'open' && (value.type === 'blocked' || value.type === 'update') && !value.resolved
       || value.healthPhase === 'recovered' && value.type === 'update');
+  if (value.source.topic === 'deployment_version_result') return value.type === 'decision'
+    && value.page !== undefined && 'kind' in value.page && value.page.page === value.source.topic
+    && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic !== 'service_health') return value.notice?.topic === value.source.topic
     && value.page === undefined && value.healthPhase === undefined && value.investigation === undefined && value.recoveryChoices === undefined;
   return value.notice === undefined && value.healthPhase !== undefined && value.investigation === undefined
@@ -234,6 +238,7 @@ function matchingRecoveryChoices(value: z.infer<ReturnType<typeof noticeContentS
       && sameStrictJsonValue(choice.input.service, subject)
     || choice.actionId === 'deployments.rollback' && choice.input.serverId === page.machine.serverId
       && choice.input.environmentId === subject.environmentId);
+  if (page.page !== 'environment') return false;
   if (subject.kind === 'backup') return value.recoveryChoices.every(choice => choice.actionId === 'deployments.backups.run'
     && choice.input.serverId === page.environment.serverId && choice.input.environmentId === subject.environmentId
     && choice.input.targetLinkId === page.targetLinkId);

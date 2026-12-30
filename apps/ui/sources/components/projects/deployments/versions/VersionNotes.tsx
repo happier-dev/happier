@@ -31,9 +31,11 @@ export const VersionNotes = React.memo(function VersionNotes({ notes }: Readonly
 });
 
 /** What came of a press that didn't go through at once, beside the thing that was pressed. */
-export const VersionEffectLine = React.memo(function VersionEffectLine({ note, onOpenApproval }: Readonly<{
+export const VersionEffectLine = React.memo(function VersionEffectLine({ note, onOpenApproval, children }: Readonly<{
     note: VersionEffectNote | null;
     onOpenApproval?: (approvalId: string) => void;
+    /** Ways to go on. */
+    children?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
     if (!note) return null;
@@ -47,6 +49,7 @@ export const VersionEffectLine = React.memo(function VersionEffectLine({ note, o
             <View style={styles.words}>
                 <Text variant="body" style={styles.effectText}>{note.text}</Text>
                 {approvalId && onOpenApproval ? <TextLinkButton testID="visitor-versions.effect.approval" label={t('visitorVersions.openApproval')} onPress={() => onOpenApproval(approvalId)} /> : null}
+                {children ? <View style={styles.ways}>{children}</View> : null}
             </View>
         </View>
     );
@@ -59,5 +62,6 @@ const styles = StyleSheet.create((theme) => ({
     words: { flex: 1, minWidth: 0, alignItems: 'flex-start', gap: theme.space.s2 },
     text: { color: theme.colors.text.secondary },
     effect: { flexDirection: 'row', gap: theme.space.s10, paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s14, borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.inset },
+    ways: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, paddingTop: theme.space.s8 },
     effectText: { color: theme.colors.text.primary },
 }));

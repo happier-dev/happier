@@ -117,7 +117,7 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     const answerOf = ({ change, version }: DeploymentTestEntry) => {
         const reading = readings[change.key];
         const { test } = version;
-        return reading && (test?.state === 'decide' || test?.state === 'kept' || (test?.resultOnMs != null && nowMs >= test.resultOnMs)) ? testAnswer(reading, version.choices, (atMs) => formatCalendarDate(new Date(atMs), undefined, nowMs)) : null;
+        return reading && (test?.state === 'decide' || test?.state === 'kept' || (!test?.reading && test?.resultOnMs != null && nowMs >= test.resultOnMs)) ? testAnswer(reading, version.choices, (atMs) => formatCalendarDate(new Date(atMs), undefined, nowMs)) : null;
     };
     return (
         <ItemList testID="visitor-tests" pageColumn="wide">

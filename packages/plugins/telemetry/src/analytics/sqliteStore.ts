@@ -11,6 +11,7 @@ import { projectRetention, retentionQuery, type RetentionRow } from './retention
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { compareVersions, evidenceThrough, withRetentionGap } from './versionComparison.js';
+import { goalRateCohort } from './goalRate.js';
 import { comparisonQuery, versionCohortDayMs } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
@@ -124,6 +125,10 @@ export function createSqliteAnalyticsStore(
     publish: (partition: string) => void,
     retentionDays?: number,
 ): AnalyticsStore {
+    function retainedSince(readAt: number) {
+        return retentionDays === undefined ? undefined : readAt - retentionDays * versionCohortDayMs + 1;
+    }
+
     async function queryVisits(input: Parameters<AnalyticsStore['queryVisits']>[0]) {
         const buckets = await readTimeBucketPages(input, since => {
             const { where, params } = selection({ ...visitPageviewWindow({ ...input, since }), event: pageview });
@@ -340,9 +345,8 @@ export function createSqliteAnalyticsStore(
         queryVisits,
         async queryVersionComparison(input) {
             input.signal?.throwIfAborted();
-            if (retentionDays !== undefined) {
-                input = withRetentionGap(input, input.readAt - retentionDays * versionCohortDayMs + 1);
-            }
+            const cutoff = retainedSince(input.readAt);
+            if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
             const through = evidenceThrough(input);
             if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
             const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
@@ -386,6 +390,34 @@ export function createSqliteAnalyticsStore(
                 }
             }, { signal: input.signal });
             return compareVersions(input, cohorts);
+        },
+        async queryGoalRate(input) {
+            input.signal?.throwIfAborted();
+            const keepsDays = retentionDays ?? null;
+            const cohort = goalRateCohort(input, retainedSince(input.readAt));
+            if (!cohort) return { visitors: 0, reached: 0, keepsDays, range: null };
+            const { range, observedUntil } = cohort;
+            const { where, params } = selection({ partition: input.partition, since: range.since, until: observedUntil });
+            const [counts] = await database.query<{ visitors: number; reached: number }>(`
+                WITH events AS MATERIALIZED (
+                    SELECT actorId, at, rowid, name, path, properties FROM analyticsEvents
+                    WHERE ${where} AND actorId IS NOT NULL AND name IN ('${pageview}', ?)
+                ),
+                origins AS (
+                    SELECT actorId, at, rowid, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at, rowid) AS position
+                    FROM events WHERE name = '${pageview}' AND at < ?
+                ),
+                goals AS MATERIALIZED (
+                    SELECT actorId, at, rowid FROM events CROSS JOIN (SELECT json(?) AS rule)
+                    WHERE ${matchesStep('rule')}
+                )
+                SELECT COUNT(*) AS visitors, COALESCE(SUM(EXISTS (
+                    SELECT 1 FROM goals WHERE goals.actorId = origins.actorId AND (goals.at, goals.rowid) > (origins.at, origins.rowid)
+                        AND goals.at - origins.at < ?
+                )), 0) AS reached
+                FROM origins WHERE position = 1`, [...params, input.goal.event, range.until, JSON.stringify(input.goal), input.withinMs]);
+            input.signal?.throwIfAborted();
+            return { ...counts!, keepsDays, range };
         },
         async queryFunnel(input) {
             if (input.steps.length === 0) return { steps: [], medianSecondsToConvert: null };

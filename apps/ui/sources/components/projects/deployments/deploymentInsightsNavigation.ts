@@ -1,3 +1,4 @@
+import { buildDeploymentEnvironmentHref } from './deploymentNavigation';
 import type { TelemetryTabEntry } from './DeploymentTelemetryPanel';
 
 export const DEPLOYMENT_INSIGHTS_LENSES = ['product', 'errors', 'traces', 'metrics'] as const;
@@ -11,14 +12,29 @@ export type DeploymentInsightsLens = TelemetryLens | KeyedLens | NewLens | 'enab
 
 export type DeploymentInsightsLocation =
     | Readonly<{ kind: 'index' | 'enable' }>
-    | Readonly<{ kind: 'environment'; projectSourceId: string; environmentId: string; lens: DeploymentInsightsLens; key?: string }>;
+    | Readonly<{ kind: 'environment'; projectSourceId: string; environmentId: string; lens: DeploymentInsightsLens; key?: string; round?: number }>;
 
 type EnvironmentAddress = Readonly<{ id: string; projectSourceId: string }>;
+export type DeploymentVersionInsightsLocation = Extract<DeploymentInsightsLocation, { kind: 'environment' }> & {
+    lens: 'tests' | 'flags';
+};
+
+export function isDeploymentVersionInsightsLocation(location: DeploymentInsightsLocation): location is DeploymentVersionInsightsLocation {
+    return location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags');
+}
+
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: DeploymentInsightsLens): string;
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: KeyedLens, key: string | undefined): string;
-export function deploymentInsightsPath(environment: EnvironmentAddress, lens: DeploymentInsightsLens, key?: string): string {
-    const path = `environment/${environment.projectSourceId}/${environment.id}/${lens}`;
-    return key ? `${path}/${encodeURIComponent(key)}` : path;
+export function deploymentInsightsPath(environment: EnvironmentAddress, lens: 'tests', key: string, round: number): string;
+export function deploymentInsightsPath(environment: EnvironmentAddress, lens: DeploymentInsightsLens, key?: string, round?: number): string {
+    const path = `environment/${encodeURIComponent(environment.projectSourceId)}/${encodeURIComponent(environment.id)}/${lens}`;
+    return key ? `${path}/${encodeURIComponent(key)}${round === undefined ? '' : `/${round}`}` : path;
+}
+
+/** The native Environment route binds the Home before reading this Insights location. */
+export function buildDeploymentInsightsHref(environment: Readonly<{ serverId: string; projectSourceId: string; environmentId: string }>,
+    subPath: string): `/deployments/${string}?${string}` {
+    return `${buildDeploymentEnvironmentHref(environment)}&deploymentInsights=${encodeURIComponent(subPath)}`;
 }
 
 /** The flag list covers the whole project: a flag opens here when it is here, else in Production, else where it is. */
@@ -28,16 +44,21 @@ export function deploymentFlagEnvironmentId(here: string, places: readonly Reado
 
 export function readDeploymentInsightsPath(subPath: string): DeploymentInsightsLocation {
     if (subPath === 'enable') return { kind: subPath };
-    const [root, projectSourceId, environmentId, lens, encodedKey, trailing] = subPath.split('/');
-    if (root !== 'environment' || !projectSourceId || !environmentId || trailing !== undefined) return { kind: 'index' };
+    const [root, project, environment, lens, encodedKey, rawRound, trailing] = subPath.split('/');
+    if (root !== 'environment' || !project || !environment || trailing !== undefined) return { kind: 'index' };
     const keyedLens = DEPLOYMENT_INSIGHTS_KEYED_LENSES.find(candidate => candidate === lens);
     const knownLens = keyedLens ?? DEPLOYMENT_INSIGHTS_NEW_LENSES.find(candidate => candidate === lens) ?? (lens === 'enable' ? lens : DEPLOYMENT_INSIGHTS_LENSES.find(candidate => candidate === lens));
     if (!knownLens) return { kind: 'index' };
-    const location = { kind: 'environment', projectSourceId, environmentId, lens: knownLens } as const;
-    if (encodedKey === undefined) return location;
-    if (!keyedLens || !encodedKey) return { kind: 'index' };
+    const round = rawRound === undefined ? undefined : Number(rawRound);
+    if (round !== undefined && (lens !== 'tests' || !Number.isSafeInteger(round) || round < 1 || String(round) !== rawRound)) {
+        return { kind: 'index' };
+    }
     try {
-        return { ...location, key: decodeURIComponent(encodedKey) };
+        const location = { kind: 'environment', projectSourceId: decodeURIComponent(project),
+            environmentId: decodeURIComponent(environment), lens: knownLens } as const;
+        if (encodedKey === undefined) return location;
+        if (!keyedLens || !encodedKey) return { kind: 'index' };
+        return { ...location, key: decodeURIComponent(encodedKey), ...(round === undefined ? {} : { round }) };
     } catch {
         return { kind: 'index' };
     }

@@ -4,7 +4,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/pro
 import type { DeploymentEnvironmentInsightsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { ANALYTICS_INGEST_LIMITS_V1, HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { ANALYTICS_INGEST_LIMITS_V1, HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema, type VersionComparisonInputV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -602,7 +602,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             | Readonly<{ kind: 'refused'; response: ReturnType<typeof refuse> }>
             | Readonly<{ kind: 'limited'; delta: number; limit: number; response: ReturnType<typeof refuse> }>;
 
-        const claimAndCharge = (quiescent?: ReadonlySet<string>): Promise<ClaimOutcome> => inTx(async tx => {
+        const claimAndCharge = (quiescent?: ReadonlySet<string>, finalLimit = false): Promise<ClaimOutcome> => inTx(async tx => {
             const refusal = await lockActivePartition(tx);
             if (refusal) return { kind: 'refused', response: refusal } as const;
 
@@ -643,6 +643,13 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     ...key, delta: newChargeKeys.length, limit, now, settleImmediately: true,
                 });
                 if (!settled.ok) {
+                    if (finalLimit) {
+                        const refusedEvents = fresh.map(claim => claim.event).filter(event => event.versionContext?.some(context => context.kind === 'test'));
+                        if (refusedEvents.length) {
+                            const { recordHostedVersionAllowanceGapInTx } = await import('./deploymentVersionService');
+                            await recordHostedVersionAllowanceGapInTx(tx, environmentId, refusedEvents);
+                        }
+                    }
                     return {
                         kind: 'limited',
                         delta: newChargeKeys.length,
@@ -700,8 +707,6 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             try {
                 const sawCandidate = await settleLimitedAnalyticsClaims(key, clickhouse, now, publishCommittedChange);
                 if (!sawCandidate) {
-                    // A concurrent recovery can remove the last claim before our scan.
-                    // Check whether it freed room before retrying the atomic admission.
                     const bucket = await inReadSnapshot(tx => readHostedUsageBucketInTx(tx, key), { singleStatementRead: true });
                     retry = bucket.reserved + bucket.settled + admission.delta <= admission.limit;
                 }
@@ -721,9 +726,13 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 fresh = fresh.filter(claim => !stored.has(claim.event.id));
                 if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
             }
-            if (retry || stored.size) admission = await claimAndCharge(waiting);
+            // Decide the final refusal and mark lost test evidence while holding the same Environment lock.
+            if (retry || stored.size || fresh.some(claim => claim.event.versionContext?.some(context => context.kind === 'test'))) {
+                admission = await claimAndCharge(waiting, true);
+            }
+            if (admission.kind === 'limited') return admission.response;
         }
-        if (admission.kind === 'refused' || admission.kind === 'limited') return admission.response;
+        if (admission.kind === 'refused') return admission.response;
         if (admission.kind !== 'admitted') return storeUnavailable;
 
         const { submission, writeBefore, prepaidClaims } = admission;
@@ -876,6 +885,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     if (result.deleted > 0) publishCommittedChange(environmentId);
                     return result;
                 });
+                case 'goalRate': return await run(schemas.goalRate.input, input =>
+                    clickhouse.queryGoalRate({ ...input, readAt: Date.now(), signal }));
                 case 'versionComparison': return await run(schemas.versionComparison.input, input =>
                     clickhouse.queryVersionComparison({ ...input, readAt: Date.now(), signal }));
                 case 'funnel': return await runWithSnapshot(
@@ -911,6 +922,30 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         }
     }
 
+    async function readAdmittedVersionComparison(projectSourceId: string, environmentId: string,
+        input: VersionComparisonInputV1, readAt: number, signal: AbortSignal) {
+        if (!store) return { kind: 'unavailable', cause: 'hosted_analytics_not_configured' } as const;
+        const partition = hostedAnalyticsPartition(projectSourceId, environmentId);
+        try {
+            // Join any claim admission already holding this Environment before sampling its pre-cutoff batches.
+            const submissions = await inTx(async tx => {
+                await lockDeploymentEnvironmentInTx(tx, environmentId);
+                return await tx.simpleCache.findMany({
+                    where: { key: { startsWith: hostedAnalyticsQuiescencePrefix(partition) },
+                        createdAt: { lt: new Date(input.evidenceEndsAt) } },
+                    select: { value: true },
+                });
+            }, { ...usageTx, signal });
+            // The synchronous insert can still be writing after its write-before limit. Use the store's proof.
+            if (!await store.hasQuiescentInserts(submissions.map(({ value }) => submittedInsert(value)))) {
+                return { kind: 'pending', cause: 'hosted_analytics_writes_pending' } as const;
+            }
+            return { kind: 'finished' as const, result: await store.queryVersionComparison({ ...input, partition, readAt, signal }) };
+        } catch {
+            return { kind: 'unavailable', cause: 'analytics_store_unavailable' } as const;
+        }
+    }
+
     async function admitInsightsPageInTx(tx: Tx, items: readonly DeploymentEnvironmentHeaderV1[]) {
         const partitions = new Map<string, string>();
         if (!store) return partitions;
@@ -941,7 +976,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         return product;
     }
 
-    return { preflightHostedAnalytics, ingestHostedAnalyticsEvents, queryHostedAnalytics, admitInsightsPageInTx, readInsightsPage };
+    return { preflightHostedAnalytics, ingestHostedAnalyticsEvents, queryHostedAnalytics, readAdmittedVersionComparison, admitInsightsPageInTx, readInsightsPage };
 }
 
 class HostedAnalyticsQueryRefusal extends Error {

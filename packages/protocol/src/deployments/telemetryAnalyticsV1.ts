@@ -35,6 +35,13 @@ const ingestProperties = z.record(z.string().check(z.maxLength(ANALYTICS_INGEST_
     z.string().check(z.maxLength(ANALYTICS_INGEST_LIMITS_V1.propertyStringLength)), z.number(), z.boolean(),
 ])).check(z.refine(value => Object.keys(value).length <= ANALYTICS_INGEST_LIMITS_V1.propertyCount));
 
+export const PAGE_EVENT_MISSING_ANALYTICS_NAME_V1 = '$version_event_missing';
+const pageEventObservation = {
+    key: text, revision: positive, versionId: text, ruleId: text, pathIndex: integer,
+};
+export type PageEventMissingObservationV1 = z.infer<typeof pageEventMissingObservationSchema>;
+const pageEventMissingObservationSchema = z.strictObject({ ...pageEventObservation, sinceMs: integer });
+
 const analyticsVersionOutcome = z.enum(['assigned', 'shown', 'couldnt_show']);
 const analyticsVersionContext = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('test'), testId: text, round: integer, allocationRevision: integer,
@@ -96,7 +103,10 @@ export const HostedAnalyticsOverviewInputV1Schema = projectZodProtocolSchema(
     z.strictObject({ ...address, ...selection, bucketMs: positive, limit: page.limit, includeVisitMetrics: z.optional(z.literal(true)) })
         .check(range(), z.refine(({ since, until }) => since - (until - since) >= 0)),
 );
-const namesInput = z.strictObject({ limit: page.limit, offset: page.offset, ...address, ...time }).check(range());
+const namesInput = z.strictObject({ limit: page.limit, offset: page.offset, ...address, ...time,
+    arrivalHistory: z.optional(z.literal(true)),
+    pageEventObservations: z.optional(z.literal(true)),
+}).check(range());
 const propertiesInput = z.strictObject({ ...address, ...time, ...page, event: z.optional(text) }).check(range());
 const trendSelection = { filters: selection.filters, bucketMs: positive, event: z.optional(text) };
 const trendInput = z.strictObject({ ...address, ...time, ...trendSelection }).check(range());
@@ -203,33 +213,51 @@ const funnelReadResult = z.strictObject(funnelReadResultFields);
 const measure = {
     id: text, unit: text, direction: z.enum(['higher', 'lower']), windowMs: positive, step: DeploymentTelemetryFunnelStepV1Schema,
 };
+const versionMeasureKinds = {
+    rate: 'rate',
+    frequency: 'frequency',
+    amount: 'amount',
+    latency: 'latency',
+} as const;
 const versionMeasure = z.discriminatedUnion('kind', [
-    z.strictObject({ ...measure, kind: z.literal('rate'), minimumEvents: z.optional(positive) }),
-    z.strictObject({ ...measure, kind: z.literal('frequency') }),
-    z.strictObject({ ...measure, kind: z.literal('amount'), valueProperty: text }),
-    z.strictObject({ ...measure, kind: z.literal('latency'), direction: z.literal('lower'), valueProperty: text,
+    z.strictObject({ ...measure, kind: z.literal(versionMeasureKinds.rate), minimumEvents: z.optional(positive) }),
+    z.strictObject({ ...measure, kind: z.literal(versionMeasureKinds.frequency) }),
+    z.strictObject({ ...measure, kind: z.literal(versionMeasureKinds.amount), valueProperty: text }),
+    z.strictObject({ ...measure, kind: z.literal(versionMeasureKinds.latency), direction: z.literal('lower'),
+        step: z.nullable(measure.step), valueProperty: z.nullable(text),
         summary: z.enum(['mean', 'minimum', 'maximum']) }),
 ]);
+export const AnalyticsVersionComparisonMeasureKindV1Schema = projectZodProtocolSchema(
+    z.enum(versionMeasureKinds),
+);
 const versionGap = z.strictObject({
     reason: z.enum(['retention', 'monthly-allowance', 'collector-away', 'rollback', 'move', 'answer-refused']),
     since: integer, until: z.optional(integer),
 });
+const comparisonOperands = {
+    versions: z.array(z.strictObject({ version: text, share: positive, needed: z.nullable(positive) })).check(z.minLength(2)),
+    goal: versionMeasure, furtherGoals: z.array(versionMeasure),
+    limits: z.array(z.strictObject({ measure: versionMeasure, permittedWorsening: z.number().check(z.nonnegative()) })),
+};
+export const AnalyticsVersionComparisonOperandsV1Schema = projectZodProtocolSchema(z.strictObject(comparisonOperands));
+export type VersionComparisonOperandsV1 = ReturnType<typeof AnalyticsVersionComparisonOperandsV1Schema.parse>;
 const versionComparisonFields = {
     testId: text, round: integer, allocationRevision: integer,
     enrollmentStartsAt: integer, enrollmentEndsAt: integer, evidenceEndsAt: integer,
     state: z.enum(['running', 'stopped']), mode: z.enum(['concurrent', 'sequential']),
-    versions: z.array(z.strictObject({ version: text, share: positive, needed: positive })).check(z.minLength(2)),
-    goal: versionMeasure, furtherGoals: z.array(versionMeasure),
-    limits: z.array(z.strictObject({ measure: versionMeasure, permittedWorsening: z.number().check(z.nonnegative()) })),
+    ...comparisonOperands,
     gaps: z.array(versionGap),
 };
-const versionComparisonInput = z.strictObject({ ...address, ...versionComparisonFields }).check(z.refine(input => {
+const boundVersionComparison = z.strictObject(versionComparisonFields);
+const validComparison = z.refine((input: z.infer<typeof boundVersionComparison>) => {
     const ids = [input.goal.id, ...input.furtherGoals.map(goal => goal.id), ...input.limits.map(limit => limit.measure.id)];
     return input.enrollmentStartsAt < input.enrollmentEndsAt && input.enrollmentEndsAt <= input.evidenceEndsAt
         && new Set(input.versions.map(version => version.version)).size === input.versions.length
         && input.versions.reduce((sum, version) => sum + version.share, 0) === 10_000
         && new Set(ids).size === ids.length;
-}));
+});
+const versionComparisonInput = z.strictObject({ ...address, ...versionComparisonFields }).check(validComparison);
+export const AnalyticsBoundVersionComparisonV1Schema = projectZodProtocolSchema(boundVersionComparison.check(validComparison));
 export const AnalyticsVersionComparisonInputV1Schema = projectZodProtocolSchema(versionComparisonInput);
 const versionCounts = { version: text, assigned: integer, displayed: integer, couldntShow: integer, unreported: integer };
 const rangeEstimate = z.nullable(z.strictObject({ lower: z.number(), upper: z.number() }));
@@ -268,7 +296,11 @@ const exportPagination = { hasMore: z.boolean(), nextOffset: z.nullable(integer)
 /** The same closed operands and results are used by every transport of the analytics Actions. */
 export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     names: { input: projectZodProtocolSchema(namesInput), result: projectZodProtocolSchema(z.strictObject({
-        events: z.array(z.strictObject({ name: text, count: integer })), hasMore: z.boolean(),
+        events: z.array(z.strictObject({
+            name: text, count: integer,
+            days: z.optional(z.array(integer).check(z.length(7))), lastArrivedAtMs: z.optional(integer),
+        })), hasMore: z.boolean(),
+        pageEventObservations: z.optional(z.array(pageEventMissingObservationSchema)),
     })) },
     properties: { input: projectZodProtocolSchema(propertiesInput), result: projectZodProtocolSchema(z.strictObject({
         propertyKeys: z.array(text), hasMore: z.boolean(),
@@ -341,6 +373,15 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         result: projectZodProtocolSchema(z.strictObject({ deleted: integer })),
     },
     funnelRead: { input: projectZodProtocolSchema(funnelReadInput), hostedInput: HostedAnalyticsFunnelReadInputV1Schema, result: projectZodProtocolSchema(funnelReadResult), hostedResult: projectZodProtocolSchema(funnelReadResult) },
+    goalRate: {
+        input: projectZodProtocolSchema(z.strictObject({
+            ...address, ...time, goal: DeploymentTelemetryFunnelStepV1Schema, withinMs: positive,
+        }).check(range())),
+        result: projectZodProtocolSchema(z.strictObject({
+            visitors: integer, reached: integer, keepsDays: z.nullable(positive),
+            range: z.nullable(z.strictObject(time).check(range())),
+        })),
+    },
     versionComparison: { input: AnalyticsVersionComparisonInputV1Schema, result: AnalyticsVersionComparisonResultV1Schema },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
 };

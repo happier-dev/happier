@@ -1,3 +1,4 @@
+import { withdrawAccountFilteredVersionClosesInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 import { cancelAccountPendingDeploymentsInTx } from '@/app/deployments/deploymentPendingService';
 import {
@@ -276,6 +277,9 @@ export async function applyAccountEncryptionTransitionInTx(
         throw new Error(
             "Account encryption transition lost its Account currentness fence",
         );
+    }
+    if (sourceMode.mode === 'plain' && params.toMode === 'e2ee') {
+        await withdrawAccountFilteredVersionClosesInTx(tx, params.accountId);
     }
     if (sourceMode.mode !== params.toMode) {
         // Lookup equality belongs to the source mode; retaining a Plain tag after conversion would expose its identity.

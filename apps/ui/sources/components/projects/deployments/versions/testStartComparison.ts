@@ -1,0 +1,71 @@
+import type { VersionComparisonInputV1 } from '@happier-dev/database-protocol';
+import { deploymentVersionCountedMeasureIdV1 as measureId, deploymentVersionCountedMeasureUnitV1 as measureUnit } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { VersionComparisonOperandsV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+
+import { areTestSharesValid, estimateTestEnrollment } from './testEstimate';
+import { TEST_DAY_MS, testPlanDates, type TestDates, type TestPlan, type TestTraffic } from './testPlan';
+import type { DeploymentTestReading } from './testReading';
+
+type Measure = VersionComparisonInputV1['goal'];
+type Share = Readonly<{ versionId: string; percent: number }>;
+
+export type PreparedTestStart = Readonly<{
+    dates: TestDates;
+    decision: 'manual' | 'automatic';
+    participation: number;
+    groupId: string | null;
+    comparison: VersionComparisonOperandsV1;
+    measures: DeploymentTestReading['measures'];
+}>;
+
+/** The first share is the tested rule's ordinary version, and traffic is for this plan's selected audience. */
+export function prepareDeploymentTestStart(
+    plan: TestPlan | null, shares: readonly Share[], traffic: TestTraffic | null, nowMs: number,
+): PreparedTestStart | null {
+    if (!plan || !shares[0]?.percent || plan.limits.some(limit => limit.kind !== 'speed' && !limit.event)) return null;
+    const percentages = shares.map(share => share.percent);
+    const frequency = plan.goal.count === 'often';
+    const enrollment = traffic && estimateTestEnrollment(plan, percentages, traffic);
+    if (!areTestSharesValid(percentages)) return null;
+    const dates = testPlanDates(plan, enrollment ? { weeks: enrollment.enrollmentWeeks } : null, nowMs);
+    if (!dates) return null;
+    const windowMs = plan.goal.withinDays * TEST_DAY_MS;
+    const condition = plan.goal.condition;
+    const goal: Measure = {
+        kind: frequency ? 'frequency' : 'rate', id: measureId.goal, unit: frequency ? measureUnit.frequency : measureUnit.rate, direction: 'higher', windowMs,
+        step: { event: plan.goal.event, ...(condition && { propertyFilter: { key: condition.key, value: condition.value } }) },
+    };
+    const measures: Record<string, DeploymentTestReading['measures'][string]> = { [goal.id]: { kind: goal.kind, title: plan.goal.title } };
+    const furtherGoals = plan.also.map(({ event, title }, index): Measure => {
+        const id = measureId.exploratory(index);
+        measures[id] = { kind: 'rate', title };
+        return { kind: 'rate', id, unit: measureUnit.rate, direction: 'higher', windowMs, step: { event } };
+    });
+    const limits = plan.limits.map((limit, index): VersionComparisonInputV1['limits'][number] => {
+        const id = measureId.limit(index);
+        if (limit.kind === 'speed') {
+            measures[id] = { kind: 'latency', title: limit.title };
+            const hasMeasurement = limit.event && limit.valueProperty;
+            return {
+                measure: {
+                    kind: 'latency', id, unit: measureUnit.latency, direction: 'lower', windowMs, summary: 'mean',
+                    step: hasMeasurement ? { event: limit.event! } : null,
+                    valueProperty: hasMeasurement ? limit.valueProperty! : null,
+                },
+                permittedWorsening: limit.allowed,
+            };
+        }
+        measures[id] = { kind: 'rate', title: limit.title };
+        return {
+            measure: { kind: 'rate', id, unit: measureUnit.rate, direction: limit.kind === 'errors' ? 'lower' : 'higher', windowMs, step: { event: limit.event! } },
+            permittedWorsening: limit.allowed / 100,
+        };
+    });
+    const versions = shares.filter(share => share.percent > 0).map(({ versionId, percent }, index) => ({
+        version: versionId, share: Math.round(percent * 100), needed: enrollment?.needed[index] ?? null,
+    }));
+    return {
+        dates, decision: plan.decides === 'numbers' ? 'automatic' : 'manual',
+        participation: plan.participation, groupId: plan.groupId, comparison: { versions, goal, furtherGoals, limits }, measures,
+    };
+}

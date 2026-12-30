@@ -8,12 +8,12 @@ import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { CheckRow } from './CheckRow';
-import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
+import type { CountedStartFilterRefusal, DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { SentenceLine, SentenceMenu } from './SentenceMenu';
 import { StartLine } from './StartLine';
 import { daysWords, TestLength, weeksWords } from './TestLength';
 import { LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
-import { VersionNotes, type VersionNote } from './VersionNotes';
+import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { versionLetter, versionName } from './versionWords';
 
 const WITHIN_DAYS = [1, 3, 7, 14, 30];
@@ -26,8 +26,14 @@ const speed = (ms: number) => ms < 1000 ? formatWithCachedNumberFormatter(ms, un
 
 type Line = 'length' | 'who' | 'also' | 'limits' | 'end' | 'know';
 
+export type TestStartFilterRecovery = Readonly<{
+    refusal: CountedStartFilterRefusal;
+    prepareWithoutFilter(): void;
+    prepareByHand(): void;
+}>;
+
 /** What the test looks for, how long it takes, and one line for everything already decided. */
-export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, disabled, notes, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
+export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, disabled, notes, filterRecovery, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
     plan: TestPlan;
     numbers: TestStartNumbers;
     /** All versions; `taken` are those left out before the start. */
@@ -40,6 +46,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     nowMs: number;
     disabled: boolean;
     notes: readonly VersionNote[];
+    filterRecovery?: TestStartFilterRecovery;
     onChange: (plan: TestPlan) => void;
     onEven: () => void;
     onFewNew: () => void;
@@ -95,6 +102,10 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                     items={[{ id: '', title: t('visitorVersions.anyOfThem') }, ...conditions.map((condition) => ({ id: `${condition.key}\n${condition.value}`, title: condition.title }))]}
                     onSelect={(id) => setGoal({ condition: conditions.find((condition) => `${condition.key}\n${condition.value}` === id) ?? null })} />,
             }} /> : null}
+            {filterRecovery ? <VersionEffectLine note={{ tone: 'refused', text: t('visitorVersions.filterReadable', { condition: plan.goal.condition?.title ?? '' }) }}>
+                <RoundButton testID="visitor-start.filter.all" size="small" title={t('visitorVersions.filterCountAll')} disabled={disabled} onPress={filterRecovery.prepareWithoutFilter} />
+                <RoundButton testID="visitor-start.filter.byHand" size="small" display="secondary" title={t('visitorVersions.filterByHand')} disabled={disabled} onPress={filterRecovery.prepareByHand} />
+            </VersionEffectLine> : null}
             <TestLength plan={plan} traffic={traffic} estimate={estimate} dates={dates} nowMs={nowMs} open={open === 'length'} onOpenChange={(next) => setOpen(next ? 'length' : null)} onChange={onChange} shorter={shorter} disabled={disabled} />
             <View>
                 <StartLine {...line('who')} title={t('visitorVersions.lineWho')} value={who}>

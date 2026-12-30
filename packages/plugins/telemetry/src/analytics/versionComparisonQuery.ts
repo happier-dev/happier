@@ -5,7 +5,7 @@ type Dialect = {
     scope: string;
     bind(value: string | number): string;
     day(timestamp: string): string;
-    matches(step: VersionMeasure['step'], index: number): string;
+    matches(step: NonNullable<VersionMeasure['step']>, index: number): string;
     numericProperty(key: string): string;
 };
 type RawRow = Omit<VersionCohortRow, 'measures'> & Record<`${'n' | 'sum' | 'sq' | 'missing'}${number}`, number>;
@@ -15,6 +15,9 @@ export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect)
     const measures = comparisonMeasures(input);
     const afterAssignment = 'sampleAt >= assignedAt AND contextVersion = assignedVersion';
     const visitColumns = measures.flatMap((measure, i) => {
+        if (measure.kind === 'latency' && (measure.step === null || measure.valueProperty === null)) {
+            return [`NULLIF(0.0, 0.0) AS value${i}`, `1 AS absent${i}`];
+        }
         const match = `${afterAssignment} AND sampleAt < assignedAt + ${bind(measure.windowMs)} AND (${dialect.matches(measure.step, i)})`;
         const count = `SUM(CASE WHEN ${match} THEN 1 ELSE 0 END)`;
         if (measure.kind === 'rate' || measure.kind === 'frequency') {

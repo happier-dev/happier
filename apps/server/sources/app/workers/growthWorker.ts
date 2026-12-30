@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
@@ -147,6 +148,11 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             }) || signal.aborted) return;
             cancelHeartbeat = armDeadlineTimer(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2,
                 () => { void heartbeat(); }, { unref: true });
+            if (claim.jobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) {
+                const { executeHostedDeploymentVersionClose } = await import('@/app/deployments/deploymentVersionCloseService');
+                await executeHostedDeploymentVersionClose(claim, { workerId, signal });
+                return;
+            }
             if (claim.jobKind === 'workflow_template') {
                 const { executeCloudGrowthLearning } = await import('@/app/growth/verifiedCloudGrowthJobs');
                 const identity = { runId: claim.runId, workerId, attempt: claim.attempt };

@@ -23,6 +23,8 @@ export async function settleDeploymentVersionActionResult(result: ActionExecuteR
             }
             await refresh();
             return { status: 'changedMeanwhile', code, failure: result };
+        case 'counted_filter_requires_plaintext':
+            return { status: 'refused', reason: 'countedFilterRequiresPlaintext', code, failure: result };
         case 'deployment_access_denied':
             return { status: 'refused', reason: 'noRight', code, failure: result };
         case 'deployment_content_unavailable':

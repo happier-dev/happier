@@ -4,6 +4,8 @@ import { buildInboxSessionPresentation } from '@/activity/presentation/buildInbo
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { readDeploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
+import { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { reviewTriageRouteV1 } from '@happier-dev/triage-protocol/v1';
 
 import { createInboxItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticePageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
@@ -29,6 +31,25 @@ describe('Home-qualified Inbox focus', () => {
         const notice = { ...header, source: { kind: 'host', topic: 'notify_me', actionRequestId: 'request-1', open } } as const;
         const focus = { kind: 'notice', serverId: 'other-home', id: 'notice-1' } as const;
         expect(resolveInboxItemPageRoute(focus, { notice })).toBe(href);
+    });
+
+    it('opens the saved round on the authorizing Home, Environment and version key', () => {
+        const source = { kind: 'host', topic: 'deployment_version_result' } as const;
+        const page = { kind: 'host', page: 'deployment_version_result', versionKey: 'offer%/new', round: 2,
+            environment: { serverId: 'target-home', projectSourceId: 'source', environmentId: 'production' } } as const;
+        const { header } = createAccountNoticeArtifactFixture({ header: { source, page, type: 'decision' } });
+        const focus = { kind: 'notice', serverId: 'target-home', id: 'notice/999' } as const;
+        const url = new URL(resolveInboxItemPageRoute(focus, { notice: header }), 'https://happier.test');
+        expect(url.pathname).toBe('/deployments/source');
+        expect(url.searchParams.get('serverId')).toBe('target-home');
+        expect(url.searchParams.get('deploymentEnvironment')).toBe('production');
+        expect(readDeploymentInsightsPath(url.searchParams.get('deploymentInsights') ?? '')).toEqual({
+            kind: 'environment', projectSourceId: 'source', environmentId: 'production', lens: 'tests',
+            key: 'offer%/new', round: 2,
+        });
+        expect(resolveInboxItemPageRoute({ ...focus, serverId: 'other-home' }, { notice: header })).toContain('/inbox?item=');
+        expect(AccountNoticeArtifactBodyV1Schema.safeParse({ v: 1, source, type: 'decision', resolved: false,
+            page: { ...page, round: 0 } }).success).toBe(false);
     });
 
     it('links the affected Environment from its service-health notice', () => {

@@ -18,6 +18,8 @@ export type TestLimitPlan = Readonly<{
     title: string;
     kind: 'event' | 'speed' | 'errors';
     event: string | null;
+    /** The event property with the latency in milliseconds. */
+    valueProperty?: string;
     /** The harm that is still allowed: of 100 visitors, or milliseconds for speed. */
     allowed: number;
 }>;
@@ -56,6 +58,10 @@ export type TestEstimate = Readonly<{
     /** By limit, the smallest harm this many visitors can rule out. */
     surest: Readonly<Record<string, number>>;
 }>;
+export type TestSizingUnavailable =
+    | Readonly<{ measure: 'goal'; reason: 'frequency-moments' }>
+    | Readonly<{ measure: 'limit'; limitId: string; reason: 'latency-moments' }>;
+
 /** Both dates of a plan. */
 export type TestDates = Readonly<{ startsAtMs: number; newVisitorsUntilMs: number; resultOnMs: number }>;
 
@@ -67,21 +73,22 @@ export type TestStartNumbers = Readonly<{
     groups: readonly Readonly<{ id: string; name: string }>[];
     /** Another running test on the same page. */
     overlapping: string | null;
-    loadTraffic: (goal: Pick<TestGoalPlan, 'event' | 'condition' | 'withinDays'>) => Promise<TestTraffic | null>;
+    loadTraffic: (goal: Pick<TestGoalPlan, 'event' | 'condition' | 'withinDays'>, signal?: AbortSignal) => Promise<TestTraffic | null>;
     /** `shares` in the order of the versions; 0 is a version taken out before the start. */
     estimate: (plan: TestPlan, shares: readonly number[], traffic: TestTraffic) => TestEstimate | null;
+    sizingUnavailable: (plan: Pick<TestPlan, 'goal' | 'limits'>) => readonly TestSizingUnavailable[];
 }>;
 
-const DAY_MS = 86_400_000;
+export const TEST_DAY_MS = 86_400_000;
 export const LONG_TEST_WEEKS = 8;
 
 /** Whole weeks, because weekdays differ. */
-export function testPlanDates(plan: Pick<TestPlan, 'goal' | 'startsAtMs' | 'weeks'>, estimate: TestEstimate | null, nowMs: number): TestDates | null {
+export function testPlanDates(plan: Pick<TestPlan, 'goal' | 'startsAtMs' | 'weeks'>, estimate: Pick<TestEstimate, 'weeks'> | null, nowMs: number): TestDates | null {
     const weeks = plan.weeks ?? (estimate ? Math.max(1, Math.ceil(estimate.weeks)) : null);
     if (weeks === null || !Number.isFinite(weeks)) return null;
     const startsAtMs = plan.startsAtMs ?? nowMs;
-    const newVisitorsUntilMs = startsAtMs + weeks * 7 * DAY_MS;
-    return { startsAtMs, newVisitorsUntilMs, resultOnMs: newVisitorsUntilMs + plan.goal.withinDays * DAY_MS };
+    const newVisitorsUntilMs = startsAtMs + weeks * 7 * TEST_DAY_MS;
+    return { startsAtMs, newVisitorsUntilMs, resultOnMs: newVisitorsUntilMs + plan.goal.withinDays * TEST_DAY_MS };
 }
 
 /** What a start window begins with. Null while nothing arrived that could be a goal. */

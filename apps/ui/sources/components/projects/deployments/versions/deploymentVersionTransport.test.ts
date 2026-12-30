@@ -285,6 +285,7 @@ describe('the Deployment Changes Home read', () => {
                 if (denied) return { status: 403, body: { ok: false, error: 'deployment_access_denied' } };
                 expect(input).toMatchObject({ environmentId, key, expectedRevision: 1, shares, ruleId: 'rollout' });
                 expect(input).not.toHaveProperty('plan');
+                expect(input).not.toHaveProperty('counted');
                 test = { id: 'experiment', ruleId: 'rollout', shares, allocationRevision: 2, round: 1,
                     startedAtMs: 2, newVisitorsUntilMs: null, resultOnMs: null, state: 'running', endedAtMs: null, keptVersionId: null };
                 return success();
@@ -306,7 +307,7 @@ describe('the Deployment Changes Home read', () => {
             read: useDeploymentChanges(lifetime, { projectSourceId }, demand),
             actions: useDeploymentVersionActions(lifetime, projectSourceId),
         }));
-        const start = { environmentId, key, expectedRevision: 1, shares, newVisitorsUntilMs: null, resultOnMs: null, ruleId: 'rollout', plan: null };
+        const start = { environmentId, key, expectedRevision: 1, shares, newVisitorsUntilMs: null, resultOnMs: null, ruleId: 'rollout' };
         const page = await open();
         try {
             await vi.waitFor(() => expect(page.getCurrent().read.items[0]?.environments[0]?.revision).toBe(1));

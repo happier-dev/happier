@@ -16,7 +16,7 @@ import { listAutomationAttachedTriggers } from './automationAttachedTriggerQuery
 import { legacyAutomationSessionSelectionWhere, legacyAutomationSessionSelectionSelect,
     readLegacyAutomationSessionSelection, migrateLegacyAutomationSessionSelectionsTx } from './automationSessionLifecycleMigration';
 import { AutomationCloudGrowthLearningTargetSchema, AutomationLegacySessionLifecycleSelectionsV1Schema, type AutomationDefinitionListRequest,
-    type AutomationCloudGrowthTarget, type AutomationDefinitionPatchRequest, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
+    DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, type AutomationCloudGrowthTarget, type AutomationDefinitionPatchRequest, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import { automationActionIndexSelect } from './automationActionIndex';
 import { randomUUID } from "node:crypto";
 import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationInTx,
@@ -1496,7 +1496,7 @@ export async function loadAutomationTx(
         where: {
             id: params.automationId,
             accountId: params.accountId,
-            ...outsideManagedRepairHomeMonitorWhere,
+            ...publicAutomationVisibility,
             ...(params.includeDeleted ? {} : { deletedAt: null }),
         },
         select: automationListItemSelect,
@@ -1875,7 +1875,7 @@ async function loadAutomationAccountEncryptionMigrationRowsInTx(
     accountId: string,
 ): Promise<AutomationAccountEncryptionMigrationRow[]> {
     return await tx.automation.findMany({
-        where: { accountId, ...outsideManagedRepairHomeMonitorWhere },
+        where: { accountId, ...publicAutomationVisibility },
         select: automationMigrationDefinitionSelect,
         orderBy: { id: "asc" },
     });
@@ -3283,7 +3283,7 @@ async function clearLoadedAutomationsForAccountInTx(params: Readonly<{
     if (
         deleted.count !== params.rows.length
         || await params.tx.automation.count({
-            where: { accountId: params.accountId, ...outsideManagedRepairHomeMonitorWhere },
+            where: { accountId: params.accountId, ...publicAutomationVisibility },
             take: 1,
         }) !== 0
     ) {
@@ -7662,8 +7662,17 @@ export async function runAutomationNow(params: {
     }, { transactionClass: "automation-run-now" }));
 }
 
-const listedAutomationVisibility = {
+const outsideDeploymentVersionCloseWhere = {
+    OR: [{ cloudJobKind: null }, { cloudJobKind: { not: DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } }],
+} satisfies Prisma.AutomationWhereInput & Prisma.AutomationRunWhereInput;
+
+const publicAutomationVisibility = {
     ...outsideManagedRepairHomeMonitorWhere,
+    ...outsideDeploymentVersionCloseWhere,
+} satisfies Prisma.AutomationWhereInput;
+
+const listedAutomationVisibility = {
+    ...publicAutomationVisibility,
     deletedAt: null,
     triggers: { none: { consentForAutomationId: { not: null } } },
 };
@@ -7689,7 +7698,7 @@ export async function listAutomationRuns(params: AutomationRunListParams): Promi
     );
     if (params.automationId !== undefined) {
         const automationExists = await db.automation.findFirst({
-            where: { id: params.automationId, accountId: params.accountId, ...outsideManagedRepairHomeMonitorWhere },
+            where: { id: params.automationId, accountId: params.accountId, ...publicAutomationVisibility },
             select: { id: true },
         });
         if (!automationExists) return null;
@@ -7701,6 +7710,7 @@ export async function listAutomationRuns(params: AutomationRunListParams): Promi
             automationId: params.automationId,
             originKind: "automation",
             causeKind: { not: null },
+            AND: [outsideDeploymentVersionCloseWhere],
             ...(params.automationId === undefined && params.attention === undefined
                 ? { automation: { is: listedAutomationVisibility } } : {}),
             // Exclude the anchor by identity rather than skipping the first match:
@@ -7769,6 +7779,7 @@ export async function getAutomationRun(params: {
                 automationId: params.automationId,
                 originKind: "automation",
                 causeKind: { not: null },
+                ...outsideDeploymentVersionCloseWhere,
             },
             select: { ...automationRunDetailSelect, account: { select: automationAccountCurrentnessSelect } },
         });

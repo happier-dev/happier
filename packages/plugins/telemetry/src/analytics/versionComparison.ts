@@ -1,3 +1,4 @@
+import { normalUpperQuantile, rateComparisonAlpha } from '@happier-dev/databases/stats-comparisons';
 import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happier-dev/database-protocol';
 
 export type { VersionComparisonInputV1, VersionComparisonResultV1 };
@@ -12,7 +13,6 @@ export type VersionCohortRow = {
 };
 
 export const versionCohortDayMs = 86_400_000;
-const alpha = 0.05;
 
 export function comparisonMeasures(input: VersionComparisonInputV1): readonly VersionMeasure[] {
     return [input.goal, ...input.furtherGoals, ...input.limits.map(({ measure }) => measure)];
@@ -28,13 +28,6 @@ export function withRetentionGap(input: VersionComparisonQuery, cutoffExclusive:
 
 export function evidenceThrough(input: VersionComparisonQuery): number {
     return Math.min(input.evidenceEndsAt, input.readAt);
-}
-
-// Rational approximation of the standard normal lower-tail quantile (Abramowitz & Stegun 26.2.23).
-function normalUpperQuantile(tail: number): number {
-    const t = Math.sqrt(-2 * Math.log(tail));
-    return t - (2.515517 + t * (0.802853 + t * 0.010328))
-        / (1 + t * (1.432788 + t * (0.189269 + t * 0.001308)));
 }
 
 function wilson(rate: number, n: number, z: number): Range {
@@ -150,10 +143,10 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
     const total = versions.reduce((sum, { assigned }) => sum + assigned, 0);
     const arrivalVersions = input.versions.length === 2 ? input.versions.slice(0, 1) : input.versions;
     const arrival = arrivalVersions.map(({ version, share }) => ({
-        version, threshold: alpha / arrivalVersions.length,
+        version, threshold: rateComparisonAlpha / arrivalVersions.length,
         pValue: exactBinomialPValue(byVersion.get(version)!.counts.assigned, total, share / 10_000),
     }));
-    const z = normalUpperQuantile(alpha / (versions.length - 1));
+    const z = normalUpperQuantile(rateComparisonAlpha / (versions.length - 1));
     const displayEstimates = versions.map(({ displayed, assigned }) =>
         estimate({ n: assigned, sum: displayed, squares: displayed, missing: 0 }, true, z));
     const display = versions.slice(1).map(({ version }, i) => ({
@@ -203,7 +196,7 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
         : input.readAt < input.evidenceEndsAt ? 'last-visitors'
         : gaps.length || missing ? 'missing-evidence'
         : arrival.some(({ pValue, threshold }) => pValue < threshold) ? 'uneven'
-        : input.versions.some(({ version, needed }) => byVersion.get(version)!.counts.assigned < needed) ? 'too-few'
+        : input.versions.some(({ version, needed }) => needed !== null && byVersion.get(version)!.counts.assigned < needed) ? 'too-few'
         : display.some(({ range }) => range && range.upper < 0)
             || versions.some(({ displayed }) => displayed === 0) ? 'display-gap'
         : qualified.length ? qualified.length === 1 ? 'one-winner' : 'several-winners'
@@ -220,20 +213,4 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
                 && (gap.until ?? Infinity) > at) ? 'unavailable' : 'known', versions,
         })),
     };
-}
-
-export function planRateComparison(input: {
-    baselineRate: number; challengerRate: number; shares: readonly number[]; eligiblePerWeek: number; participation: number;
-}) {
-    const { baselineRate: p, challengerRate: q, shares, eligiblePerWeek, participation } = input;
-    const baselineShare = shares[0]!;
-    const critical = normalUpperQuantile(alpha / (shares.length - 1));
-    const power = normalUpperQuantile(0.20);
-    const requiredTotal = Math.ceil(Math.max(...shares.slice(1).map(share => {
-        const pooled = (p * baselineShare + q * share) / (baselineShare + share);
-        const nullDeviation = Math.sqrt(pooled * (1 - pooled) * (1 / baselineShare + 1 / share));
-        const alternateDeviation = Math.sqrt(p * (1 - p) / baselineShare + q * (1 - q) / share);
-        return ((critical * nullDeviation + power * alternateDeviation) / Math.abs(p - q)) ** 2;
-    })));
-    return { needed: shares.map(share => Math.ceil(share * requiredTotal)), enrollmentWeeks: requiredTotal / (eligiblePerWeek * participation) };
 }

@@ -33,6 +33,13 @@ export const ServiceHealthNoticePageV1Schema = lazyZodSchema(() => z.discriminat
 export type ServiceHealthNoticePageV1 = z.infer<typeof ServiceHealthNoticePageV1Schema>;
 export const ServiceHealthNoticePageV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ServiceHealthNoticePageV1Schema));
 
+const deploymentVersionResultPage = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('host'), page: z.literal('deployment_version_result'),
+  environment: z.pick(DeploymentEnvironmentRefV1Schema, { serverId: true, projectSourceId: true, environmentId: true }),
+  versionKey: z.string().check(z.minLength(1)),
+  round: z.number().check(z.int(), z.minimum(1)),
+}));
+
 /** Plugin pages retain their released shape; host routing is closed independently. */
-export const AccountNoticePageV1Schema = lazyZodSchema(() => z.union([PluginNoticePageV1Schema, ServiceHealthNoticePageV1Schema]));
+export const AccountNoticePageV1Schema = lazyZodSchema(() => z.union([PluginNoticePageV1Schema, ServiceHealthNoticePageV1Schema, deploymentVersionResultPage]));
 defineStoredReadProjection(AccountNoticePageV1Schema, () => AccountNoticePageV1Schema);

@@ -11,6 +11,20 @@ import {
     type DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionStartInputV1Schema, type DeploymentVersionStopInputV1Schema,
 } from '@happier-dev/protocol';
 import type { z } from 'zod';
+import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, deploymentVersionCountedMeasureUnitV1,
+    deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionTestRuleV1,
+    DeploymentVersionHostedCountedPlanV1Schema as hostedCountedPlan,
+    type DeploymentVersionCountedResultV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { AnalyticsBoundVersionComparisonV1Schema, type AnalyticsEventV1, type VersionComparisonInputV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
+import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import { writeAccountNoticeInTx } from '@/app/activity/writeAccountNotice';
+import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { prismaRuntime } from '@/storage/prisma';
+import { cancelHostedDeploymentVersionCloseInTx, hasHostedVersionComparisonFilter, readHostedVersionClosesInTx,
+    retargetHostedDeploymentVersionCloseInTx, scheduleHostedDeploymentVersionCloseInTx, type HostedDeploymentVersionCloseAddress } from '@/app/automations/deploymentVersionCloseOccurrence';
+import { admitHostedAnalyticsActivationInTx } from './hostedAnalyticsAdmission';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { deploymentEnvironmentPrincipalSelect } from './deploymentEnvironmentDeployers';
 import {
@@ -21,7 +35,6 @@ import { turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
-import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -40,6 +53,8 @@ export type DeploymentVersionChange =
     | { kind: 'stop' | 'turnOff'; input: z.infer<typeof DeploymentVersionStopInputV1Schema> }
     | { kind: 'keep'; input: z.infer<typeof DeploymentVersionKeepInputV1Schema> }
     | { kind: 'setAudience'; input: z.infer<typeof DeploymentVersionSetAudienceInputV1Schema> };
+
+type HostedCountedPlan = z.infer<typeof hostedCountedPlan>;
 
 type VersionContent = { contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number };
 type PreparedVersionContent = { content: VersionContent; publicationAccountIds?: readonly string[] };
@@ -110,7 +125,7 @@ function changeOrdinaryServing(
     current: DeploymentVersionServingV1 | null, publication: Omit<DeploymentVersionServingV1, 'test'>,
 ) {
     const test = current?.test ?? null;
-    const running = test?.state === 'running';
+    const running = test?.state === 'running' || test?.state === 'finished';
     if (running && current) {
         const protectedVersions = new Set([current.originalVersionId, ...test.shares.map(share => share.versionId)]);
         const testedRule = current.rules.find(rule => rule.id === test.ruleId);
@@ -138,35 +153,36 @@ function changeOrdinaryServing(
 }
 
 function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | 'setAudience' }>,
-    serving: DeploymentVersionServingV1, nowMs: number): DeploymentVersionServingV1 | null {
+    serving: DeploymentVersionServingV1, nowMs: number, lastRound: number): DeploymentVersionServingV1 | null {
     const { test } = serving;
     switch (change.kind) {
         case 'start': {
             if (test?.state === 'running') return null;
             const { shares, newVisitorsUntilMs, resultOnMs } = change.input;
-            const ruleId = change.input.ruleId ?? serving.rules[0]?.id;
+            const ruleId = resolveDeploymentVersionTestRuleV1(serving, change.input.ruleId)?.ruleId;
             if (!ruleId || (newVisitorsUntilMs !== null && newVisitorsUntilMs <= nowMs) ||
                 (resultOnMs !== null && resultOnMs <= nowMs) ||
                 (newVisitorsUntilMs !== null && resultOnMs !== null && resultOnMs < newVisitorsUntilMs)) return null;
             return { ...serving, test: {
-                id: test?.id ?? randomUUID(), round: (test?.round ?? 0) + 1,
-                allocationRevision: change.input.expectedRevision + 1, ruleId, shares, startedAtMs: nowMs,
+                id: test?.id ?? randomUUID(), round: lastRound + 1,
+                allocationRevision: deploymentVersionStartAllocationRevisionV1(change.input.expectedRevision), ruleId, shares, startedAtMs: nowMs,
                 newVisitorsUntilMs, resultOnMs, state: 'running', endedAtMs: null, keptVersionId: null,
             } };
         }
         case 'stop':
         case 'turnOff':
-            if (change.kind === 'stop' && test?.state !== 'running') return null;
+            if (change.kind === 'stop' && test?.state !== 'running' && test?.state !== 'finished') return null;
             return turnOffDeploymentVersionServing(serving, nowMs, 'tested');
-        case 'keep': {
-            const { versionId } = change.input;
-            if (test?.state !== 'running' || !test.shares.some(share => share.versionId === versionId)) return null;
-            return { ...serving,
-                rules: serving.rules.map(rule => rule.id === test.ruleId ? { ...rule, versionId, off: false } : rule),
-                test: { ...test, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId },
-            };
-        }
+        case 'keep':
+            return keepDeploymentVersion(serving, change.input.versionId, nowMs);
     }
+}
+
+function keepDeploymentVersion(serving: DeploymentVersionServingV1, versionId: string, nowMs: number): DeploymentVersionServingV1 | null {
+    const test = serving.test;
+    if ((test?.state !== 'running' && test?.state !== 'finished') || !test.shares.some(share => share.versionId === versionId)) return null;
+    return { ...serving, rules: serving.rules.map(rule => rule.id === test.ruleId ? { ...rule, versionId, off: false } : rule),
+        test: { ...test, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
 }
 
 export async function changeDeploymentVersion(actor: string, authentication: DeploymentAuthentication, change: DeploymentVersionChange) {
@@ -178,19 +194,26 @@ export async function changeDeploymentVersion(actor: string, authentication: Dep
 export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
     change: DeploymentVersionChange, nowMs = Date.now(), fileEffect = new DeploymentPageFileEffect<void>()) {
     const { serverId, environmentId, key, expectedRevision } = change.input;
-    if (change.kind === 'save' && change.input.serving?.versions.some(version => version.value.kind === 'page')) {
+    const publishesPage = change.kind === 'save' && change.input.serving?.versions.some(version => version.value.kind === 'page');
+    if (publishesPage) {
         await lockDeploymentEnvironmentInTx(tx, environmentId);
     }
     const loaded = await loadDeploymentEnvironmentInTx(tx, actor, serverId, environmentId, authentication);
     // Keep unavailable Environment details undisclosed to a caller without Source access.
     if (!loaded.ok || loaded.row.deletedAt || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) return deploymentFailure('deployment_access_denied');
+    if (!publishesPage) await lockDeploymentEnvironmentInTx(tx, environmentId);
     const where = { environmentId, key };
-    const previous = await tx.deploymentVersion.findUnique({ where: { environmentId_key: where }, select: { id: true, revision: true, serving: true } });
+    const previous = await tx.deploymentVersion.findUnique({ where: { environmentId_key: where }, select: { id: true, revision: true, serving: true, countedPlan: true, countedResults: true } });
     if ((previous?.revision ?? null) !== expectedRevision) return deploymentFailure('deployment_conflict');
     const retained = DeploymentVersionServingV1Schema.safeParse(previous?.serving);
     const current = retained.success ? retained.data : undefined;
+
+    const activePlan = previous?.countedPlan == null ? null : hostedCountedPlan.safeParse(previous.countedPlan);
+    if (activePlan && !activePlan.success) return deploymentFailure('deployment_content_unavailable');
+    const active = activePlan?.data;
     let serving: DeploymentVersionServingV1 | null;
     let preparedContent: PreparedVersionContent | undefined;
+    let publicationAccountIds: readonly string[] | undefined;
     if (change.kind === 'save') {
         if (previous?.serving != null && !retained.success) return deploymentFailure('deployment_content_unavailable');
         let pageFiles: Parameters<typeof storeDeploymentPageFiles>[1] | undefined;
@@ -215,17 +238,96 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         }
     } else {
         if (!retained.success) return deploymentFailure('deployment_content_unavailable');
+        const history = change.kind === 'start' && previous?.countedResults != null
+            ? DeploymentVersionCountedResultsV1Schema.parse(previous.countedResults) : [];
+        const lastRound = Math.max(retained.data.test?.round ?? 0, history.at(-1)?.result.round ?? 0);
         const updated = change.kind === 'setAudience'
             ? changeOrdinaryServing(retained.data, { ...retained.data, rules: change.input.rules })
-            : applyChange(change, retained.data, nowMs);
+            : change.kind === 'start' && active && retained.data.test?.state === 'running'
+                ? moveCountedDates(change.input, retained.data, active, nowMs)
+                : applyChange(change, retained.data, nowMs, lastRound);
         if (!updated) return deploymentFailure('deployment_invalid');
         if ('error' in updated) return updated;
         if (!deploymentVersionTargetsExistV1(updated)) return deploymentFailure('deployment_invalid');
         serving = updated;
     }
     const revision = (expectedRevision ?? 0) + 1;
+    let countedPlan: HostedCountedPlan | typeof prismaRuntime.DbNull | undefined;
+    const test = serving?.test;
+    if (change.kind === 'start' && change.input.counted) {
+        const requested = change.input.counted;
+        if (requested.kind === 'collector') return deploymentFailure('client_required');
+        if (!serving || !test || test.newVisitorsUntilMs === null || test.resultOnMs === null) return deploymentFailure('deployment_invalid');
+        const { goal, furtherGoals, limits } = requested.comparison;
+        const measures = [
+            { measure: goal, id: deploymentVersionCountedMeasureIdV1.goal },
+            ...furtherGoals.map((measure, index) => ({ measure, id: deploymentVersionCountedMeasureIdV1.exploratory(index) })),
+            ...limits.map(({ measure }, index) => ({ measure, id: deploymentVersionCountedMeasureIdV1.limit(index) })),
+        ];
+        if (measures.some(({ measure, id }) => measure.id !== id || measure.unit !== deploymentVersionCountedMeasureUnitV1[measure.kind])) {
+            return deploymentFailure('deployment_invalid');
+        }
+        if (hasHostedVersionComparisonFilter(requested.comparison)) {
+            const owner = loaded.admission.owner;
+            const accounts = new Set([actor, ...(owner.kind === 'account' ? [owner.accountId] : [])]);
+            publicationAccountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
+            await acquireAccountChangePublicationLocksInTx(tx, [...publicationAccountIds, ...accounts], { intent: 'content' });
+            const modes = await tx.account.findMany({ where: { id: { in: [...accounts] } }, select: { encryptionMode: true } });
+            if (modes.length !== accounts.size || modes.some(account => account.encryptionMode !== 'plain')) {
+                return { ok: false as const, error: 'counted_filter_requires_plaintext' as const };
+            }
+        }
+        if (!loaded.row.telemetryEventsEnabled || loaded.row.telemetryMachineId !== null) {
+            return { ok: false as const, error: 'hosted_analytics_not_configured' as const };
+        }
+        if (!active) {
+            if (!await isServerFeatureEnabledForHome('workflows', { tx })) return deploymentFailure('deployment_unavailable');
+            const activation = await admitHostedAnalyticsActivationInTx(tx, loaded.admission.owner, process.env);
+            if (!activation.ok) return activation;
+        }
+        if (requested.content) {
+            const reference = { contentArtifactId: requested.content.artifactId,
+                contentHeaderVersion: requested.content.headerVersion, contentBodyVersion: requested.content.bodyVersion };
+            const refusal = await admitDeploymentStoredContentInTx(tx, actor, loaded.admission.owner, reference, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1);
+            if (refusal) return refusal;
+            preparedContent = { content: reference };
+        }
+        const baseline = resolveDeploymentVersionTestRuleV1(serving, test.ruleId)?.baselineVersionId;
+        if (requested.comparison.versions[0]?.version !== baseline
+            || requested.comparison.versions.length !== test.shares.length
+            || requested.comparison.versions.some(operand =>
+                !test.shares.some(share => share.versionId === operand.version && Math.round(share.percent * 100) === operand.share))) {
+            return deploymentFailure('deployment_invalid');
+        }
+        const comparison = AnalyticsBoundVersionComparisonV1Schema.safeParse({
+            ...bindDeploymentVersionComparisonV1(requested.comparison, {
+                testId: test.id, round: test.round, allocationRevision: test.allocationRevision, startedAtMs: test.startedAtMs,
+                newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs,
+            }),
+            gaps: active?.comparison.gaps ?? [],
+        });
+        if (!comparison.success) return deploymentFailure('deployment_invalid');
+        const dates = { newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs };
+        countedPlan = { decision: requested.decision, comparison: comparison.data };
+        if (!active) {
+            await scheduleHostedDeploymentVersionCloseInTx(tx, { ...where, expectedRevision: revision, requesterAccountId: actor, ...dates });
+        }
+    }
+    const previousTest = retained.success ? retained.data.test : null;
+    if (active && previousTest) {
+        const schedule = { ...where, allocationRevision: previousTest.allocationRevision };
+        if (!test || test.state !== 'running') {
+            await cancelHostedDeploymentVersionCloseInTx(tx, schedule);
+            countedPlan = prismaRuntime.DbNull;
+        } else if (change.kind === 'start' && test.newVisitorsUntilMs !== null && test.resultOnMs !== null) {
+            const updated = await retargetHostedDeploymentVersionCloseInTx(tx, {
+                ...schedule, expectedRevision: revision, newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs,
+            });
+            if (!updated) throw new DeploymentVersionConflictError();
+        }
+    }
     const publishes = change.kind !== 'save' || !!change.input.serving;
-    const data = { ...(serving ? { serving } : {}), revision, ...preparedContent?.content,
+    const data = { ...(serving ? { serving } : {}), revision, countedPlan, ...preparedContent?.content,
         ...(publishes ? { lastAskedOnDay: null } : {}),
         keptOnPurpose: change.kind === 'save' ? change.input.keepOnPurpose : undefined };
     let versionId: string;
@@ -233,24 +335,30 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         const created = await tx.deploymentVersion.create({ data: { ...where, ...data, createdByAccountId: actor }, select: { id: true } });
         versionId = created.id;
     } else {
-        const updated = await tx.deploymentVersion.updateMany({ where: { id: previous.id, revision: previous.revision }, data });
-        if (updated.count !== 1) throw new DeploymentVersionConflictError();
+        if (!await updateDeploymentVersionInTx(tx, previous, data)) throw new DeploymentVersionConflictError();
         versionId = previous.id;
     }
     if (publishes && serving) {
-        const kind = historyKind(change.kind, current, serving);
-        const audience = kind === 'created' || kind === 'audience' || kind === 'started' || kind === 'kept'
-            ? projectDeploymentVersionAudiencesV1(serving, serving.rules.some(rule => rule.kind === 'group')
-                ? new Map((await readDeploymentVersionAudienceChoices(tx, environmentId)).map(group => [group.id, group.name]))
-                : new Map()).audience
-            : undefined;
-        await tx.deploymentVersionHistory.create({ data: {
-            versionId, revision, actorAccountId: actor, createdAt: new Date(nowMs), kind, audience,
-        } });
+        await writeVersionHistoryInTx(tx, { environmentId, versionId, revision, actor, nowMs, serving,
+            kind: historyKind(change.kind, current, serving) });
     }
     await publishDeploymentChangesInTx(tx, loaded.admission, environmentId, loaded.row.revision,
-        undefined, false, preparedContent?.publicationAccountIds);
+        undefined, false, preparedContent?.publicationAccountIds ?? publicationAccountIds);
     return { environmentId, key, revision };
+}
+
+async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revision, actor, nowMs, serving, kind }: {
+    environmentId: string; versionId: string; revision: number; actor: string;
+    nowMs: number; serving: DeploymentVersionServingV1; kind: DeploymentVersionHistoryKindV1;
+}) {
+    const audience = kind === 'created' || kind === 'audience' || kind === 'started' || kind === 'kept'
+        ? projectDeploymentVersionAudiencesV1(serving, serving.rules.some(rule => rule.kind === 'group')
+            ? new Map((await readDeploymentVersionAudienceChoices(tx, environmentId)).map(group => [group.id, group.name]))
+            : new Map()).audience
+        : undefined;
+    await tx.deploymentVersionHistory.create({ data: {
+        versionId, revision, actorAccountId: actor, createdAt: new Date(nowMs), kind, audience,
+    } });
 }
 
 function historyKind(kind: DeploymentVersionChange['kind'], current: DeploymentVersionServingV1 | undefined,
@@ -279,6 +387,158 @@ export async function readDeploymentVersionHistoryInTx(tx: Tx, environmentId: st
             kind: kind.success ? kind.data : 'other' as const, audience: audience.success ? audience.data : null };
     }) };
 }
+
+
+function moveCountedDates(input: z.infer<typeof DeploymentVersionStartInputV1Schema>, serving: DeploymentVersionServingV1,
+    active: HostedCountedPlan, nowMs: number): DeploymentVersionServingV1 | null {
+    const test = serving.test;
+    const plan = input.counted;
+    if (!test || plan?.kind !== 'hosted' || plan.decision !== active.decision
+        || (input.ruleId !== undefined && input.ruleId !== test.ruleId)
+        || !sameStrictJsonValue(input.shares, test.shares)
+        || input.newVisitorsUntilMs === null || input.resultOnMs === null || input.resultOnMs <= nowMs
+        || input.newVisitorsUntilMs > input.resultOnMs
+        || (input.newVisitorsUntilMs !== test.newVisitorsUntilMs && (input.newVisitorsUntilMs <= nowMs
+            || (test.newVisitorsUntilMs !== null && test.newVisitorsUntilMs <= nowMs)))) return null;
+    const { versions, goal, furtherGoals, limits } = active.comparison;
+    return sameStrictJsonValue(plan.comparison, { versions, goal, furtherGoals, limits })
+        ? { ...serving, test: { ...test, newVisitorsUntilMs: input.newVisitorsUntilMs, resultOnMs: input.resultOnMs } } : null;
+}
+
+async function updateDeploymentVersionInTx(tx: Tx, row: { id: string; revision: number },
+    data: Parameters<Tx['deploymentVersion']['updateMany']>[0]['data']) {
+    const updated = await tx.deploymentVersion.updateMany({ where: { id: row.id, revision: row.revision }, data });
+    return updated.count === 1;
+}
+
+/** Mark the first definitive allowance loss for each affected active round. */
+export async function recordHostedVersionAllowanceGapInTx(tx: Tx, environmentId: string,
+    events: readonly AnalyticsEventV1[]): Promise<void> {
+    const withTests = events.filter(event => event.versionContext?.some(context => context.kind === 'test'));
+    if (!withTests.length) return;
+    await lockDeploymentEnvironmentInTx(tx, environmentId);
+    const rows = await tx.deploymentVersion.findMany({
+        where: { environmentId, countedPlan: { not: prismaRuntime.DbNull } },
+        select: { id: true, revision: true, countedPlan: true },
+    });
+    for (const row of rows) {
+        const plan = hostedCountedPlan.parse(row.countedPlan);
+        const comparison = plan.comparison;
+        if (comparison.gaps.some(gap => gap.reason === 'monthly-allowance')) continue;
+        const lost = withTests.filter(event => event.at >= comparison.enrollmentStartsAt && event.at < comparison.evidenceEndsAt
+            && event.versionContext?.some(context => context.kind === 'test' && context.testId === comparison.testId
+                && context.round === comparison.round && context.allocationRevision === comparison.allocationRevision));
+        if (!lost.length) continue;
+        const since = Math.min(...lost.map(event => event.at));
+        const gaps = [...comparison.gaps, { reason: 'monthly-allowance' as const, since }];
+        await updateDeploymentVersionInTx(tx, { id: row.id, revision: row.revision }, {
+            countedPlan: { ...plan, comparison: { ...comparison, gaps } },
+        });
+    }
+}
+
+export async function recordHostedVersionEvidenceGapInTx(tx: Tx, environmentId: string,
+    gap: VersionComparisonInputV1['gaps'][number]): Promise<void> {
+    await lockDeploymentEnvironmentInTx(tx, environmentId);
+    const rows = await tx.deploymentVersion.findMany({
+        where: { environmentId, countedPlan: { not: prismaRuntime.DbNull } },
+        select: { id: true, revision: true, countedPlan: true },
+    });
+    for (const { id, revision, countedPlan } of rows) {
+        const plan = hostedCountedPlan.parse(countedPlan);
+        const comparison = plan.comparison;
+        if (gap.since >= comparison.evidenceEndsAt || (gap.until ?? Infinity) <= comparison.enrollmentStartsAt
+            || comparison.gaps.some(existing => existing.reason === gap.reason)) continue;
+        await updateDeploymentVersionInTx(tx, { id, revision }, {
+            countedPlan: { ...plan, comparison: { ...comparison, gaps: [...comparison.gaps, gap] } },
+        });
+    }
+}
+
+// Private edits advance the row revision without changing what the waiting Run closes.
+function planForHostedVersionClose(row: { revision: number; countedPlan: unknown },
+    address: HostedDeploymentVersionCloseAddress): HostedCountedPlan | null {
+    if (row.revision < address.expectedRevision || row.countedPlan === null) return null;
+    const plan = hostedCountedPlan.parse(row.countedPlan);
+    const { allocationRevision, enrollmentEndsAt, evidenceEndsAt } = plan.comparison;
+    return allocationRevision === address.allocationRevision && enrollmentEndsAt === address.intent.newVisitorsUntilMs
+        && evidenceEndsAt === address.intent.resultOnMs ? plan : null;
+}
+
+export async function readAdmittedDeploymentVersionClose(address: HostedDeploymentVersionCloseAddress) {
+    const { environmentId, key } = address;
+    const row = await db.deploymentVersion.findUnique({
+        where: { environmentId_key: { environmentId, key } },
+        select: { revision: true, countedPlan: true, environment: { select: { deletedAt: true, projectSourceId: true } } },
+    });
+    if (!row || row.environment.deletedAt) return null;
+    const plan = planForHostedVersionClose(row, address);
+    return plan ? { plan, projectSourceId: row.environment.projectSourceId } : null;
+}
+
+export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address: HostedDeploymentVersionCloseAddress,
+    close?: Readonly<{ reading: DeploymentVersionCountedResultV1; admittedPlan: HostedCountedPlan; nowMs: number }>) {
+    const { environmentId, key, requesterAccountId } = address;
+    await lockDeploymentEnvironmentInTx(tx, environmentId);
+    const row = await tx.deploymentVersion.findFirst({
+        where: { environmentId, key, environment: { deletedAt: null } },
+        select: { id: true, revision: true, serving: true, countedResults: true, countedPlan: true,
+            environment: { select: { projectSourceId: true } } },
+    });
+    const plan = row && planForHostedVersionClose(row, address);
+    if (!row || !plan) return null;
+    if (close && !sameStrictJsonValue(plan, close.admittedPlan)) throw new DeploymentVersionEvidenceChangedError();
+
+    // Read the current Source audience without re-admitting the frozen requester.
+    const publication = await readProjectSourceCustodyInTx(tx, row.environment.projectSourceId);
+    if (!publication) return null;
+    const accountIds = await resolveProjectSourceAudienceInTx(tx, [publication.source]);
+    if (!close) {
+        return { accountIds, apply: () =>
+            publishDeploymentChangesInTx(tx, publication, environmentId, row.revision, undefined, false, accountIds) };
+    }
+
+    const { reading, nowMs } = close;
+    const serving = DeploymentVersionServingV1Schema.parse(row.serving);
+    const test = serving.test;
+    const { choice, result } = reading;
+    if (test?.state !== 'running' || test.allocationRevision !== result.allocationRevision || test.round !== result.round
+        || test.id !== result.testId) return null;
+    const next = choice.kind === 'keep'
+        ? keepDeploymentVersion(serving, choice.versionId, nowMs)
+        : { ...serving, test: { ...test, state: 'finished' as const, endedAtMs: nowMs } };
+    if (!next) return null;
+    const revision = row.revision + 1;
+    const history = row.countedResults === null ? [] : DeploymentVersionCountedResultsV1Schema.parse(row.countedResults);
+    return { accountIds, apply: async () => {
+        const applied = await updateDeploymentVersionInTx(tx, row, {
+            revision, serving: next, countedPlan: prismaRuntime.DbNull, countedResults: [...history, reading],
+            ...(choice.kind === 'keep' ? { lastAskedOnDay: null } : {}),
+        });
+        if (!applied) return;
+        if (choice.kind === 'keep') {
+            await writeVersionHistoryInTx(tx, { environmentId, versionId: row.id, revision,
+                actor: requesterAccountId, nowMs, serving: next, kind: 'kept' });
+        }
+        if (choice.kind === 'ask') {
+            const serverId = await readCurrentServerIdentityId(process.env, tx);
+            if (serverId) {
+                await writeAccountNoticeInTx(tx, {
+                    accountId: requesterAccountId, title: 'Version comparison', logModule: 'deployment-version-close',
+                    body: {
+                        v: 1, source: { kind: 'host', topic: 'deployment_version_result' }, type: 'decision', resolved: false,
+                        page: { kind: 'host', page: 'deployment_version_result',
+                            environment: { serverId, projectSourceId: row.environment.projectSourceId, environmentId },
+                            versionKey: key, round: result.round },
+                    },
+                });
+            }
+        }
+        await publishDeploymentChangesInTx(tx, publication, environmentId, revision, undefined, false, accountIds);
+    } };
+}
+
+export class DeploymentVersionEvidenceChangedError extends Error {}
 
 export class DeploymentVersionConflictError extends Error {}
 
@@ -319,7 +579,15 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
     const admittedById = new Map(admitted.map(environment => [environment.id, environment]));
     const groupNames = new Map(admitted.map(environment => [environment.id,
         new Map(environment.versionAudienceGroups.map(group => [group.id, group.name]))]));
-    const items = rows.flatMap(row => {
+    const withServing = rows.map(row => ({ row, serving: DeploymentVersionServingV1Schema.safeParse(row.serving) }));
+    const closes = await readHostedVersionClosesInTx(tx, withServing.flatMap(({ row, serving }) => {
+        const test = serving.data?.test;
+        return test?.state === 'running' && test.resultOnMs !== null && test.newVisitorsUntilMs !== null
+            ? [{ id: row.id, environmentId: row.environmentId, key: row.key, allocationRevision: test.allocationRevision,
+                hasPlan: row.countedPlan !== null }]
+            : [];
+    }));
+    const items = withServing.flatMap(({ row, serving }) => {
         const environment = admittedById.get(row.environmentId);
         if (!environment) return [];
         const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
@@ -328,13 +596,14 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
             environmentId: environment.id, environmentName: names.get(environment.id) ?? environment.id,
             production: environment.protection === 'production', key: row.key,
         };
-        const serving = DeploymentVersionServingV1Schema.safeParse(row.serving);
         return {
             ...address, mayChange: true as const, revision: row.revision,
             serving: serving.success ? serving.data : null,
             content: contentArtifactId && contentHeaderVersion !== null && contentBodyVersion !== null
                 ? { artifactId: contentArtifactId, headerVersion: contentHeaderVersion, bodyVersion: contentBodyVersion } : null,
             changedAtMs: row.updatedAt.getTime(), lastAskedOnDay: row.lastAskedOnDay,
+            ...(row.countedResults === null ? {} : { countedResults: DeploymentVersionCountedResultsV1Schema.parse(row.countedResults) }),
+            ...closes.get(row.id),
             latestPublication: latest ? { revision: latest.revision, accountId: latest.actorAccountId, publishedAtMs: latest.createdAt.getTime() } : null,
             changedByName: row.history[0]?.actor ? resolveAccountDisplayLabelV1(row.history[0].actor) : null,
             keptOnPurpose: row.keptOnPurpose,

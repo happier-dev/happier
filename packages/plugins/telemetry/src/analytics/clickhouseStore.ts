@@ -7,6 +7,7 @@ import { projectRetention, retentionQuery, type RetentionRow } from './retention
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { compareVersions, evidenceThrough, withRetentionGap } from './versionComparison.js';
+import { goalRateCohort } from './goalRate.js';
 import { comparisonQuery, versionCohortDayMs } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
@@ -309,6 +310,12 @@ export function createClickHouseAnalyticsStore(options: {
     }
 
     let ready: Promise<unknown> | undefined;
+    function retainedSince(readAt: number) {
+        // TTL expires at second precision and includes the cutoff second.
+        return options.retentionDays === undefined ? undefined
+            : Math.floor(readAt / 1000) * 1000 - options.retentionDays * versionCohortDayMs + 1000;
+    }
+
     async function initialize(signal?: AbortSignal) {
         const days = options.retentionDays;
         if (days !== undefined && (!Number.isSafeInteger(days) || days < 1)) {
@@ -694,12 +701,8 @@ export function createClickHouseAnalyticsStore(options: {
             return projectVisits(buckets);
         },
         async queryVersionComparison(input) {
-            if (options.retentionDays !== undefined) {
-                // TTL expires at second precision and includes the cutoff second.
-                const cutoffExclusive = Math.floor(input.readAt / 1000) * 1000
-                    - options.retentionDays * versionCohortDayMs + 1000;
-                input = withRetentionGap(input, cutoffExclusive);
-            }
+            const cutoff = retainedSince(input.readAt);
+            if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
             const through = evidenceThrough(input);
             if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
             const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
@@ -725,6 +728,28 @@ export function createClickHouseAnalyticsStore(options: {
             });
             const rows = await query<Parameters<typeof querySpec.project>[0][number]>(querySpec.sql, params, input.signal);
             return compareVersions(input, querySpec.project(rows));
+        },
+        async queryGoalRate(input) {
+            input.signal?.throwIfAborted();
+            const keepsDays = options.retentionDays ?? null;
+            const cohort = goalRateCohort(input, retainedSince(input.readAt));
+            if (!cohort) return { visitors: 0, reached: 0, keepsDays, range: null };
+            const { range, observedUntil } = cohort;
+            const { where, params } = selection({ partition: input.partition, since: range.since, until: observedUntil });
+            const goal = matchesStep(input.goal, 0, '{goalEvent:String}', params);
+            const [counts] = await query<{ visitors: number; reached: number }>(`
+                SELECT count() AS visitors,
+                    countIf(arrayExists(event -> event > firstView AND event.1 - firstView.1 < {withinMs:Int64}, goals)) AS reached
+                FROM (
+                    WITH tuple(${millisecond}, inserted_at, position) AS eventOrder
+                    SELECT minIf(eventOrder, name = '${pageview}') AS firstView,
+                        groupArrayIf(eventOrder, ${goal}) AS goals
+                    FROM analytics_events FINAL
+                    WHERE ${where} AND actor_id != '' AND name IN ('${pageview}', {goalEvent:String})
+                    GROUP BY actor_id
+                    HAVING countIf(name = '${pageview}' AND ${millisecond} < {cohortUntil:Int64}) > 0
+                )`, { ...params, goalEvent: input.goal.event, cohortUntil: range.until, withinMs: input.withinMs }, input.signal);
+            return { ...counts!, keepsDays, range };
         },
         async queryFunnel(input) {
             if (!input.steps.length) return { steps: [], medianSecondsToConvert: null };

@@ -67,6 +67,7 @@ import {
   consumeDeploymentProposedServiceEditDraft,
   readDeploymentProposedServiceEditDraft,
 } from './deploymentNavigation';
+import { buildDeploymentInsightsHref, isDeploymentVersionInsightsLocation, readDeploymentInsightsPath, type DeploymentVersionInsightsLocation } from './deploymentInsightsNavigation';
 import { useDeploymentProjectRoute, type useDeploymentProject } from './useDeploymentProject';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { useOpenDeploymentRecoveryDestination } from './deploymentRecoveryNavigation';
@@ -91,6 +92,10 @@ const NOTHING_SELECTED: Selection = Object.freeze({
 });
 const DRAFTING: Selection = Object.freeze({ environmentId: null, deploymentId: null, drafting: true });
 const LOCAL_ENVIRONMENT_DRAFT = 'local';
+const DeploymentVersionsPage = React.lazy(() => import('./versions/DeploymentVersionsPage')
+  .then(module => ({ default: module.DeploymentVersionsPage })));
+type TestInsightsLocation = DeploymentVersionInsightsLocation;
+
 
 /**
  * Project → Deployments (lab d1/d3): the Environments rail beside the selected Environment, which pushes one
@@ -103,7 +108,7 @@ export const ProjectDeploymentsBody = React.memo(
       /** The hosting page's Project header; the page leaves it out beside the Services column (one title). */
       header?: React.ReactNode } & (
       { workspaceRef: WorkspaceRefV1 }
-      | { serverId: string | null; projectSourceId: string | null }
+      | { serverId: string | null; projectSourceId: string | null; testInsights?: TestInsightsLocation }
     )>,
   ) {
     const serverId = 'workspaceRef' in props ? props.workspaceRef.serverId : props.serverId;
@@ -128,6 +133,9 @@ export const ProjectDeploymentsBody = React.memo(
         <PageLoadingRows testID="project-deployments.loading" header /></>
       );
     }
+    if (lifetime && 'testInsights' in props && props.testInsights) {
+      return <ProjectDeploymentTestInsights lifetime={lifetime} demand={demand} location={props.testInsights} />;
+    }
     return (
       <ProjectDeploymentsView
         controller={controller}
@@ -143,6 +151,29 @@ export const ProjectDeploymentsBody = React.memo(
     );
   },
 );
+
+function ProjectDeploymentTestInsights({ lifetime, demand, location }: Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  demand: DeploymentReadDemandV1;
+  location: TestInsightsLocation;
+}>) {
+  const router = useRouter();
+  const { projectSourceId, environmentId, lens } = location;
+  const { serverId } = lifetime.scope;
+  const open = React.useCallback((subPath: string) => {
+    const environment = { serverId, projectSourceId, environmentId };
+    const next = readDeploymentInsightsPath(subPath);
+    router.replace(isDeploymentVersionInsightsLocation(next) && next.projectSourceId === projectSourceId && next.environmentId === environmentId
+      ? buildDeploymentInsightsHref(environment, subPath)
+      : buildDeploymentEnvironmentHref(environment));
+  }, [router, serverId, projectSourceId, environmentId]);
+  return (
+    <React.Suspense fallback={<PageLoadingRows testID="project-deployments.loading" header />}>
+      <DeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={projectSourceId}
+        environmentId={environmentId} lens={lens} changeKey={location.key} round={location.round} open={open} />
+    </React.Suspense>
+  );
+}
 
 const NO_VISIBLE_ENVIRONMENT_HEALTH: readonly string[] = Object.freeze([]);
 const NO_ENVIRONMENTS: readonly DeploymentEnvironmentCollectionV1['items'][number][] = Object.freeze([]);

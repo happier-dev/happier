@@ -1,3 +1,5 @@
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition, hostedAnalyticsQuiescencePrefix } from './hostedAnalyticsPartitionReads';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,7 +9,7 @@ import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { request as httpRequest } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentEnvironmentListHttpResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
@@ -389,6 +391,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     });
     afterEach(async () => {
         await app?.close();
+        await db.automationRun.deleteMany({ where: { cloudJobKind: 'deployment_version_effect' } });
+        await db.automation.deleteMany({ where: { cloudJobKind: 'deployment_version_effect' } });
         vi.unstubAllGlobals();
     });
     afterAll(async () => { await harness?.close(); });
@@ -409,6 +413,343 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     function usage(f: Fixture) {
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
+
+
+    it('keeps Team tests readable and allows manual Stop and Keep when the starter is erased', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(false);
+        const successor = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        const team = await db.team.create({ data: { name: 'Team versions', paidSeats: 2, memberships: { create: [
+            { accountId: f.ownerId, role: 'admin', status: 'active' },
+            { accountId: successor.id, role: 'owner', status: 'active' },
+        ] } } });
+        await prepareAnalyticsMove(f, successor.id, team.id);
+        await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+        const token = await createAccountTokenForTests(successor.id, { kind: 'account', authority: 'present_user' });
+        await start();
+        await registerDeploymentRoutes(app);
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (actorToken: string, key: string, leaf: string, input: object) =>
+            app.inject({ method: 'POST', url: `${base}/${leaf}`, headers: { authorization: `Bearer ${actorToken}` },
+                payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const list = () => app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+            headers: { authorization: `Bearer ${token}` }, payload: { serverId, projectSourceId: f.sourceId } });
+        const keys = ['manual-stop', 'manual-keep'];
+        const serving = {
+            versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+            originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+            allowedOrigins: [],
+        };
+        const newVisitorsUntilMs = Date.now() + 60_000;
+        const resultOnMs = newVisitorsUntilMs + 60_000;
+        for (const key of keys) {
+            const saved = await write(f.token, key, 'save', { expectedRevision: null, serving });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const started = await write(f.token, key, 'start', { expectedRevision: 1, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs, resultOnMs, counted: { kind: 'hosted', decision: 'manual', comparison: {
+                    versions: [{ version: 'a', share: 5000, needed: 50 }, { version: 'b', share: 5000, needed: 50 }],
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+                        step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [],
+                } },
+            });
+            expect(started.statusCode, started.body).toBe(200);
+        }
+        const edits = [
+            { ...serving, versions: [serving.versions[0], { id: 'b', value: { kind: 'text', text: 'Changed' } }] },
+            { ...serving, rules: [{ ...serving.rules[0], off: false }] },
+        ];
+        for (const changed of edits) {
+            const locked = await write(token, keys[0]!, 'save', { expectedRevision: 2, serving: changed });
+            expect(locked.json()).toMatchObject({ ok: false, error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+        }
+        const before = await list();
+        expect(before.statusCode, before.body).toBe(200);
+        expect(before.json().items).toHaveLength(2);
+        expect(await db.automation.count({ where: { accountId: f.ownerId, cloudJobKind: 'deployment_version_effect' } })).toBe(2);
+
+        expect(await deleteAccountForErasure({ accountId: f.ownerId }))
+            .toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+        expect(await db.automation.count({ where: { accountId: f.ownerId } })).toBe(0);
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        expect(await runAutomationScheduleWorkerPass({ now: new Date(resultOnMs) }))
+            .toMatchObject({ progressed: false, failed: false });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(resultOnMs);
+            const answer = await app.inject({ method: 'POST', url: `${base}/answer`,
+                payload: { path: '/', consent: 'allowed', visitorId: 'after-result', pins: [] } });
+            expect(answer.statusCode, answer.body).toBe(200);
+            expect(answer.json().versions).toEqual(expect.arrayContaining(keys.map(key =>
+                expect.objectContaining({ key, versionId: 'a' }))));
+            const open = await list();
+            expect(open.statusCode, open.body).toBe(200);
+            const stop = await write(token, 'manual-stop', 'stop', { expectedRevision: 2 });
+            expect(stop.statusCode, stop.body).toBe(200);
+            const keep = await write(token, 'manual-keep', 'keep', { expectedRevision: 2, versionId: 'b' });
+            expect(keep.statusCode, keep.body).toBe(200);
+            const after = await list();
+            expect(after.statusCode, after.body).toBe(200);
+            expect(after.json().items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'manual-stop', revision: 3, serving: expect.objectContaining({
+                    test: expect.objectContaining({ state: 'stopped' }),
+                    rules: [expect.objectContaining({ versionId: 'a', off: true })],
+                }) }),
+                expect.objectContaining({ key: 'manual-keep', revision: 3, serving: expect.objectContaining({
+                    test: expect.objectContaining({ state: 'kept' }),
+                    rules: [expect.objectContaining({ versionId: 'b', off: false })],
+                }) }),
+            ]));
+            expect(open.json().items).toEqual(expect.arrayContaining(keys.map(key =>
+                expect.objectContaining({ key, revision: 2, countedCloseUnavailable: true }))));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'save a private draft after claim'] as const)('closes counted versions: %s', async mode => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const autoKeep = mode === 'keep the winner';
+        if (autoKeep) {
+            const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+            config.plans[0].limits.hostedAnalyticsEventsPerMonth = 256;
+            vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
+        }
+        const keys = (mode === 'finish with sealed content' || mode.startsWith('reject a private')) ? tweetnacl.box.keyPair() : null;
+        const account = keys ? await db.account.create({ data: {
+            encryptionMode: 'e2ee', plan: 'pro', ...createSignedAccountContentBinding(keys.publicKey),
+        } }) : null;
+        const f = await fixture(true, account?.id);
+        if (account) vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
+        const captureHeaders = account ? {} : { origin };
+        await start();
+        await registerDeploymentRoutes(app);
+        const headers = { authorization: `Bearer ${f.token}` };
+        const key = 'counted-pricing';
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (leaf: string, input: object) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
+            headers, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const title = 'Private experiment description';
+        const pageAddress = 'https://private-not-for-home.example/preview';
+        const dataKey = keys ? tweetnacl.randomBytes(32) : null;
+        const artifact = keys && dataKey ? await db.artifact.create({ data: {
+            id: randomUUID(), accountId: f.ownerId, kind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
+            headerVersion: 1, bodyVersion: 1,
+            header: await sealSessionDataKeyBundleV0({
+                kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId: f.environmentId, title,
+            }, dataKey),
+            body: await sealSessionDataKeyBundleV0({ body: JSON.stringify({ title, sentence: '', choices: [], pageAddress }) }, dataKey),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+                recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }),
+        } }) : null;
+        const content = artifact ? { artifactId: artifact.id, headerVersion: artifact.headerVersion,
+            bodyVersion: artifact.bodyVersion } : undefined;
+        let updatedDraftContent: typeof content;
+        const saved = await write('save', { expectedRevision: null, serving: {
+            versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+            originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+            allowedOrigins: [],
+        }, ...(content ? { content } : { draft: { title, sentence: 'Research notes', choices: [] } }) });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const enrollmentEndsAt = Date.now() + 60_000;
+        const evidenceEndsAt = enrollmentEndsAt + 60_000;
+        const visitorsPerVersion = autoKeep ? 12 : 1;
+        const startRequest = { expectedRevision: 1, ruleId: 'rollout',
+            shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+            newVisitorsUntilMs: enrollmentEndsAt, resultOnMs: evidenceEndsAt,
+            counted: { kind: 'hosted', decision: autoKeep ? 'automatic' : 'manual', comparison: {
+                versions: [{ version: 'a', share: 5000, needed: autoKeep ? visitorsPerVersion : 50 }, { version: 'b', share: 5000, needed: autoKeep ? visitorsPerVersion : 50 }],
+                goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+                    step: { event: 'purchase' } },
+                furtherGoals: [], limits: [],
+            }, ...(content ? { content } : {}) },
+        };
+        if (mode.startsWith('reject a private')) {
+            const goal = { ...startRequest.counted.comparison.goal, id: 'goal', unit: 'rate' };
+            if (mode === 'reject a private measure ID') goal.id = 'My private goal title';
+            if (mode === 'reject a private unit') goal.unit = 'A private unit label';
+            const typedStep = { ...goal.step, ...(mode === 'reject a private filter value'
+                ? { propertyFilter: { key: 'plan', value: 'Private customer name' } } : {}) };
+            const refused = await write('start', { ...startRequest, counted: { ...startRequest.counted,
+                comparison: { ...startRequest.counted.comparison, goal: { ...goal, step: typedStep } },
+            } });
+            expect(refused.json()).toMatchObject({ ok: false, error: mode === 'reject a private filter value'
+                ? 'counted_filter_requires_plaintext' : 'deployment_invalid' });
+            expect(await db.deploymentVersion.findUniqueOrThrow({ where: {
+                environmentId_key: { environmentId: f.environmentId, key },
+            } })).toMatchObject({ revision: 1, countedPlan: null, countedResults: null });
+            expect(await db.automation.count({ where: { accountId: f.ownerId, cloudJobKind: 'deployment_version_effect' } })).toBe(0);
+            return;
+        }
+        const started = await write('start', startRequest);
+        expect(started.statusCode, started.body).toBe(200);
+
+        const moved = mode === 'finish after a worker restarts';
+        const closeAt = evidenceEndsAt + (moved ? 30_000 : 0);
+        const changesDraft = mode === 'save a private draft after claim';
+        const runningRevision = moved || changesDraft ? 3 : 2;
+        if (moved) {
+            const changeDates = await write('start', { ...startRequest, expectedRevision: 2, resultOnMs: closeAt });
+            expect(changeDates.statusCode, changeDates.body).toBe(200);
+        }
+        const internal = await db.deploymentVersion.findUniqueOrThrow({ where: {
+            environmentId_key: { environmentId: f.environmentId, key },
+        } });
+        for (const privateValue of [title, pageAddress]) {
+            expect(JSON.stringify(internal.countedPlan)).not.toContain(privateValue);
+            expect(JSON.stringify(internal.serving)).not.toContain(privateValue);
+        }
+        type Assignment = { testId: string; versionId: string; visitorId: string; allocationRevision: number; untilMs: number };
+        const answer = (visitorId: string, pins: readonly Assignment[] = []) => app.inject({ method: 'POST', url: `${base}/answer`,
+            payload: { path: '/', consent: 'allowed', visitorId, pins } });
+        const versions = new Map<string, Assignment[]>([['a', []], ['b', []]]);
+        for (let i = 0; i < 128 && [...versions.values()].some(list => list.length < visitorsPerVersion); i++) {
+            const read = await answer(`counted-${i}`);
+            expect(read.statusCode, read.body).toBe(200);
+            const assignment = read.json().versions[0].assignment;
+            const enrolled = versions.get(assignment.versionId);
+            if (enrolled && enrolled.length < visitorsPerVersion) enrolled.push(assignment);
+            expect(read.body).not.toContain('Private experiment');
+            expect(read.body).not.toContain('purchase');
+        }
+        expect([...versions.values()].map(list => list.length)).toEqual([visitorsPerVersion, visitorsPerVersion]);
+        const enrolledVisitors = [...versions.values()].flat();
+        const batch = enrolledVisitors.flatMap(({ testId, versionId, visitorId, allocationRevision }) => {
+            const context = { kind: 'test', testId, round: 1, version: versionId, visitorId, allocationRevision };
+            return [
+                { name: '$version', id: visitorId, actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] },
+                ...(autoKeep ? [{ name: '$version', id: `shown-${visitorId}`, actorId: visitorId,
+                    versionContext: [{ ...context, outcome: 'shown' }] }] : []),
+                ...(autoKeep && versionId === 'b' ? [{ name: 'purchase', id: `purchase-${visitorId}`, actorId: visitorId,
+                    versionContext: [context] }] : []),
+            ];
+        });
+        const captured = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders, payload: { events: batch } });
+        expect(captured.statusCode, captured.body).toBe(200);
+        expect(writes.flat()).toHaveLength(batch.length);
+        if (content) {
+            const enrolled = enrolledVisitors[0]!;
+            const limited = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders,
+                payload: { events: ['late-a', 'late-b'].map(id => ({
+                    name: 'purchase', id, actorId: enrolled.visitorId, versionContext: [
+                        { kind: 'test', testId: enrolled.testId, round: 1, version: enrolled.versionId,
+                            visitorId: enrolled.visitorId, allocationRevision: enrolled.allocationRevision },
+                    ],
+                })) } });
+            expect(limited.statusCode, limited.body).toBe(429);
+            expect(writes.flat()).toHaveLength(2);
+        }
+
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const claim = (workerId: string) => claimNextCloudAutomationRun({ workerId });
+        const pass = () => runAutomationScheduleWorkerPass({ now: new Date() });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(enrollmentEndsAt);
+            expect(await pass()).toMatchObject({ failed: false, progressed: false });
+            expect(await claim('enrollment')).toBeNull();
+            expect((await answer('new-visitor')).json().versions[0]).toMatchObject({ versionId: 'a' });
+            expect((await answer('new-visitor')).json().versions[0]).not.toHaveProperty('assignment');
+            const earlierB = versions.get('b')![0]!;
+            expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({ versionId: 'b' });
+
+            if (moved) {
+                vi.setSystemTime(evidenceEndsAt);
+                expect(await pass()).toMatchObject({ failed: false, progressed: false });
+                expect(await claim('original-date')).toBeNull();
+            }
+            vi.setSystemTime(closeAt);
+            expect(await pass()).toMatchObject({ failed: false, progressed: true });
+            const deserted = await claim('counted-before-restart');
+            if (deserted?.jobKind !== 'deployment_version_effect') throw new Error('Expected the result-date close');
+            expect(deserted.requesterAccountId).toBe(f.ownerId);
+            expect(await startCloudAutomationRun({ workerId: 'counted-before-restart', runId: deserted.runId,
+                attempt: deserted.attempt })).toBe(true);
+            if (changesDraft) {
+                const draft = await write('save', { expectedRevision: 2,
+                    draft: { title: 'Edited privately', sentence: '', choices: [] } });
+                expect(draft.statusCode, draft.body).toBe(200);
+                expect(draft.json()).toMatchObject({ revision: runningRevision });
+                const reference = await db.deploymentVersion.findUniqueOrThrow({ where: {
+                    environmentId_key: { environmentId: f.environmentId, key },
+                }, select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
+                updatedDraftContent = { artifactId: reference.contentArtifactId!, headerVersion: reference.contentHeaderVersion!,
+                    bodyVersion: reference.contentBodyVersion! };
+            }
+            vi.setSystemTime(deserted.leaseExpiresAt.getTime() + 1);
+            await pass();
+
+            onAnalyticsRead = async () => {
+                if (mode === 'stop during the read') {
+                    const stopped = await write('stop', { expectedRevision: runningRevision });
+                    expect(stopped.statusCode, stopped.body).toBe(200);
+                }
+                const data = writes.flat();
+                const context = (row: Row): { version: string; outcome?: string } => JSON.parse(row.version_context!)[0];
+                const groups = [...versions.keys()].map(version => {
+                    const rows = data.filter(row => context(row).version === version);
+                    const assigned = rows.filter(row => context(row).outcome === 'assigned').length;
+                    const displayed = autoKeep ? rows.filter(row => context(row).outcome === 'shown').length : assigned;
+                    const goals = rows.filter(row => row.name === 'purchase').length;
+                    return JSON.stringify({ at: Math.floor(rows[0]!.at / 86_400_000) * 86_400_000, version,
+                        assigned, displayed, couldntShow: 0, waiting: 0, n0: assigned, sum0: goals, sq0: goals, missing0: 0 });
+                });
+                return new Response(groups.join('\n'));
+            };
+            const { startGrowthWorker } = await import('../workers/growthWorker');
+            const restarted = startGrowthWorker();
+            try {
+                await expect.poll(() => db.automationRun.findUnique({ where: { id: deserted.runId },
+                    select: { state: true, attempt: true, accountId: true } }), { timeout: 5000 }).toEqual({
+                    state: 'succeeded', attempt: deserted.attempt + 1, accountId: f.ownerId,
+                });
+            } finally {
+                await restarted.stop();
+            }
+            expect(await claim('counted-after-result')).toBeNull();
+
+            const reopened = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                headers, payload: { serverId, projectSourceId: f.sourceId } });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            const item = reopened.json().items.find((value: { key?: string }) => value.key === key);
+            expect(item.revision).toBe(runningRevision + 1);
+            if (content || updatedDraftContent) expect(item.content).toMatchObject(content ?? updatedDraftContent);
+            expect(reopened.body).not.toContain(title);
+            expect(reopened.body).not.toContain(pageAddress);
+            if (mode === 'stop during the read') {
+                expect(item.serving.test.state).toBe('stopped');
+                expect(item.countedResults).toBeUndefined();
+            } else {
+                expect(item.countedResults).toMatchObject([{ choice: autoKeep ? { kind: 'keep', versionId: 'b' } : { kind: 'ask' }, result: {
+                    round: 1, allocationRevision: 2, case: autoKeep ? 'one-winner' : content ? 'missing-evidence' : 'too-few',
+                    versions: [{ version: 'a', assigned: visitorsPerVersion }, { version: 'b', assigned: visitorsPerVersion }],
+                } }]);
+                if (content) expect(item.countedResults[0].result.gaps).toMatchObject([{ reason: 'monthly-allowance' }]);
+                const artifacts = { where: { accountId: f.ownerId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) }, select: { id: true }, orderBy: { id: 'asc' as const } };
+                const notices = await db.artifact.findMany(artifacts);
+                expect(notices).toHaveLength(autoKeep ? 0 : 1);
+                expect(item.serving.rules[0]).toMatchObject(autoKeep ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
+                const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+                await executeHostedDeploymentVersionClose(deserted, {
+                    workerId: 'counted-before-restart', signal: new AbortController().signal,
+                });
+                const again = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                    headers, payload: { serverId, projectSourceId: f.sourceId } });
+                expect(again.json()).toEqual(reopened.json());
+                expect(await db.artifact.findMany(artifacts)).toEqual(notices);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                    .toMatchObject({ versionId: autoKeep ? 'b' : 'a' });
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
     it.each([
         {

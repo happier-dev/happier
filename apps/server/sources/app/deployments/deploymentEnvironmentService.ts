@@ -1122,6 +1122,10 @@ export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: s
         ...update.reference, revision: { increment: 1 }, telemetryEventsEnabled: input.hostedEvents, analyticsPublicKeyHash: eventsPublicKeyHash,
     } });
     if (changed.count !== 1) throw new Error('Locked deployment Environment changed during telemetry CAS');
+    if (!input.hostedEvents) {
+        const { recordHostedVersionEvidenceGapInTx } = await import('./deploymentVersionService');
+        await recordHostedVersionEvidenceGapInTx(tx, row.id, { reason: 'collector-away', since: Date.now() });
+    }
     await publishDeploymentChangesInTx(tx, admission, row.id, row.revision + 1);
     return { ...saved, revision: row.revision + 1, ...(eventsPublicKey ? { eventsPublicKey } : {}) };
 }
@@ -1694,6 +1698,13 @@ export async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx
             referencedSavedSecretRevisions, revision: { increment: 1 } } satisfies Prisma.DeploymentEnvironmentUncheckedUpdateManyInput;
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: loaded.row.id, revision: input.expectedRevision }, data });
     if (changed.count !== 1) throw new Error('Locked deployment Environment changed during binding CAS');
+    if (previousTelemetryCapabilities.events && loaded.row.telemetryMachineId === null
+        && (!telemetryCapabilities.events || telemetryMachineId !== null)) {
+        const { recordHostedVersionEvidenceGapInTx } = await import('./deploymentVersionService');
+        await recordHostedVersionEvidenceGapInTx(tx, loaded.row.id, {
+            reason: telemetryCapabilities.events ? 'move' : 'collector-away', since: Date.now(),
+        });
+    }
     if (principalsChanged && placement?.deployerPrincipals !== undefined) {
         await replaceDeploymentEnvironmentPrincipalsInTx(tx, loaded.row.id, actorAccountId, 'deploy', loaded.row.principals, placement.deployerPrincipals);
     }

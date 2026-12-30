@@ -1,21 +1,47 @@
 import type { DeploymentVersionDraftV1, DeploymentVersionServingV1 } from '@happier-dev/protocol';
-import { projectDeploymentVersionAudiencesV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import type { DeploymentVersionReadRowV1 } from '@happier-dev/deployments';
+import { bindDeploymentVersionComparisonV1, projectDeploymentVersionAudiencesV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionReadRowV1, DeploymentVersionSettledTestReadingV1, DeploymentVersionTestReadingV1 } from '@happier-dev/deployments';
 
 import { versionForEverybody } from './versionForEverybody';
 
 export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableItemV1, serving: DeploymentVersionServingV1,
     draft: DeploymentVersionDraftV1 | null): DeploymentVersionReadRowV1 {
-    const { content: _content, serving: _serving, changedByName, keptOnPurpose, audience, offFor, latestPublication, ...environment } = row;
+    const { content: _content, serving: _serving, changedByName, keptOnPurpose, audience, offFor, latestPublication,
+        countedClosePending, countedCloseRefusal, countedCloseUnavailable, countedResults, ...environment } = row;
     const { rules, versions, originalVersionId, test } = serving;
     const summaries = audience !== undefined && offFor !== undefined
         ? { audience, offFor } : projectDeploymentVersionAudiencesV1(serving, new Map());
+    const plan = draft?.testReading;
+    const measures = plan?.measures ?? {};
+    const countedRounds = countedResults?.map(({ choice, result }): DeploymentVersionSettledTestReadingV1 => ({
+        state: 'settled', choice, comparison: result,
+        measures: plan?.allocationRevision === result.allocationRevision ? measures : {},
+    }));
+    let reading: DeploymentVersionTestReadingV1 | undefined = countedRounds?.find(({ comparison }) =>
+        test?.id === comparison.testId && test.round === comparison.round && test.allocationRevision === comparison.allocationRevision);
+    if (!reading && !countedCloseUnavailable && !countedCloseRefusal && plan && test?.state === 'running'
+        && plan.allocationRevision === test.allocationRevision && test.newVisitorsUntilMs !== null && test.resultOnMs !== null) {
+        reading = { state: 'live', measures, comparison: bindDeploymentVersionComparisonV1(plan.comparison, {
+            testId: test.id, round: test.round, allocationRevision: test.allocationRevision, startedAtMs: test.startedAtMs,
+            newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs,
+        }) };
+    }
+    const projectedTest = test && {
+        ...test, state: test.state === 'finished' ? 'decide' as const : test.state,
+        ...(reading ? { reading } : {}),
+        ...(countedClosePending ? { countedClosePending } : {}),
+        ...(countedCloseRefusal ? { countedCloseRefusal } : {}),
+        ...(countedCloseUnavailable ? { countedCloseUnavailable } : {}),
+    };
     const copy = new Map(draft?.choices.map(choice => [choice.id, choice]));
     return {
         title: draft?.title ?? null,
         sentence: draft?.sentence ?? null,
-        environment: { ...environment, serving, off: rules.every(rule => rule.off), test,
+        environment: { ...environment, serving, off: rules.every(rule => rule.off), test: projectedTest,
             ...(draft?.links === undefined ? {} : { links: draft.links }),
+            ...(countedRounds ? { countedRounds } : {}),
+            ...(draft?.pageAddress ? { pageAddress: draft.pageAddress } : {}),
+            ...(plan ? { testReading: plan } : {}),
             publishedAtMs: latestPublication?.publishedAtMs ?? null,
             changedByName: changedByName ?? null, keptOnPurpose: keptOnPurpose ?? false, oneVersionId: versionForEverybody(serving),
             ...summaries,
@@ -24,6 +50,7 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
                 return { id, original: id === originalVersionId, value, name: choice?.name || null,
                     sentence: choice?.sentence ?? null, picture: null };
             }),
+            ...(draft?.pageEvents ? { pageEvents: draft.pageEvents } : {}),
         },
     };
 }

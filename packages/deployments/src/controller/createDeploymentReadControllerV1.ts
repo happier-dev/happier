@@ -34,7 +34,7 @@ import type {
 
 type Resource = Readonly<{
     key: string | symbol;
-    kind: 'activity' | 'changes' | 'collection' | 'titles' | 'environment' | 'history' | 'environmentHistory' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage';
+    kind: 'activity' | 'changes' | 'collection' | 'titles' | 'environment' | 'history' | 'environmentHistory' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage' | 'versionComparison';
     environmentId?: string;
     environmentIds?: ReadonlySet<string>;
     previewScopeKey?: string;
@@ -430,7 +430,10 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         }
         const abort = new AbortController();
         entry.abort = abort;
-        if (entry.projection.getSnapshot().value === null) entry.projection.publish({ status: 'loading', value: null, failure: null });
+        const previous = entry.projection.getSnapshot().value;
+        if (previous === null || entry.resource.kind === 'versionComparison') {
+            entry.projection.publish({ status: 'loading', value: previous, failure: null });
+        }
         const request = startRead(entry, abort);
         entry.request = request;
         return request;
@@ -505,7 +508,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         const status = entry.projection.getSnapshot().status;
         // Computers retain restore results independently of Home invalidations. Returning to History
         // revalidates the visible page through the same demand owner while retaining its admitted rows.
-        if (status === 'idle' || (!wasActive && (entry.dirty || status !== 'ready' || entry.resource.kind === 'environmentHistory'))) {
+        if (status === 'idle' || (!wasActive && (entry.dirty || status !== 'ready' || entry.resource.kind === 'environmentHistory' || entry.resource.kind === 'versionComparison'))) {
             void refresh(entry);
         }
     }
@@ -891,6 +894,15 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         },
         acquireHistory(environmentId, query, demand) {
             return createDeploymentReadPageLease(historyPages(environmentId, query, demand));
+        },
+        acquireVersionComparison(environmentId, source, comparison, read, demand) {
+            return acquire({
+                key: JSON.stringify(['versionComparison', environmentId, source, comparison]),
+                kind: 'versionComparison',
+                environmentId,
+                read: signal => read(comparison, signal),
+                admit: value => value,
+            }, demand);
         },
         acquireEnvironmentHistory(environment, filters, machineIds, readOperations, demand) {
             const environmentId = environment.id;

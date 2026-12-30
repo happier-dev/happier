@@ -8,6 +8,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import { setShare } from './ShareBoard';
+import { versionNow } from './testNow';
 import type { DeploymentVersionActions, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
 import type { TestComparison } from './testReading';
 
@@ -24,12 +25,17 @@ vi.mock('@/modal', () => modal.module);
 // The Home answers here; everything up to the Action it is asked for is real.
 const home = vi.hoisted(() => ({ execute: vi.fn(async (..._: unknown[]) => ({ ok: true, result: { environmentId: 'env-production', key: 'basket-button', revision: 2 } })) }));
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({ createFrontDoorActionExecute: () => home.execute, createFrontDoorUiActionExecutor: () => home.execute }));
-vi.mock('../useDeploymentProject', () => ({ readDeploymentProjectOwner: () => ({ controller: null }) }));
+vi.mock('../useDeploymentProject', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../useDeploymentProject')>(),
+    readDeploymentProjectOwner: () => ({ controller: null }),
+}));
 
 const { t } = await import('@/text');
 const { DeploymentDraftView } = await import('./DeploymentDraftView');
 const { DeploymentTestView } = await import('./DeploymentTestView');
 const { openTestStart } = await import('./openTestStart');
+const { TestStartPlan } = await import('./TestStartPlan');
+const { settleDeploymentVersionActionResult } = await import('./deploymentVersionActionResult');
 const NOT_MADE = { links: [], nextStep: { kind: 'none' } } as const;
 
 afterEach(() => { standardCleanup(); router.resetParams(); home.execute.mockClear(); });
@@ -181,9 +187,39 @@ describe('a test with visitors', () => {
         expect(screen.findByTestId('visitor-versions.note.trouble')).not.toBeNull();
     });
 
+    it('compares against the version kept for the default rule', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const draft: DeploymentVersionView = { ...four, test: null, serving: {
+            originalVersionId: 'original', allowedOrigins: [], test: null,
+            versions: four.choices.map(({ id, value }) => ({ id, value })),
+            rules: [{ id: 'existing', versionId: 'b', kind: 'everyone', off: false }],
+        } };
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        const numbers = { ...createVisitorStartNumbers(), loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }) };
+        await act(async () => { void openTestStart({ change, version: draft, actions: { start }, counted: true, numbers }); });
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        const [input] = start.mock.calls[0]!;
+        expect(input.counted?.plan.comparison.versions.map(({ version }) => version)).toEqual(['b', 'original', 'a', 'c']);
+        expect(input.shares).toEqual([{ versionId: 'b', percent: 25 }, { versionId: 'original', percent: 25 },
+            { versionId: 'a', percent: 25 }, { versionId: 'c', percent: 25 }]);
+    });
+
+    it('keeps the settled round’s baseline when the person stays with today’s version', async () => {
+        const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
+        const reading = createVisitorReading('too-close', ['b', 'original', 'a', 'c']);
+        const screen = await renderScreen(<DeploymentTestView change={change} version={over}
+            actions={{ ...createVisitorVersionActions(), keep }} counted reading={reading}
+            nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        await screen.pressByTestIdAsync('visitor-test.stay');
+        expect(keep).toHaveBeenCalledWith(expect.objectContaining({ versionId: 'b' }));
+    });
+
     it('starts without a version that was taken out, with both dates', async () => {
         const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
-        const draft = { ...four, test: createVisitorTest('draft', four.choices) };
+        const pageEvents = [{ versionId: 'original', ruleId: 'original', name: 'enrolled',
+            meaning: 'Finished enrollment', address: 'https://docs.example.com/join', pathIndex: 0 }];
+        const links = { session: { id: 'made-here', title: 'Shorter delivery' } };
+        const draft = { ...four, pageEvents, links, test: createVisitorTest('draft', four.choices) };
         const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
         await act(async () => { void openTestStart({ change, version: draft, actions: { start }, counted: true, numbers: createVisitorStartNumbers() }); });
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
@@ -193,6 +229,11 @@ describe('a test with visitors', () => {
         const [input] = start.mock.calls[0]!;
         expect(input.shares).toEqual([{ versionId: 'original', percent: 34 }, { versionId: 'a', percent: 33 }, { versionId: 'b', percent: 33 }]);
         expect(input.resultOnMs! - input.newVisitorsUntilMs!).toBe(7 * 86_400_000);
+        expect(input.counted).toMatchObject({
+            kind: 'hosted', plan: { decision: 'manual', comparison: { versions: [
+                { version: 'original', share: 3400 }, { version: 'a', share: 3300 }, { version: 'b', share: 3300 },
+            ] } }, privateDraft: { pageEvents, links },
+        });
         expect(input).not.toHaveProperty('plan');
     });
 
@@ -213,6 +254,97 @@ describe('a test with visitors', () => {
         expect(id).toBe('deployment.version.start');
         expect(DeploymentVersionStartInputV1Schema.parse(input)).toEqual({ serverId: 'home', environmentId: 'env-production', key: 'basket-button', expectedRevision: 1, ruleId: 'group',
             shares: [{ versionId: 'original', percent: 50 }, { versionId: 'a', percent: 50 }], newVisitorsUntilMs: null, resultOnMs: null });
+    });
+
+    it.each([
+        { control: 'keep.c', action: DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, target: 'c' },
+        { control: 'stay', action: DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, target: 'b' },
+        { control: 'stop', action: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, target: null },
+    ] as const)('offers $control while the counted close is pending after the result date', async ({ control, action, target }) => {
+        const dates = createVisitorTestDates(true);
+        const shares = [{ versionId: 'b', percent: 60 }, { versionId: 'c', percent: 40 }];
+        const test = { ...four.test!, ...dates, shares, countedClosePending: true as const,
+            countedCloseRefusal: 'hosted_analytics_writes_pending' as const };
+        const serving: DeploymentVersionView['serving'] = { ...four.serving,
+            rules: [{ id: 'existing', versionId: 'b', kind: 'everyone', off: false }],
+            test: { id: test.id, ruleId: 'existing', round: 1, allocationRevision: 3, state: 'running',
+                startedAtMs: dates.startedAtMs!, newVisitorsUntilMs: dates.newVisitorsUntilMs, resultOnMs: dates.resultOnMs,
+                endedAtMs: null, keptVersionId: null, shares },
+        };
+        const version = versionNow({ ...four, revision: 3, serving, test }, VISITOR_VERSIONS_NOW);
+        const { createDeploymentVersionActions } = await import('./deploymentVersionActionDispatch');
+        const actions = createDeploymentVersionActions({ scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, 'project');
+        const screen = await renderScreen(<DeploymentTestView change={change} version={version} actions={actions}
+            counted nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        expect(screen.findByTestId('visitor-test.stop')).not.toBeNull();
+        expect(screen.findByTestId('visitor-test.keep.c')).not.toBeNull();
+        expect(screen.findByTestId('visitor-test.keep.b')).toBeNull();
+        if (control === 'stop') modal.spies.confirm.mockResolvedValueOnce(true);
+        home.execute.mockResolvedValueOnce({ ok: true, result: { environmentId: version.environmentId, key: version.key, revision: version.revision + 1 } });
+        await screen.pressByTestIdAsync(`visitor-test.${control}`);
+        const [id, input] = home.execute.mock.calls.at(-1)!;
+        expect(id).toBe(action);
+        const expected = { serverId: 'home', environmentId: version.environmentId, key: version.key, expectedRevision: version.revision };
+        if (target === null) expect(DeploymentVersionStopInputV1Schema.parse(input)).toEqual(expected);
+        else expect(DeploymentVersionKeepInputV1Schema.parse(input)).toEqual({ ...expected, versionId: target });
+    });
+
+    it.each(['prepareWithoutFilter', 'prepareByHand'] as const)('requires an explicit %s recovery and a second Start after the filter is refused', async (recover) => {
+        const failure = { ok: false as const, error: 'counted_filter_requires_plaintext', errorCode: 'counted_filter_requires_plaintext' };
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        start.mockImplementationOnce(async () => settleDeploymentVersionActionResult(failure, async () => {}));
+        const numbers = createVisitorStartNumbers();
+        const filter = { key: 'tier', value: 'priority', title: 'Priority tier' };
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        try {
+            await act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start }, counted: true, numbers }); });
+            const startPlan = () => sheet.tree.findAllByType(TestStartPlan)[0]!.props as React.ComponentProps<typeof TestStartPlan>;
+            await act(async () => { const { plan, onChange } = startPlan(); onChange({ ...plan, weeks: 2, goal: { ...plan.goal, condition: filter } }); });
+            const pressStart = async () => {
+                await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
+                await sheet.pressByTestIdAsync('visitor-start.start');
+            };
+            await pressStart();
+            expect(start).toHaveBeenCalledTimes(1);
+            expect(start.mock.calls[0]?.[0].counted?.plan.comparison.goal.step).toMatchObject({ propertyFilter: { key: filter.key, value: filter.value } });
+            expect(startPlan().filterRecovery?.refusal.failure).toEqual(failure);
+            expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
+            await act(async () => { startPlan().filterRecovery?.[recover](); });
+            expect(start).toHaveBeenCalledTimes(1);
+            await pressStart();
+            expect(start).toHaveBeenCalledTimes(2);
+            const second = start.mock.calls[1]![0];
+            expect(second.newVisitorsUntilMs).toBe(start.mock.calls[0]![0].newVisitorsUntilMs);
+            expect(second.resultOnMs).toBe(start.mock.calls[0]![0].resultOnMs);
+            if (recover === 'prepareByHand') expect(second.counted).toBeUndefined();
+            else expect(second.counted?.plan.comparison.goal.step).toEqual({ event: start.mock.calls[0]![0].counted?.plan.comparison.goal.step?.event });
+        } finally {
+            await sheet.unmount();
+        }
+    });
+
+    it('offers the same stop and keep controls after the counted close becomes unavailable', async () => {
+        const stop = vi.fn<DeploymentVersionActions['stop']>(async () => ({ status: 'done' }));
+        const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
+        const props = { change, actions: { stop, keep }, counted: true, nowMs: VISITOR_VERSIONS_NOW, onBack: () => {}, onStart: () => {}, onTurnOnInsights: () => {}, onOpenApproval: () => {} };
+        const before = await renderScreen(<DeploymentTestView {...props} version={{ ...running, test: { ...running.test!, countedCloseUnavailable: true } }} />);
+        expect(before.getTextContent()).toContain('Nobody is counting this test any more.');
+        modal.spies.confirm.mockResolvedValueOnce(true);
+        await before.pressByTestIdAsync('visitor-test.stop');
+        expect(stop).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: running.revision }));
+        await before.unmount();
+        const shares = [{ versionId: 'c', percent: 40 }, { versionId: 'b', percent: 60 }];
+        const serving: DeploymentVersionView['serving'] = { ...over.serving,
+            rules: [{ id: 'existing', versionId: 'b', kind: 'everyone', off: false }],
+            test: { id: over.test!.id, ruleId: 'existing', round: 1, allocationRevision: 1,
+                startedAtMs: over.test!.startedAtMs!, newVisitorsUntilMs: over.test!.newVisitorsUntilMs, resultOnMs: over.test!.resultOnMs,
+                state: 'running', endedAtMs: null, keptVersionId: null, shares },
+        };
+        const after = await renderScreen(<DeploymentTestView {...props} version={{ ...over, serving, test: { ...over.test!, shares, countedCloseUnavailable: true } }} />);
+        await after.pressByTestIdAsync('visitor-test.keep.c');
+        expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: 'c' }));
+        await after.pressByTestIdAsync('visitor-test.stay');
+        expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: 'b' }));
     });
 
     it('lets somebody keep a version without numbers, while it runs and after its result date', async () => {

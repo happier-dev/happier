@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { CanvasArtifactRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { DeploymentPageVersionDraftV1Schema } from './deploymentPageFilesV1.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { AnalyticsBoundVersionComparisonV1Schema, AnalyticsVersionComparisonMeasureKindV1Schema, AnalyticsVersionComparisonOperandsV1Schema, AnalyticsVersionComparisonResultV1Schema,
+    type VersionComparisonInputV1, type VersionComparisonOperandsV1 } from './telemetryAnalyticsV1.js';
 
 const identifier = z.string().min(1);
 // Flag keys and audience group IDs and names fit MySQL's utf8mb4 VARCHAR(191).
@@ -34,7 +37,7 @@ const shares = z.array(z.object({ versionId: identifier, percent }).strict()).mi
 const testTiming = { newVisitorsUntilMs: time.nullable(), resultOnMs: time.nullable() };
 export const DeploymentVersionTestV1Schema = z.object({
     id: identifier, ruleId: identifier, shares, allocationRevision: revision, round: revision,
-    startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept']),
+    startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept', 'finished']),
     endedAtMs: time.nullable(), keptVersionId: identifier.nullable(),
 }).strict();
 
@@ -49,6 +52,17 @@ export const DeploymentVersionServingV1Schema = DeploymentVersionPublicationV1Sc
     test: DeploymentVersionTestV1Schema.nullable(),
 });
 export type DeploymentVersionServingV1 = z.infer<typeof DeploymentVersionServingV1Schema>;
+
+function ordinaryVersionForRule(serving: Pick<DeploymentVersionServingV1, 'originalVersionId'>, rule: DeploymentVersionRuleV1): string {
+    return rule.off ? serving.originalVersionId : rule.versionId;
+}
+
+export function resolveDeploymentVersionTestRuleV1(serving: Pick<DeploymentVersionServingV1, 'originalVersionId' | 'rules'>,
+    ruleId?: string,
+): Readonly<{ ruleId: string; baselineVersionId: string }> | null {
+    const rule = ruleId === undefined ? serving.rules[0] : serving.rules.find(rule => rule.id === ruleId);
+    return rule ? { ruleId: rule.id, baselineVersionId: ordinaryVersionForRule(serving, rule) } : null;
+}
 
 export const DeploymentVersionPinV1Schema = z.object({
     testId: identifier, visitorId: identifier, versionId: identifier, allocationRevision: revision, untilMs: time.nullable(),
@@ -98,11 +112,42 @@ export const DeploymentVersionDraftLinksV1Schema = z.object({
 }).strict();
 export type DeploymentVersionDraftLinksV1 = z.infer<typeof DeploymentVersionDraftLinksV1Schema>;
 
+export const DeploymentVersionPageEventV1Schema = z.object({
+    versionId: identifier, ruleId: identifier, name: identifier, meaning: z.string().nullable(),
+    address: z.url({ protocol: /^https?$/ }), pathIndex: time,
+}).strict();
+export type DeploymentVersionPageEventV1 = z.infer<typeof DeploymentVersionPageEventV1Schema>;
+
+export const deploymentVersionCountedMeasureIdV1 = {
+    goal: 'goal',
+    exploratory: (index: number) => `exploratory:${index}`,
+    limit: (index: number) => `limit:${index}`,
+} as const;
+
+export const deploymentVersionCountedMeasureUnitV1 = {
+    rate: 'rate',
+    frequency: 'count',
+    amount: 'amount',
+    latency: 'ms',
+} as const;
+
+const comparisonDecision = z.enum(['manual', 'automatic']);
 export const DeploymentVersionDraftV1Schema = z.object({
     title: z.string().nullable(), sentence: z.string().nullable(),
     choices: z.array(z.object({ id: identifier, name: z.string(), sentence: z.string().nullable() }).strict()),
     links: DeploymentVersionDraftLinksV1Schema.optional(),
     pages: z.array(DeploymentPageVersionDraftV1Schema).optional(),
+    pageEvents: z.array(DeploymentVersionPageEventV1Schema).optional(),
+    pageAddress: z.url({ protocol: /^https?$/ }).optional(),
+    testReading: z.strictObject({
+        decision: comparisonDecision,
+        allocationRevision: revision.optional(),
+        comparison: asProtocolZod(AnalyticsVersionComparisonOperandsV1Schema),
+        measures: z.record(identifier, z.strictObject({
+            title: z.string(),
+            kind: asProtocolZod(AnalyticsVersionComparisonMeasureKindV1Schema),
+        })).optional(),
+    }).optional(),
 }).strict();
 export type DeploymentVersionDraftV1 = z.infer<typeof DeploymentVersionDraftV1Schema>;
 const writeFields = { serverId: identifier, environmentId: identifier, key: storedText, expectedRevision: revision };
@@ -116,8 +161,24 @@ export const DeploymentVersionSaveInputV1Schema = z.object({
 }).strict().refine(value => !value.content || !value.draft, 'Use either a draft or an Artifact revision')
     .refine(value => !!(value.serving || value.content || value.draft || value.keepOnPurpose !== undefined), 'Supply published values, a preference or a private draft')
     .refine(value => !value.pageFiles || !!value.serving, 'Page files require a publication');
+export const DeploymentVersionHostedCountedPlanV1Schema = z.strictObject({
+    decision: comparisonDecision, comparison: asProtocolZod(AnalyticsBoundVersionComparisonV1Schema),
+});
+const startCountedPlan = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('hosted'), decision: comparisonDecision, comparison: asProtocolZod(AnalyticsVersionComparisonOperandsV1Schema), content: contentRef.optional() }),
+    z.strictObject({ kind: z.literal('collector'), content: contentRef }),
+]);
+export const DeploymentVersionCountedResultsV1Schema = z.array(z.strictObject({
+    result: asProtocolZod(AnalyticsVersionComparisonResultV1Schema),
+    choice: z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('ask') }),
+        z.strictObject({ kind: z.literal('record') }),
+        z.strictObject({ kind: z.literal('keep'), versionId: identifier }),
+    ]),
+}));
+export type DeploymentVersionCountedResultV1 = z.infer<typeof DeploymentVersionCountedResultsV1Schema>[number];
 export const DeploymentVersionStartInputV1Schema = z.object({
-    ...writeFields, shares, ...testTiming, ruleId: identifier.optional(),
+    ...writeFields, shares, ...testTiming, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
 }).strict();
 export const DeploymentVersionStopInputV1Schema = z.object(writeFields).strict();
 export const DeploymentVersionKeepInputV1Schema = z.object({ ...writeFields, versionId: identifier }).strict();
@@ -174,6 +235,15 @@ export { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRe
 const deploymentVersionListAddress = {
     environmentId: identifier, environmentName: identifier, production: z.boolean(), key: storedText,
 };
+export const DeploymentVersionCountedCloseRefusalV1Schema = z.enum([
+    'hosted_analytics_writes_pending',
+    'hosted_analytics_not_configured',
+    'analytics_store_unavailable',
+    'deployment_version_evidence_changed',
+    'cloud_occurrence_superseded',
+]);
+export type DeploymentVersionCountedCloseRefusalV1 = z.infer<typeof DeploymentVersionCountedCloseRefusalV1Schema>;
+
 export const DeploymentVersionReadableItemV1Schema = z.object({
     ...deploymentVersionListAddress, mayChange: z.literal(true),
     revision, serving: DeploymentVersionServingV1Schema.nullable(), content: contentRef.nullable(),
@@ -182,6 +252,10 @@ export const DeploymentVersionReadableItemV1Schema = z.object({
     lastAskedOnDay: z.string().nullable(),
     changedByName: z.string().nullable().optional(), keptOnPurpose: z.boolean().optional(),
     audience: DeploymentVersionAudienceViewV1Schema.optional(), offFor: DeploymentVersionAudienceViewV1Schema.nullable().optional(),
+    countedResults: DeploymentVersionCountedResultsV1Schema.optional(),
+    countedClosePending: z.literal(true).optional(),
+    countedCloseUnavailable: z.literal(true).optional(),
+    countedCloseRefusal: DeploymentVersionCountedCloseRefusalV1Schema.optional(),
 }).strict();
 export type DeploymentVersionReadableItemV1 = z.infer<typeof DeploymentVersionReadableItemV1Schema>;
 
@@ -254,12 +328,13 @@ export function decideDeploymentVersionV1(
         if (candidate.kind === 'team') break;
     }
     if (!rule) return selected(originalVersionId, 'noRule');
-    const ordinary = rule.off ? originalVersionId : rule.versionId;
+    const ordinary = ordinaryVersionForRule(serving, rule);
     const reason = rule.off ? 'off' : rule.kind;
-    if (test?.state !== 'running' || test.ruleId !== rule.id) {
-        return selected(ordinary, reason, groupName);
+    const tested = test?.ruleId === rule.id && (test.state === 'running' || test.state === 'finished');
+    if (!tested) return selected(ordinary, reason, groupName);
+    if (test.state === 'finished' || (test.resultOnMs !== null && nowMs >= test.resultOnMs)) {
+        return selected(originalVersionId, 'test', groupName);
     }
-    if (test.resultOnMs !== null && nowMs >= test.resultOnMs) return selected(originalVersionId, 'test', groupName);
     if (visitorId === undefined) return selected(ordinary, reason, groupName);
 
     let bucket = draw([key, 'test', test.id, test.allocationRevision, visitorId]);
@@ -269,8 +344,7 @@ export function decideDeploymentVersionV1(
     })?.versionId;
     if (!versionId) return selected(ordinary, reason, groupName);
     const previouslyAssigned = visitor.pins.some(pin => pin.testId === test.id && pin.visitorId === visitorId
-        && pin.allocationRevision === test.allocationRevision && pin.versionId === versionId
-        && pin.untilMs === test.resultOnMs && (pin.untilMs === null || pin.untilMs > nowMs));
+        && pin.allocationRevision === test.allocationRevision && pin.versionId === versionId);
     if (!previouslyAssigned && test.newVisitorsUntilMs !== null && nowMs >= test.newVisitorsUntilMs) {
         return selected(originalVersionId, 'test', groupName);
     }
@@ -306,3 +380,16 @@ export const DeploymentVersionHistoryResultV1Schema = z.object({
     items: z.array(z.object({ id: identifier, atMs: time, byName: z.string().nullable(),
         kind: DeploymentVersionHistoryKindV1Schema, audience: DeploymentVersionAudienceViewV1Schema.nullable() }).strict()),
 }).strict();
+
+export function deploymentVersionStartAllocationRevisionV1(expectedRevision: number): number {
+    return expectedRevision + 1;
+}
+
+export function bindDeploymentVersionComparisonV1(comparison: VersionComparisonOperandsV1,
+    admitted: Readonly<{ testId: string; round: number; allocationRevision: number; startedAtMs: number;
+        newVisitorsUntilMs: number; resultOnMs: number }>,
+): VersionComparisonInputV1 {
+    const { testId, round, allocationRevision, startedAtMs, newVisitorsUntilMs, resultOnMs } = admitted;
+    return { ...comparison, testId, round, allocationRevision, enrollmentStartsAt: startedAtMs,
+        enrollmentEndsAt: newVisitorsUntilMs, evidenceEndsAt: resultOnMs, state: 'running', mode: 'concurrent', gaps: [] };
+}

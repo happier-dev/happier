@@ -11,7 +11,7 @@ import type { DeploymentActivityV1, DeploymentChipV1 } from '../projection/deplo
 import type { DeploymentReceiptFactsV1, DeploymentReceiptRetainedHistoryV1, selectDeploymentReceiptRetainedHistoryV1 } from '../projection/deploymentReceiptFacts.js';
 import type { AutomationDatabaseSubjectReadV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import type { VersionComparisonInputV1, VersionComparisonResultV1, DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import type { DeploymentActivityItemV1, DeploymentActivityPageV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import type { DeploymentEnvironmentHistoryFilterV1, DeploymentHistoryOperationReadersV1 } from '../projection/deploymentActivityPage.js';
 import type { DeploymentVersionChangesPageV1, DeploymentVersionReadRowV1 } from '../projection/deploymentVersionViews.js';
@@ -248,6 +248,13 @@ export type DeploymentReadControllerV1 = Readonly<{
     acquireEnvironment(environmentId: string, demand: DeploymentReadDemandV1,
         options?: Readonly<{ health?: boolean | string }>): DeploymentReadLeaseV1<DeploymentEnvironmentReadDetailV1>;
     acquireHistory(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1): DeploymentReadPageLeaseV1<DeploymentHistoryPageV1>;
+    acquireVersionComparison(
+        environmentId: string,
+        source: string,
+        comparison: VersionComparisonInputV1,
+        read: (comparison: VersionComparisonInputV1, signal: AbortSignal) => Promise<DeploymentReadResultV1<VersionComparisonResultV1>>,
+        demand: DeploymentReadDemandV1,
+    ): DeploymentReadLeaseV1<VersionComparisonResultV1>;
     acquireEnvironmentHistory(
         environment: DeploymentEnvironmentHeaderV1,
         filters: DeploymentEnvironmentHistoryFilterV1,

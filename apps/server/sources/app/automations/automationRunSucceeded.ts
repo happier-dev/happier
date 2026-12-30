@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
 import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
 import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
@@ -225,6 +226,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
             payload: params.eventPayload ?? null,
         },
     });
+    if (run.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) return run;
     await advanceAutomationScheduleCursorAfterTerminalRunTx({
         tx: params.tx,
         run: run as AutomationRunItem,

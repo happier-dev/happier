@@ -1,4 +1,6 @@
 import * as React from 'react';
+
+import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happier-dev/database-protocol';
 import { readHostedDeploymentTarget } from './deploymentPresentation';
 import type { DeploymentUiRollbackInput } from './deploymentActions';
 import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentHeaderV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
@@ -90,6 +92,53 @@ function useDeploymentSnapshot<T>(lease: DeploymentReadLeaseV1<T> | null, demand
 
 function useDeploymentLease<T>(acquire: ((initialDemand: DeploymentReadDemandV1) => DeploymentReadLeaseV1<T>) | null, demand: DeploymentReadDemandV1) {
     return useDeploymentSnapshot(useDeploymentLeaseBinding(acquire, demand), demand);
+}
+
+export function useDeploymentVersionComparisonRead(
+    controller: DeploymentReadControllerV1 | null, environmentId: string | null, source: string | null,
+    comparison: VersionComparisonInputV1 | null, read: Parameters<DeploymentReadControllerV1['acquireVersionComparison']>[3],
+    demand: DeploymentReadDemandV1,
+) {
+    const acquire = React.useMemo(() => controller && environmentId && source && comparison
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireVersionComparison(environmentId, source, comparison, read, initialDemand)
+        : null, [controller, environmentId, source, comparison, read]);
+    return useDeploymentLease(acquire, demand);
+}
+
+type ComparisonSnapshots = ReadonlyMap<string, DeploymentReadSnapshotV1<VersionComparisonResultV1>>;
+
+export function useDeploymentVersionComparisonReads(
+    controller: DeploymentReadControllerV1 | null, environmentId: string | null, source: string | null,
+    comparisons: ReadonlyMap<string, VersionComparisonInputV1>, read: Parameters<DeploymentReadControllerV1['acquireVersionComparison']>[3],
+    demand: DeploymentReadDemandV1,
+) {
+    const acquire = React.useMemo(() => {
+        if (!controller || !environmentId || !source || !comparisons.size) return null;
+        return (initialDemand: DeploymentReadDemandV1): DeploymentReadLeaseV1<ComparisonSnapshots> => {
+            const leases = [...comparisons].map(([key, comparison]) =>
+                [key, controller.acquireVersionComparison(environmentId, source, comparison, read, initialDemand)] as const);
+            let snapshot: DeploymentReadSnapshotV1<ComparisonSnapshots> = IDLE;
+            return {
+                getSnapshot() {
+                    const entries = leases.map(([key, lease]) => [key, lease.getSnapshot()] as const);
+                    if (entries.some(([key, next]) => snapshot.value?.get(key) !== next)) {
+                        snapshot = { status: 'ready', value: new Map(entries), failure: null };
+                    }
+                    return snapshot;
+                },
+                subscribe(listener) {
+                    const stops = leases.map(([, lease]) => lease.subscribe(listener));
+                    return () => { for (const stop of stops) stop(); };
+                },
+                async refresh(options) {
+                    await Promise.all(leases.map(([, lease]) => lease.refresh(options)));
+                },
+                setDemand(nextDemand) { for (const [, lease] of leases) lease.setDemand(nextDemand); },
+                release() { for (const [, lease] of leases) lease.release(); },
+            };
+        };
+    }, [controller, environmentId, source, comparisons, read]);
+    return useDeploymentLease(acquire, demand);
 }
 
 export function useDeploymentCollection(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1,

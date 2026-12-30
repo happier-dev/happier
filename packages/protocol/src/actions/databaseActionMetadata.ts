@@ -288,6 +288,7 @@ const databaseActionDeclarations = {
         ...write, dangerLevel: 'destructive', changesAccount: true, approvalScope: 'environment', title: 'Delete an actor’s product events',
         confirmation: { title: { key: 'bundledPlugins.shared.deleteThisActorsProductEventsQuestion', fallback: 'Delete this actor’s product events?' } },
     },
+    [database.TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readTheProductFunnel', fallback: 'Read the product funnel' } },
     [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readTheProductFunnel', fallback: 'Read the product funnel' } },
     [database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read visitor test results' },
     [database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1]: {

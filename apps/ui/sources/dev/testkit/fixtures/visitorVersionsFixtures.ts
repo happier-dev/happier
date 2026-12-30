@@ -145,6 +145,7 @@ export function createVisitorTestDates(over: boolean): Pick<DeploymentVersionTes
 export function createVisitorStartNumbers(slow = false): TestStartNumbers {
     const visitorsPerWeek = slow ? 900 : 7400;
     return {
+        sizingUnavailable: () => [],
         events: [
             { name: 'newsletter_signed_up', title: 'Sign-ups', meaning: 'Somebody signs up for the newsletter', perWeek: 222, conditions: [] },
             { name: 'newsletter_confirmed', title: 'Email addresses that work', meaning: 'Somebody presses the button in the first letter', perWeek: 189, conditions: [] },
@@ -155,7 +156,7 @@ export function createVisitorStartNumbers(slow = false): TestStartNumbers {
         limitChoices: [
             { id: 'event:order_placed', title: 'Orders', kind: 'event', event: 'order_placed', allowed: 1 },
             { id: 'speed', title: 'Speed', kind: 'speed', event: null, allowed: 500 },
-            { id: 'errors', title: 'Errors', kind: 'errors', event: null, allowed: 1 },
+            { id: 'errors', title: 'Errors', kind: 'errors', event: 'exception', allowed: 1 },
         ],
         groups: [{ id: 'trade', name: 'Trade customers' }],
         overlapping: slow ? 'What should the button say?' : null,

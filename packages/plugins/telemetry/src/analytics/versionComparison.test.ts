@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compareVersions, planRateComparison, type VersionComparisonQuery, type VersionCohortRow } from './versionComparison.js';
+import { planRateComparison } from '@happier-dev/databases/stats-comparisons';
+import { compareVersions, type VersionComparisonQuery, type VersionCohortRow } from './versionComparison.js';
 
 const day = 86_400_000;
 const rate = { id: 'orders', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'order' }, windowMs: day } as const;

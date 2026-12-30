@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from "node:crypto";
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx, type MachineDriveCaller } from '../machines/machineDriveReach';
 import { AutomationRunAdmissionCauseSchema, type AutomationRunAdmissionCause, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountArmedWorkflowGrantV1Schema, AutomationCloudDeploymentVersionEffectTargetSchema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { readCloudSocialRunTarget, readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -683,6 +683,12 @@ function prepareAutomationRunAdmission(params: Readonly<{
         } else if ((cause.kind !== 'trigger' || cause.triggerKind !== 'schedule')
             && !(automation.cloudJobKind === 'social_publish' && cause.kind === 'manual')) {
             return { kind: 'ineligible', reason: 'definitionInvalid' };
+        } else if (automation.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) {
+            const target = AutomationCloudDeploymentVersionEffectTargetSchema.safeParse(automation.cloudGrowthTarget);
+            if (!target.success || cause.kind !== 'trigger' || cause.triggerKind !== 'schedule'
+                || cause.evidence.scheduledFor !== target.data.intent.resultOnMs || automation.cloudSiteId !== null) {
+                return { kind: 'ineligible', reason: 'definitionInvalid' };
+            }
         } else if (automation.cloudJobKind === 'workflow_template') {
             if (!params.cloudLearning || params.cloudLearning.target.siteId !== automation.cloudSiteId
                 || automation.cloudScheduledPostId !== null || automation.cloudTeamId !== null
@@ -1138,6 +1144,10 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     });
     const run = projectAutomationOriginRun(inserted);
     if (!run) throw new Error("Admitted Automation Run has invalid origin correspondence");
+    if (automation.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) {
+        if (!terminal) afterTx(params.tx, () => publishHomeWorkerWake('growth'));
+        return { kind: "admitted", run };
+    }
     if (workflowCustodyState !== null || automation.cloudJobKind === "data_view_run") {
         await publishAdmittedAutomationWorkflowRunChangeTx(params.tx, {
             accountId: params.accountId,
@@ -1737,7 +1747,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
             cloudLearning: cloudLearningByAutomation.get(request.automationId) ?? undefined,
             cloudPlacementRefusal: cloudSiteId
                 ? cloudPlacementReadyBySite.get(cloudSiteId) ? null : 'target_unavailable'
-                : cloudAutomation?.cloudJobKind === 'workflow_template' ? null
+                : cloudAutomation?.cloudJobKind === 'workflow_template'
+                    || cloudAutomation?.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND ? null
                 : dataViewAdmission && dataViewAdmission.revision === cloudAutomation?.cloudDataViewRevision
                     ? dataViewAdmission.refusal : 'target_unavailable',
         });

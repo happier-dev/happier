@@ -369,11 +369,31 @@ export const AutomationCloudGrowthLearningTargetSchema = lazyZodSchema(() => z.s
     environmentId: z.string().check(z.minLength(1)), event: z.string().check(z.minLength(1)),
   })),
 }));
-export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
+export const AutomationPublicCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
   AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema, AutomationCloudSeoCrawlTargetSchema,
   AutomationCloudGrowthLearningTargetSchema,
 ]));
-export type AutomationCloudGrowthTarget = z.infer<typeof AutomationCloudGrowthTargetSchema>;
+export type AutomationCloudGrowthTarget = z.infer<typeof AutomationPublicCloudGrowthTargetSchema>;
+
+export const DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND = 'deployment_version_effect';
+export const AutomationCloudDeploymentVersionEffectTargetSchema = lazyZodSchema(() => z.strictObject({
+  jobKind: z.literal(DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND),
+  environmentId: z.string().check(z.minLength(1)),
+  key: z.string().check(z.minLength(1)),
+  allocationRevision: z.number().check(z.int(), z.positive()),
+  expectedRevision: z.number().check(z.int(), z.positive()),
+  intent: z.strictObject({
+    kind: z.literal('close'),
+    newVisitorsUntilMs: z.number().check(z.int(), z.nonnegative()),
+    resultOnMs: z.number().check(z.int(), z.nonnegative()),
+  }),
+}));
+export type AutomationCloudDeploymentVersionEffectTarget = z.infer<typeof AutomationCloudDeploymentVersionEffectTargetSchema>;
+
+/** Home persistence accepts internal effects. Public Automation writes use the public schema above. */
+export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.union([
+  AutomationPublicCloudGrowthTargetSchema, AutomationCloudDeploymentVersionEffectTargetSchema,
+]));
 export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictObject({
   dataViewId: z.string().check(z.minLength(1)),
   revision: z.number().check(z.int(), z.positive()),
@@ -632,7 +652,7 @@ const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strict
   enabled: z.boolean(),
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
-  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  cloudGrowth: z.optional(AutomationPublicCloudGrowthTargetSchema),
   cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   assignments: z.optional(z.array(AutomationAssignmentInputSchema)),
   triggers: z.array(AutomationTriggerCreateRequestSchema),
@@ -783,7 +803,7 @@ export const AutomationDefinitionReconcileRequestSchema = lazyZodSchema(() => z.
   enabled: z.boolean(),
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
-  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  cloudGrowth: z.optional(AutomationPublicCloudGrowthTargetSchema),
   cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),

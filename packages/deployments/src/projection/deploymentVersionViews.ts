@@ -1,4 +1,6 @@
 import type { DeploymentVersionDraftLinksV1, DeploymentVersionServingV1 } from '@happier-dev/protocol';
+import type { DeploymentVersionCountedCloseRefusalV1, DeploymentVersionCountedResultV1, DeploymentVersionDraftV1, DeploymentVersionPageEventV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { VersionComparisonInputV1 } from '@happier-dev/plugin-sdk/database';
 
 /** What the Insights pages of tests and flags read. Filled by the version store from the Home's row and its private half. */
 
@@ -29,6 +31,21 @@ export type DeploymentVersionAudienceView = Readonly<{
     share: number;
 }>;
 
+type DeploymentTestMeasureTitles = Readonly<Record<string, Readonly<{
+    title: string;
+    kind: VersionComparisonInputV1['goal']['kind'];
+}>>>;
+
+export type DeploymentVersionSettledTestReadingV1 = Readonly<{
+    state: 'settled';
+    comparison: DeploymentVersionCountedResultV1['result'];
+    choice: DeploymentVersionCountedResultV1['choice'];
+    measures: DeploymentTestMeasureTitles;
+}>;
+
+export type DeploymentVersionTestReadingV1 = DeploymentVersionSettledTestReadingV1
+    | Readonly<{ state: 'live'; comparison: VersionComparisonInputV1; measures: DeploymentTestMeasureTitles }>;
+
 export type DeploymentVersionTestView = Readonly<{
     id: string;
     state: 'draft' | 'planned' | 'running' | 'lastVisitors' | 'decide' | 'stopped' | 'kept';
@@ -37,6 +54,10 @@ export type DeploymentVersionTestView = Readonly<{
     resultOnMs: number | null;
     endedAtMs: number | null;
     keptVersionId: string | null;
+    reading?: DeploymentVersionTestReadingV1;
+    countedClosePending?: true;
+    countedCloseRefusal?: DeploymentVersionCountedCloseRefusalV1;
+    countedCloseUnavailable?: true;
     /** Adds up to 100. */
     shares: readonly Readonly<{ versionId: string; percent: number }>[];
 }>;
@@ -63,6 +84,10 @@ export type DeploymentVersionView = Readonly<{
     changedByName: string | null;
     /** The one version everybody gets here; null while it depends on who asks. */
     oneVersionId: string | null;
+    countedRounds?: readonly DeploymentVersionSettledTestReadingV1[];
+    pageAddress?: string;
+    pageEvents?: readonly DeploymentVersionPageEventV1[];
+    testReading?: DeploymentVersionDraftV1['testReading'];
     /** When what visitors get was last published; private words and keeping on purpose don't count. */
     publishedAtMs: number | null;
     /** Somebody said that it stays in the code. */

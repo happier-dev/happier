@@ -71,6 +71,20 @@ export type VisitorVersionsCopy = Readonly<{
     keepsTheirs: string;
     originalOnStop: string;
     notCounted: string;
+    countedCloseUnavailable: string;
+    filterReadable: string;
+    filterCountAll: string;
+    filterByHand: string;
+    filterNotStarted: string;
+    byHandNote: string;
+    byHandBack: string;
+    closePending: string;
+    closePendingBody: string;
+    closeAway: string;
+    closeAwayBody: string;
+    closeOff: string;
+    closeIncomplete: string;
+    closeNone: string;
     notCountedStart: string;
     turnOnInsights: string;
     noRight: string;
@@ -378,6 +392,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             appKeyStays: fillTranslation<{ environment: string }>(copy.appKeyStays),
             appKeyName: fillTranslation<{ environment: string }>(copy.appKeyName),
             environment: fillTranslation<{ name: string }>(copy.environment),
+            filterReadable: fillTranslation<{ condition: string }>(copy.filterReadable),
             sharesLabel: fillTranslation<{ left: string; right: string }>(copy.sharesLabel),
             noRight: fillTranslation<{ environment: string }>(copy.noRight),
             whoSees: fillTranslation<{ name: string }>(copy.whoSees),

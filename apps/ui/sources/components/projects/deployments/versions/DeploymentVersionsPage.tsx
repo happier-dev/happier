@@ -25,6 +25,9 @@ import { openFlagAgentSession } from './openFlagAgentSession';
 import { openFlagsRemoval } from './openFlagsRemoval';
 import { openTestStart } from './openTestStart';
 import { TestMaking } from './TestMaking';
+import { useDeploymentTestReading } from './useDeploymentTestReading';
+import { useDeploymentTestReadings } from './useDeploymentTestReadings';
+import type { DeploymentVersionView } from './deploymentVersionViews';
 import { versionNow } from './testNow';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
 import { changeTitle } from './versionWords';
@@ -37,6 +40,7 @@ type Props = Readonly<{
     lens: 'tests' | 'flags';
     /** The one change that is open. */
     changeKey: string | undefined;
+    round?: number;
     open: (subPath: string) => void;
 }>;
 
@@ -55,7 +59,7 @@ function useSettledActions(actions: DeploymentVersionActions, refresh: () => Pro
 }
 
 /** Tests and flags of one Environment, with or without Analytics. */
-export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, open }: Props) {
+export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round, open }: Props) {
     const { serverId, accountId } = lifetime.scope;
     const router = useRouter();
     const project = useDeploymentProject(lifetime, projectSourceId, demand);
@@ -78,6 +82,16 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => versionNow(version, nowMs)) })), [changes, nowMs]);
     const entries = React.useMemo(() => deploymentTestEntries(items, environmentId), [environmentId, items]);
     const counted = Boolean(environment.snapshot.value?.environment.telemetryPlacement);
+    const readingAddress = React.useMemo(() => ({ projectSourceId, environmentId }), [projectSourceId, environmentId]);
+    const numberSource = { lifetime, projectSourceId, demand };
+    const change = items.find(candidate => candidate.key === changeKey);
+    const version = change?.environments.find(candidate => candidate.environmentId === environmentId);
+    const frozen = round === undefined ? undefined : version?.countedRounds?.find(({ comparison }) => comparison.round === round);
+    const showLive = lens === 'tests' && round === undefined && Boolean(version);
+    const latest = useDeploymentTestReading(showLive ? lifetime : null, readingAddress, showLive ? version ?? null : null, demand);
+    const showList = lens === 'tests' && changeKey === undefined;
+    const versions = React.useMemo(() => showList ? entries.map(entry => entry.version) : [], [entries, showList]);
+    const readings = useDeploymentTestReadings(showList ? lifetime : null, readingAddress, versions, demand);
 
     const askAgent = async (kind: 'removePrompt' | 'askPrompt', keys: readonly string[]) => {
         const flags = items.filter((change) => keys.includes(change.key)).map((change) => `${changeTitle(change)} (${change.key})`).join(', ');
@@ -100,14 +114,12 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         const here = closed ? undefined : items.flatMap((change) => change.environments).find((candidate) => candidate.environmentId === environmentId);
         if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} />;
         return lens === 'tests'
-            ? <DeploymentTestsView entries={entries} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} />
+            ? <DeploymentTestsView entries={entries} readings={readings} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} />
             : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
                 {...(here ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: here.environmentName }) } : {})} />;
     }
-    const change = items.find((candidate) => candidate.key === changeKey);
-    const version = change?.environments.find((candidate) => candidate.environmentId === environmentId);
     if (closed) return <ClosedEnvironment environment={closed} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
     const draft = lens === 'flags' && !version ? drafts.find((candidate) => candidate.key === changeKey && candidate.environmentId === environmentId) : undefined;
     if (draft) {
@@ -115,19 +127,34 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
             {(making) => <DeploymentDraftView draft={draft} making={making} actions={actions} onBack={back} onOpenApproval={openApproval} />}
         </TestMaking>;
     }
-    if (!change || !version) {
+    if (!change || !version || (round !== undefined && !frozen)) {
         return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
     }
     if (lens === 'flags') {
         return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version}>
             {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
                 onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
-                onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval })}
+                onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval })}
                 onRemoveFromCode={() => removeFlags([changeKey])}
                 onOpenTest={() => open(deploymentInsightsPath(address, 'tests', changeKey))} />}
         </TestMaking>;
     }
-    return <DeploymentTestPage key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} change={change} version={version} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
-        onStart={() => void openTestStart({ change, version, actions, counted, onOpenApproval: openApproval })}
+    const active = version.test?.reading;
+    const historical = frozen !== undefined && frozen !== active;
+    const settled = frozen ?? (active?.state === 'settled' ? active : undefined);
+    const selected = historical ? historicalVersion(version, frozen) : version;
+    const readOnly = historical || settled?.choice.kind === 'record';
+    return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+        reading={settled ?? latest.reading} readOnly={readOnly}
+        onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval })}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} />;
+}
+
+function historicalVersion(version: DeploymentVersionView, result: NonNullable<DeploymentVersionView['countedRounds']>[number]): DeploymentVersionView {
+    const { comparison, choice } = result;
+    return { ...version, changedAtMs: comparison.readAt, test: {
+        id: comparison.testId, state: choice.kind === 'keep' ? 'kept' : 'decide', reading: result,
+        startedAtMs: null, newVisitorsUntilMs: null, resultOnMs: null, endedAtMs: comparison.readAt,
+        shares: [], keptVersionId: choice.kind === 'keep' ? choice.versionId : null,
+    } };
 }

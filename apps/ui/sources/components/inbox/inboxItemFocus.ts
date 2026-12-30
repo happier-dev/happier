@@ -1,5 +1,6 @@
 import { WorkflowDecimalV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
+import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
 import { buildDeploymentEnvironmentHref, buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
@@ -156,6 +157,14 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     if (notice?.kind === 'account_notice.v1' && notice.homeCheck) return buildServiceCheckHref({ ...notice.homeCheck, serverId });
     const budget = notice?.kind === 'account_notice.v1' ? notice.teamUsageBudget : undefined;
     if (budget && serverId) return (budget.about === 'self' ? teamUsageSharingPath : teamUsagePath)({ serverId, teamId: budget.teamId });
+    const page = notice?.kind === 'account_notice.v1' ? notice.page : undefined;
+    if (source?.kind === 'host' && source.topic === 'deployment_version_result' && page && 'kind' in page
+        && page.page === 'deployment_version_result' && serverId
+        && areServerProfileIdentifiersEquivalent(serverId, page.environment.serverId)) {
+        const { environment, versionKey, round } = page;
+        return buildDeploymentInsightsHref({ ...environment, serverId },
+            deploymentInsightsPath({ id: environment.environmentId, projectSourceId: environment.projectSourceId }, 'tests', versionKey, round));
+    }
     const deploymentId = readInboxNoticeDeploymentId(notice);
     if (deploymentId && notice?.kind === 'account_notice.v1' && notice.page && 'kind' in notice.page && notice.page.page === 'environment') {
         return buildDeploymentEnvironmentHref({ ...notice.page.environment, deploymentId });
@@ -184,6 +193,7 @@ export function resolveInboxNoticeSubjectRoute(notice?: Pick<AccountNoticeArtifa
     if (notice?.kind !== 'account_notice.v1' || notice.source.kind !== 'host' || !notice.page || !('kind' in notice.page)) return null;
     const page = notice.page;
     if (page.page === 'environment') return buildDeploymentEnvironmentHref(page.environment);
+    if (page.page !== 'machine_service') return null;
     return machinePageHref({ door: 'rail', target: { machineId: page.machine.machineId, serverId: page.machine.serverId },
         tab: { id: 'services', page: 'service', service: page.service.serviceId } });
 }

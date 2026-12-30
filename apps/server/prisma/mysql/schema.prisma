@@ -6493,6 +6493,8 @@ model DeploymentVersion {
     key String
     revision Int @default(1)
     serving Json?
+    countedPlan Json?
+    countedResults Json?
     contentArtifactId String?
     contentArtifact Artifact? @relation(fields: [contentArtifactId], references: [id], onDelete: SetNull)
     contentHeaderVersion Int?
