@@ -1036,8 +1036,8 @@ export type TeamsActionResultById = {
             profile: ActionDtoShape_ba7a0b171c41ad81;
             providerId: string;
             size: 'large' | 'small' | 'standard' | 'xlarge';
-            managedId: string;
             since: number;
+            managedId: string;
             canStop: boolean;
             status: 'deleting' | 'running' | 'starting' | 'stopped' | 'stopping';
             standardHoursThisMonth: number;

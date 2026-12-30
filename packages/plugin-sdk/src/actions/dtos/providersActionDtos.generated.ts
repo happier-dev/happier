@@ -64,8 +64,8 @@ export type ProvidersActionInputById = {
         displayName: null | string;
         machineId?: string | undefined;
         savedSecretId: null | string;
-        action: 'createContribution';
         connectionId: string;
+        action: 'createContribution';
         contributionKey: string;
         enable: boolean;
         authoringReview?: undefined | {
@@ -80,11 +80,11 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.create_custom": {
         savedSecretId: null | string;
+        connectionId: string;
         action: 'createCustom';
         template: ActionDtoShape_606eac3cdd2b56d4;
-        connectionId: string;
-        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
+        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
@@ -104,51 +104,51 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.update": {
         displayName?: string | undefined;
         expectedRevision: number;
-        action: 'update';
-        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        deployment?: ActionDtoShape_8a38464082810d9b;
         connectionId: string;
+        action: 'update';
+        deployment?: ActionDtoShape_8a38464082810d9b;
+        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         roleModels?: Record<string, string> | null | undefined;
+        displayNameMode?: 'automatic' | 'custom' | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
-        displayNameMode?: 'automatic' | 'custom' | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
         scope: 'account' | 'machine';
-        endpointTemplateId: string;
         expectedRevision: number;
+        endpointTemplateId: string;
+        connectionId: string;
         action: 'setEndpointOverride';
         baseUrl?: null | string | undefined;
-        connectionId: string;
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.duplicate": {
         mode: 'asCustom' | 'sameSource';
         displayName: string;
-        action: 'duplicate';
         connectionId: string;
+        action: 'duplicate';
         newConnectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.delete": {
-        action: 'delete';
         connectionId: string;
+        action: 'delete';
         machineId?: string | undefined;
     };
     readonly "providers.connections.enabled.set": {
         scope: 'account' | 'connection' | 'machine';
         enabled: boolean;
-        action: 'setEnabled';
         connectionId: string;
+        action: 'setEnabled';
         machineId?: string | undefined;
     };
     readonly "providers.connections.secrets.bind": {
         scope: 'account' | 'machine';
         savedSecretId: null | string;
-        action: 'bindSecret';
         connectionId: string;
+        action: 'bindSecret';
         credentialSlotId: string;
         machineId?: string | undefined;
     };
@@ -159,11 +159,10 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         application?: ActionDtoShape_60aff03e69a6ecab;
-        agentTargetKey: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
-        teamCredentialResources?: ActionDtoShape_327a751be7510dc7;
+        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
@@ -172,6 +171,7 @@ export type ProvidersActionInputById = {
         includeSavedConnections?: true | undefined;
         sourceCatalog?: true | undefined;
         directCatalog?: ActionDtoShape_8df3cec293e8fca5;
+        teamCredentialResources?: ActionDtoShape_327a751be7510dc7;
         sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         favoriteConnectedAccountModels?: ActionDtoShape_030f1639b80cb564;
@@ -216,15 +216,15 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.manual.add": {
         models: ActionDtoShape_171788ee781709df[];
-        action: 'manualAdd';
         connectionId: string;
+        action: 'manualAdd';
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
     readonly "providers.models.manual.remove": {
+        connectionId: string;
         action: 'manualRemove';
         modelId: string;
-        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };

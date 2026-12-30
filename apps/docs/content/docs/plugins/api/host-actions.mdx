@@ -24885,6 +24885,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (json): Expected revision
 - `conditions` (json): Conditions
 - `conditionChangeReason` (text): Condition change reason
+- `conditionAnswer` (json): Condition answer
 - `expectedContinuation` (json): Expected continuation
 
 ## `session.handoff`
@@ -26853,6 +26854,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `answers` (json): Answers — Structured answers for question-style user-action requests such as AskUserQuestion.
 - `turnId` (text): Turn id
 - `disposition` (select): Instead of answering
+- `handover` (json): Handover
+- `handoverLocalId` (text): Handover local id
 - `updatedPermissions` (json): Updated permissions
 
 ## `session.user_action.remote.answer`
@@ -28175,7 +28178,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `taskId` (text, required): Task
 - `expectedVersion` (number): Task revision
 - `fields` (json, required): Fields to change
-- `ownerAccountId` (text): Owner account id
+- `ownerAccountId` (json): Owner account id
+- `expectedLeadSessionId` (json): Expected lead session id
 
 ## `tasks.internal.grants`
 
