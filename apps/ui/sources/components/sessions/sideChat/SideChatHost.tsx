@@ -7,7 +7,13 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import { HAPPIER_ICON_BUTTON_SIZE, resolveFloatingWindowRect, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 
 import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
-import { claimSideChatCurrentUiRoute, readClaimedSideChatRenderer, readSideChatRendererBinding, readSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
+import {
+    claimSideChatCurrentUiRoute,
+    readClaimedSideChatRenderer,
+    readSideChatRendererBinding,
+    readSideChatRendererId,
+    subscribeSideChatRendererId,
+} from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
@@ -282,6 +288,27 @@ function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
     React.useLayoutEffect(() => presentation?.setDesktop(desktop), [desktop, presentation]);
     React.useLayoutEffect(() => {
         if (lifetime && presentation) return subscribeSideChatSessionRetirement(lifetime.scope, presentation.retireSession);
+    }, [lifetime, presentation]);
+    React.useLayoutEffect(() => {
+        if (!lifetime || !presentation) return;
+        let lastConnectedRendererId = readSideChatRendererId();
+        return subscribeSideChatRendererId(rendererId => {
+            if (!rendererId || rendererId === lastConnectedRendererId) return;
+            const reconnectFromRendererId = lastConnectedRendererId;
+            lastConnectedRendererId = rendererId;
+            if (!reconnectFromRendererId || !lifetime.isCurrent()) return;
+
+            const { sessions } = storage.getState();
+            for (const { address } of presentation.read()) {
+                if (readClaimedSideChatRenderer(sessions[address.sessionId]) !== reconnectFromRendererId) continue;
+                void claimSideChatCurrentUiRoute({
+                    ...lifetime.scope,
+                    sessionId: address.sessionId,
+                    reconnectFromRendererId,
+                    isCallerCurrent: lifetime.isCurrent,
+                });
+            }
+        });
     }, [lifetime, presentation]);
     return { lifetime, presentation };
 }

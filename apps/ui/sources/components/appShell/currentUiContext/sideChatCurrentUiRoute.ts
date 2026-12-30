@@ -11,14 +11,21 @@ export function readSideChatRendererId(): string | null {
     return apiSocket.getSocketId() || null;
 }
 
-export function subscribeSideChatRendererId(listener: () => void): () => void {
+export function subscribeSideChatRendererId(listener: (rendererId: string | null) => void): () => void {
     let lastId = readSideChatRendererId();
-    return apiSocket.onStatusChange(() => {
+    const update = () => {
         const nextId = readSideChatRendererId();
         if (nextId === lastId) return;
         lastId = nextId;
-        listener();
-    });
+        listener(nextId);
+    };
+    const stopStatus = apiSocket.onStatusChange(update);
+    // A replacement transport can connect while the Account socket is already online.
+    const stopReconnect = apiSocket.onReconnected(update);
+    return () => {
+        stopStatus();
+        stopReconnect();
+    };
 }
 
 export type SideChatRouteClaimResult =
@@ -47,11 +54,14 @@ export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Re
     recordPin?: SideChatCurrentUiRouteV1['recordPin'];
     preserveExistingRecordPin?: boolean;
     reclaim?: boolean;
+    reconnectFromRendererId?: string;
     isCallerCurrent?: () => boolean;
 }>): Promise<SideChatRouteClaimResult> {
     const lifetime = captureActiveServerAccountScopeLifetime();
     const rendererId = readSideChatRendererId();
-    if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, input) || (input.reclaim && !rendererId)) {
+    const { reconnectFromRendererId } = input;
+    const replacingRenderer = input.reclaim === true || reconnectFromRendererId !== undefined;
+    if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, input) || (replacingRenderer && !rendererId)) {
         return { status: 'unavailable', reason: 'route_claim_unavailable' };
     }
     const { sync } = await import('@/sync/sync');
@@ -66,12 +76,14 @@ export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Re
                 result = { status: 'unavailable', reason: SIDE_CHAT_RECORD_MISMATCH };
                 return metadata;
             }
-            if (previous && previous.rendererId !== rendererId && input.reclaim !== true) {
+            if (previous?.rendererId !== rendererId && (
+                reconnectFromRendererId !== undefined ? previous?.rendererId !== reconnectFromRendererId : previous && !replacingRenderer
+            )) {
                 result = { status: 'unavailable', reason: 'route_claim_refused' };
                 return metadata;
             }
             result = { status: 'applied' };
-            const recordPin = input.reclaim ? previous?.recordPin : input.recordPin ?? previous?.recordPin;
+            const recordPin = replacingRenderer ? savedPin : input.recordPin ?? savedPin;
             if (previous?.rendererId === rendererId && previous.recordPin?.kind === recordPin?.kind
                 && previous.recordPin?.id === recordPin?.id) return metadata;
             return { ...metadata, sideChatUiRouteV1: { rendererId, ...(recordPin ? { recordPin } : {}) } };

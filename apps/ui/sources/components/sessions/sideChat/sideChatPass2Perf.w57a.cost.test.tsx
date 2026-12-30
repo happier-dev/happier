@@ -46,6 +46,7 @@ vi.mock("./SideChatSwitcher", () => ({
 vi.mock("@/sync/api/session/apiSocket", () => ({
     apiSocket: {
         getSocketId: () => mockSocketId,
+        onReconnected: () => () => {},
         onStatusChange: (listener: () => void) => {
             socketStatusListeners.add(listener);
             return () => { socketStatusListeners.delete(listener); };

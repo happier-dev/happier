@@ -1396,6 +1396,7 @@ it('uses the current renderer binding when activating an already open Side Chat'
         const updated = storage.getState().sessions[target.sessionId]!;
         expect(readSessionOwnerMetadataView(updated)?.sideChatUiRouteV1?.rendererId).toBe('other-renderer');
       });
+      await act(async () => h.reconnectRenderer('reconnected-side-chat-window'));
       const reclaim = () => h.container.querySelector<HTMLElement>(`[aria-label="${t('sideChat.reclaim')}"]`);
       await vi.waitFor(() => expect(reclaim()).not.toBeNull());
 
