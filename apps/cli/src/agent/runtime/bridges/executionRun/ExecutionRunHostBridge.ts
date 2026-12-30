@@ -5988,9 +5988,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       this.endWaitsForRefusedInput(runId, refusedLocalId, code);
       if (refusedLocalId === localId) retireRecoveryInput();
     };
+    let claimedRecoveryInput = false;
     const consumer = createExecutionRunPendingInputConsumer({
       recipient: { kind: 'execution_run', runId }, sidechainId,
-      bindPendingInput: binding => session.bindExecutionRunPendingInput!(binding),
+      bindPendingInput: binding => session.bindExecutionRunPendingInput!({
+        ...binding,
+        consume: (input, waitingBeforeClaim) => {
+          const consumed = binding.consume(input, waitingBeforeClaim);
+          if (consumed && input.localId === localId) claimedRecoveryInput = true;
+          return consumed;
+        },
+        foregroundState: () => claimedRecoveryInput ? 'active_unsteerable' : binding.foregroundState(),
+      }),
       homeRefused: this.homeRefused.signal,
       isCurrent,
       getMetadataSnapshot: () => session.getMetadataSnapshot(),
