@@ -194,6 +194,8 @@ export const PresentedQuestionRequest = React.createContext<Readonly<{
     presentation: QuestionPresentation;
     /** The foot holds a field for the person's own words; dismissing stands in the question's menu. */
     answersInFoot?: boolean;
+    /** Why it stands here and wasn't answered for the person. */
+    leftToYou?: string | null;
 }> | null>(null);
 
 export function matchesQuestionFormRequest(current: QuestionFormRequest, expected: QuestionFormRequest): boolean {

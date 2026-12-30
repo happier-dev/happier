@@ -11938,6 +11938,8 @@ const de: typeof en = {
         kind: { wording: "Wortwahl", pictures: "Bilder" },
         kindTitle: { wording: "Wortwahl", pictures: "Bilder" },
         stays: { kind: "Diese Art hast du ausgelassen", project: "Aus einem anderen Projekt", unknown_kind: "Es stand nicht dabei, worum es geht", money: "Geld", customer_message: "Eine Nachricht an Kunden", other: "Das entscheidest du" },
+        leftToYou: { money: ({ name }: { name: string }) => `Es geht um Geld, deshalb überlässt ${name} dir die Antwort`, customer_message: ({ name }: { name: string }) => `Es ist eine Nachricht an Kunden, deshalb überlässt ${name} dir die Antwort` },
+        leftToYouUnnamed: { money: "Es geht um Geld, deshalb überlässt dein Lead dir die Antwort", customer_message: "Es ist eine Nachricht an Kunden, deshalb überlässt dein Lead dir die Antwort" },
     },
     history: {
         open: "Verlauf",

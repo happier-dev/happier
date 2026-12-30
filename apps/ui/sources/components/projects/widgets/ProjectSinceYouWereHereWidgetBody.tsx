@@ -12,6 +12,7 @@ import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
 import { decisionHistoryRoute } from '@/components/inbox/history/decisionHistoryRoute';
 import { InboxRelativeTime } from '@/components/inbox/InboxRelativeTime';
 import { InboxWorkRow } from '@/components/inbox/InboxWorkRow';
+import { QuestionsLeftToYou } from '@/components/inbox/lead/QuestionsLeftToYou';
 import { InboxWorkItemRow, type InboxFailureRepeat } from '@/components/inbox/workGroups/InboxWorkItemRow';
 import { describeVisit, useLastProjectVisit } from '@/components/projects/overview/sinceYouWereHere/projectVisits';
 import { useFailureRepeats } from '@/components/projects/overview/sinceYouWereHere/useFailureRepeats';
@@ -80,6 +81,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const pictures = phone ? 'small' : 'regular';
     const { serverId } = scope;
     const { needsYou, didntWork, belongsToProject, loading, failedSources, retry } = useProjectSinceYouWereHere({ workspaceRef, enabled: presented });
+    const waitingWork = React.useMemo(() => [{ items: needsYou.filter(row => 'kind' in row) }], [needsYou]);
     const results = useReturnedResults(scope, { enabled: presented, reuseCurrent: true });
     const navigate = React.useCallback((route: string) => { router.push(route as never); }, [router]);
     const items = React.useMemo(() => results.rows.slice(0, GROUP_ROWS).map((row): WhatCameBackItem => ({
@@ -118,7 +120,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                         <OverviewRowCard><InboxWorkRow testID={`${testID}.needsYou.inbox`} mark={<Icon name="tray" size={18} />}
                             title={t('sessionCompanion.overview.waitInInbox', { count: needsYou.length })} onPress={() => navigate('/inbox')}
                             trailingAccessory={<Icon name="caret-right" size={15} color={theme.colors.text.primary} />} /></OverviewRowCard>
-                    ) : needsYou.map(row => <ResultSheet key={rowKey(row)}><WaitingRow row={row} serverId={serverId} navigate={navigate} /></ResultSheet>)}
+                    ) : <QuestionsLeftToYou serverId={serverId} groups={waitingWork}>{needsYou.map(row => <ResultSheet key={rowKey(row)}><WaitingRow row={row} serverId={serverId} navigate={navigate} /></ResultSheet>)}</QuestionsLeftToYou>}
                 </OverviewGroup>
             ) : waiting || failedSources.length > 0 ? null : (
                 // Said only once every source answered. Earlier answers stay one press away.

@@ -11929,6 +11929,8 @@ const ca: typeof en = {
         kind: { wording: "redacció", pictures: "imatges" },
         kindTitle: { wording: "Redacció", pictures: "Imatges" },
         stays: { kind: "Aquest tipus no l’has inclòs", project: "D’un altre projecte", unknown_kind: "No deia de què anava", money: "Diners", customer_message: "Un missatge a un client", other: "Ho has de decidir tu" },
+        leftToYou: { money: ({ name }: { name: string }) => `És una qüestió de diners, així que ${name} t’ho deixa a tu`, customer_message: ({ name }: { name: string }) => `És un missatge a un client, així que ${name} t’ho deixa a tu` },
+        leftToYouUnnamed: { money: "És una qüestió de diners, així que el teu líder t’ho deixa a tu", customer_message: "És un missatge a un client, així que el teu líder t’ho deixa a tu" },
     },
     history: {
         open: "Historial",

@@ -18,10 +18,15 @@ export type LeadAnswerHandler = Readonly<{ name: string }>;
 /** Why a question stays with the person under a rule, as the policy owner decided it. */
 export type LeadAnswerStays = 'kind' | 'project' | 'unknown_kind' | 'money' | 'customer_message' | 'other';
 
-export type LeadAnswerPreview = Readonly<{ row: DecisionHistoryRow }> & (
+export type LeadAnswerSubject = Pick<DecisionHistoryRow, 'kind' | 'questionV1' | 'questionKind' | 'projectId'> & Readonly<{
+    questions?: readonly Readonly<{ isSecret?: boolean }>[];
+}>;
+
+export type LeadAnswerDecision =
     | Readonly<{ goesTo: 'lead' }>
-    | Readonly<{ goesTo: 'person'; because: LeadAnswerStays }>
-);
+    | Readonly<{ goesTo: 'person'; because: LeadAnswerStays }>;
+
+export type LeadAnswerPreview = Readonly<{ row: DecisionHistoryRow }> & LeadAnswerDecision;
 
 export type LeadAnswerSave = Readonly<{ kind: 'saved' }> | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure }>;
 
@@ -32,6 +37,11 @@ export type LeadAnswers = Readonly<{
     handler: LeadAnswerHandler | null;
     /** The rule in force; null while it is off. */
     rule: LeadAnswerRule | null;
+    /** The currently enabled rule's policy and the earliest time this observation can explain. */
+    activePreview?: Readonly<{
+        since: number;
+        decide: (subject: LeadAnswerSubject) => LeadAnswerDecision;
+    }>;
     projects: readonly LeadAnswerProject[];
     /** The rule the window opens with when none is in force yet. */
     suggested: LeadAnswerRule;
@@ -43,4 +53,5 @@ export type LeadAnswers = Readonly<{
     turnOff: () => Promise<LeadAnswerSave>;
 }>;
 
-export type UseLeadAnswers = (source?: DecisionHistorySource['scope']) => LeadAnswers;
+/** Omit the scope to open the focused Home, or pass null to make no read. */
+export type UseLeadAnswers = (source?: DecisionHistorySource['scope'] | null) => LeadAnswers;

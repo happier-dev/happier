@@ -11973,6 +11973,8 @@ const ru: typeof en = {
         kind: { wording: "формулировки", pictures: "картинки" },
         kindTitle: { wording: "Формулировки", pictures: "Картинки" },
         stays: { kind: "Этот вид не выбран", project: "Из другого проекта", unknown_kind: "Не указано, о чём вопрос", money: "Деньги", customer_message: "Сообщение клиенту", other: "Это решать вам" },
+        leftToYou: { money: ({ name }: { name: string }) => `Речь о деньгах, поэтому ${name} оставляет решение вам`, customer_message: ({ name }: { name: string }) => `Это сообщение клиенту, поэтому ${name} оставляет решение вам` },
+        leftToYouUnnamed: { money: "Речь о деньгах, поэтому ваш лид оставляет решение вам", customer_message: "Это сообщение клиенту, поэтому ваш лид оставляет решение вам" },
     },
     history: {
         open: "История",

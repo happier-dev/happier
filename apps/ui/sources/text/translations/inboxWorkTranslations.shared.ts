@@ -85,6 +85,8 @@ export const en = {
         kind: { wording: "wording", pictures: "pictures" },
         kindTitle: { wording: "Wording", pictures: "Pictures" },
         stays: { kind: "You left this kind out", project: "From another Project", unknown_kind: "It didn’t say what it was about", money: "Money", customer_message: "A message to a customer", other: "One for you to decide" },
+        leftToYou: { money: ({ name }: { name: string }) => `It’s about money, so ${name} left it to you`, customer_message: ({ name }: { name: string }) => `It’s a message to a customer, so ${name} left it to you` },
+        leftToYouUnnamed: { money: "It’s about money, so your lead left it to you", customer_message: "It’s a message to a customer, so your lead left it to you" },
     },
     history: {
         open: "History",

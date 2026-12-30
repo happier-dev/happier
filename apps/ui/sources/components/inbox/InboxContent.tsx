@@ -3,6 +3,7 @@ import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDi
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
+import { QuestionsLeftToYou } from '@/components/inbox/lead/QuestionsLeftToYou';
 import { useInboxEmptyFocusRequest } from '@/activity/source/pendingNavigationRuntime';
 import { startOfNextLocalDayMs } from '@/utils/time/localDay';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
@@ -1012,12 +1013,12 @@ export const InboxContent = React.memo(function InboxContent(props: InboxContent
         scrollFocusedRowIntoView(contentRef.current as unknown as ParentNode | null);
     }, [parts.focusedRouteKey]);
     return (
-        <CollectionRowSelectionScope store={parts.selection}><View ref={contentRef} testID="inbox.content" style={styles.container}>
+        <QuestionsLeftToYou serverId={props.model.workflowAttention.serverId} groups={props.model.workGroups}><CollectionRowSelectionScope store={parts.selection}><View ref={contentRef} testID="inbox.content" style={styles.container}>
             {parts.selectionBar('inline')}
             {parts.before}
             {parts.segments.map(parts.renderSegment)}
             {parts.after}
-        </View></CollectionRowSelectionScope>
+        </View></CollectionRowSelectionScope></QuestionsLeftToYou>
     );
 });
 
@@ -1078,15 +1079,15 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
         recycleItems: true,
     };
     if (props.presentation === 'popover') {
-        return <CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><PopoverScrollSourceProvider scrollSourceRef={scrollSourceRef}>
+        return <QuestionsLeftToYou serverId={props.model.workflowAttention.serverId} groups={props.model.workGroups}><CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><PopoverScrollSourceProvider scrollSourceRef={scrollSourceRef}>
             <VirtualizedList<InboxRowSegment> {...listProps} {...props.scrollProps} ref={listRef} onLoad={onPopoverLoad} />
-        </PopoverScrollSourceProvider></CollectionRowSelectionScope>;
+        </PopoverScrollSourceProvider></CollectionRowSelectionScope></QuestionsLeftToYou>;
     }
-    return <CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><View style={styles.page}>
+    return <QuestionsLeftToYou serverId={props.model.workflowAttention.serverId} groups={props.model.workGroups}><CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><View style={styles.page}>
         {props.onSelectItem ? <InboxSplitDetailFocusReturn focus={props.focusedItem ?? null} items={parts.viewItems} /> : null}
         <VirtualizedItemList<InboxRowSegment> {...listProps} ref={listRef} pageColumn={props.pageColumn} />
         {parts.selectionBar('pinned')}
-    </View></CollectionRowSelectionScope>;
+    </View></CollectionRowSelectionScope></QuestionsLeftToYou>;
 });
 
 function InboxEmptyFocus({ title, children }: React.PropsWithChildren<{ title: string }>) {

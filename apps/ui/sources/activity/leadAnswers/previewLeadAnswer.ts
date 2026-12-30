@@ -8,7 +8,7 @@ import { hasSecretAgentRequestQuestion } from '@happier-dev/protocol/activity/ag
 import { resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 import type { DecisionHistoryRow } from '../history/decisionHistoryTypes';
-import type { LeadAnswerPreview, LeadAnswerRule, LeadAnswerStays } from './leadAnswerTypes';
+import type { LeadAnswerDecision, LeadAnswerPreview, LeadAnswerRule, LeadAnswerStays, LeadAnswerSubject } from './leadAnswerTypes';
 
 export function editLeadAnswerProfile(profile: ApprovalProfileV1, rule: LeadAnswerRule): ApprovalProfileV1 {
     const row = profile.actions?.[SESSION_USER_ACTION_ANSWER_ACTION_ID_V1];
@@ -37,10 +37,14 @@ const reasonByRefusal: Partial<Record<Extract<ApprovalProfileSessionAttentionDec
 };
 
 export function previewLeadAnswer(profile: ApprovalProfileV1, rule: LeadAnswerRule, row: DecisionHistoryRow): LeadAnswerPreview {
+    return { row, ...readLeadAnswerDecision(editLeadAnswerProfile(profile, rule), row) };
+}
+
+export function readLeadAnswerDecision(profile: ApprovalProfileV1, row: LeadAnswerSubject): LeadAnswerDecision {
     const kind = row.kind === 'approval' ? 'permission' : 'user_action';
     const { type: attentionKind } = resolveRequestFollowEventV1({ requestKind: kind, questionV1: row.questionV1 });
     const decision = evaluateApprovalProfileSessionAttentionAutoDecisionV1({
-        profile: editLeadAnswerProfile(profile, rule),
+        profile,
         actionId: SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
         attentionKind,
         projectId: row.projectId,
@@ -52,5 +56,5 @@ export function previewLeadAnswer(profile: ApprovalProfileV1, rule: LeadAnswerRu
             isSecret: hasSecretAgentRequestQuestion(row.questions ?? []),
         },
     });
-    return decision.allowed ? { row, goesTo: 'lead' } : { row, goesTo: 'person', because: reasonByRefusal[decision.reason] ?? 'other' };
+    return decision.allowed ? { goesTo: 'lead' } : { goesTo: 'person', because: reasonByRefusal[decision.reason] ?? 'other' };
 }

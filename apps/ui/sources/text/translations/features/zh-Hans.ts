@@ -11824,6 +11824,8 @@ const zhHans: typeof en = {
         kind: { wording: "措辞", pictures: "图片" },
         kindTitle: { wording: "措辞", pictures: "图片" },
         stays: { kind: "你没有选这一类", project: "来自其他项目", unknown_kind: "没有注明是关于什么的", money: "涉及金钱", customer_message: "发给客户的消息", other: "由你来决定" },
+        leftToYou: { money: ({ name }: { name: string }) => `这涉及金钱，因此${name}交给你决定`, customer_message: ({ name }: { name: string }) => `这是发给客户的消息，因此${name}交给你决定` },
+        leftToYouUnnamed: { money: "这涉及金钱，因此你的主管交给你决定", customer_message: "这是发给客户的消息，因此你的主管交给你决定" },
     },
     history: {
         open: "历史",

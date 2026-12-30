@@ -11845,6 +11845,8 @@ const zhHant: typeof en = {
         kind: { wording: "措辭", pictures: "圖片" },
         kindTitle: { wording: "措辭", pictures: "圖片" },
         stays: { kind: "你沒有選這一類", project: "來自其他專案", unknown_kind: "沒有註明是關於什麼的", money: "涉及金錢", customer_message: "傳給客戶的訊息", other: "由你來決定" },
+        leftToYou: { money: ({ name }: { name: string }) => `這涉及金錢，因此${name}交給你決定`, customer_message: ({ name }: { name: string }) => `這是傳給客戶的訊息，因此${name}交給你決定` },
+        leftToYouUnnamed: { money: "這涉及金錢，因此你的主管交給你決定", customer_message: "這是傳給客戶的訊息，因此你的主管交給你決定" },
     },
     history: {
         open: "歷史",

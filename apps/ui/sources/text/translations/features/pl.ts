@@ -11964,6 +11964,8 @@ const pl: typeof en = {
         kind: { wording: "sformułowania", pictures: "obrazy" },
         kindTitle: { wording: "Sformułowania", pictures: "Obrazy" },
         stays: { kind: "Ten rodzaj jest pominięty", project: "Z innego projektu", unknown_kind: "Nie podano, czego dotyczy", money: "Pieniądze", customer_message: "Wiadomość do klienta", other: "To twoja decyzja" },
+        leftToYou: { money: ({ name }: { name: string }) => `Chodzi o pieniądze, więc ${name} zostawia to tobie`, customer_message: ({ name }: { name: string }) => `To wiadomość do klienta, więc ${name} zostawia to tobie` },
+        leftToYouUnnamed: { money: "Chodzi o pieniądze, więc twój lider zostawia to tobie", customer_message: "To wiadomość do klienta, więc twój lider zostawia to tobie" },
     },
     history: {
         open: "Historia",

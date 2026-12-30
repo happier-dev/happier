@@ -11884,6 +11884,8 @@ const ja: typeof en = {
         kind: { wording: "言い回し", pictures: "画像" },
         kindTitle: { wording: "言い回し", pictures: "画像" },
         stays: { kind: "この種類は対象外です", project: "別のプロジェクトの質問", unknown_kind: "何についての質問か記録がありません", money: "お金", customer_message: "顧客へのメッセージ", other: "あなたが決めること" },
+        leftToYou: { money: ({ name }: { name: string }) => `お金に関わるため、${name}はあなたに任せました`, customer_message: ({ name }: { name: string }) => `顧客へのメッセージのため、${name}はあなたに任せました` },
+        leftToYouUnnamed: { money: "お金に関わるため、リードはあなたに任せました", customer_message: "顧客へのメッセージのため、リードはあなたに任せました" },
     },
     history: {
         open: "履歴",

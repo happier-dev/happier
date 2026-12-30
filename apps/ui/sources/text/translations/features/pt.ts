@@ -11923,6 +11923,8 @@ const pt: typeof en = {
         kind: { wording: "redação", pictures: "imagens" },
         kindTitle: { wording: "Redação", pictures: "Imagens" },
         stays: { kind: "Deixou este tipo de fora", project: "De outro projeto", unknown_kind: "Não dizia de que se tratava", money: "Dinheiro", customer_message: "Uma mensagem a um cliente", other: "Esta decide você" },
+        leftToYou: { money: ({ name }: { name: string }) => `É uma questão de dinheiro, por isso ${name} deixou a decisão consigo`, customer_message: ({ name }: { name: string }) => `É uma mensagem a um cliente, por isso ${name} deixou a decisão consigo` },
+        leftToYouUnnamed: { money: "É uma questão de dinheiro, por isso o seu líder deixou a decisão consigo", customer_message: "É uma mensagem a um cliente, por isso o seu líder deixou a decisão consigo" },
     },
     history: {
         open: "Histórico",

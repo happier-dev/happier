@@ -28,7 +28,7 @@ import { captureLazyActionAccountContext, type LazyActionAccountContext } from '
 import { t } from '@/text';
 
 import type { LeadAnswerKind, LeadAnswerProject, LeadAnswerRule, LeadAnswerSave, UseLeadAnswers } from './leadAnswerTypes';
-import { editLeadAnswerProfile, previewLeadAnswer } from './previewLeadAnswer';
+import { editLeadAnswerProfile, previewLeadAnswer, readLeadAnswerDecision } from './previewLeadAnswer';
 
 const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'triage-session-questions');
 const handlerStepId = starter?.definition.blocks.find(block => block.kind === 'step' && block.execution?.roleId)?.id;
@@ -168,8 +168,7 @@ type UnavailableLeadAnswers = Readonly<{
 }>;
 
 export const useLeadAnswers: UseLeadAnswers = (source) => {
-    const activeScope = useStorage(state => state.profileScope);
-    const target = source ?? activeScope;
+    const target = useStorage(state => source === undefined ? state.profileScope : source);
     const serverId = target?.serverId;
     const accountId = target?.accountId;
     const scope = useMemo(() => serverId && accountId ? { serverId, accountId } : null, [serverId, accountId]);
@@ -219,7 +218,15 @@ export const useLeadAnswers: UseLeadAnswers = (source) => {
         : ready ? undefined : resolution.kind === 'bound' ? 'action_account_scope_changed' : resolution.kind;
     const unavailable = observation && 'failure' in observation ? observation.failure : scopeCause ? failureForCode(scopeCause) : undefined;
     const rule = current ? readRule(current.profile) : suggested;
-    const presentEngine = useRoleEnginePresentation(serverId, { recorded: true });
+    const child = current && managedTrigger(current);
+    const activePreview: ReturnType<UseLeadAnswers>['activePreview'] = current?.set?.enabled && child?.enabled
+        ? {
+            // Either the child or its set can be re-enabled. Only explain asks after both recorded writes.
+            since: Math.max(child.updatedAt, current.set.updatedAt ?? child.updatedAt),
+            decide: subject => readLeadAnswerDecision(current.profile, subject),
+        }
+        : undefined;
+    const presentEngine = useRoleEnginePresentation(serverId ?? null, { recorded: true });
     const agentName = current?.agentTargetKey ? presentEngine({ agentTargetKey: current.agentTargetKey }).label : null;
 
     function change(nextRule?: LeadAnswerRule): Promise<LeadAnswerSave> {
@@ -287,7 +294,8 @@ export const useLeadAnswers: UseLeadAnswers = (source) => {
         failure: unavailable,
         triggerId: current?.triggerId,
         handler: agentName ? { name: agentName } : null,
-        rule: current?.set?.enabled && managedTrigger(current)?.enabled ? rule : null,
+        rule: activePreview ? rule : null,
+        activePreview,
         projects: current?.projects ?? [],
         suggested: current?.profileRevision ? rule : suggested,
         preview: (candidate, row) => previewLeadAnswer(current?.profile ?? initialProfile(), candidate, row),

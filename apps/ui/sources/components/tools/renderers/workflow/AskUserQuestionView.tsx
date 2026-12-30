@@ -1335,6 +1335,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}),
                         moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
                 <QuestionFields
+                    leftToYou={presentedQuestion?.leftToYou}
                     questions={questions}
                     form={form}
                     canInteract={canInteract}

@@ -6,10 +6,10 @@ import { useQuickQuestionAnswer } from '@/hooks/inbox/useQuickQuestionAnswer';
 import { QuestionQuickAnswer } from './QuestionQuickAnswer';
 
 /** An Inbox row's question that one short choice answers; every other question keeps its full form. */
-export function InboxQuickQuestion(props: Readonly<{ request: SessionPendingRequest; sessionId: string; serverId: string | null }>) {
+export function InboxQuickQuestion(props: Readonly<{ request: SessionPendingRequest; sessionId: string; serverId: string | null; leftToYou?: string | null }>) {
     const { request, sessionId, serverId } = props;
     const summary = React.useMemo(() => summarizeQuestion(request), [request]);
     const { answer, phase, retry, check } = useQuickQuestionAnswer({ serverId, sessionId, request });
-    return <QuestionQuickAnswer testID={`inbox.question.${request.id}`} summary={summary} phase={phase}
+    return <QuestionQuickAnswer testID={`inbox.question.${request.id}`} summary={summary} leftToYou={props.leftToYou} phase={phase}
         onAnswer={index => { void answer(index); }} onRetry={() => { void retry(); }} onCheck={() => { void check(); }} />;
 }

@@ -37,6 +37,7 @@ await loadSyncSingletonForTests();
 const { Modal, ModalProvider } = await import('@/modal');
 const { DecisionHistoryPage } = await import('@/components/inbox/history/DecisionHistoryPage');
 const { describeLeadAnswerFailure } = await import('./leadAnswerPresentation');
+const { QuestionsLeftToYou, useWhyQuestionsLeftToYou } = await import('./QuestionsLeftToYou');
 const { useRoleCatalogEntry } = await import('@/components/roles/catalog/useRoleCatalog');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -267,4 +268,18 @@ it('names the Workflow that answered when the answer was not the lead’s', asyn
     await vi.waitFor(() => expect(textOf(screen, 'decision-history.detail')).toContain(t('inbox.work.history.nameAnswer', { name: 'Nightly triage' })));
     expect(screen.findByTestId('decision-history.rule')).toBeNull();
     await vi.waitFor(() => expect(screen.findByTestId('decision-history.change-rule')).not.toBeNull());
+});
+
+it('says beside a waiting question that it is about money, and nothing where the rule gave no reason', async () => {
+    const set = await turnOn(await openHistory());
+    const at = Math.max(set.updatedAt ?? 0, ...set.triggers.map(trigger => trigger.updatedAt)) + 1;
+    const waiting = (id: string, questionKind?: 'money' | 'wording', createdAt = at) => ({ id, tool: 'AskUserQuestion', kind: 'user_action' as const,
+        arguments: { questions: [{ question: id, options: [{ label: 'Yes' }] }] }, questionV1: { mode: 'wait' as const, lasting: false }, createdAt, ...(questionKind ? { questionKind } : {}) });
+    const requests = [waiting('Print 300 or 500?', 'money'), waiting('Colour or color?', 'wording'), waiting('Blue?'), waiting('Asked before the rule', 'money', at - 2)];
+    const groups = [{ items: [{ kind: 'session', entry: { pendingUserActions: requests,
+        candidate: { sessionId: 'price', serverId, session: { id: 'price', projectKey: shop } } } }] }] as never;
+    let why: readonly (string | null)[] = [];
+    const Rows = () => { const read = useWhyQuestionsLeftToYou(); why = requests.map(request => read(request as never)); return null; };
+    await renderScreen(<QuestionsLeftToYou serverId={serverId} groups={groups}><Rows /></QuestionsLeftToYou>);
+    await vi.waitFor(() => expect(why).toEqual([t('inbox.work.lead.leftToYouUnnamed.money'), null, null, null]));
 });

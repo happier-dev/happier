@@ -28,6 +28,8 @@ export type OwnAnswerPlace = Readonly<{
 type QuestionDraft = Pick<QuestionFormState, 'selections' | 'freeformAnswers' | 'notes'>;
 
 type QuestionFieldsProps = Readonly<{
+  /** Why the person is asked and it wasn't answered for them (`leftToYou`): one line under the question. */
+  leftToYou?: string | null;
   questions: readonly Question[];
   form: QuestionFormState;
   canInteract: boolean;
@@ -200,6 +202,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 {question.description ? (
                   <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-description`} text={question.description} style={[styles.description, question.page && styles.descriptionOverPage]} />
                 ) : null}
+                {qIndex === 0 && props.leftToYou ? <Text testID="ask-user-question.left-to-you" style={styles.description}>{props.leftToYou}</Text> : null}
               </View>
               {question.picture ? renderPicture?.(question.picture, 'subject', `ask-user-question.picture:${qIndex}`) : null}
             </View>

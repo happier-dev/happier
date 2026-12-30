@@ -47,6 +47,8 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     answersInFoot?: boolean;
     /** Part of an Inbox row or of "Answer together", which already names the asker and says that this is a question. */
     inRow?: boolean;
+    /** Why it stands here and wasn't answered for the person. */
+    leftToYou?: string | null;
 }>;
 
 const ASKER_UNNAMED: QuestionWaits = Object.freeze({ askerName: null });
@@ -70,7 +72,8 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
         request: props.request,
         presentation: props.questionPresentation ?? 'surface',
         answersInFoot: props.answersInFoot,
-    } as const), [props.answersInFoot, props.request, props.questionPresentation]);
+        leftToYou: answerWaits ? null : props.leftToYou,
+    } as const), [answerWaits, props.answersInFoot, props.leftToYou, props.request, props.questionPresentation]);
 
     const onViewTool = React.useCallback(() => {
         if (props.sessionId === undefined) return;

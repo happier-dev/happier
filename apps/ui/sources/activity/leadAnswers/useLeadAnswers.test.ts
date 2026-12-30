@@ -1,7 +1,9 @@
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { ArtifactReadBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -16,6 +18,7 @@ installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { useLeadAnswers } = await import('./useLeadAnswers');
+const { useWaitingLeadAnswers } = await import('./useWaitingLeadAnswers');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
@@ -187,5 +190,80 @@ describe('Lead Answers owner roundtrip', () => {
             status: 'unavailable', rule: null,
             failure: { ok: false, errorCode: 'team_authentication_required', details: { signInTeamId: 'lead-team' } },
         }));
+    });
+});
+
+
+function waitingQuestion(questionKind: SessionPendingRequest['questionKind'], createdAt: number | null,
+    questionV1: SessionPendingRequest['questionV1'] = { mode: 'wait', type: 'decision', lasting: false }) {
+    return {
+        request: { kind: 'user_action', tool: 'AskUserQuestion', arguments: {}, questionV1, questionKind, createdAt } as const,
+        projectId: 'shop',
+    };
+}
+
+function ruleReads() {
+    return home.requestsFor('/v3/automations/query').length;
+}
+
+describe('waiting questions and the Lead Answers rule', () => {
+    it('uses the owner reason and trigger time with one read for all eligible questions at the Home', async () => {
+        const owner = await open();
+        const { set } = await arm(owner);
+        await owner.unmount();
+        automations.rows.set(set.id, {
+            ...set, updatedAt: 30, triggers: set.triggers.map(trigger => ({ ...trigger, updatedAt: 20 })),
+        });
+
+        const before = ruleReads();
+        const waiting = [
+            waitingQuestion('money', 40),
+            waitingQuestion('customer_message', 41),
+            waitingQuestion('wording', 41),
+            waitingQuestion(undefined, 41),
+            waitingQuestion('money', 19),
+            waitingQuestion('customer_message', 29),
+            waitingQuestion('money', null),
+            waitingQuestion('money', 42, { mode: 'wait', type: 'decision', lasting: true }),
+        ];
+        const hook = await renderHook(() => useWaitingLeadAnswers({ serverId, accountId }, waiting));
+        await vi.waitFor(() => expect(hook.getCurrent()).toEqual([
+            { because: 'money', name: null },
+            { because: 'customer_message', name: null },
+            null, null, null, null, null, null,
+        ]));
+        expect(ruleReads() - before).toBe(1);
+    });
+
+    it('leaves the Home unread when every question lacks a relevant recorded kind', async () => {
+        const before = home.requests.length;
+        const waiting = [waitingQuestion(undefined, 41), waitingQuestion('wording', 41)];
+        const hook = await renderHook(() => useWaitingLeadAnswers({ serverId, accountId }, waiting));
+        expect(hook.getCurrent()).toEqual([null, null]);
+        expect(home.requests).toHaveLength(before);
+    });
+
+    it('gives no reason when the Home rule is off or its profile is unavailable', async () => {
+        const owner = await open();
+        const { set, profileId } = await arm(owner);
+        await act(async () => { await expect(owner.getCurrent().turnOff()).resolves.toEqual({ kind: 'saved' }); });
+        await owner.unmount();
+        const waiting = [waitingQuestion('money', 41)];
+        const profileReads = () => home.requestsFor('/v1/artifacts/read').filter(request =>
+            ArtifactReadBatchInputV1Schema.parse(request.input).artifactIds.includes(profileId)).length;
+        const beforeOff = profileReads();
+        const off = await renderHook(() => useWaitingLeadAnswers({ serverId, accountId }, waiting));
+        await vi.waitFor(() => expect(profileReads()).toBeGreaterThan(beforeOff));
+        await flushHookEffects();
+        expect(off.getCurrent()).toEqual([null]);
+        await off.unmount();
+
+        automations.rows.set(set.id, set);
+        home.artifacts(serverId).requireTeamSignIn(profileId, 'lead-team');
+        const beforeUnavailable = profileReads();
+        const unavailable = await renderHook(() => useWaitingLeadAnswers({ serverId, accountId }, waiting));
+        await vi.waitFor(() => expect(profileReads()).toBeGreaterThan(beforeUnavailable));
+        await flushHookEffects();
+        expect(unavailable.getCurrent()).toEqual([null]);
     });
 });

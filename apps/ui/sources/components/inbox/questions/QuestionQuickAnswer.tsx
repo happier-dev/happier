@@ -29,6 +29,8 @@ const OUTCOMES = {
 export function QuestionQuickAnswer(props: Readonly<{
     testID: string;
     summary: QuestionSummary;
+    /** Why it stands here and wasn't answered for the person. */
+    leftToYou?: string | null;
     phase: QuickQuestionAnswerPhase;
     /** Answered on another device while it stood here. */
     answeredElsewhere?: boolean;
@@ -61,6 +63,7 @@ export function QuestionQuickAnswer(props: Readonly<{
                 </Text>
             ) : null}
             <Text style={styles.prompt}>{summary.prompt}</Text>
+            {props.leftToYou ? <Text testID={`${props.testID}.left-to-you`} style={styles.reason}>{props.leftToYou}</Text> : null}
             {summary.reason ? <Text style={styles.reason}>{summary.reason}</Text> : null}
             {summary.recommendation?.kind === 'note' ? (
                 <Text style={styles.reason}>

@@ -11824,6 +11824,8 @@ const es: typeof en = {
         kind: { wording: "redacción", pictures: "imágenes" },
         kindTitle: { wording: "Redacción", pictures: "Imágenes" },
         stays: { kind: "Dejaste fuera este tipo", project: "De otro proyecto", unknown_kind: "No decía de qué iba", money: "Dinero", customer_message: "Un mensaje a un cliente", other: "Esto lo decides tú" },
+        leftToYou: { money: ({ name }: { name: string }) => `Es cuestión de dinero, así que ${name} te lo deja a ti`, customer_message: ({ name }: { name: string }) => `Es un mensaje a un cliente, así que ${name} te lo deja a ti` },
+        leftToYouUnnamed: { money: "Es cuestión de dinero, así que tu líder te lo deja a ti", customer_message: "Es un mensaje a un cliente, así que tu líder te lo deja a ti" },
     },
     history: {
         open: "Historial",
