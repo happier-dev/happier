@@ -27701,6 +27701,7 @@ const es = completeWorkspaceSyncTranslation({
         gitPreparationFailed: 'Una de estas carpetas no es un repositorio Git, así que sus archivos bajo control de versiones no se pueden sincronizar. Elige Todos los archivos y vuelve a intentarlo.',
         authorizationExpired: 'La autorización del espacio de trabajo ha caducado. Inicia de nuevo la operación.',
         rootInUse: 'Esta carpeta está en uso. Cierra la otra aplicación o detén el otro vínculo que la usa y vuelve a intentarlo.',
+        rootUnusable: 'No se puede usar esta carpeta. Comprueba que la ruta sea una carpeta real, no un archivo ni un enlace, o elige otra.',
         rootNoLongerAuthorized: 'La carpeta del espacio de trabajo cambió y ya no está autorizada. Revisa el vínculo antes de volver a intentarlo.',
         conflictNeedsAttention: 'Este conflicto cambió. Actualízalo antes de elegir una versión.',
         requesterAccessUnavailable: "Happier no ha podido restaurar el acceso a este enlace de sincronización. Comprueba que usas la cuenta original o pide a un administrador de la máquina que revise el acceso.",

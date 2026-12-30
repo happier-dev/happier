@@ -27839,6 +27839,7 @@ const fr = completeWorkspaceSyncTranslation({
         gitPreparationFailed: 'L’un de ces dossiers n’est pas un dépôt Git, donc ses fichiers sous contrôle de version ne peuvent pas être synchronisés. Choisis Tous les fichiers, puis réessaie.',
         authorizationExpired: 'L’autorisation de l’espace de travail a expiré. Relance l’opération.',
         rootInUse: 'Ce dossier est utilisé. Ferme l’autre application ou arrête l’autre lien qui l’utilise, puis réessaie.',
+        rootUnusable: 'Ce dossier ne peut pas être utilisé. Vérifie que le chemin mène à un vrai dossier, pas à un fichier ni à un lien, ou choisis-en un autre.',
         rootNoLongerAuthorized: 'Le dossier de l’espace de travail a changé et n’est plus autorisé. Vérifie le lien avant de réessayer.',
         conflictNeedsAttention: 'Ce conflit a changé. Actualise-le avant de choisir une version.',
         requesterAccessUnavailable: "Happier n’a pas pu rétablir l’accès à ce lien de synchronisation. Vérifiez que vous utilisez le compte d’origine ou demandez à un gestionnaire de la machine de vérifier l’accès.",

@@ -27779,6 +27779,7 @@ const ca = completeWorkspaceSyncTranslation({
         gitPreparationFailed: 'Una d’aquestes carpetes no és un repositori Git, així que els seus fitxers amb control de versions no es poden sincronitzar. Tria Tots els fitxers i torna-ho a provar.',
         authorizationExpired: 'L’autorització de l’espai de treball ha caducat. Torna a iniciar l’operació.',
         rootInUse: 'Aquesta carpeta està en ús. Tanca l’altra aplicació o atura l’altre enllaç que la fa servir i torna-ho a provar.',
+        rootUnusable: 'No es pot fer servir aquesta carpeta. Comprova que el camí sigui una carpeta real, no un fitxer ni un enllaç, o tria’n una altra.',
         rootNoLongerAuthorized: 'La carpeta de l’espai de treball ha canviat i ja no està autoritzada. Revisa l’enllaç abans de tornar-ho a provar.',
         conflictNeedsAttention: 'Aquest conflicte ha canviat. Actualitza’l abans de triar una versió.',
         requesterAccessUnavailable: "Happier no ha pogut restaurar l’accés a aquest enllaç de sincronització. Comprova que fas servir el compte original o demana a un gestor de la màquina que revisi l’accés.",

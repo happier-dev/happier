@@ -16838,6 +16838,7 @@ const enWorkspaceSync = {
     authorizationExpired:
       'Workspace authorization expired. Start the operation again.',
     rootInUse: 'This folder is in use. Close the other app or stop the other link using it, then retry.',
+    rootUnusable: 'This folder can’t be used. Check that its path is a real folder, not a file or a link, or choose another one.',
     rootNoLongerAuthorized:
       'The workspace folder changed and is no longer authorized. Review the link before retrying.',
     conflictRecoveryNeeded: 'Sync is paused until conflict recovery finishes.',

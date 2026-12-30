@@ -27270,6 +27270,7 @@ const de = completeWorkspaceSyncTranslation({
         gitPreparationFailed: 'Einer dieser Ordner ist kein Git-Repository, daher lassen sich seine versionierten Dateien nicht synchronisieren. Wähle „Alle Dateien“ und versuche es erneut.',
         authorizationExpired: 'Die Berechtigung für den Arbeitsbereich ist abgelaufen. Starte den Vorgang erneut.',
         rootInUse: 'Dieser Ordner wird gerade verwendet. Schließe die andere App oder stoppe die Verbindung, die ihn verwendet, und versuche es erneut.',
+        rootUnusable: 'Dieser Ordner kann nicht verwendet werden. Prüfe, ob der Pfad ein echter Ordner ist, keine Datei und keine Verknüpfung, oder wähle einen anderen.',
         rootNoLongerAuthorized: 'Der Arbeitsbereichsordner wurde geändert und ist nicht mehr autorisiert. Prüfe die Verbindung, bevor du es erneut versuchst.',
         conflictNeedsAttention: 'Dieser Konflikt hat sich geändert. Aktualisiere ihn, bevor du eine Version auswählst.',
         requesterAccessUnavailable: "Happier konnte den Zugriff auf diese Synchronisierungsverknüpfung nicht wiederherstellen. Prüfe, ob du das ursprüngliche Konto verwendest, oder bitte einen Rechnerverwalter, den Zugriff zu prüfen.",

@@ -27790,6 +27790,7 @@ const pl = completeWorkspaceSyncTranslation({
         gitPreparationFailed: 'Jeden z tych folderów nie jest repozytorium Git, więc jego plików pod kontrolą wersji nie można synchronizować. Wybierz Wszystkie pliki i spróbuj ponownie.',
         authorizationExpired: 'Autoryzacja obszaru roboczego wygasła. Uruchom operację ponownie.',
         rootInUse: 'Ten folder jest w użyciu. Zamknij aplikację lub zatrzymaj inne łącze, które go używa, i spróbuj ponownie.',
+        rootUnusable: 'Nie można użyć tego folderu. Sprawdź, czy ścieżka prowadzi do prawdziwego folderu, a nie do pliku lub dowiązania, albo wybierz inny.',
         rootNoLongerAuthorized: 'Folder obszaru roboczego zmienił się i nie jest już autoryzowany. Sprawdź łącze przed ponowną próbą.',
         conflictNeedsAttention: 'Ten konflikt zmienił się. Odśwież go przed wybraniem wersji.',
         requesterAccessUnavailable: "Nie udało się przywrócić dostępu do tego połączenia synchronizacji w Happier. Sprawdź, czy używasz pierwotnego konta, lub poproś administratora maszyny o sprawdzenie dostępu.",

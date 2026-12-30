@@ -27747,6 +27747,7 @@ const pt = completeWorkspaceSyncTranslation({
         gitPreparationFailed: 'Uma destas pastas não é um repositório Git, por isso os seus arquivos com controle de versão não podem ser sincronizados. Escolhe Todos os arquivos e tenta novamente.',
         authorizationExpired: 'A autorização do espaço de trabalho expirou. Inicia novamente a operação.',
         rootInUse: 'Esta pasta está em uso. Fecha a outra aplicação ou interrompe a outra ligação que a utiliza e tenta novamente.',
+        rootUnusable: 'Não é possível usar esta pasta. Confirma que o caminho é uma pasta real, não um ficheiro nem um atalho, ou escolhe outra.',
         rootNoLongerAuthorized: 'A pasta do espaço de trabalho mudou e deixou de estar autorizada. Revê a ligação antes de tentar novamente.',
         conflictNeedsAttention: 'Este conflito mudou. Atualiza-o antes de escolher uma versão.',
         requesterAccessUnavailable: "O Happier não conseguiu restaurar o acesso a este vínculo de sincronização. Verifique se está usando a conta original ou peça a um administrador da máquina para verificar o acesso.",

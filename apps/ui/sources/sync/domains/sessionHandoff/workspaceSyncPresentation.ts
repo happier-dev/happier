@@ -52,6 +52,7 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.gitPreparationFailed'
     | 'workspaceSync.error.authorizationExpired'
     | 'workspaceSync.error.rootNoLongerAuthorized'
+    | 'workspaceSync.error.rootUnusable'
     | 'workspaceSync.error.rootInUse'
     | 'workspaceSync.error.conflictRecoveryNeeded'
     | 'workspaceSync.error.conflictNeedsAttention'
@@ -226,9 +227,10 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
             return 'workspaceSync.error.authorizationExpired';
         case 'root_changed':
         case 'root_not_authorized':
-        case 'workspace_root_unsafe':
         case 'workspace_root_ownership_lost':
             return 'workspaceSync.error.rootNoLongerAuthorized';
+        case 'workspace_root_unsafe':
+            return 'workspaceSync.error.rootUnusable';
         case 'workspace_root_in_use':
             return 'workspaceSync.error.rootInUse';
         case 'workspace_sync_topology_invalid': return 'workspaceSync.error.topologyInvalid';
