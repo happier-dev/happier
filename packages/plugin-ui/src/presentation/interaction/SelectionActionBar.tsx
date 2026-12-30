@@ -30,7 +30,10 @@ export type HappierSelectionActionBarAction = Readonly<{
   /** Already-translated. Printed while the bar's labels show; always the action's spoken name and help text. */
   label: string;
   accessibilityLabel?: string;
-  /** `glyph`: a small companion of the main verb (Copy) that never prints its words; its help text still names it. */
+  /**
+   * `glyph`: a small companion of the main verb (Copy) that never prints its words; its help text still names it.
+   * `label`: what the selection was made for; it keeps its words when the others give theirs up on a phone.
+   */
   presentation?: 'label' | 'glyph';
   /** One `primary` per bar; `destructive` for the irreversible one. Everything else is quiet. */
   emphasis?: 'primary' | 'secondary' | 'destructive';
@@ -279,7 +282,8 @@ type Presented = Readonly<{
 
 type Geometry = (typeof GEOMETRY)[keyof typeof GEOMETRY];
 
-const wordsOf = (action: HappierSelectionActionBarAction, labels: 'shown' | 'hidden') => action.presentation === 'glyph' ? 'hidden' : labels;
+const wordsOf = (action: HappierSelectionActionBarAction, labels: 'shown' | 'hidden') =>
+  action.presentation === 'glyph' ? 'hidden' : action.presentation === 'label' ? 'shown' : labels;
 
 function actionBoxStyle(geometry: Geometry, labels: 'shown' | 'hidden'): HappierPortableStyle {
   return labels === 'shown'

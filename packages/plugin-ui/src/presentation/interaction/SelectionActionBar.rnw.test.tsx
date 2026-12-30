@@ -165,6 +165,27 @@ describe('HappierSelectionActionBar', () => {
     } finally { mounted.unmount(); vi.unstubAllGlobals(); }
   });
 
+  it('keeps the words of the main verb where the others give theirs up', async () => {
+    // Browser layout is the boundary: the words of every verb don't fit, one verb's words do.
+    vi.stubGlobal('ResizeObserver', MeasuredBoxes);
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={2} label="2 selected"
+      actions={[{ id: 'copy', label: 'Copy', renderIcon: glyph('copy'), onPress: () => {} },
+        { id: 'task', label: 'Make a task', presentation: 'label', emphasis: 'primary', renderIcon: glyph('task'), onPress: () => {} }]}
+      colors={COLORS} host={host} reducedMotion />);
+    try {
+      for (const node of observed) {
+        const texts = ['2 selected', 'Copy', 'Make a task'].filter(text => node.textContent?.includes(text)).length;
+        Object.defineProperties(node, { offsetHeight: { configurable: true, value: 44 },
+          offsetWidth: { configurable: true, value: node.querySelector('[role="toolbar"]') ? 250 : 60 + texts * 90 } });
+      }
+      await act(async () => { resized([...observed].map(target => ({ target }))); await new Promise(resolve => setTimeout(resolve, 0)); });
+      const bar = mounted.container.querySelector('[role="toolbar"]')!;
+      expect(bar.textContent).toContain('Make a task');
+      expect(bar.textContent).not.toContain('Copy');
+      expect(buttonNamed(mounted.container, 'Copy')).toBeTruthy();
+    } finally { mounted.unmount(); vi.unstubAllGlobals(); }
+  });
+
   it('offers one verb tab stop and moves focus with arrows without executing a verb', async () => {
     const ran = vi.fn();
     const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={2} label="2 selected"

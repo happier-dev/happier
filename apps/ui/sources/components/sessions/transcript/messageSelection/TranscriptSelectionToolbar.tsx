@@ -177,7 +177,8 @@ export function TranscriptSelectionToolbar(props: Readonly<{
             testID: action.testID,
             label: action.label,
             accessibilityLabel: action.accessibilityLabel,
-            ...(action.primary ? { emphasis: 'primary' as const } : {}),
+            // What this selection was made for says so in words, on a phone too.
+            ...(action.primary ? { emphasis: 'primary' as const, presentation: 'label' as const } : {}),
             disabled: outwardDisabled,
             renderIcon: (color: string, size: number) => <Icon name={action.icon ?? 'sparkle'} size={size} color={color} />,
             onPress: () => handleAdditionalAction(action),
