@@ -134,6 +134,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: theme.borderRadius.md,
         overflow: 'hidden',
     },
+    // Bare words have no fill to round off, and their ink room reaches past the pill (`contentContainerQuietText`).
+    pillQuietText: { overflow: 'visible' },
     joinedEnd: { borderTopEndRadius: 0, borderBottomEndRadius: 0 },
     joinedStart: { borderTopStartRadius: 0, borderBottomStartRadius: 0 },
     loadingContainer: {
@@ -498,6 +500,7 @@ export const RoundButton = React.memo((props: {
                     {...{ dataSet: surfaceAddress }}
                     style={[
                         styles.pill,
+                        bareText && pillFill === 'transparent' ? styles.pillQuietText : null,
                         {
                             backgroundColor: resolvedPillBackgroundColor,
                             borderColor: display.borderColor,

@@ -241,10 +241,9 @@ export const PageHeaderStateSwitch = React.memo(function PageHeaderStateSwitch(p
 
 const stylesheet = StyleSheet.create((theme) => ({
     countActionLabel: {
-        // Two ems accommodate an em dash and short tabular counts in the shared action sizes.
-        // Larger counts can still grow rather than clipping the exact value.
-        minWidth: HAPPIER_TYPE_SCALE.label.fontSize * 2,
-        textAlign: 'center',
+        // One em holds the em dash and a digit, so the usual count takes the dash's place without moving the row.
+        // It starts at its icon, and a larger count grows.
+        minWidth: HAPPIER_TYPE_SCALE.label.fontSize,
         color: theme.colors.text.secondary,
         fontVariant: ['tabular-nums'],
     },
