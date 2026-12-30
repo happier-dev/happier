@@ -252,7 +252,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         }
         if (parent?.backendTarget && !areExecutionRunBackendTargetsEqual(parent.backendTarget, input.backendTarget)) {
             throw childSelectionRefusal('execution_run_child_choice_required',
-                'Choose a model and credential route supported by the child Agent.');
+                "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.");
         }
         throw childSelectionRefusal('execution_run_parent_selection_unavailable',
             describeSessionSelectionUnavailableV1('the Run', parent?.failureCause),
@@ -299,12 +299,12 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
     const sameAgentTeam = sameAgent && inheritedTeam && inheritedTeam.deliveryMode !== 'vendor-native' ? inheritedTeam : undefined;
     if (sameAgentTeam?.deliveryMode === 'direct' && modelId !== undefined && modelId !== sameAgentTeam.modelId) {
         throw childSelectionRefusal('execution_run_child_choice_required',
-            'Choose an explicit child credential route for a different model.');
+            "Choose an account for this Run, or leave the model as it is. Its starter's shared account works only with the starter's model.");
     }
     const inheritedModel = parent.modelSelection;
     if (!sameAgent && !inheritedTeam && !(inheritedModel && isSessionModelRefSourceBound(inheritedModel)) && !modelId) {
         throw childSelectionRefusal('execution_run_child_choice_required',
-            'Choose a model and credential route supported by the child Agent.');
+            "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.");
     }
     const resolvedModelId = modelId ?? parentModelId ?? undefined;
     const agentTargetKey = sameAgent && parentModelTargetKey

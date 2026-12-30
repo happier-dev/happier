@@ -977,7 +977,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       ...codexInput, crewRowId: reviewer.rowId,
     }, requester));
     expect(ordinary).toMatchObject({ kind: 'failed', errorCode: 'execution_run_child_choice_required',
-      error: 'Choose a model and credential route supported by the child Agent.', noRunsLaunched: true,
+      error: "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.", noRunsLaunched: true,
       value: { childChoice: { agentTargetKey: codexKey, parentRouteCompatibility: 'incompatible' } } });
     expect(named).toEqual(ordinary);
     expect(await readFakeCodexAppServerRequestLog(codexLog)).toHaveLength(requestsBefore.length);
