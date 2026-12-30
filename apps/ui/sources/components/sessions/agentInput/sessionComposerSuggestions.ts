@@ -51,6 +51,7 @@ export function resolveSessionComposerSuggestions(
         // so a session that only becomes resolvable mid-composition starts offering files
         // without needing the host to rerender.
         workspace: resolveWorkspaceTargetForSession(session),
+        serverId: typeof session === 'string' ? null : session.serverId,
         signal: options.signal,
         accountLifetime: options.accountLifetime,
         composerReferenceHost: options.composerReferenceHost,

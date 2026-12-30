@@ -24,7 +24,7 @@ import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken
 import { searchFiles, type FileItem, type FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import {
     buildComposerSessionTokenSlug,
-    readComposerSessionSuggestionItems,
+    searchComposerSessionSuggestionItems,
 } from '@/sync/domains/input/suggestionSession';
 import { resolvePromptInvocationAutocompleteSelection } from '@/sync/domains/input/slashCommands/promptInvocationSuggestion';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -199,12 +199,8 @@ export type ComposerSuggestionResolveContext = Readonly<{
      */
     workspace: FileSuggestionScope | null;
     /**
-     * The server this composer targets, when the host has no session to derive it from.
-     *
-     * Only the new-session composer sets it: it declares the server its session will spawn
-     * on. Every other host leaves it `null` and the current session's server is used. It is
-     * not a duplicate of `workspace.serverId`: this one answers "whose sessions are
-     * referenceable" (D-8), that one is part of a machine address.
+     * The Home the composer opened or will spawn on, for same-Home Session references.
+     * If absent, the picker derives it from the current Session.
      */
     serverId: string | null;
     /** The Account this composer sends to, for its installed expression packs. Omitted: the focused Account. */
@@ -386,7 +382,7 @@ async function resolveSessionSuggestions(
         if (item.workspaceLabel && matchesNormalizedNeedle(item.workspaceLabel, needle)) return true;
         return matchesNormalizedNeedle(buildComposerSessionTokenSlug(item), needle);
     };
-    const sessions = context.catalogs.sessions ?? readComposerSessionSuggestionItems(
+    const sessions = context.catalogs.sessions ?? await searchComposerSessionSuggestionItems(
         {
             serverId: context.serverId,
             currentSessionId: context.sessionId,
@@ -395,6 +391,7 @@ async function resolveSessionSuggestions(
         {
             limit: context.limit,
             matches: matchesSessionItem,
+            signal: context.signal,
         },
     );
     const now = Date.now();
@@ -1034,6 +1031,7 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         id: 'session',
         scopes: [SESSION_SUGGESTION_SCOPE],
         limit: 8,
+        coldStartWait: 'producer',
         sectionTitleKey: 'agentInput.suggestionGroups.sessions',
         // The fallback only. Rows normally carry their session's provider logo; this is
         // what a session whose flavor names no known provider falls back to.

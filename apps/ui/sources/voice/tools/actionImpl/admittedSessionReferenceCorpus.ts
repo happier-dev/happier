@@ -1,15 +1,14 @@
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 
 import { readActiveRetainedSessionListReferenceCorpus } from '@/components/sessions/shell/sessionListPaneRetention';
-import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import {
     fetchSessionListQueryPageForHome,
     isSessionListQueryHomeOnline,
     resolveOrdinarySessionListHomeOwner,
 } from '@/sync/domains/session/listing/sessionListQueryRuntime';
+import { resolveAccessibleSessionListSourceForHome } from '@/sync/domains/session/listing/sessionListReferenceSource';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { SessionListPageSource } from '@/sync/engine/sessions/sessionHttpCompat';
 import {
     advanceOrdinarySessionListFrontier,
     EMPTY_ORDINARY_SESSION_LIST_FRONTIER,
@@ -49,15 +48,7 @@ async function readWholeSessionList(serverId: string, signal: AbortSignal) {
     let frontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
     let continuation: OrdinarySessionListContinuation | null = null;
     try {
-        const supportsQuery = await isRuntimeFeatureEnabled({
-            featureId: 'sessions.filteredListing', scope: { scopeKind: 'spawn', serverId }, signal,
-        });
-        const source: SessionListPageSource = supportsQuery
-            ? { kind: 'query', allowV1Fallback: false, body: {
-                v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
-                audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false,
-            } }
-            : { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true };
+        const source = await resolveAccessibleSessionListSourceForHome(serverId, signal);
         do {
             const page = await fetchSessionListQueryPageForHome(serverId, {
                 membership: 'rowOnly',

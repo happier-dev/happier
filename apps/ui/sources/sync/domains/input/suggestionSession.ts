@@ -6,6 +6,7 @@ import { selectSessionDisplayNameSource, storage } from '@/sync/domains/state/st
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { getSessionName, getSessionWorkContextParts, readSessionPlace } from '@/utils/sessions/sessionUtils';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { ensureAccessibleSessionListReferenceRowsForHome } from '@/sync/domains/session/listing/sessionListReferenceSource';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import { t } from '@/text';
@@ -92,9 +93,8 @@ export type ComposerSessionSuggestionState = Readonly<
 /**
  * What the `@session` picker is scoped by.
  *
- * - `serverId` — declared by a host that has no session to derive one from (the new-session
- *   composer declares the server its session will spawn on). A host that has a session leaves
- *   it `null` and that session's server is used.
+ * - `serverId` — the Home the host opened or will spawn on. If absent, use the Session's
+ *   known Home.
  * - `currentSessionId` — the session doing the referencing, excluded from the results. `null`
  *   when there is none, which excludes nothing: a message composed before its session exists
  *   has nothing to exclude. That is the honest answer, not a degraded one, and it replaces
@@ -185,6 +185,15 @@ function readSortedEligibleSessionRows(
     return eligible;
 }
 
+function resolveComposerSessionSuggestionServerId(
+    state: ComposerSessionSuggestionState,
+    scope: ComposerSessionSuggestionScope,
+): string | null {
+    if (scope.serverId?.trim()) return scope.serverId.trim();
+    const sessionId = normalizeTrimmed(scope.currentSessionId);
+    return sessionId ? resolveServerIdForSessionIdFromLocalState(state, sessionId) : null;
+}
+
 export function projectComposerSessionSuggestionItems(
     state: ComposerSessionSuggestionState,
     scope: ComposerSessionSuggestionScope,
@@ -196,10 +205,7 @@ export function projectComposerSessionSuggestionItems(
 ): readonly ComposerSessionSuggestionItem[] {
     const currentSessionId = normalizeTrimmed(scope.currentSessionId);
 
-    // A declared server wins: the host that declared it has already decided which server it
-    // targets, and deriving a second answer here would make two owners of one question.
-    const serverId = normalizeTrimmed(scope.serverId)
-        ?? (currentSessionId ? resolveServerIdForSessionIdFromLocalState(state, currentSessionId) : null);
+    const serverId = resolveComposerSessionSuggestionServerId(state, scope);
     if (!serverId) return [];
 
     const rows = state.sessionListRowsByServerId?.[serverId];
@@ -253,6 +259,29 @@ export function readComposerSessionSuggestionItems(
         isSessionVisible,
         options,
     );
+}
+
+/** Search the loaded rows, bootstrapping the first page when there are no other eligible rows. */
+export async function searchComposerSessionSuggestionItems(
+    scope: ComposerSessionSuggestionScope,
+    isSessionVisible: SessionRecordingVisibility,
+    options: Readonly<{
+        limit: number;
+        matches: (item: ComposerSessionSuggestionItem) => boolean;
+        signal?: AbortSignal;
+    }>,
+): Promise<readonly ComposerSessionSuggestionItem[]> {
+    const serverId = resolveComposerSessionSuggestionServerId(storage.getState(), scope);
+    if (!serverId) return [];
+    const exactScope = { ...scope, serverId };
+    const localMatches = readComposerSessionSuggestionItems(exactScope, isSessionVisible, options);
+    if (localMatches.length > 0
+        || readComposerSessionSuggestionItems(exactScope, isSessionVisible, { limit: 1 }).length > 0) {
+        return localMatches;
+    }
+
+    if (!await ensureAccessibleSessionListReferenceRowsForHome(serverId, options.signal)) return [];
+    return readComposerSessionSuggestionItems(exactScope, isSessionVisible, options);
 }
 
 /**
