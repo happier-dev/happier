@@ -381,8 +381,8 @@ function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly Des
                 state: sent(sessionId, rightSinceBuild), ...(rightSinceBuild === undefined ? {} : { rightSince: rightSinceBuild }),
             }] : [])),
         ...(build.decisionsIncomplete || build.rightSinceIncomplete ? { answersMissing: true as const } : {}),
-        ...(threads?.length ? { comments: threads.map(({ id, viewId, side, strokes, text, mine, cleared, canClear }) => ({
-            id, viewId, side, text, mine, cleared, canClear, place: designDrawingPlace(strokes.map(linePoints)),
+        ...(threads?.length ? { comments: threads.map(({ id, viewId, strokes, text, mine, cleared, canClear }) => ({
+            id, viewId, text, mine, cleared, canClear, place: designDrawingPlace(strokes.map(linePoints)),
         })) } : {}),
     };
 }

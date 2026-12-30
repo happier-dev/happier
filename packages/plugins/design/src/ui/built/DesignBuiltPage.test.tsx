@@ -20,7 +20,7 @@ const pairs = [pair('desk', 'desktop', 'Desktop', 1440, 900), pair('phone', 'mob
 const price: DesignBuiltObservation = { id: 'price', viewId: 'desk', text: 'The price is $20', place: { x: 0.6, y: 0.4, width: 0.1, height: 0.05 }, state: 'open' };
 const version = (number: number, designVersion = 5) => ({ number, designVersion, createdAt: Date.now(), by: { name: 'Claude' }, bytes: 1_840_000 });
 
-async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine'] } = {}) {
+async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine']; onNotice?: DesignCanvasEditorProps['onNotice'] } = {}) {
     const picture = vi.fn(async (number: number, viewId: string, side: string) => `blob:${number}-${viewId}-${side}`);
     const controls: DesignBuiltControls = { versions: [version(3), version(2, 4)], lastNumber: 3, open: async () => ({ pairs, observations: [price] }), picture, ...over };
     const container = document.body.appendChild(document.createElement('div'));
@@ -173,6 +173,30 @@ it('starts with Build this or an own picture when nothing was built', async () =
     expect(page.button('Add a picture')).toBeDefined();
     await page.press('Build this');
     expect(onBuild).toHaveBeenCalledOnce();
+});
+
+it('says which Built a first added picture became, and claims nothing about it', async () => {
+    const onNotice = vi.fn();
+    const page = await open({ versions: [], lastNumber: 0, canAddCurrentPicture: true, onAddPicture: async () => 1 }, { onNotice });
+    await page.press('Built');
+    await page.render({ ...page.controls, versions: [{ ...version(1), by: { name: 'Sam', you: true }, added: true }], lastNumber: 1, open: async () => ({ pairs: [pairs[1]!], observations: [] }) });
+    expect(onNotice).toHaveBeenCalledExactlyOnceWith('Your picture is Built 1');
+    expect(page.container.querySelector('section [role=heading]')?.textContent).toBe('Built 1');
+});
+
+it('offers no drawing on a person’s own picture, nor while the last look failed', async () => {
+    const onSay = async () => {};
+    const own: DesignBuiltPair = { ...pairs[0]!, built: { ...pairs[0]!.built!, source: { kind: 'added' } } };
+    expect((await open({ onSay }, { initialBuilt: 3 })).button('Draw on it')).toBeDefined();
+    expect((await open({ onSay, open: async () => ({ pairs: [own], observations: [] }) }, { initialBuilt: 3 })).button('Draw on it')).toBeUndefined();
+    expect((await open({ onSay, missed: { title: 'The app didn’t start', reason: 'It stopped.' } }, { initialBuilt: 3 })).button('Draw on it')).toBeUndefined();
+});
+
+it('keeps the place of a comment on the design', async () => {
+    const page = await open({ open: async () => ({ pairs, observations: [], comments: [{ id: 'seen', viewId: 'desk', text: 'Say how much is in it', place: { x: 0.6, y: 0.4, width: 0.1, height: 0.05 }, mine: true, cleared: false }] }) }, { initialBuilt: 3 });
+    const side = (name: string) => page.container.querySelector(`[data-testid="design-built-${name}"]`)!.querySelector('[aria-label="Comment: Say how much is in it"]');
+    expect(side('before')).not.toBeNull();
+    expect(side('after')).toBeNull();
 });
 
 it('starts each size on a phone at its first difference', async () => {
