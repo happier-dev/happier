@@ -15,6 +15,7 @@ import { Modal } from '@/modal';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { t } from '@/text';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { nativePlanTaskSource } from './planChangeRoute';
 import { planTasksHoldStart } from './planTaskSaveState';
 import { useNativePlanTaskLinks } from './useNativePlanTaskLinks';
 import { usePlanStart } from './usePlanStart';
@@ -48,7 +49,7 @@ export function readExitPlanInput(input: unknown): ExitPlanInput {
 const NO_TASKS: readonly PlanOutputTaskV1[] = [];
 
 type SendAnswer = () => Promise<'waiting' | void>;
-export type NativePlanRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null }>;
+export type NativePlanRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null; revisesPlanRequestId?: string }>;
 
 export type ExitPlanApproval = Readonly<{
     start: (send: SendAnswer) => Promise<boolean>;
@@ -97,7 +98,7 @@ export function useExitPlanApproval(
     const presented = useLayoutPresentationActive();
     const answered = source.useAgentStateSelection(agentState => agentState?.requests?.[request.id] === undefined);
     const taskSave = usePlanTaskSave({
-        sessionId: source.sessionId, serverId: source.serverId, source: { kind: 'native_exit_plan', id: request.id },
+        sessionId: source.sessionId, serverId: source.serverId, source: nativePlanTaskSource(request),
         tasks: tasks ?? NO_TASKS, milestones, visible: source.kind === 'app' && presented && tasks !== null, answered,
     });
     const occurrence = {

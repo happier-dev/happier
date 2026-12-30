@@ -1,3 +1,4 @@
+import { isNativePlanExit } from './nativePlanExit';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
@@ -1682,11 +1683,15 @@ export abstract class BasePermissionHandler {
 
         const reason = result.storedRefusalReason
             ?? (permissionDecisionActorV1?.kind === 'automation' ? response.reason : undefined);
+        const nativePlanAnswerFeedback = !response.approved && !response.nativeChoice
+            && permissionDecisionActorV1?.kind !== 'automation' && isNativePlanExit(requestSource.toolName)
+            ? response.reason : undefined;
 
         return {
             status: response.approved ? 'approved' : 'denied',
             decision: result.decision,
             ...(reason ? { reason } : {}),
+            ...(nativePlanAnswerFeedback !== undefined ? { nativePlanAnswerFeedback } : {}),
             ...(response.mode !== undefined ? { mode: response.mode } : {}),
             ...(typeof derivedAllowTools !== 'undefined' ? { allowedTools: derivedAllowTools } : {}),
             ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),

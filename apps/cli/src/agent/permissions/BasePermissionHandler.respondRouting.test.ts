@@ -104,6 +104,27 @@ class FakeSession {
 }
 
 describe('BasePermissionHandler permission-response routing (gap 28/29)', () => {
+  it('carries a legacy change answer to the next offer without storing the reply text as a refusal', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Plan revisions]' });
+    const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    const offer = (id: string, plan: string) => handler.handleToolCall(id, 'ExitPlanMode', { plan });
+    const original = offer('original-plan', 'Original');
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['original-plan']).toBeDefined());
+      await expect(answer({ id: 'original-plan', approved: false, reason: 'Put the tests first.' })).resolves.toBeUndefined();
+      await expect(original).resolves.toMatchObject({ decision: 'abort' });
+      expect(session.agentState.completedRequests['original-plan'].reason).toBeUndefined();
+
+      const revised = offer('revised-plan', 'Revised');
+      void revised.catch(() => {});
+      await vi.waitFor(() => expect(session.agentState.requests['revised-plan']).toBeDefined());
+      expect(session.agentState.requests['revised-plan']).toMatchObject({ revisesPlanRequestId: 'original-plan' });
+      await answer({ id: 'revised-plan', approved: false });
+      await expect(revised).resolves.toMatchObject({ decision: 'abort' });
+    } finally { await handler.reset(); }
+  });
+
   it('applies only the first retained answer to a live or lasting question', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Retained question]' });

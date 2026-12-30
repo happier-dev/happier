@@ -78,6 +78,66 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('AgentStateRequestStore', () => {
+    it('links successive foreground revisions to the first offer after earlier completions are pruned', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Plan revisions]' });
+        const first = { requestId: 'first', toolName: 'ExitPlanMode', toolInput: { plan: 'First' }, createdAt: 1 };
+        const second = { requestId: 'second', toolName: 'exit_plan_mode', toolInput: { plan: 'Second' }, createdAt: 2 };
+        const third = { requestId: 'third', toolName: 'ExitPlanMode', toolInput: { plan: 'Third' }, createdAt: 3 };
+        try {
+            await store.publishRequestAndWait(first);
+            expect(await store.completeRequest({ requestId: first.requestId, status: 'denied',
+                extraCompletedFields: { nativeChoice: { requirementId: 'offer', choiceId: 'deny', feedback: 'Move the tests.' } },
+            })).toBe(true);
+            delete session.agentState.completedRequests?.first;
+
+            for (const other of [
+                { ...second, requestId: 'sidechain', sidechainId: 'helper' },
+                { ...second, requestId: buildRunScopedExecutionPermissionRequestId({
+                    runId: 'run', controllerOccurrenceId: 'controller', providerRequestId: 'offer',
+                }) },
+            ]) {
+                await store.publishRequestAndWait(other);
+                expect(session.agentState.requests?.[other.requestId]).not.toHaveProperty('revisesPlanRequestId');
+                await store.completeRequest({ requestId: other.requestId, status: 'denied', nativePlanAnswerFeedback: 'Different work.' });
+            }
+
+            await store.publishRequestAndWait(second);
+            expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            const rejoined = new AgentStateRequestStore({ session, logPrefix: '[Replay]' });
+            try {
+                await rejoined.publishRequestAndWait(second);
+                expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            } finally { rejoined.dispose(); }
+            expect(await store.completeRequest({ requestId: second.requestId, status: 'denied', nativePlanAnswerFeedback: 'Move them further.' })).toBe(true);
+            expect(session.agentState.completedRequests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            delete session.agentState.completedRequests?.second;
+            await store.publishRequestAndWait(third);
+            expect(session.agentState.requests?.third).toMatchObject({ revisesPlanRequestId: 'first' });
+        } finally { store.dispose(); }
+    });
+
+    it.each([
+        { status: 'approved' }, { status: 'canceled' }, { status: 'denied' },
+        { status: 'denied', nativePlanAnswerFeedback: 'The person decided against this plan. Keep the existing code.' },
+        { status: 'denied', extraCompletedFields: { nativeChoice: {
+            requirementId: 'offer', choiceId: 'deny', feedback: 'The person decided against this plan.',
+        } } },
+    ])('ends the chain after a final $status answer', async (answer) => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Plan revisions]' });
+        const plan = { toolName: 'ExitPlanMode', toolInput: {} };
+        try {
+            await store.publishRequestAndWait({ ...plan, requestId: 'first', createdAt: 1 });
+            await store.completeRequest({ requestId: 'first', status: 'denied', nativePlanAnswerFeedback: 'Change the tests.' });
+            await store.publishRequestAndWait({ ...plan, requestId: 'second', createdAt: 2 });
+            expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            await store.completeRequest({ ...answer, requestId: 'second' });
+            await store.publishRequestAndWait({ ...plan, requestId: 'third', createdAt: 3 });
+            expect(session.agentState.requests?.third).not.toHaveProperty('revisesPlanRequestId');
+        } finally { store.dispose(); }
+    });
+
     it.each(['linked', 'standalone'] as const)('keeps a refused %s offer blocked when it loads from an older page', async (kind) => {
         const { resolveToolStatusIndicatorKind } = await import('@happier-dev/session-core/tools');
         const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];

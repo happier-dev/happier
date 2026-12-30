@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
@@ -49,9 +49,13 @@ function OfferedPlanScope({ request, input, answersWithCard = false, children }:
 
 function NativePlanApprovalProvider({ request, input, answersWithCard, children }: React.PropsWithChildren<Readonly<{ request: NativePlanRequest; input: unknown; answersWithCard: boolean }>>) {
     const source = useSessionTranscriptSource();
-    const active = source.useAgentStateSelection(state => state?.requests?.[request.id] ?? null);
+    const address = { sessionId: source.sessionId, serverId: source.serverId, requestId: request.id };
+    const expected = { ...address, ...pendingRequestOccurrenceFacts(request) };
+    const matching = source.useAgentStateSelection(state => {
+        const row = state?.requests?.[request.id] ?? state?.completedRequests?.[request.id];
+        return row && matchesPendingRequestOccurrence(expected, { ...address, ...pendingRequestOccurrenceFacts(row) }) ? row : null;
+    });
     // Keep the occurrence the person saw when the pending request leaves the Session projection.
-    const matching = request.turnId === undefined || request.turnId === active?.turnId ? active : null;
     const [captured, setCaptured] = React.useState(matching);
     React.useEffect(() => {
         if (matching) setCaptured(previous => previous ?? matching);
@@ -60,6 +64,7 @@ function NativePlanApprovalProvider({ request, input, answersWithCard, children 
         id: request.id,
         turnId: request.turnId ?? captured?.turnId,
         createdAt: request.createdAt ?? captured?.createdAt,
+        revisesPlanRequestId: (matching ?? captured)?.revisesPlanRequestId,
     };
     const plan = React.useMemo(() => readExitPlanInput(input), [input]);
     const approval = useExitPlanApproval(occurrence, plan);

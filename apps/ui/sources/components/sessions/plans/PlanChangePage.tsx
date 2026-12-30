@@ -37,7 +37,7 @@ type PlanChangePageProps = Readonly<{ sessionId: string; serverId: string | null
 /** What a plan's new version would do to the job that was saved from it, before anything is changed. */
 export function PlanChangePage(props: PlanChangePageProps) {
     const read = useOfferedPlan(props.sessionId, props.serverId, props.source);
-    return read.kind === 'read' ? <PlanChange {...props} plan={read.plan} />
+    return read.kind === 'read' ? <PlanChange {...props} source={read.source} plan={read.plan} />
         : <PlanChangeFrame>{read.kind === 'reading' ? <ActivitySpinner size="small" />
             : <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>}</PlanChangeFrame>;
 }

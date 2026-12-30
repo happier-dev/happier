@@ -1,3 +1,4 @@
+import { DECLINED_PLAN_OPENING, isNativePlanRevisionFeedback } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
@@ -9,7 +10,6 @@ import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTyp
 import { t } from '@/text';
 
 const CHANGED_PLAN_OPENING = 'The person changed your plan.';
-const DECLINED_PLAN_OPENING = 'The person decided against this plan.';
 
 /**
  * What the Agent reads when the person changed its plan: the plan's own fields after plain words. Providers mark every
@@ -63,14 +63,14 @@ export function readWaitingPlanAnswer(given: PendingNativeAnswerContent, start: 
     const choice = given.nativeChoice;
     if (choice ? choice.choiceId === start?.response.nativeChoice?.choiceId : given.approved) return 'start';
     const words = choice?.feedback ?? given.reason;
-    return words?.trim() && !words.startsWith(DECLINED_PLAN_OPENING) ? 'change' : 'decline';
+    return isNativePlanRevisionFeedback(words) ? 'change' : 'decline';
 }
 
 /** Read the person's words from the settled answer, including a legacy reply. */
 export function readOfferedPlanRevisionText(tool: Pick<ToolCall, 'name' | 'permission'>): string | undefined {
     if (normalizeToolNameForView(tool.name) !== 'ExitPlanMode' || tool.permission?.status !== 'denied') return;
     const text = tool.permission.nativeChoice?.feedback ?? tool.permission.reason;
-    return text?.trim() && !isPlanAnswerForAgent(text) ? text : undefined;
+    return isNativePlanRevisionFeedback(text) && !isChangedPlan(text) ? text ?? undefined : undefined;
 }
 
 export type OfferedPlanAnswer = Readonly<{
@@ -80,7 +80,7 @@ export type OfferedPlanAnswer = Readonly<{
     own?: string;
 }>;
 
-/** What the person answered to a plan an Agent offered. The stored answer names no text, so a reloaded change is read from the call's result. */
+/** What the person answered to a plan an Agent offered. Legacy replies can be recovered from the call's result. */
 export function readOfferedPlanAnswer(tool: Pick<ToolCall, 'name' | 'permission' | 'result'>): OfferedPlanAnswer | null {
     if (normalizeToolNameForView(tool.name) !== 'ExitPlanMode') return null;
     const { permission } = tool;

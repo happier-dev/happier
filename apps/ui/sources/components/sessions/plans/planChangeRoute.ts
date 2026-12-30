@@ -3,6 +3,11 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 /** Which offered plan a change comes from, in the words its saved job keeps. */
 export type PlanChangeSource = Readonly<{ kind: 'plan_run' | 'native_exit_plan'; id: string }>;
 
+/** A plan's own request still owns the answer. Its first request owns the saved Tasks. */
+export function nativePlanTaskSource(request: Readonly<{ id: string; revisesPlanRequestId?: string }>): PlanChangeSource {
+    return { kind: 'native_exit_plan', id: request.revisesPlanRequestId ?? request.id };
+}
+
 /** The page that says what a plan's new version does to its saved job. */
 export function buildPlanChangeRoute(input: Readonly<{ sessionId: string; serverId?: string | null; source: PlanChangeSource }>): string {
     return buildScopedSessionRouteHref({ sessionId: input.sessionId, serverId: input.serverId, suffix: '/plan-change',

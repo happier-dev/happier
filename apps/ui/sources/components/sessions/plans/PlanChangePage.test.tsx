@@ -22,15 +22,17 @@ afterEach(standardCleanup);
 const SOURCE = { kind: 'native_exit_plan', id: 'plan-request' } as const;
 
 /** A job saved from an Agent's plan, and the same request as the Session now has it: with a changed plan. */
-async function openChange() {
+async function openChange(revised: boolean = false) {
     const home = await mountPlanSaveHome({ versioned: true });
     const card = await home.mount({ ...home.offer, title: undefined, source: SOURCE });
     await act(async () => { await card.getCurrent().save(); });
     const saved = card.getCurrent().saved!;
     await card.unmount();
+    const requestId = revised ? 'revised-plan-request' : SOURCE.id;
     storage.getState().applySessions([createSessionFixture({
         id: 'lead', serverId: home.offer.serverId!,
-        agentState: { controlledByUser: false, requests: { [SOURCE.id]: { tool: 'ExitPlanMode', createdAt: 1, arguments: {
+        agentState: { controlledByUser: false, requests: { [requestId]: { tool: 'ExitPlanMode', createdAt: 2,
+            ...(revised ? { revisesPlanRequestId: SOURCE.id } : {}), arguments: {
             plan: '# Kontor Pay brings its own payment page\n\nSo we show theirs instead of building one.',
             milestones: [{ id: 'shop', title: 'Open the shop' }],
             tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title: 'Show their payment page', milestoneId: 'shop' }],
@@ -50,6 +52,15 @@ it('reads the changed plan from its address, says what it would do, and goes to 
     await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
     await vi.waitFor(() => expect(router.current!.spies.replace).toHaveBeenCalledWith(expect.stringContaining(saved.jobTaskId!)));
     expect(home.batches[0]!.removals.map(({ taskId }) => taskId)).toEqual([saved.tasks[1]!.taskId]);
+});
+
+it('opens the newest revision from the saved job address with only the new request loaded', async () => {
+    const { home, saved, screen, words } = await openChange(true);
+    expect(words()).toContain('Show their payment page');
+    expect(home.batches).toHaveLength(0);
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
+    await vi.waitFor(() => expect(router.current!.spies.replace).toHaveBeenCalledWith(expect.stringContaining(saved.jobTaskId!)));
+    expect(home.batches).toHaveLength(1);
 });
 
 it('changes nothing and says who began when the job moved on while the person was reading', async () => {

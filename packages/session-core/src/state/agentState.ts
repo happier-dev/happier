@@ -44,6 +44,7 @@ const AgentStateObjectSchema = z.looseObject({
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
         [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: z.optional(SessionFollowRuleSourceEvidenceV1Schema),
         replacedRequestCreatedAt: z.optional(z.number()),
+        revisesPlanRequestId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
         pushNotifiedAt: z.optional(z.number()),
         /**
          * Optional provider-provided permission suggestions for this request.
@@ -62,6 +63,7 @@ const AgentStateObjectSchema = z.looseObject({
         arguments: storedToolInput,
         createdAt: z.nullish(z.number()),
         completedAt: z.nullish(z.number()),
+        revisesPlanRequestId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
         turnId: z.catch(z.optional(z.string().check(z.trim(), z.minLength(1))), undefined),
         answeringClientCategory: zMini.catch(zMini.optional(SessionPermissionAnsweringClientCategoryV1Schema), undefined),
         questionV1: z.optional(SessionQuestionContextV1Schema),

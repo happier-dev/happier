@@ -2,7 +2,7 @@ import { readWorkspaceWriteRefusalReasonV1, type WorkspaceWriteRefusalReasonV1 }
 import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import { z } from 'zod/mini';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { AgentState } from '@/api/types';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
@@ -49,8 +49,28 @@ import {
     type PermissionRequestOwner,
 } from './permissionRequestOwner';
 
+import { isNativePlanExit } from './nativePlanExit';
+
 type AgentStateRequestEntry = NonNullable<AgentState['requests']>[string];
 type AgentStateCompletedEntry = NonNullable<AgentState['completedRequests']>[string];
+
+type NativePlanRequestRevision = { revisesPlanRequestId?: string };
+type LatestNativePlanRequest = Readonly<NativePlanRequestRevision & {
+    requestId: string;
+    createdAt: number;
+    turnId?: string;
+    answeredWithChanges: boolean;
+}>;
+
+function isForegroundNativePlanRequest(requestId: string, entry: AgentStateRequestEntry | AgentStateCompletedEntry): boolean {
+    return isNativePlanExit(entry.tool) && !entry.sidechainId && !entry.subagentRef
+        && !readRunScopedExecutionPermissionRequestIdentity(requestId);
+}
+
+/** Record which plan this offer replaces, keeping the first request as the address. */
+function writePlanRequestRevision(entry: NativePlanRequestRevision, earlierRequestId: string, earlierRequest: NativePlanRequestRevision): void {
+    entry.revisesPlanRequestId = earlierRequest.revisesPlanRequestId ?? earlierRequestId;
+}
 
 function readStoredQuestionClassification(entry: Readonly<Record<string, unknown>>) {
     return { toolName: typeof entry.tool === 'string' ? entry.tool : '', lifetime: entry.lifetime, questionV1: entry.questionV1, toolInput: entry.arguments,
@@ -362,6 +382,8 @@ export type AgentStateRequestCompletion = Readonly<{
     secretAnsweredQuestionIds?: readonly string[];
     /** Only the bound before-completion runner can receive this reply. */
     liveQuestionAnswer?: LiveQuestionAnswer;
+    /** A legacy plan reply can affect the next offer without becoming a stored refusal reason. */
+    nativePlanAnswerFeedback?: string;
     decision?: string;
     reason?: string;
     mode?: string;
@@ -600,6 +622,7 @@ export class AgentStateRequestStore {
         return [...waits.values()];
     }
 
+    private latestNativePlan: LatestNativePlanRequest | undefined;
     private readonly declaredRequestCoverage?: AgentStateRequestCoverageOptions;
     private readonly foregroundRequestListeners = new Set<() => void>();
     private readonly runRequestListeners = new Set<(request: RunPermissionRequestIdentity) => void>();
@@ -682,6 +705,7 @@ export class AgentStateRequestStore {
             this.retireAppliedCompletions();
             this.appliedCompletions = new Map();
             this.archiveCleanup = null;
+            this.latestNativePlan = undefined;
         }
         const nextDispatcher = nextTarget.getResponseTargetDispatcher?.();
         if (nextDispatcher) {
@@ -825,6 +849,15 @@ export class AgentStateRequestStore {
         return requests && completedRequests ? { ...state, requests, completedRequests } : state;
     }
 
+    private rememberNativePlanAnswer(requestId: string, completed: AgentStateCompletedEntry, legacyFeedback?: unknown): void {
+        const latest = this.latestNativePlan;
+        if (!latest || latest.requestId !== requestId
+            || latest.createdAt !== completed.createdAt || latest.turnId !== completed.turnId) return;
+        const feedback = completed.nativeChoice?.feedback ?? (typeof legacyFeedback === 'string' ? legacyFeedback : undefined);
+        // Older clients omit the decision when asking for changes. Their result is "abort", with a denied request.
+        this.latestNativePlan = { ...latest, answeredWithChanges: completed.status === 'denied' && isNativePlanRevisionFeedback(feedback) };
+    }
+
     /** Called only after an acknowledged write, including a newer cancellation. */
     confirmAppliedCompletions(): void {
         const state = this.target.readState();
@@ -837,6 +870,7 @@ export class AgentStateRequestStore {
             if (!saved && !completed
                 && pendingIdentityEquals(state.requests?.[requestId], primary.pending)) continue;
             this.appliedCompletions.delete(requestId);
+            if (saved && completed) this.rememberNativePlanAnswer(requestId, completed, fact.completion.nativePlanAnswerFeedback);
             fact.settle(saved);
             if (saved) for (const row of fact.rows) {
                 this.emitRequestChange(row.requestId);
@@ -1218,10 +1252,16 @@ export class AgentStateRequestStore {
         let shouldNotify = false;
         let didRunUpdater = false;
         let publishedRequest: AgentStateRequestEntry | null = null;
+        const foregroundPlan = this.session !== null && isForegroundNativePlanRequest(params.requestId, entryTemplate);
+        let samePlanOccurrence = false;
         const notify = () => {
             if (!didRunUpdater || !shouldNotify) return;
             const current = this.target.readState()?.requests?.[params.requestId];
             if (!current || !publishedRequest || !isSameAgentStateRequestOccurrence(current, publishedRequest)) return;
+            if (foregroundPlan && (!samePlanOccurrence || !this.latestNativePlan)) {
+                this.latestNativePlan = { requestId: params.requestId, createdAt: current.createdAt, turnId: current.turnId,
+                    revisesPlanRequestId: current.revisesPlanRequestId, answeredWithChanges: false };
+            }
             this.emitRequestChange(params.requestId);
             this.publishPermissionTranscript(params.requestId, current);
             this.notifyPermissionRequestPushBestEffort({
@@ -1290,6 +1330,17 @@ export class AgentStateRequestStore {
             // An unstamped reply is ambiguous only when this Session published another
             // occurrence for the same turn and id. Keep that evidence with the pending request.
             const predecessor = existingOutstanding ?? answeredSince;
+            if (foregroundPlan) {
+                samePlanOccurrence = isSameAgentStateRequestOccurrence(predecessor, entry);
+                const earlier = this.latestNativePlan;
+                if (samePlanOccurrence) {
+                    if (typeof predecessor?.revisesPlanRequestId === 'string') {
+                        writePlanRequestRevision(entry, params.requestId, predecessor);
+                    }
+                } else if (earlier?.answeredWithChanges) {
+                    writePlanRequestRevision(entry, earlier.requestId, earlier);
+                }
+            }
             if (entry.turnId !== undefined && predecessor?.turnId === entry.turnId) {
                 if (typeof predecessor.createdAt === 'number' && predecessor.createdAt !== entry.createdAt) {
                     entry.replacedRequestCreatedAt = predecessor.createdAt;
@@ -1521,6 +1572,8 @@ export class AgentStateRequestStore {
 
         if (appliedCompletion) return await appliedCompletion.acknowledgement;
         if (!didCompleteRequest) return false;
+        const completed = this.target.readState()?.completedRequests?.[params.requestId];
+        if (completed) this.rememberNativePlanAnswer(params.requestId, completed, params.nativePlanAnswerFeedback);
         publication?.cancel();
         completedRequestIds.add(params.requestId);
         for (const requestId of completedRequestIds) {
@@ -1761,6 +1814,9 @@ export class AgentStateRequestStore {
                 if (typeof params.source === 'string') entry.source = params.source;
                 if (typeof params.reason === 'string' && params.reason.length > 0) entry.reason = params.reason;
                 applyAgentStateRequestMetadata(entry, params);
+                if (typeof existingRequest?.revisesPlanRequestId === 'string' && isSameAgentStateRequestOccurrence(existingRequest, entry)) {
+                    writePlanRequestRevision(entry, params.requestId, existingRequest);
+                }
                 if (Array.isArray(params.allowedTools) && params.allowedTools.length > 0) {
                     entry.allowedTools = [...params.allowedTools];
                 }
@@ -1798,6 +1854,8 @@ export class AgentStateRequestStore {
             },
         );
         if (!didRecordCompletedRequest) return false;
+        const completed = this.target.readState()?.completedRequests?.[params.requestId];
+        if (completed) this.rememberNativePlanAnswer(params.requestId, completed);
         publication?.cancel();
         completedRequestIds.add(params.requestId);
         for (const requestId of completedRequestIds) {

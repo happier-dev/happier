@@ -7,6 +7,13 @@ import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondPayloadV1
   type SessionPermissionRespondActionDecisionV1 } from './nativeChoicesV1.js';
 export * from './nativeChoicesV1.js';
 
+export const DECLINED_PLAN_OPENING = 'The person decided against this plan.';
+
+/** A denied plan with feedback is a revision unless the answer explicitly ends the plan. */
+export function isNativePlanRevisionFeedback(words?: string | null): boolean {
+  return Boolean(words?.trim() && !words.startsWith(DECLINED_PLAN_OPENING));
+}
+
 const NonemptyAttributionId = z.string().check(z.trim(), z.minLength(1));
 
 export const SessionPermissionAutomationAttributionV1Schema = lazyZodSchema(() => z.strictObject({

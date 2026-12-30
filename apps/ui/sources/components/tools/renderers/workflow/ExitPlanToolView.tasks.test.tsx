@@ -66,7 +66,7 @@ function readPlainInputText(content: unknown): string {
         .parse(content).v.content.text;
 }
 
-async function renderPlan(options: { graph?: unknown; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; colleague?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
+async function renderPlan(options: { graph?: unknown; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     const serverUrl = 'https://native-plan-tasks.test';
     const serverIdentityId = 'srv_native_plan_tasks';
     const acrossHomes = Boolean(options.runTasks || options.receiveReferences);
@@ -118,6 +118,7 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
     const respondToPermission = vi.fn<SessionTranscriptActions['respondToPermission']>(async () => {});
     const input = { plan: 'Prepare the project, then verify the result.', checks: [{ name: 'Review complete', measure: 'All checks green' }], ...(options.graph === undefined ? {} : { tasks: options.graph }), ...(options.milestones ? { milestones: options.milestones } : {}), ...(options.watchOut ? { watchOut: options.watchOut } : {}) };
     const request = { tool: 'ExitPlanMode', arguments: input, createdAt: 1, turnId: 'original-turn',
+        ...(options.revisesPlanRequestId ? { revisesPlanRequestId: options.revisesPlanRequestId } : {}),
         ...(options.offered ? { kind: 'permission' as const, nativeChoices: { requirementId: 'plan-offer', source: 'native-test', choices: [
             { id: 'approve-session', label: 'Approve for session', decision: 'approved_for_session' as const, scope: 'session' as const, response: { approved: true as const } },
             { id: 'approve', label: 'Approve', decision: 'approved' as const, scope: 'once' as const, response: { approved: true as const } },
@@ -202,6 +203,21 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
             'earlier-request': { ...request, createdAt: 2 },
         } } });
     }
+    async function openLaterOffer(requestId: string, graph: PlanOutputTaskV1[], options: { root?: string; answered?: true } = {}) {
+        const input = { plan: 'The later plan', tasks: graph };
+        const later = { ...request, arguments: input, createdAt: 3, turnId: 'later-turn',
+            ...(options.root ? { revisesPlanRequestId: options.root } : {}) };
+        const answered = { ...later, completedAt: 4, status: 'denied' as const };
+        await act(async () => source.update({ messages: [], reducerState: null, metadata: null, agentState: options.answered
+            ? { completedRequests: { [requestId]: answered } } : { requests: { [requestId]: later } } }));
+        const laterTool = makeToolCall({ name: 'ExitPlanMode', input, id: 'later-tool-call',
+            state: options.answered ? 'completed' : 'running', completedAt: options.answered ? 4 : null,
+            permission: { id: requestId, status: options.answered ? 'denied' : 'pending',
+                turnId: later.turnId, requestCreatedAt: later.createdAt } });
+        return renderWithSessionTranscriptSource(<ModalProvider>
+            <ExitPlanToolView {...makeToolViewProps(laterTool, { sessionId: source.sessionId })} />
+        </ModalProvider>, { ...source, kind: 'app' });
+    }
     const reopenStarted = async () => {
         await screen.unmount();
         const started = { ...tool, state: 'completed' as const, completedAt: 2, permission: { ...tool.permission!, status: 'approved' as const } };
@@ -243,7 +259,7 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
         'native-plan-request': { ...request, status: 'approved' as const, completedAt: 2 },
     } } });
     const deliveries = () => homes.requests.filter(entry => entry.method === 'POST' && entry.path === pendingPath);
-    return { screen, mount, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted,
+    return { screen, mount, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
         takeForAutomation, pending, publishApproved, deliveries, refuseReferences: (refuse: boolean) => { refuseReferences = refuse; },
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
         refuseNextRunDelivery: () => {
@@ -780,9 +796,42 @@ it('waits for a retained native answer to be applied before handing off its Task
     })).toBe(1));
 });
 
+it.each([false, true])('finds the original job on a revised card (completed on reload: %s)', async (answered) => {
+    const { screen, openLaterOffer, readTasks } = await renderPlan({ graph: tasks });
+    await screen.pressByTestIdAsync('plan-card-save');
+    const before = readTasks();
+    if (answered) await screen.unmount();
+    const later = await openLaterOffer('later-plan', [{ id: 'new', title: 'Review the revised plan' }],
+        { root: 'native-plan-request', ...(answered ? { answered: true } : {}) });
+    await waitForHomeGovernance(() => expect(later.findByTestId('plan-task-save-compare')).toBeTruthy());
+    expect(readTasks()).toEqual(before);
+    expect(later.findByTestId('plan-card-save')).toBeNull();
+});
+
+it('saves a chain first saved on its second offer and gives an independent later offer its own job', async () => {
+    const { screen, openLaterOffer, readTasks } = await renderPlan({ graph: tasks });
+    await screen.unmount();
+    const second = await openLaterOffer('second-offer', tasks, { root: 'native-plan-request' });
+    await waitForHomeGovernance(() => expect(second.findByTestId('plan-card-save')).toBeTruthy());
+    await second.pressByTestIdAsync('plan-card-save');
+    const firstJob = readTasks().find(row => !row.parentId);
+    expect(firstJob).toBeDefined();
+    await second.unmount();
+
+    const third = await openLaterOffer('third-offer', tasks, { root: 'native-plan-request' });
+    await waitForHomeGovernance(() => expect(third.findByTestId('plan-task-save-open')).toBeTruthy());
+    expect(readTasks().filter(row => !row.parentId).map(row => row.id)).toEqual([firstJob!.id]);
+    await third.unmount();
+
+    const afterApproval = await openLaterOffer('independent-offer', tasks);
+    await waitForHomeGovernance(() => expect(afterApproval.findByTestId('plan-card-save')).toBeTruthy());
+    await afterApproval.pressByTestIdAsync('plan-card-save');
+    expect(readTasks().filter(row => !row.parentId)).toHaveLength(2);
+});
+
 it('keeps Start successful and retries only the Task links under the same identity', async () => {
     const { startBesideRow, respondToPermission, deliveries, pending, refuseReferences } =
-        await renderPlan({ graph: tasks, offered: true, receiveReferences: true });
+        await renderPlan({ graph: tasks, offered: true, receiveReferences: true, revisesPlanRequestId: 'first-native-plan' });
     refuseReferences(true);
     const screen = await startBesideRow();
     await waitForHomeGovernance(() => expect(screen.findByTestId('plan-task-links-retry')).toBeTruthy());

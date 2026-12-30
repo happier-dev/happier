@@ -969,6 +969,7 @@ export type AgentState = {
            * Used to avoid duplicate notifications across restarts/resumes.
            */
           replacedRequestCreatedAt?: number
+          revisesPlanRequestId?: string
           pushNotifiedAt?: number
           /**
            * Private, outstanding-only first-answer-wins permission claim.
@@ -989,6 +990,7 @@ export type AgentState = {
         arguments: any,
         createdAt: number,
         completedAt: number,
+        revisesPlanRequestId?: string,
         /** The Agent's own option the person chose. */
         nativeChoice?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoiceAnswerV1,
         turnId?: string,
