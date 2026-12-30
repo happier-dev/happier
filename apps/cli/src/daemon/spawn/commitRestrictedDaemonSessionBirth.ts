@@ -7,7 +7,7 @@ import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } fr
 
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import type { SessionMetadata } from '@happier-dev/protocol';
-import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep, retainRestrictedSessionBirthRequest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep, retainRestrictedSessionBirthRequest, type SessionStartApprovalProfile } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionCreation';
@@ -41,7 +41,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   token: string;
-  metadata: SessionMetadata;
+  metadata: SessionMetadata & SessionStartApprovalProfile;
   managedCreation?: SessionManagedCreationV1;
   keptOutsideHome?: boolean;
   signal?: AbortSignal;

@@ -174,7 +174,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: runTeamAccount,
       }) } : othersRun ? { lentConnectedAccounts: readConnectedAccountsInOthersSession } : keepsAccountContentClosed(tracked, params.externalActionAccountId)
         ? { lentConnectedAccounts: scoped && named?.length && readHelperGrants
-          ? async connectedServices => {
+          ? async (connectedServices: Parameters<typeof readSessionAccounts>[0]) => {
             const requested = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices });
             if (!requested?.length || !requested.every(({ credential }) =>
               named.some(entry => sameQualifiedConnectedAccountRef(entry.credential, credential)))) {

@@ -1752,7 +1752,8 @@ export class AgentStateRequestStore {
         for (;;) {
             signal.throwIfAborted();
             // The Home can recover while the write is still waiting for its reply.
-            const { promise: homeSaving, resolve: wake } = Promise.withResolvers<void>();
+            const { promise: homeSaving, resolve } = Promise.withResolvers<void>();
+            const wake = () => resolve();
             const unsubscribe = session.subscribeToHomeSaving(wake);
             signal.addEventListener('abort', wake, { once: true });
             try {

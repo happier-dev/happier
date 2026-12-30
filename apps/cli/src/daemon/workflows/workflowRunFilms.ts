@@ -23,8 +23,9 @@ export async function publishWorkflowTestFilm(input: Readonly<{
   const { accountId, runId, invocationId, parentAttempt, crypto } = input;
   const target = { runId, invocationId };
   const binding = { v: 1, purpose: 'invocation_film', accountId, runId, recordId: invocationId } as const;
+  const seal = crypto.mode === 'e2ee' ? { ...crypto, randomBytes: getRandomBytes } : crypto;
   const serialized = (film: WorkflowInvocationFilmV1) => serializeWorkflowStoredContentEnvelopeV1(
-    sealWorkflowInvocationFilmStoredEnvelopeV1({ ...crypto, randomBytes: getRandomBytes, binding, film }),
+    sealWorkflowInvocationFilmStoredEnvelopeV1({ ...seal, binding, film }),
   );
   const saving = serialized({ status: 'saving' });
   const start = input.writeFilm(target, { parentAttempt, filmEnvelope: saving });

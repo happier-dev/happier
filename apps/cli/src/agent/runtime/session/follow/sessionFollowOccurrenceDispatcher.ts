@@ -1111,14 +1111,15 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           if (read.status === 'occurrence' && !('sourceRequests' in read.occurrence)) {
             if ('sourceTurn' in read.occurrence) {
               terminalOccurrences.set(read.occurrence.sourceTurn.id, { occurrence: read.occurrence,
-                ...(row.localId ? { terminalSourceMessage: { localId: row.localId, seq: row.seq } } : {}) });
+                ...(typeof row.localId === 'string' && row.localId && typeof row.seq === 'number' ? { terminalSourceMessage: { localId: row.localId, seq: row.seq } } : {}) });
               if (typeof row.seq === 'number') afterSeq = row.seq;
               continue;
             }
             const originalOccurrence = { ...read.occurrence, ...(sourcePublisher ? { sourcePublisher } : {}) };
             const refreshed = await refreshForOriginal(originalOccurrence);
             if (refreshed) return refreshed;
-            const dispatched = await dispatch(originalOccurrence, request.destinationSessionId, true, undefined, undefined, transport, readSourceFacts, row.updatedAt, scoped);
+            const dispatched = await dispatch(originalOccurrence, request.destinationSessionId, true, undefined, undefined, transport, readSourceFacts,
+              typeof row.updatedAt === 'number' ? row.updatedAt : undefined, scoped);
             // A later original's accepted ACK advances this same source cursor.
             // Leave the suffix for the next existing catch-up boundary when
             // this original's admission is unavailable or unconfirmed.

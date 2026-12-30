@@ -500,7 +500,7 @@ function carrierUrl(endpoint: string, port: number): string {
 function appendEndpoint(endpoint: string, suffix: string): string {
   const url = new URL(endpoint); url.pathname = `${url.pathname}/${suffix}`; return url.toString();
 }
-async function postJson(url: string, body?: unknown, signal?: AbortSignal, method = 'POST', token?: string, acceptFinalizeRefusal = false, request = fetchWithCredentialRedirectRefusal): Promise<unknown> {
+async function postJson(url: string, body?: unknown, signal?: AbortSignal, method = 'POST', token?: string, acceptFinalizeRefusal = false, request: typeof fetch = fetchWithCredentialRedirectRefusal): Promise<unknown> {
   const response = await request(url, { method, headers: {
     ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...(signal ? { signal } : {}) });

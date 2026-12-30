@@ -304,7 +304,7 @@ export async function openOwnLimitedTokenRequest(input: Readonly<{
       ? API_TOKEN_RULES_CHANGED_REFUSAL : API_TOKEN_MAKER_RULES_CHANGED_REFUSAL), invocationKey };
   }
   if (!opened) return null;
-  if (target.kind !== 'session') return { ...opened, sessionDataKey: undefined, invocationKey };
+  if (target.kind !== 'session') return { ...opened, sessionDataKey: undefined, invocationKey, keylessSessionStatusTarget: undefined };
   const keylessSessionStatusTarget = readOwnApiTokenKeylessSessionStatusTargetV1(binding);
   if (keylessSessionStatusTarget) {
     if (!opened.sessionDataKey) return { ...opened, invocationKey, keylessSessionStatusTarget };
@@ -313,7 +313,8 @@ export async function openOwnLimitedTokenRequest(input: Readonly<{
     return null;
   }
   const ownSessionKey = opened.sessionDataKey ? await own.readOwnSessionDataKey?.(target.sessionId, input.signal) : null;
-  return ownSessionKey && opened.sessionDataKey && timingSafeEqual(ownSessionKey, opened.sessionDataKey) ? { ...opened, invocationKey } : null;
+  return ownSessionKey && opened.sessionDataKey && timingSafeEqual(ownSessionKey, opened.sessionDataKey)
+    ? { ...opened, invocationKey, keylessSessionStatusTarget: undefined } : null;
 }
 
 export type ProvenOwnLimitedToken = Extract<NonNullable<Awaited<ReturnType<typeof openOwnLimitedTokenRequest>>>, { request: unknown }>;

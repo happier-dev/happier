@@ -324,7 +324,7 @@ export type ManagedServiceProcessSnapshot = Readonly<{
 
 /** Native observations report readiness directly; the process supervisor owns command health. */
 export function readManagedServiceSnapshotReadiness(
-    snapshot: ManagedServiceProcessSnapshot,
+    snapshot: Readonly<{ state: string; readiness?: ManagedServiceProcessSnapshot['readiness'] }>,
 ): NonNullable<ManagedServiceProcessSnapshot['readiness']> {
     return snapshot.readiness ?? (snapshot.state === 'healthy' ? 'ready'
         : snapshot.state === 'unhealthy' ? 'not_ready' : 'not_reported');

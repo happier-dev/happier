@@ -102,7 +102,7 @@ function projectInitialTurn(
         };
     case 'final_text':
     case 'terminal_no_result':
-      return { ok: true, initialTurn: result };
+      return { ok: true, data: undefined, initialTurn: result };
   }
 }
 

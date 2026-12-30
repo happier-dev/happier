@@ -2537,7 +2537,7 @@ async function prepareOriginalAccountAction(
     ? await readInstalledMachine(machine) : undefined;
   const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId, input: input.input,
     sessionId: input.reviewEngineDiscoverySessionId, foreign, accessClass: discoveryInstallation?.accessClass });
-  if (reviewDiscovery) input = { ...input, ...reviewDiscovery };
+  if (reviewDiscovery) input = { ...input, ...reviewDiscovery, executeOnRequester: undefined };
   const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedReview || encryptedScopedRun || reviewDiscovery || foreign
     && !(scopedDetachedRun && mode.mode === 'plain') && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))

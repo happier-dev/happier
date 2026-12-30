@@ -20,6 +20,20 @@ type MachineAdmission = NonNullable<Parameters<typeof sendSessionMessage>[0]['ma
 
 type ScopedFollowHome = Parameters<typeof readScopedSessionHomeAuthority>[0];
 
+type SessionFollowRoute = Exclude<SessionFollowSessionPendingObservationV1, { relation: 'rule' }>;
+
+type ScopedFollowTransport = Readonly<{
+  readSource(sourceSessionId: string, observations: readonly SessionFollowSessionPendingObservationV1[]): Promise<Readonly<{
+    routes: SessionFollowRoute[];
+    rawSession: NonNullable<Awaited<ReturnType<typeof fetchRestrictedSessionAttachDetail>>>['session'];
+    mode: 'e2ee';
+    ctx: Extract<ReturnType<typeof resolveSessionTransportContextFromMaterial>, { ok: true; mode: 'e2ee' }>['ctx'];
+    readPage(afterSeq: number): ReturnType<typeof fetchEncryptedTranscriptMessagesPage>;
+    dispose(): void;
+  }> | null>;
+  send(params: Parameters<typeof sendSessionMessage>[0]): Promise<Awaited<ReturnType<typeof sendSessionMessage>> | null>;
+}>;
+
 async function readScopedFollowReceiver(home: ScopedFollowHome, sessionId: string) {
   const destination = await readKeptScopedSession(sessionId);
   if (!destination) return null;
@@ -51,7 +65,7 @@ export function createScopedSessionFollowTransport(input: Readonly<{
   home: ScopedFollowHome;
   machineAdmissionTransport: MachineAdmission;
   signal: AbortSignal;
-}>) {
+}>): (destinationSessionId: string) => Promise<ScopedFollowTransport | null> {
   const { home, signal } = input;
   return async (destinationSessionId: string) => {
     const receiver = await readScopedFollowReceiver(home, destinationSessionId);
@@ -64,7 +78,7 @@ export function createScopedSessionFollowTransport(input: Readonly<{
           || kept.attribution.installationId !== binding.installationId || kept.homeServerIdentityId !== binding.serverIdentityId) return null;
         // The signed source Start serves only the exact Session hosted here. Require the
         // destination's current relation grant before reading any of that Session's data.
-        const routes: Exclude<SessionFollowSessionPendingObservationV1, { relation: 'rule' }>[] = [];
+        const routes: SessionFollowRoute[] = [];
         let key: Uint8Array | undefined;
         try {
           for (const route of observations) {

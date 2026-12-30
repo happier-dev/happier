@@ -1,4 +1,4 @@
-import type { SessionMetadata } from '@happier-dev/protocol';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
@@ -6,6 +6,8 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { ExternalActionRequesterInvocationV1, RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+
+export type SessionStartApprovalProfile = Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>;
 
 type WorkflowStepOrigin = Readonly<{
   runId: string;
@@ -23,7 +25,7 @@ type OpenedRestrictedSessionStart = Readonly<{
   /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */
   workflowStep?: Readonly<WorkflowStepOrigin & {
     recipientFingerprint: string;
-    sealOwnerMetadata?(dataKey: Uint8Array, profile: Pick<SessionMetadata, 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>):
+    sealOwnerMetadata?(dataKey: Uint8Array, profile: SessionStartApprovalProfile):
       RestrictedSessionBirthV1['ownerMetadata'];
     publish(sessionId: string): Promise<void>;
   }> | undefined;

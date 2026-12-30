@@ -1036,7 +1036,7 @@ export function createExecutionRunConnectedServicesBridge(
             const retainedRun = retained.record;
             const retainedTarget = retainedRun?.state.launch?.runnerAgentTarget ?? retainedRun?.state.backendTarget;
             if (retainedRun && (retainedRun.state.sessionId !== runner.parentSessionId
-                || (readExecutionRunAgentDefinition(retainedTarget)?.id
+                || ((retainedTarget && readExecutionRunAgentDefinition(retainedTarget)?.id)
                     ?? retainedRun.state.backendId) !== agentId)) {
                 return blocked('Retained execution-run identity does not match this materialization.');
             }

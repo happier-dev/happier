@@ -21,7 +21,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
-import { nativePendingVerifiedPresentWriter, type PermissionMode } from '@/api/types';
+import { nativePendingVerifiedPresentWriter, type Metadata, type PermissionMode } from '@/api/types';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';

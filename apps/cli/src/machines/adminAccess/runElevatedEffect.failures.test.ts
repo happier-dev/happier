@@ -17,6 +17,7 @@ it.each([
     ['missing', 'native_protocol_invalid', undefined],
     ['unavailable', 'native_check_unavailable', 'required_fact_unavailable'],
     ['unsupported', 'native_check_unsupported', 'private_scope_unenforceable'],
+    ['unsupported platform', 'platform_unsupported', undefined],
     ['missing programs', 'native_check_unavailable', 'required_fact_unavailable'],
     ['terminal', 'native_effect_failed', 'validation_failed'],
     ['private reason', 'native_effect_failed', undefined],
@@ -55,6 +56,10 @@ it.each([
                         facts: { requiredFact: 'commandExecutable', missingPrograms: ['git'] } },
                 ] });
                 stdout.write(JSON.stringify({ type: 'result', result: { status: 'checked', plan } }) + '\n');
+            } else if (scenario === 'unsupported platform') {
+                const plan = MachineSetupEffectPlanV1Schema.parse({ v: 1, basis, steps,
+                    nativeFacts: [{ stepId: 'prepare', status: 'unsupported', reason: 'platform_unsupported', facts: {} }], planDigest: 'a'.repeat(64) });
+                stdout.write(JSON.stringify({ type: 'result', result: { status: 'checked', plan } }) + '\n');
             } else if (scenario === 'unclean exit after check' || scenario === 'unavailable' || scenario === 'unsupported') {
                 const plan = MachineSetupEffectPlanV1Schema.parse({ v: 1, basis, steps,
                     nativeFacts: [{ stepId: 'prepare', status: scenario === 'unclean exit after check' ? 'drifted' : scenario, reason, facts: {} }], planDigest: 'a'.repeat(64) });
@@ -87,11 +92,11 @@ it.each([
                 managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } };
         },
     });
-    const failure = { kind: reasonCode, ...(reason ? { reason } : {}),
+    const failure = { kind: scenario === 'unsupported platform' ? 'native_check_unsupported' : reasonCode, ...(reason ? { reason } : {}),
         ...(['failed apply', 'partial native apply'].includes(scenario) ? { stepId: 'prepare', phase: 'apply' } : {}),
         ...(scenario === 'missing programs' ? { requiredFact: 'commandExecutable', missingPrograms: ['getfacl', 'setfacl', 'git'],
             remedy: 'Install the ACL tools.' } : {}),
-        ...(['unavailable', 'unsupported', 'failed apply'].includes(scenario) ? {
+        ...(['unavailable', 'unsupported', 'unsupported platform', 'failed apply'].includes(scenario) ? {
             requiredFact: 'prepare', remedy: expect.stringContaining('prepare'),
         } : {}),
     };

@@ -100,7 +100,7 @@ export async function readGitTurnCommit(end: GitHeadReflogEnd | undefined): Prom
             latestCommit ??= commitFromEntry(entry);
         }
         if (boundary !== -1) {
-            if (!latestCommit || entries.lastIndexOf(newestEntry) !== boundary) return undefined;
+            if (!latestCommit || newestEntry === null || entries.lastIndexOf(newestEntry) !== boundary) return undefined;
             if (boundary === entries.length - 1 && entries.length === REFLOG_PAGE_SIZE) {
                 // A repeated opening record can straddle pages. Recheck the overlap before deciding.
                 const next = await readGitHeadReflogPage(cwd, 2, offset + boundary);

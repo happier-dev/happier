@@ -13,11 +13,11 @@ export { buildRunScopedExecutionPermissionRequestId };
 /** The tool this turn was refused last, with the Agent's own call id. */
 export type RefusedRunTool = Readonly<{ toolCallId: string; toolName: string; personRefused?: true; reasonCode?: string }>;
 
-function isNativeToolApproval(context: Readonly<{ source?: string }> | null | undefined): boolean {
+function isNativeToolApproval(context: Readonly<{ source?: string | null }> | null | undefined): boolean {
   return context?.source === NATIVE_TOOL_APPROVAL_REQUEST_SOURCE || context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE;
 }
 
-export function isOccurrenceApproval(context: Readonly<{ source?: string; lifetime?: 'turn' | 'occurrence' }> | null | undefined): boolean {
+export function isOccurrenceApproval(context: Readonly<{ source?: string | null; lifetime?: 'turn' | 'occurrence' }> | null | undefined): boolean {
   return context?.lifetime === 'occurrence' && isNativeToolApproval(context);
 }
 

@@ -78,6 +78,8 @@ export type ProjectSetupPreparationInput = Readonly<{
     configEnvironment?: Readonly<Record<string, string>>;
     profileEnvironment?: Readonly<Record<string, string>>;
     invocationEnvironment?: ProcessEnvInput;
+    /** Declared Config names whose value the host supplies at launch, so a missing value is not a refusal. */
+    suppliedConfigNames?: readonly string[];
     /** Prepared on the execution host after admission; never persisted in consent. */
     runtimeEnvironment?: Readonly<Record<string, string>>;
     /** Invocation-private snapshot shared by review, launch and declared-name discovery. */

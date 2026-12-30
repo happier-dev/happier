@@ -500,7 +500,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         return {
             rows: page, nextCursor: end < rows.length ? String(end) : null, totalCount: rows.length,
             projectFacets: { paths: [...paths].sort(), complete },
-            ...(annotationsIncomplete && { annotationsIncomplete: true }),
+            ...(annotationsIncomplete ? { annotationsIncomplete: true } : {}),
             ...(failures.size > 0 && { unavailableSources: census.flatMap(({ source }) => {
                 const row = failures.get(source);
                 return row ? [row] : [];

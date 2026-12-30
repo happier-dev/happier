@@ -11830,7 +11830,7 @@ export async function startDaemonSessionControlRuntime(
               connectedServices, lease, directory, agentId, agentTargetKey, executionMachineId: params.machineId, signal,
               homeDomainAction: createAccountServerActionDeps({
                 token: params.credentials.token, credentials: params.credentials,
-                ...(params.serverId ? { serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl } : {}),
+                serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
               }).homeDomainAction,
             });
             return { teamCredentialModel: teamModelRow.selection, connectedServices: agentConnectedServices };
@@ -15483,7 +15483,7 @@ export async function startDaemonSessionControlRuntime(
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
     const guestCaller = context?.machineAdmission !== undefined
       && context.machineAdmission.actorAccountId !== params.externalActionAccountId;
-    const guestRunner = tracked !== null && isAnotherAccountsSession(tracked, params.externalActionAccountId);
+    const guestRunner = tracked !== null && isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null);
     let requester = tracked?.scopedSessionRequester;
     if (!tracked || (!requester?.start && (guestRunner || guestCaller))) {
       requester = (await readKeptScopedSessionRequester(input.sessionId)) ?? requester;

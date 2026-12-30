@@ -182,7 +182,7 @@ export async function readCurrentRunnerOwnConversation(
   sessionId: string,
   operation: Extract<AgentRuntimeDaemonServiceOperationV1, { kind: 'own_conversation.page' | 'own_conversation.read_after' }>,
   options: Readonly<{ signal?: AbortSignal; environment?: NodeJS.ProcessEnv }> = {},
-) {
+): Promise<Extract<AgentRuntimeDaemonServiceResponseV1, { ok: true }>['result'] | null> {
   const path = (options.environment ?? sessionProcessEnvironment())[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
   if (!path) return null;
   const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({

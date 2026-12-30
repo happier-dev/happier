@@ -514,7 +514,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
     observeExecution?: RegisterActionSpecRpcHandlersParams['observeExecution'];
 }>): void {
     const bootstrapRefused = () => ({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
-    const runWithRequesterBootstrap = async (handler: RpcHandler<unknown, unknown>, input: unknown,
+    const runWithRequesterBootstrap = async (handler: (input: unknown, context: RpcHandlerContext) => unknown, input: unknown,
         context: RpcHandlerContext, custody: NonNullable<Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>>) => {
         let response: unknown;
         try {

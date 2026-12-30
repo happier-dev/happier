@@ -347,12 +347,14 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
             requiredFact: missingFact,
             remedy: `Required native fact ${missingFact} is unavailable. Check this Machine's administrator access and the named prerequisite, then retry the operation.`,
         } : {}), ...(remedy ? { remedy } : {}) };
-        return failure.reason === 'platform_unsupported' ? 'platform_unsupported' : nativeFailure.kind;
+        return nativeFailure.kind;
     };
     const rememberNativeFailure = (kind: NativeFailure['kind'], nativeReason?: string, requiredFact?: string, remedy?: string,
         context?: Pick<NativeFailure, 'stepId' | 'phase'>) => {
         const reason = MachineSetupObservationReasonV1Schema.safeParse(nativeReason);
-        return retainNativeFailure({ kind, ...(reason.success ? { reason: reason.data } : {}), requiredFact, remedy, ...context });
+        const retained = retainNativeFailure({ kind, ...(reason.success ? { reason: reason.data } : {}), requiredFact, remedy, ...context });
+        // The person needs to hear that this system can't do it; the kept failure has no reason for it.
+        return nativeReason === 'platform_unsupported' ? nativeReason : retained;
     };
     const rememberCheckedFailure = (blocked: NonNullable<ReturnType<typeof findMachineSetupBlockingObservationV1>>) => {
         const failure = readMachineSetupObservationFailureV1(blocked);

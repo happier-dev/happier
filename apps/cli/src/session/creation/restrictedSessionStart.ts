@@ -8,6 +8,8 @@ import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/con
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
 import { prepareRestrictedRunStartContentV1, prepareRestrictedWorkflowStartContentV1, prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -103,7 +105,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       const { readRequesterPoolMember } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
       return readRequesterPoolMember(input, group);
     },
-    resolvePoolTeamModel: ({ teamId, resourceId }, target, modelId) => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+    resolvePoolTeamModel: ({ teamId, resourceId }, target, modelId) => runWithServerHttpBaseUrl(serverHttpBaseUrl, async (): Promise<SessionModelSelectionV2 | ActionExecuteFailure> => {
       const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode, effectAttempted: false as const });
       const agentId = input.resolvedSessionAgent?.agentId ?? resolveBundledAgentIdFromContributionIdentity(target.identity);
       if (!agentId) return refuse('provider_incompatible_with_agent');
