@@ -19379,8 +19379,14 @@ const ja: typeof en = {
         list: 'リスト',
         board: 'ボード',
         map: 'マップ',
+        flow: 'フロー',
         timeline: 'タイムライン',
         expand: '全幅で開く',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `${name}を待っています`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => `${name}とほか${count}件を待っています`,
+        waitForNothing: ({ count }: { count: number }) => `ほかの${count}件は何も待っていません。`,
     },
     show: {
         label: '表示',

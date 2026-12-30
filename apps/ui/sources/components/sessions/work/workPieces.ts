@@ -27,6 +27,7 @@ export type WorkPieceSource = Readonly<{
     ref: WorkPieceRef;
     title: string;
     classification: PieceGroupInput;
+    blockedBy?: readonly TaskResourceAddressV1[];
     href?: string;
     workerKeys?: readonly string[];
     /** Given to this worker, who has not taken it: a name on the piece that says nothing about its state. */
@@ -52,7 +53,11 @@ export type WorkPiece = Readonly<{
     picture: WorkPiecePicture | null;
     attention?: WorkPieceCause;
     heldCount?: number;
+    /** The first piece it still waits for, and how many more. */
+    waitsFor?: Readonly<{ title: string; more: number }>;
 }>;
+
+type WorkPieceDependencyEdge = Readonly<{ from: string; to: string }>;
 
 export type WorkPieceProjection = Readonly<{
     pieces: readonly WorkPiece[];
@@ -61,6 +66,8 @@ export type WorkPieceProjection = Readonly<{
     pieceCounts: Readonly<Partial<Record<PieceGroup, number>>>;
     pieceAttention: readonly (WorkPieceCause & Readonly<{ pieceKeys: readonly string[] }>)[];
     highestPieceDependencies: readonly WorkPiece[];
+    /** Direct Task dependencies between pieces in this projection, from blocker to dependent. */
+    pieceDependencyEdges: readonly WorkPieceDependencyEdge[];
 }>;
 
 export const EMPTY_WORK_PIECE_PROJECTION: WorkPieceProjection = Object.freeze({
@@ -70,6 +77,7 @@ export const EMPTY_WORK_PIECE_PROJECTION: WorkPieceProjection = Object.freeze({
     pieceCounts: Object.freeze({}),
     pieceAttention: Object.freeze([]),
     highestPieceDependencies: Object.freeze([]),
+    pieceDependencyEdges: Object.freeze([]),
 });
 
 export function readWorkPieceKey(ref: WorkPieceRef): string {
@@ -152,7 +160,14 @@ export function projectWorkPieces(
     }
     if (rows.length === 0) return EMPTY_WORK_PIECE_PROJECTION;
 
-    const pieces = retainKeyedRows(previous?.pieces, rows, pieceKey);
+    const rowByKey = new Map(rows.map(row => [row.key, row]));
+    const blockersOf = (key: string) => [...new Set(piecesByKey.get(key)?.source.blockedBy?.map(address => readWorkPieceKey({ ...address, kind: 'task' })))]
+        .flatMap(blocker => rowByKey.get(blocker) ?? []);
+    const pieces = retainKeyedRows(previous?.pieces, rows.map((row): WorkPiece => {
+        const [first, ...more] = row.group === 'waiting' ? blockersOf(row.key).filter(({ group }) => group !== 'done') : [];
+        return first === undefined ? row : { ...row, waitsFor: { title: first.title, more: more.length } };
+    }), pieceKey);
+    const dependencyEdges: WorkPieceDependencyEdge[] = [];
     const piecesByWorkerKey = new Map<string, WorkPiece[]>();
     const counts: Partial<Record<PieceGroup, number>> = {};
     const attention = new Map<string, WorkPieceCause & { pieceKeys: string[] }>();
@@ -169,6 +184,7 @@ export function projectWorkPieces(
             if (cause) cause.pieceKeys.push(piece.key);
             else attention.set(piece.attention.key, { ...piece.attention, pieceKeys: [piece.key] });
         }
+        for (const blocker of blockersOf(piece.key)) dependencyEdges.push({ from: blocker.key, to: piece.key });
         if ((piece.heldCount ?? 0) > 0) dependencies.push(piece);
     }
     const byWorker = new Map<string, readonly WorkPiece[]>();
@@ -181,6 +197,7 @@ export function projectWorkPieces(
         pieceCounts: retainShallow(previous?.pieceCounts, counts),
         pieceAttention: retainDeep(previous?.pieceAttention, [...attention.values()]),
         highestPieceDependencies: retainShallow(previous?.highestPieceDependencies, dependencies),
+        pieceDependencyEdges: retainDeep(previous?.pieceDependencyEdges, dependencyEdges),
     };
 }
 

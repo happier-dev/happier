@@ -169,6 +169,39 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(projection.sessions.find(({ key }) => key === 'session:back')?.status.state).toBe('unread');
     }, 180_000);
 
+    it('says what a piece still waits for, and draws in Flow only pieces with something before or after them', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { WorkPieceSection } = await import('./WorkPieceRow');
+        const { SessionWorkFlow } = await import('./SessionWorkFlow');
+        const waits = (taskId: string, blockers: readonly string[]): WorkPieceSource => ({
+            ...task(taskId, 'unstarted'), classification: { state: 'unstarted', readiness: { ready: false, reason: 'blocker_not_terminal' } },
+            blockedBy: blockers.map(id => ({ ownerAccountId: 'nora', taskId: id })),
+        });
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: [agent('writer', 'running')],
+            pieceSources: [
+                task('Prices', 'completed'), task('Basket', 'started', ['writer']), task('Pictures', 'unstarted'),
+                waits('Checkout', ['Prices', 'Basket']), waits('Receipt', ['Checkout', 'Basket']),
+            ],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const piece = (title: string) => projection.pieces.find(entry => entry.title === title)!;
+        // What is done holds nothing up any more.
+        expect(piece('Checkout').waitsFor).toEqual({ title: 'Basket', more: 0 });
+        expect(piece('Receipt').waitsFor).toEqual({ title: 'Checkout', more: 1 });
+        const list = await renderScreen(<WorkPieceSection projection={projection} onOpenItem={() => {}} />);
+        expect(list.getTextContent()).toContain('sessionWork.pieces.waitsFor');
+        await list.unmount();
+
+        const flow = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={() => {}} />);
+        const drawn = flow.getTextContent();
+        for (const title of ['Prices', 'Basket', 'Checkout', 'Receipt']) expect(drawn).toContain(title);
+        expect(drawn).not.toContain('Pictures');
+        expect(drawn).toContain('sessionWork.pieces.waitForNothing');
+        await flow.unmount();
+    }, 180_000);
+
     it('leaves on the Map only whoever is on a piece, and who leads them', async () => {
         const { filterWorkProjection } = await import('./workPieces');
         const { projection } = await setup();

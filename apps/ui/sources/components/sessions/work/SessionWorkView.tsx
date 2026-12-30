@@ -85,6 +85,7 @@ import { useSessionWorkMap } from './useSessionWorkMap';
 import { showPutUnderSessionModal } from './PutUnderSessionModal';
 import { SessionCrewRowSheet } from './SessionCrewRowSheet';
 import { SessionWorkBoard } from './SessionWorkBoard';
+import { SessionWorkFlow } from './SessionWorkFlow';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { WorkPieceSection } from './WorkPieceRow';
 import { filterWorkProjection, isOnWorkPiece, selectWorkPieces } from './workPieces';
@@ -306,10 +307,13 @@ export const SessionWorkView = React.memo((props: Readonly<{
     }, [lifetime?.scope, openLauncherDetails, resolvePluginTranslation, session]);
     const onLaunchTeammate = hasSessionTeammateLauncher(session, lifetime?.scope ?? null) ? launchTeammate : null;
 
-    // List | Board | Map | Timeline are views of the same work; the choice stays for this Session on this device. Before
+    // List | Board | Map | Flow | Timeline are views of the same work; the choice stays for this Session on this device. Before
     // one is made a larger job starts with its Board, where a long list no longer says at a glance where things stand.
-    const [preferredView, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId,
+    const [chosenView, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId,
         projection && selectWorkPieces(projection, 'everything').defaultView === 'board' ? 'board' : 'list');
+    // Flow is there while something waits for something else.
+    const hasFlow = (projection?.pieceDependencyEdges.length ?? 0) > 0;
+    const preferredView = chosenView === 'flow' && !hasFlow ? 'board' : chosenView;
     const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
     const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);
     const pane = useAppPaneScope(props.scopeId, selectSessionWorkDetailsStructure);
@@ -474,6 +478,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 { id: 'list' as const, label: t('sessionWork.view.list') },
                 { id: 'board' as const, label: t('sessionWork.view.board') },
                 { id: 'map' as const, label: t('sessionWork.view.map') },
+                ...(hasFlow ? [{ id: 'flow' as const, label: t('sessionWork.view.flow') }] : []),
                 { id: 'timeline' as const, label: t('sessionWork.view.timeline') },
             ]}
             activeTabId={view}
@@ -599,8 +604,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
         : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey, rosterByItemKey }),
     [fullStateGroups, hasCrew, roles, rosterByItemKey, rowIdByItemKey]);
     const showsBoard = view === 'board' && projection !== null;
+    const showsFlow = view === 'flow' && projection !== null;
     const showsTimeline = view === 'timeline' && projection !== null;
-    const crewTree = showsBoard || showsTimeline || (view === 'map' && workMap) ? null : crewRoster;
+    const crewTree = showsBoard || showsFlow || showsTimeline || (view === 'map' && workMap) ? null : crewRoster;
     const [missingAccount, setMissingAccount] = React.useState<(CrewRowAccountMissing & {
         serverId: string | null; sessionId: string; accountId: string | undefined;
     })>();
@@ -687,7 +693,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // row the list above already shows is not drawn twice (the Map shows no rows, so there it is).
     const listedQuietSessionIds = React.useMemo(() => {
         const ids = new Set<string>();
-        if (!stateGroups || showsBoard || showsTimeline || (view === 'map' && workMap)) return ids;
+        if (!stateGroups || showsBoard || showsFlow || showsTimeline || (view === 'map' && workMap)) return ids;
         const bareRecentKeys = fullStateGroups && stateGroups !== fullStateGroups
             ? new Set(stateGroups.recent.map(item => item.key)) : null;
         const crewRecent = bareRecentKeys && fullStateGroups
@@ -830,7 +836,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
             <WriteToLeadContext.Provider value={onRevealComposer ?? null}>
             {/* The views stand on their own line above the work, and stay there while it scrolls: beside the title there is
                 no room for four of them and what is going on. */}
-            {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter ? <View style={styles.showFilter}>{showFilter}</View> : null}</View>}
+            {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter && !showsFlow ? <View style={styles.showFilter}>{showFilter}</View> : null}</View>}
             <PluginUiScrollActivityProvider tracker={nearViewport}>
             <WorkViewportContext.Provider value={workViewport.viewport}>
                 <ScrollView
@@ -958,7 +964,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     </>) : showsBoard && projection ? (<>
                         <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} />
                         <SessionWorkBoard projection={projection} show={show} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
-                    </>) : showsTimeline && projection ? (
+                    </>) : showsFlow && projection ? (
+                        <SessionWorkFlow projection={projection} onOpenItem={pressItem} />
+                    ) : showsTimeline && projection ? (
                         <SessionWorkTimeline lead={timelineLead} live={projection.summary.outstanding > 0} projection={shownWork ?? projection}
                             sessionId={props.sessionId} serverId={sessionServerId} lifetime={presented ? lifetime ?? null : null}
                             size={phone ? 'phone' : 'pane'} onOpenItem={pressItem} canOpenItem={canOpenItem} />

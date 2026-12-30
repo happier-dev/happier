@@ -216,7 +216,7 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
         let assignedToHelper = false;
         let currentAssignedTitle = assignedTitle;
         const task = (id: string, title: string, linkedTo: string | undefined, assignment?: Pick<
-            import('@happier-dev/protocol/todos/todoSessionLinkV1').TodoItemV1, 'state' | 'assignee' | 'attemptBinding' | 'claimedAt'
+            import('@happier-dev/protocol/todos/todoSessionLinkV1').TodoItemV1, 'state' | 'assignee' | 'attemptBinding' | 'claimedAt' | 'blockedBy'
         >) => {
             const destination = linkedTo === undefined ? undefined : { ...account.scope, sessionId: linkedTo };
             return TaskResourceV1Schema.parse({ ownerAccountId: accountId, taskId: id, access: 'owner',
@@ -229,9 +229,10 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
         };
         homes.answer(serverId, 'GET /v1/tasks', { select: () => ({ body: TaskResourcesListResponseV1Schema.parse({
             tasks: [
-                task(taskId, title, sessionId, { state: 'started', attemptBinding: { sessionId: helperA }, claimedAt: 2 }),
+                task(taskId, title, sessionId, { state: 'started', attemptBinding: { sessionId: helperA }, claimedAt: 2,
+                    blockedBy: [hiddenTaskId] }),
                 task('assigned-task', currentAssignedTitle, undefined, { state: 'ready_for_review',
-                    ...(assignedToHelper ? { assignee: { kind: 'session', sessionId: helperB } } : {}), }),
+                    ...(assignedToHelper ? { assignee: { kind: 'session', sessionId: helperB }, blockedBy: [taskId] } : {}), }),
                 ...(hasHiddenTaskAccess ? [task(hiddenTaskId, hiddenTitle, helperA)] : []),
             ],
             ...(!hasHiddenTaskAccess ? { unavailableTasks: [{ ownerAccountId: accountId, taskId: hiddenTaskId,
@@ -271,6 +272,7 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
                 <SessionViewLiveStatusPaneHeader {...header} />
             </SessionWorkSourcesProvider>;
         }
+        const pieceKeyFor = (pieceTitle: string) => beforeUnmount?.projection.pieces.find(piece => piece.title === pieceTitle)?.key;
         const mount = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
             <AppShellPluginUiProjectionProvider>
                 <ProjectionProbe />
@@ -335,6 +337,7 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
                 });
                 expect(pieces?.find(piece => piece.title === assignedTitle)).toBeUndefined();
                 expect(pieces?.find(piece => piece.title === hiddenTitle)?.workerKeys).toEqual([]);
+                expect(beforeUnmount?.projection.pieceDependencyEdges).toEqual([{ from: pieceKeyFor(hiddenTitle), to: pieceKeyFor(title) }]);
             });
             const layout = async (testId: string, width: number) => {
                 await act(async () => {
@@ -365,6 +368,11 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
             });
             await vi.waitFor(() => expect(beforeUnmount?.projection.piecesByWorkerKey.get(`session:${helperB}`)?.[0])
                 .toMatchObject({ title: pushedTitle, group: 'ready_for_review' }));
+            expect(beforeUnmount?.projection.pieceDependencyEdges).toHaveLength(2);
+            expect(beforeUnmount?.projection.pieceDependencyEdges).toEqual(expect.arrayContaining([
+                { from: pieceKeyFor(hiddenTitle), to: pieceKeyFor(title) },
+                { from: pieceKeyFor(title), to: pieceKeyFor(pushedTitle) },
+            ]));
             expect(taskReads() - beforePush).toBe(1);
         } finally { await screen.unmount(); }
 
@@ -378,6 +386,7 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
             expect(beforeUnmount?.projection.piecesByWorkerKey.get(`session:${helperA}`)?.map(piece => piece.title)).toEqual([title]);
             expect(beforeUnmount?.projection.piecesByWorkerKey.get(`session:${helperB}`)?.map(piece => piece.title)).toEqual([pushedTitle]);
             expect(reopened.findAll(node => node.props.accessibilityLabel === hiddenTitle)).toHaveLength(0);
+            expect(beforeUnmount?.projection.pieceDependencyEdges).toEqual([{ from: pieceKeyFor(title), to: pieceKeyFor(pushedTitle) }]);
         } finally { await reopened.unmount(); }
     } finally {
         intentsReady.resolve();

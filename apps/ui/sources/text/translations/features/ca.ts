@@ -19434,8 +19434,14 @@ const ca: typeof en = {
         list: 'Llista',
         board: 'Tauler',
         map: 'Mapa',
+        flow: 'Flux',
         timeline: 'Cronologia',
         expand: 'Obre a tota l’amplada',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `Espera ${name}`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => `Espera ${name} i ${count} més`,
+        waitForNothing: ({ count }: { count: number }) => count === 1 ? 'L’altra no espera res.' : `Les altres ${count} no esperen res.`,
     },
     show: {
         label: 'Mostra',

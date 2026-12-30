@@ -19340,8 +19340,14 @@ const zhHant: typeof en = {
         list: '清單',
         board: '看板',
         map: '地圖',
+        flow: '流程',
         timeline: '時間軸',
         expand: '以整個寬度打開',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `等待 ${name}`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => `等待 ${name} 和另外 ${count} 項`,
+        waitForNothing: ({ count }: { count: number }) => `其餘 ${count} 項無需等待。`,
     },
     show: {
         label: '顯示',

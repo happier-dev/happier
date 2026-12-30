@@ -19471,8 +19471,14 @@ const fr: typeof en = {
         list: 'Liste',
         board: 'Tableau',
         map: 'Carte',
+        flow: 'Flux',
         timeline: 'Chronologie',
         expand: 'Ouvrir sur toute la largeur',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `Attend ${name}`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => count === 1 ? `Attend ${name} et ${count} autre` : `Attend ${name} et ${count} autres`,
+        waitForNothing: ({ count }: { count: number }) => count === 1 ? 'L’autre n’attend rien.' : `Les ${count} autres n’attendent rien.`,
     },
     show: {
         label: 'Afficher',

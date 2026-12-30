@@ -19476,8 +19476,14 @@ const ru: typeof en = {
         list: 'Список',
         board: 'Доска',
         map: 'Карта',
+        flow: 'Схема',
         timeline: 'Хронология',
         expand: 'Открыть на всю ширину',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `Ждёт «${name}»`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => `Ждёт «${name}» и ещё ${count}`,
+        waitForNothing: ({ count }: { count: number }) => `Остальные ничего не ждут: ${count}.`,
     },
     show: {
         label: 'Показать',

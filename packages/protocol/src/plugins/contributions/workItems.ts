@@ -31,6 +31,7 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
   /** Native Task facts from the same authorized read, available independently of manual Session links. */
   task: z.optional(z.readonly(z.strictObject({
     address: TaskResourceAddressV1Schema,
+    blockedBy: z.optional(z.readonly(z.array(TaskResourceAddressV1Schema))),
     state: z.optional(TodoStateV1Schema),
     readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
     claim: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),

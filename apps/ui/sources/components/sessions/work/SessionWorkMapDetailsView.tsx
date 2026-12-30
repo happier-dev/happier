@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { SessionWorkMapView } from './SessionWorkMapView';
 import { SessionWorkBoard } from './SessionWorkBoard';
+import { SessionWorkFlow } from './SessionWorkFlow';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
 import { useSessionWorkMap } from './useSessionWorkMap';
@@ -24,7 +25,7 @@ import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 
 export const SESSION_WORK_MAP_DETAILS_TAB_KIND = 'sessionWorkMap';
 
-/** Work over the whole width (⤢): the Board, Map or Timeline beside the pane's List. One tab per lead Session. */
+/** Work over the whole width (⤢): the Board, Map, Flow or Timeline beside the pane's List. One tab per lead Session. */
 export function createSessionWorkMapDetailsTab(params: Readonly<{ sessionId: string }>): DetailsTab {
     return {
         key: `${SESSION_WORK_MAP_DETAILS_TAB_KIND}:${params.sessionId}`,
@@ -63,7 +64,8 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     useWorkReportContentDemand(projection?.sessions, props.serverId, presented);
     const lifetime = useSessionViewerSourceAccountLifetime() ?? null;
     const [preferred, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId, 'board');
-    const view = preferred === 'map' || preferred === 'timeline' ? preferred : 'board';
+    const hasFlow = (projection?.pieceDependencyEdges.length ?? 0) > 0;
+    const view = preferred === 'map' || preferred === 'timeline' || (preferred === 'flow' && hasFlow) ? preferred : 'board';
     const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
     const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);
     const scrollRef = React.useRef<ScrollView>(null);
@@ -104,18 +106,20 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
                     tabs={[
                         { id: 'board' as const, label: t('sessionWork.view.board') },
                         { id: 'map' as const, label: t('sessionWork.view.map') },
+                        ...(hasFlow ? [{ id: 'flow' as const, label: t('sessionWork.view.flow') }] : []),
                         { id: 'timeline' as const, label: t('sessionWork.view.timeline') },
                     ]}
                     activeTabId={view}
                     onSelectTab={setView}
                 />
-                {showFilter}
+                {view === 'flow' ? null : showFilter}
             </View>
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 && view !== 'map' ? null : view === 'board' ? <>
                 <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} onOpenItem={openItem} />
                 <SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
             </>
+                : view === 'flow' ? <SessionWorkFlow projection={projection} onOpenItem={openItem} />
                 : view === 'timeline' ? <SessionWorkTimeline lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
                     sessionId={props.sessionId} serverId={props.serverId ?? null} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} />
                 : map ? <SessionWorkMapView map={map} projection={shownWork} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />

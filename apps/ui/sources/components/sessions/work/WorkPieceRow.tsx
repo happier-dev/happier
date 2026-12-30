@@ -46,8 +46,12 @@ function findAskingWorker(piece: WorkPiece, workers: readonly WorkItem[]): WorkI
     return workers.find(worker => worker.key !== piece.assignedKey && isWorkStatusNeedsYou(worker.status));
 }
 
-/** What goes on with a piece, from whoever is on it now: what is asked, the step it is at, or that agent's own name. */
+/** What goes on with a piece: what it waits for, or from whoever is on it now: what is asked, the step it is at, or that agent's own name. */
 export function describePieceWork(piece: WorkPiece, workers: readonly WorkItem[]): string | null {
+    if (piece.waitsFor) {
+        const { title: name, more } = piece.waitsFor;
+        return more === 0 ? t('sessionWork.pieces.waitsFor', { name }) : t('sessionWork.pieces.waitsForMore', { name, count: more });
+    }
     const asking = piece.group === 'needs_you' ? findAskingWorker(piece, workers) : undefined;
     const first = asking ?? workers[0];
     if (!first) return null;

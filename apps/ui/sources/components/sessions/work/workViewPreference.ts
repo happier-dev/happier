@@ -7,7 +7,7 @@ import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domai
 import type { WorkPieceFilter } from './workPieces';
 
 /** How the one body of work can be drawn; every view reads the same projection. */
-const WORK_VIEWS = ['list', 'board', 'map', 'timeline'] as const;
+const WORK_VIEWS = ['list', 'board', 'map', 'flow', 'timeline'] as const;
 export type WorkViewKind = (typeof WORK_VIEWS)[number];
 
 const workViewPreference = createPersistentUiState<WorkViewKind | null>('session-work-view-v1',

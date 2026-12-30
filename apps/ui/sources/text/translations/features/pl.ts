@@ -19466,8 +19466,14 @@ const pl: typeof en = {
         list: 'Lista',
         board: 'Tablica',
         map: 'Mapa',
+        flow: 'Przebieg',
         timeline: 'Oś czasu',
         expand: 'Otwórz na całą szerokość',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `Czeka na: ${name}`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => `Czeka na: ${name} i jeszcze ${count}`,
+        waitForNothing: ({ count }: { count: number }) => `Pozostałe, które na nic nie czekają: ${count}.`,
     },
     show: {
         label: 'Pokaż',

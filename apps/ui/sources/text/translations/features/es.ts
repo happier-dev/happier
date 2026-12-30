@@ -19333,8 +19333,14 @@ const es: typeof en = {
         list: 'Lista',
         board: 'Tablero',
         map: 'Mapa',
+        flow: 'Flujo',
         timeline: 'Cronología',
         expand: 'Abrir a todo el ancho',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `Espera a ${name}`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => `Espera a ${name} y ${count} más`,
+        waitForNothing: ({ count }: { count: number }) => count === 1 ? 'La otra no espera nada.' : `Las otras ${count} no esperan nada.`,
     },
     show: {
         label: 'Mostrar',

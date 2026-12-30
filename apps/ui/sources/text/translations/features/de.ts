@@ -19437,8 +19437,14 @@ const de: typeof en = {
         list: 'Liste',
         board: 'Board',
         map: 'Karte',
+        flow: 'Ablauf',
         timeline: 'Zeitachse',
         expand: 'Über die ganze Breite öffnen',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `Wartet auf ${name}`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => `Wartet auf ${name} und ${count} weitere`,
+        waitForNothing: ({ count }: { count: number }) => count === 1 ? 'Der andere Teil wartet auf nichts.' : `Die anderen ${count} warten auf nichts.`,
     },
     show: {
         label: 'Anzeigen',

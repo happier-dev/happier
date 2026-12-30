@@ -209,8 +209,12 @@ async function readWorkItems(
         const state = TodoStateV1Schema.safeParse(detail?.state);
         const address = detail && inventory ? readTaskBlockerAddressV1(task.entryRef, inventory.scope.accountId) : null;
         const item: PluginWorkItemV1 = {
-            ...(address !== null ? { task: {
+            ...(address !== null && inventory !== null ? { task: {
                 address,
+                blockedBy: snapshot.relations?.blockedBy?.flatMap(ref => {
+                    const blocker = readTaskBlockerAddressV1(ref, inventory.scope.accountId);
+                    return blocker === null ? [] : [blocker];
+                }) ?? [],
                 ...(state.success ? { state: state.data } : {}),
                 ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
                 ...(detail?.claim === undefined ? {} : { claim: detail.claim.attemptBinding }),

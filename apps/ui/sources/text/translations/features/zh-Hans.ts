@@ -19319,8 +19319,14 @@ const zhHans: typeof en = {
         list: '列表',
         board: '看板',
         map: '地图',
+        flow: '流程',
         timeline: '时间线',
         expand: '以整个宽度打开',
+    },
+    pieces: {
+        waitsFor: ({ name }: { name: string }) => `等待 ${name}`,
+        waitsForMore: ({ name, count }: { name: string; count: number }) => `等待 ${name} 和另外 ${count} 项`,
+        waitForNothing: ({ count }: { count: number }) => `其余 ${count} 项无需等待。`,
     },
     show: {
         label: '显示',
