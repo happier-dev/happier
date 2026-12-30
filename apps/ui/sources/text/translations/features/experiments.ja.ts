@@ -17,11 +17,24 @@ export const experiments: ExperimentsCopy = {
   headlineSame: ({ value }) => `現在${value}`,
   headlineStays: ({ value }) => `${value}のままです`,
   headlineMeasuring: "現在の状態を測定中",
+  headlineUnmeasured: "現在の状態を測定できませんでした",
+  tallyUnmeasured: ({ count }) => count === 0 ? "何も試していません。" : "そのため比較できませんでした。",
+  nothingToCompare: "現在の状態が測定されていないため、比較できません",
+  readingProblems: {
+    missing: "コマンドは何も出力しませんでした",
+    malformed: ({ wrote }) => wrote === null ? "コマンドは測定結果をJSON形式で出力しませんでした" : `コマンドの出力は「${wrote}」で、JSON形式の測定結果ではありません`,
+    tooLong: "コマンドは測定結果以外も出力しました",
+    failed: ({ wrote }) => wrote === null ? "コマンドがエラーで終了しました" : `コマンドがエラーで終了しました：${wrote}`,
+    noVersion: "フォルダにGitのコミットがないため、どのバージョンを測定したか分かりません",
+    other: ({ named, asked }) => `測定結果の値が「${asked}」ではなく「${named}」です`,
+    unknown: "数値を読み取れませんでした",
+  },
   tally: ({ count, helped }) => count === 0 ? "まだ何も試していません。"
     : helped === 0 ? `${count}回試して、効果はありませんでした。`
     : helped === count ? (count === 1 ? "1回試して、効果がありました。" : `${count}回試して、すべて効果がありました。`)
     : `${count}回試して、${helped}回は効果がありました。`,
   compareTally: ({ count, best }) => count === 0 ? "まだ何も測定していません。"
+    : count === 1 ? best === null ? "1バージョンだけで、今日より良くありません。" : `「${best}」は今日より良いです。`
     : best === null ? `${count}バージョンのうち、今日より良いものはありません。` : `${count}バージョンのうち、「${best}」が最良です。`,
   compareBest: "最良",
   compareNotBest: "最良ではない",
@@ -93,6 +106,7 @@ export const experiments: ExperimentsCopy = {
   keepThis: "これを採用",
   keepValue: ({ value }) => `${value}を採用`,
   measureAgain: "もう一度測定",
+  repair: "修理を依頼",
   tryDifferently: "別の方法で試す",
   dontTryAgain: "これはもう試さない",
   sayNext: "次の試行への一言…",
@@ -139,6 +153,8 @@ export const experiments: ExperimentsCopy = {
     script: { title: "自分のコマンドで", line: "コマンドが測定結果を出力します" },
   },
   scriptLabel: "測定に使うもの",
+  scriptPrints: "コマンドの出力",
+  scriptPrintsLine: "測定した数値を入れて、この1行だけを出力します。3つの名前はHAPPIER_EXPERIMENT_MEASURE、_UNIT、_SUBJECTで渡されます。",
   startEnoughLabel: "十分な値",
   startEnoughLine: "これで十分です。ここまで来たら終わってかまいません。",
   startEnoughOnly: "これで十分です。",
@@ -194,6 +210,12 @@ export const experiments: ExperimentsCopy = {
   startNoteMeasure: "まず今日の状態を測定します",
   startNoteAgent: "何かを試す前に今日の数値を確認できます",
   startRefused: "この開始は受け付けられず、何も実行されていません。選んだ内容は残っています。",
+  repairRequest: ({ title, problem, command, prints }) => [
+    `実験「${title}」は今日の数値を取得できませんでした。${problem}。`,
+    `測定コマンド：${command}`,
+    `測定を直してください。コマンドは、測定した数値を入れて、このJSONの1行だけを出力する必要があります：\n${prints}`,
+    "そのあと今日の状態を測定し、もう一度実験を提案してください。私が開始します。",
+  ].join("\n\n"),
   request: ({ objective, enough, aim, bold, mustStay, limits, note }) => [
     `改善したいこと：${objective}`,
     `十分な値：${enough}。${aim === null ? "" : `目標：${aim}。`}`,

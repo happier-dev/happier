@@ -19,12 +19,25 @@ export const experiments: ExperimentsCopy = {
   headlineSame: ({ value }) => `${value} ahora`,
   headlineStays: ({ value }) => `Se queda en ${value}`,
   headlineMeasuring: "Midiendo cómo está ahora",
+  headlineUnmeasured: "Hoy no se midió",
+  tallyUnmeasured: ({ count }) => count === 0 ? "No se probó nada." : "Así que no se pudo comparar nada.",
+  nothingToCompare: "Hoy no se midió, así que no hay con qué comparar",
+  readingProblems: {
+    missing: "El comando no imprimió nada",
+    malformed: ({ wrote }) => wrote === null ? "El comando no imprimió su medición en JSON" : `El comando imprimió «${wrote}», no su medición en JSON`,
+    tooLong: "El comando imprimió más que su medición",
+    failed: ({ wrote }) => wrote === null ? "El comando terminó con un error" : `El comando terminó con un error: ${wrote}`,
+    noVersion: "La carpeta no tiene ningún commit de Git, así que nadie sabe qué versión se midió",
+    other: ({ named, asked }) => `La medición dice «${named}» en lugar de «${asked}»`,
+    unknown: "No se pudo leer ningún número",
+  },
   tally: ({ count, helped }) => count === 0 ? "Todavía no se ha probado nada."
     : count === 1 ? (helped === 1 ? "Un intento, y ayudó." : "Un intento, y no ayudó.")
     : helped === 0 ? `${intentos(count)}, ninguno ayudó.`
     : helped === count ? `${intentos(count)}, y todos ayudaron.`
     : `${intentos(count)}, ${helped} de ellos ${helped === 1 ? "ayudó" : "ayudaron"}.`,
   compareTally: ({ count, best }) => count === 0 ? "Todavía no se ha medido nada."
+    : count === 1 ? best === null ? "Una versión, y no es mejor que la de hoy." : `«${best}» es mejor que la de hoy.`
     : best === null ? `${count} versiones, y ninguna es mejor que la de hoy.` : `${count} versiones. «${best}» es la mejor.`,
   compareBest: "La mejor",
   compareNotBest: "No es la mejor",
@@ -96,6 +109,7 @@ export const experiments: ExperimentsCopy = {
   keepThis: "Conservar este",
   keepValue: ({ value }) => `Conservar ${value}`,
   measureAgain: "Medir otra vez",
+  repair: "Que lo reparen",
   tryDifferently: "Probar de otra forma",
   dontTryAgain: "No volver a probar",
   sayNext: "Di algo para el próximo intento…",
@@ -142,6 +156,8 @@ export const experiments: ExperimentsCopy = {
     script: { title: "Con mi propio comando", line: "Imprime la medición" },
   },
   scriptLabel: "Medido con",
+  scriptPrints: "Lo que imprime el comando",
+  scriptPrintsLine: "Debe imprimir esta única línea, con el número medido. Recibe los tres nombres en HAPPIER_EXPERIMENT_MEASURE, _UNIT y _SUBJECT.",
   startEnoughLabel: "Suficiente",
   startEnoughLine: "Eso es suficiente, y entonces puede parar.",
   startEnoughOnly: "Eso es suficiente.",
@@ -197,6 +213,12 @@ export const experiments: ExperimentsCopy = {
   startNoteMeasure: "Primero se mide cómo está hoy",
   startNoteAgent: "Ves el número de hoy antes de probar nada",
   startRefused: "Este inicio no se aceptó y no hay nada en marcha. Tus opciones siguen aquí.",
+  repairRequest: ({ title, problem, command, prints }) => [
+    `El experimento «${title}» no obtuvo el número de hoy. ${problem}.`,
+    `Mide con este comando: ${command}`,
+    `Repara la medición. El comando debe imprimir exactamente esta única línea de JSON, con el número medido:\n${prints}`,
+    "Después mide cómo está hoy y propón otra vez el experimento, para que pueda empezarlo.",
+  ].join("\n\n"),
   request: ({ objective, enough, aim, bold, mustStay, limits, note }) => [
     `Quiero mejorar esto: ${objective}`,
     `Suficiente es ${enough}.${aim === null ? "" : ` Objetivo: ${aim}.`}`,

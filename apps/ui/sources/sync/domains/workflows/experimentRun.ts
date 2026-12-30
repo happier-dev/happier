@@ -81,6 +81,8 @@ export type ExperimentRun = Readonly<{
     mode: 'improve' | 'compare';
     runId: string;
     state: WorkflowRunSummaryV1['state'];
+    /** The step that admitted what counts, before anything was measured. */
+    rule?: ExperimentStep;
     baseline?: ExperimentStep;
     baselineReadings: readonly ExperimentReading[];
     attempts: readonly ExperimentAttempt[];
@@ -141,7 +143,8 @@ function readStep(row: CurrentInvocation | undefined): ExperimentStep | undefine
     return {
         address: invocationAddress(index),
         lifecycle: index.lifecycle,
-        input: progress.input,
+        // An Action keeps what it was given with its execution; a step keeps it on the row.
+        input: progress.input ?? (progress.execution?.kind === 'action' ? progress.execution.input : undefined),
         ...(index.lifecycle === 'completed' ? { result: progress.result } : {}),
         reading: reportedReading(row),
         reason: progress.reason,
@@ -268,6 +271,7 @@ function hasCompleteUsage(frame: CurrentInvocation | undefined, rows: readonly C
 
 /** Project only opened facts from the same authorized Workflow occurrence. */
 export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: readonly ExperimentInvocation[]): ExperimentRun {
+    let rule: CurrentInvocation | undefined;
     let baseline: CurrentInvocation | undefined;
     let confirmation: CurrentInvocation | undefined;
     let finalResult: CurrentInvocation | undefined;
@@ -284,11 +288,14 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         if (!progress || index.runId !== run.id || lifecycle === 'superseded') continue;
         const row = { index: { ...index, lifecycle }, progress };
         const { blockId, scope } = progress.invocationPath;
+        // One starter holds both ways: the steps of the other way are recorded as skipped and say nothing about this Run.
+        if (scope.length === 0 && lifecycle === 'skipped' && blockId !== '$root') continue;
         if (scope.length === 0) {
             if (blockId === 'baseline') {
                 baseline = newest(baseline, row);
                 baselineRows.push(row);
             }
+            if (blockId === 'baseline-rule' || blockId === 'compare-rule') rule = newest(rule, row);
             if (blockId === 'confirm') confirmation = newest(confirmation, row);
             if (blockId === 'experiment-result') finalResult = newest(finalResult, row);
             if (blockId === 'confirm-measure') confirmationRows.push(row);
@@ -346,7 +353,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
             state: attemptStates[settlement.index.lifecycle],
             rule: readStep(steps['what-counts-now']),
             build: readStep(steps.build),
-            measurement: readStep(steps.measure ?? rows.find((row) => row.progress.invocationPath.blockId === 'measure')),
+            measurement: readStep(steps.measure ?? rows.find(({ progress: { invocationPath: { blockId } } }) => blockId === 'measure' || blockId === 'compare-measure')),
             evaluation: readStep(evaluation),
             readings,
             revision: compared?.revision,
@@ -369,6 +376,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         mode,
         runId: run.id,
         state: run.state,
+        rule: readStep(rule),
         baseline: readStep(baseline ?? baselineRows[0]),
         baselineReadings,
         attempts,

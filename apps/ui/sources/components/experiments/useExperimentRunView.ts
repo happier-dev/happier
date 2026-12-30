@@ -6,18 +6,19 @@ import { describeKnownWorkflowRunFailure } from '@/components/workflows/presenta
 import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
-import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun } from '@/sync/domains/workflows/experimentRun';
+import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun, type ExperimentStep } from '@/sync/domains/workflows/experimentRun';
 import { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
+import { describeExperimentReadingProblem } from './experimentCopy';
 import type { ExperimentView } from './experimentView';
 import { readExperimentView } from './experimentViewFromRun';
 
 const describeUsage = (attempt: ExperimentAttempt): string | null => attempt.usage === undefined ? null
     : formatWorkflowUsageLabel(attempt.usage, { tokens: t('usage.tokens'), input: t('usage.tokenMix.input'), output: t('usage.tokenMix.output') });
 
-const describeUnmeasured = (attempt: ExperimentAttempt): string | undefined =>
-    attempt.reason === undefined ? undefined : describeKnownWorkflowRunFailure(attempt.reason.code, attempt.reason.message)?.message ?? attempt.reason.message;
+const describeUnmeasured = ({ reason }: Pick<ExperimentStep, 'reason'>): string | undefined =>
+    reason === undefined ? undefined : describeKnownWorkflowRunFailure(reason.code, reason.message)?.message ?? reason.message;
 
 /** An experiment as its page and the list draw it, over the Run's retained rows; every row's result comes with the index, in one request. */
 export function useExperimentRunView(input: Readonly<{
@@ -40,7 +41,7 @@ export function useExperimentRunView(input: Readonly<{
         title, maxTries, paused, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
         unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
-        describeUsage, describeUnmeasured,
+        describeUsage, describeUnmeasured, describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
     }), [experiment, maxTries, paused, spending, title]);
     return { view, experiment, failure };
 }

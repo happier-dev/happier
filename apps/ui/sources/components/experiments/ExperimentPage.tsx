@@ -43,6 +43,9 @@ export function ExperimentPage(props: Readonly<{
     onKeep?: () => void;
     onReview?: () => void;
     onMeasureAgain?: () => void;
+    /** Today has no number: measure it once more, or have an agent repair the measurement. */
+    onMeasureToday?: () => void;
+    onRepair?: () => void;
     onKeepVersion?: (id: string) => void;
     /** For a version that broke something or didn't hold: kept only when the person says so. */
     onKeepAnyway?: (id: string) => void;
@@ -88,7 +91,12 @@ export function ExperimentPage(props: Readonly<{
     const spending = view.spending ? <Text variant="body" emphasis="medium" style={styles.quiet} numberOfLines={1}>{view.spending}</Text> : null;
 
     const best = readExperimentBestValue(view);
-    const ending = view.end === null ? null : view.confirmed === 'did_not_hold'
+    const ending = view.end === null ? null : view.before.problem !== undefined
+        ? <View style={styles.controls}>
+            {props.onMeasureToday ? <RoundButton testID="experiment-measure-today" size="normal" display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureToday} /> : null}
+            {props.onRepair ? <RoundButton testID="experiment-repair" size="normal" title={t('experiments.repair')} onPress={props.onRepair} /> : null}
+        </View>
+        : view.confirmed === 'did_not_hold'
         ? <View style={styles.controls}>
             {props.onMeasureAgain ? <RoundButton testID="experiment-measure-again" size="normal" display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureAgain} /> : null}
             {view.bestId !== null && best !== null && props.onKeepVersion ? <RoundButton testID="experiment-keep-remaining" size="normal" title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null}
@@ -166,6 +174,9 @@ function Now(props: Readonly<{ view: ExperimentView }>) {
     const { theme } = useUnistyles();
     const { end } = view;
     if (end !== null) {
+        if (view.before.problem !== undefined) {
+            return <NowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />} title={view.before.problem} line={t('experiments.endStays')} />;
+        }
         const best = view.tries.find((item) => item.id === view.bestId);
         const fell = view.confirmed === 'did_not_hold' ? view.tries.find((item) => item.outcome === 'not_confirmed') : undefined;
         if (fell) {

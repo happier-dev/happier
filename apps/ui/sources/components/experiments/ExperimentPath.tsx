@@ -60,7 +60,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                     <View style={[styles.pending, { bottom: small ? 2 : M.captionsHeight }]}>
                         <View style={styles.pendingStep}>
                             <Text variant="body" emphasis="medium">{view.compared ? t('experiments.today') : t('experiments.before')}</Text>
-                            <Text variant="meta" style={styles.quiet}>{t('experiments.beingMeasured')}</Text>
+                            <Text variant="meta" style={styles.quiet}>{t(view.before.problem !== undefined || view.end !== null ? 'experiments.outcomeUnmeasured' : 'experiments.beingMeasured')}</Text>
                         </View>
                     </View>
                 ) : null}

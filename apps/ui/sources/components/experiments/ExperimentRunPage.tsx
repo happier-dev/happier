@@ -3,6 +3,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
+import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -10,6 +11,8 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ExperimentMessageField, type ExperimentMessageFieldHandle } from './ExperimentMessageField';
+import { writeExperimentReadingLine } from './experimentCopy';
+import { readExperimentMeasurement } from './experimentStartInputs';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentPage } from './ExperimentPage';
 import { useExperimentRunView } from './useExperimentRunView';
@@ -45,16 +48,27 @@ export function ExperimentRunPage(props: Readonly<{
     const sessionId = run.origin.originSessionId;
     const field = React.useRef<ExperimentMessageFieldHandle>(null);
     const [sending, setSending] = React.useState(false);
-    const hand = (message: 'keep' | 'review' | 'keepAnyway', id: string | null) => {
-        const item = view?.tries.find((candidate) => candidate.id === id);
-        if (sessionId === undefined || item === undefined || sending) return;
+    const send = (message: string) => {
+        if (sessionId === undefined || sending) return;
         setSending(true);
-        fireAndForget(sendNoteToLead({ sessionId, serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId, unconfirmedTitle: t('experiments.messageUnconfirmed'),
-            message: t(`experiments.messages.${message}`, { title, version: t('experiments.messageVersion', { name: item.name, revision: item.revision ?? null }) }) }).then((failure) => {
+        fireAndForget(sendNoteToLead({ sessionId, serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId, unconfirmedTitle: t('experiments.messageUnconfirmed'), message }).then((failure) => {
             if (failure === null) onOpenSession(sessionId);
             else Modal.alert(failure.title, failure.message);
         }).finally(() => setSending(false)), { tag: 'ExperimentRunPage.hand' });
     };
+    const hand = (message: 'keep' | 'review' | 'keepAnyway', id: string | null) => {
+        const item = view?.tries.find((candidate) => candidate.id === id);
+        if (item) send(t(`experiments.messages.${message}`, { title, version: t('experiments.messageVersion', { name: item.name, revision: item.revision ?? null }) }));
+    };
+    const measurement = readExperimentMeasurement(inputs);
+    /** The Session the experiment came from repairs its measurement; one that a person started asks a new one, in the same place. */
+    const repair = (problem: string, asked: NonNullable<typeof measurement>) => {
+        const message = t('experiments.repairRequest', { title: view?.title ?? title, problem, command: asked.command, prints: writeExperimentReadingLine(asked.asked) });
+        if (sessionId !== undefined) return send(message);
+        fireAndForget(openOrdinaryNewSessionSeed({ scope: accountLifetime.scope, isCurrent: () => accountLifetime.isCurrent(),
+            seed: { prompt: message, ...(run.where ? { placement: { kind: 'exactTarget', serverId: accountLifetime.scope.serverId, machineId: run.where.machineId, directory: run.where.directory } } : {}) } }), { tag: 'ExperimentRunPage.repair' });
+    };
+    const problem = view?.before.problem;
     const begin = (message: 'messageDifferently' | 'messageDontTry') => (id: string) => {
         const item = view?.tries.find((candidate) => candidate.id === id);
         if (item) field.current?.begin(t(`experiments.${message}`, { name: item.name }));
@@ -71,7 +85,8 @@ export function ExperimentRunPage(props: Readonly<{
     if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{props.steps}</>;
     return (
         <ExperimentPage {...page} view={view}
-            {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId) })}
+            {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
+            {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {
                 messageField: <>{startStatus}<ExperimentMessageField ref={field} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime}
                     placeholder={view.end === null ? t('experiments.sayNext') : t('experiments.sayAfter')} /></>,

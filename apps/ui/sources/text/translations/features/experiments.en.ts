@@ -23,12 +23,26 @@ export const experiments = {
   headlineSame: ({ value }: Readonly<{ value: string }>) => `${value} now`,
   headlineStays: ({ value }: Readonly<{ value: string }>) => `It stays at ${value}`,
   headlineMeasuring: "Measuring how it is now",
+  headlineUnmeasured: "Today wasn’t measured",
+  tallyUnmeasured: ({ count }: Count) => count === 0 ? "Nothing was tried." : "So nothing could be compared.",
+  nothingToCompare: "Today wasn’t measured, so there’s nothing to compare it with",
+  /** Why a measurement gave no number, without a full stop. */
+  readingProblems: {
+    missing: "The command printed nothing",
+    malformed: ({ wrote }: Readonly<{ wrote: string | null }>) => wrote === null ? "The command didn’t print its measurement as JSON" : `The command printed “${wrote}”, not its measurement as JSON`,
+    tooLong: "The command printed more than its measurement",
+    failed: ({ wrote }: Readonly<{ wrote: string | null }>) => wrote === null ? "The command ended with an error" : `The command ended with an error: ${wrote}`,
+    noVersion: "The folder has no Git commit, so nobody can say which version was measured",
+    other: ({ named, asked }: Readonly<{ named: string; asked: string }>) => `The measurement says “${named}” instead of “${asked}”`,
+    unknown: "No number could be read",
+  },
   tally: ({ count, helped }: Readonly<{ count: number; helped: number }>) => count === 0 ? "Nothing has been tried yet."
     : count === 1 ? (helped === 1 ? "One try, and it helped." : "One try, and it didn’t help.")
     : helped === 0 ? `${word(count)} tries, none of them helped.`
     : helped === count ? `${word(count)} tries, and all of them helped.`
     : `${word(count)} tries, ${word(helped).toLowerCase()} of them helped.`,
   compareTally: ({ count, best }: Readonly<{ count: number; best: string | null }>) => count === 0 ? "Nothing has been measured yet."
+    : count === 1 ? best === null ? "One version, and it isn’t better than today." : `“${best}” is better than today.`
     : best === null ? `${word(count)} versions, and none is better than today.` : `${word(count)} versions. “${best}” is the best.`,
   compareBest: "The best one",
   compareNotBest: "Not the best one",
@@ -100,6 +114,7 @@ export const experiments = {
   keepThis: "Keep this one",
   keepValue: ({ value }: Readonly<{ value: string }>) => `Keep ${value}`,
   measureAgain: "Measure again",
+  repair: "Have it repaired",
   tryDifferently: "Try this differently",
   dontTryAgain: "Don’t try this again",
   sayNext: "Say something for the next try…",
@@ -147,6 +162,8 @@ export const experiments = {
     script: { title: "With my own command", line: "It prints the measurement" },
   },
   scriptLabel: "Measured with",
+  scriptPrints: "What the command prints",
+  scriptPrintsLine: "It must print this one line, with the number it measured. The three names come to it as HAPPIER_EXPERIMENT_MEASURE, _UNIT and _SUBJECT.",
   startEnoughLabel: "Good enough",
   startEnoughLine: "That’s good enough, and then it may stop.",
   startEnoughOnly: "That’s good enough.",
@@ -203,6 +220,13 @@ export const experiments = {
   startNoteMeasure: "It’s measured as it is today first",
   startNoteAgent: "You see today’s number before anything is tried",
   startRefused: "That start wasn’t accepted, and nothing is running. Your choices are still here.",
+  /** Asks an agent to repair a measurement that gave no number for today. */
+  repairRequest: ({ title, problem, command, prints }: Readonly<{ title: string; problem: string; command: string; prints: string }>) => [
+    `The experiment “${title}” didn’t get today’s number. ${problem}.`,
+    `It measures with this command: ${command}`,
+    `Repair the measurement. The command must print exactly this one line of JSON, with the number it measured:\n${prints}`,
+    "Then measure how it is today, and propose the experiment again, so that I can start it.",
+  ].join("\n\n"),
   /** Sent to a new agent, which works out the measurement and then proposes the experiment. */
   request: ({ objective, enough, aim, bold, mustStay, limits, note }: Readonly<{ objective: string; enough: string; aim: string | null; bold: string; mustStay: readonly string[]; limits: string; note: string }>) => [
     `I want to improve this: ${objective}`,

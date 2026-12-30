@@ -75,7 +75,8 @@ export type ExperimentView = Readonly<{
     chosen?: boolean;
     title: string;
     measure: ExperimentMeasure;
-    before: Readonly<{ value: number | null; readings: readonly number[] }>;
+    /** With `problem` today has no number, and says why; nothing can be compared then. */
+    before: Readonly<{ value: number | null; readings: readonly number[]; problem?: string }>;
     tries: readonly ExperimentTry[];
     current: ExperimentCurrentTry | null;
     bestId: string | null;

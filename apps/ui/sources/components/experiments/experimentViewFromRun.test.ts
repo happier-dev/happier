@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -33,7 +33,8 @@ const labels: ExperimentViewLabels = {
     title: 'Checkout experiment', maxTries: 6, paused: false, tryName: (order) => `Try ${order}`,
     versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, unanswered: 'No answer',
     target: (comparator, value) => `${comparator} ${value}`,
-    describeUsage: () => null, describeUnmeasured: (attempt) => attempt.build?.reason?.code,
+    describeUsage: () => null, describeUnmeasured: ({ reason }) => reason?.code,
+    describeReadingProblem: (problem) => JSON.stringify(problem), nothingToCompare: 'Nothing to compare with',
 };
 
 const json = (value: unknown) => StrictJsonValueSchema.parse(JSON.parse(JSON.stringify(value)));
@@ -80,7 +81,11 @@ function occurrence() {
         const sequence = String(rows.length);
         const id = `${blockId}-${sequence}`;
         const index = createWorkflowInvocationIndexFixture({ id, runId: run.id, sequence, lifecycle });
-        rows.push(retainedRow(index, blockId, scope, progress));
+        const { input, ...rest } = progress;
+        // An Action's row keeps what it was given with its execution.
+        rows.push(retainedRow(index, blockId, scope, input === undefined ? progress : { ...rest, execution: {
+            kind: 'action', localInputId: id, actionId: 'workflow.experiment.evaluate', actionRequestId: id, input: input as Record<string, JsonValue>,
+        } }));
     }
 
     function measurements(blockId: string, scope: Scope, revision: string, observations: readonly Observation[], repeatBlock: string, firstIndex = 0) {
@@ -117,12 +122,19 @@ function occurrence() {
         return { revision, name, invocations };
     }
 
+    /** One starter holds both ways; the Run records every step of the other way as skipped. */
+    function skipOtherWay(other: 'compare' | 'improve') {
+        for (const blockId of other === 'compare' ? ['compare-rule', 'compare-trials', 'compare-checks', 'evaluate-compared'] : ['baseline-rule', 'baseline-repeats', 'trials']) {
+            row(blockId, [], {}, 'skipped');
+        }
+    }
+
     function loop(outcome: WorkflowLoopOutcomeV1) {
         row('trials', [], { blockKind: 'loop', container: { kind: 'loop', mode: 'until', nextMemberIndex: '0', nextBodyBlockOrdinal: '0',
             closing: { code: 'loop_completed', outcome } } });
     }
 
-    return { execute, row, measurements, heldVersion, loop,
+    return { execute, row, measurements, heldVersion, loop, skipOtherWay,
         view: (state: WorkflowRunSummaryV1['state'] = 'succeeded') =>
             readExperimentView(projectExperimentRun(createWorkflowRunSummaryFixture({ state }), rows), labels),
     };
@@ -135,6 +147,7 @@ function improve({
     primary = speed, guards = [], repeats = 1, before = samples(primary, 3.4),
 }: { primary?: Measure; guards?: Measure[]; repeats?: number; before?: Observation[] } = {}) {
     const run = occurrence();
+    run.skipOtherWay('compare');
     const baseline = run.measurements('baseline', [], revisions[0]!, before, 'baseline-repeats');
     const config = recipe(primary, guards, repeats);
     let previous: Extract<Phase, { phase: 'rule' }>['previous'];
@@ -205,9 +218,11 @@ async function confirmVersion(run: ReturnType<typeof occurrence>, selection: unk
 
 async function compare(primary: Measure, values: [number, number, number], confirmation?: number, keepVersion = '') {
     const run = occurrence();
+    run.skipOtherWay('improve');
     const prepared = await run.execute({ phase: 'prepare_compare', ...recipe(primary, [], 1),
         versions: values.map((value, index) => run.heldVersion(index, ['Today', 'Tuned', 'Rebuilt'][index]!, primary, [value])),
     });
+    run.row('compare-rule', [], { input: json({ phase: 'prepare_compare', objective: 'Improve checkout' }), result: json(prepared) });
     if (!prepared || !('versions' in prepared) || !prepared.versions) throw new Error('Expected the named versions to be reopened');
     const input = { phase: 'evaluate_compared' as const, conditions: [primary], repeats: 1, versions: prepared.versions, keepVersion };
     const compared = await run.execute(input);
@@ -225,7 +240,8 @@ describe('experiment Run page evidence', () => {
         const run = improve({ guards: [card, receipt], before: [...samples(speed, 3.4), ...samples(card, 100), ...samples(receipt, 100)] });
         await run.trial([...samples(speed, 1.8), ...samples(card, 100), ...samples(receipt, 100)]);
         await run.trial([...samples(speed, 1.2), ...samples(card, 0), ...samples(receipt, 100)]);
-        const { before, tries, bestId } = run.view();
+        const { title, before, tries, bestId } = run.view();
+        expect(title).toBe('Improve checkout');
         expect(before.value).toBe(3.4);
         expect(bestId).toBe('trials:0');
         expect(tries).toMatchObject([
@@ -311,7 +327,7 @@ describe('experiment Run page evidence', () => {
 
     it('uses Today as the baseline and shows the other improvement as unchosen', async () => {
         const view = await compare(speed, [3.4, 2.4, 1.8], 1.7);
-        expect(view).toMatchObject({ compared: true, before: { value: 3.4 }, bestId: 'compare-trials:2', confirmed: 'held' });
+        expect(view).toMatchObject({ title: 'Improve checkout', compared: true, before: { value: 3.4 }, bestId: 'compare-trials:2', confirmed: 'held' });
         expect(view.tries.map(({ name, outcome, value }) => [name, outcome, value])).toEqual([
             ['Tuned', 'worse', 2.4], ['Rebuilt', 'kept', 1.8],
         ]);
@@ -326,6 +342,27 @@ describe('experiment Run page evidence', () => {
         const faster = await compare(throughput, [5, 6, 9]);
         expect(faster).toMatchObject({ bestId: 'compare-trials:2', measure: { lowerIsBetter: false } });
         expect(faster.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 9, outcome: 'kept' });
+    });
+
+    it.each([
+        ['printed a number and not its measurement', { reading: { kind: 'unavailable', reason: 'malformed_report' }, stdout: '\n400 ms per search\n', stderr: '' },
+            { kind: 'unreadable', reason: 'malformed_report', wrote: '400 ms per search' }],
+        ['failed', { reading: { kind: 'unavailable', reason: 'command_failed' }, stdout: 'start\n', stderr: 'at line 4\nNo such table\n' },
+            { kind: 'unreadable', reason: 'command_failed', wrote: 'No such table' }],
+        ['measured in another unit', { reading: { kind: 'value', measure: speed.measure, unit: 'ms', subject: speed.subject, period: { from: 100, to: 200 }, value: 3400, coverage: 'complete' }, stdout: '{}', stderr: '' },
+            { kind: 'other', named: 'ms', asked: 's' }],
+    ] as const)('says why today has no number when the command %s', async (_, { reading, stdout, stderr }, problem) => {
+        const run = occurrence();
+        run.skipOtherWay('compare');
+        const rule = { phase: 'rule', ...recipe(speed, [card], 1), previous: undefined, boldness: 'careful', misses: 0, strikes: 3 } as const;
+        run.row('baseline-rule', [], { input: json(rule), result: json(await run.execute(rule)) });
+        run.row('baseline', [at('baseline-repeats', 0)], { result: { exitCode: 0, stdout, stderr }, reading: {
+            source: { invocation: { runId: 'run', invocationRecordId: 'baseline', invocationAttempt: '0' }, revision: revisions[0]!, environment: 'bench', runner: 'runner' }, reading } });
+        const { before, title, tries } = run.view();
+        expect(title).toBe('Improve checkout');
+        expect(tries).toEqual([]);
+        expect(before.value).toBeNull();
+        expect(JSON.parse(before.problem ?? 'null')).toEqual(problem);
     });
 
     it.each([

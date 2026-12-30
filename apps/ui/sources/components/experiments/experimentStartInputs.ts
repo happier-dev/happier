@@ -84,6 +84,13 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
     };
 }
 
+/** What the experiment improves and the command that measures it, as the start said them. */
+export function readExperimentMeasurement(inputs: unknown): Readonly<{ command: string; asked: Pick<Measured, 'measure' | 'unit' | 'subject'> }> | null {
+    const { data } = inputsSchema.safeParse(inputs);
+    const goal = [data?.goodEnough, ...data?.conditions ?? []].find((condition): condition is Measured => condition?.kind === 'measure' && !condition.mustStay);
+    return goal && data?.measurement ? { command: data.measurement, asked: goal } : null;
+}
+
 /** The good-enough number, with as many decimals as were typed. */
 function writeGoal(draft: ExperimentStartDraft, from: Measured | undefined): Measured {
     const target = String(readExperimentNumber(draft.goodEnough) ?? 0);

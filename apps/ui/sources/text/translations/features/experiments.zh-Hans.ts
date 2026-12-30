@@ -17,11 +17,24 @@ export const experiments: ExperimentsCopy = {
   headlineSame: ({ value }) => `现在是 ${value}`,
   headlineStays: ({ value }) => `仍是 ${value}`,
   headlineMeasuring: "正在测量当前状态",
+  headlineUnmeasured: "今天的状态没有测到",
+  tallyUnmeasured: ({ count }) => count === 0 ? "没有做任何尝试。" : "所以无法比较。",
+  nothingToCompare: "今天的状态没有测到，无法比较",
+  readingProblems: {
+    missing: "命令没有输出任何内容",
+    malformed: ({ wrote }) => wrote === null ? "命令没有以 JSON 格式输出测量结果" : `命令输出了“${wrote}”，而不是 JSON 格式的测量结果`,
+    tooLong: "命令输出的内容不只是测量结果",
+    failed: ({ wrote }) => wrote === null ? "命令出错结束" : `命令出错结束：${wrote}`,
+    noVersion: "文件夹没有 Git 提交，无法知道测量的是哪个版本",
+    other: ({ named, asked }) => `测量结果写的是“${named}”，而不是“${asked}”`,
+    unknown: "没有读到数值",
+  },
   tally: ({ count, helped }) => count === 0 ? "还没有尝试过。"
     : helped === 0 ? `尝试了 ${count} 次，都没有帮助。`
     : helped === count ? (count === 1 ? "尝试了 1 次，有帮助。" : `尝试了 ${count} 次，都有帮助。`)
     : `尝试了 ${count} 次，其中 ${helped} 次有帮助。`,
   compareTally: ({ count, best }) => count === 0 ? "还没有测量。"
+    : count === 1 ? best === null ? "只有一个版本，不比今天好。" : `“${best}”比今天好。`
     : best === null ? `${count} 个版本，没有一个比今天好。` : `${count} 个版本，“${best}”最好。`,
   compareBest: "最好",
   compareNotBest: "不是最好",
@@ -93,6 +106,7 @@ export const experiments: ExperimentsCopy = {
   keepThis: "保留这个",
   keepValue: ({ value }) => `保留 ${value}`,
   measureAgain: "再次测量",
+  repair: "让人修好",
   tryDifferently: "换种方式尝试",
   dontTryAgain: "不要再尝试这个",
   sayNext: "对下一次尝试说点什么…",
@@ -139,6 +153,8 @@ export const experiments: ExperimentsCopy = {
     script: { title: "用我自己的命令", line: "命令会输出测量结果" },
   },
   scriptLabel: "测量方式",
+  scriptPrints: "命令输出的内容",
+  scriptPrintsLine: "命令只能输出这一行，并填上测得的数值。三个名称通过 HAPPIER_EXPERIMENT_MEASURE、_UNIT 和 _SUBJECT 传给它。",
   startEnoughLabel: "足够好",
   startEnoughLine: "这就足够好了，到了就可以停下。",
   startEnoughOnly: "这就足够好了。",
@@ -194,6 +210,12 @@ export const experiments: ExperimentsCopy = {
   startNoteMeasure: "会先测量今天的状态",
   startNoteAgent: "在尝试之前，你会先看到今天的数字",
   startRefused: "这次启动未被接受，没有任何内容在运行。你的选择仍在这里。",
+  repairRequest: ({ title, problem, command, prints }) => [
+    `实验“${title}”没有得到今天的数值。${problem}。`,
+    `它用这个命令测量：${command}`,
+    `请修好测量。命令必须只输出这一行 JSON，并填上测得的数值：\n${prints}`,
+    "然后测量今天的状态，再次提出实验，让我来开始。",
+  ].join("\n\n"),
   request: ({ objective, enough, aim, bold, mustStay, limits, note }) => [
     `我想改进：${objective}`,
     `足够好是${enough}。${aim === null ? "" : `目标：${aim}。`}`,

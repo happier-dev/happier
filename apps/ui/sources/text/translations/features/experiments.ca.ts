@@ -19,12 +19,25 @@ export const experiments: ExperimentsCopy = {
   headlineSame: ({ value }) => `${value} ara`,
   headlineStays: ({ value }) => `Es queda en ${value}`,
   headlineMeasuring: "S’està mesurant com està ara",
+  headlineUnmeasured: "Avui no s’ha mesurat",
+  tallyUnmeasured: ({ count }) => count === 0 ? "No s’ha provat res." : "Per això no s’ha pogut comparar res.",
+  nothingToCompare: "Avui no s’ha mesurat, així que no hi ha amb què comparar",
+  readingProblems: {
+    missing: "L’ordre no ha imprès res",
+    malformed: ({ wrote }) => wrote === null ? "L’ordre no ha imprès la seva mesura en JSON" : `L’ordre ha imprès «${wrote}», no la seva mesura en JSON`,
+    tooLong: "L’ordre ha imprès més que la seva mesura",
+    failed: ({ wrote }) => wrote === null ? "L’ordre ha acabat amb un error" : `L’ordre ha acabat amb un error: ${wrote}`,
+    noVersion: "La carpeta no té cap commit de Git, així que ningú sap quina versió s’ha mesurat",
+    other: ({ named, asked }) => `La mesura diu «${named}» en lloc de «${asked}»`,
+    unknown: "No s’ha pogut llegir cap número",
+  },
   tally: ({ count, helped }) => count === 0 ? "Encara no s’ha provat res."
     : count === 1 ? (helped === 1 ? "Un intent, i ha ajudat." : "Un intent, i no ha ajudat.")
     : helped === 0 ? `${intents(count)}, cap no ha ajudat.`
     : helped === count ? `${intents(count)}, i tots han ajudat.`
     : `${intents(count)}, ${helped} dels quals ${helped === 1 ? "ha ajudat" : "han ajudat"}.`,
   compareTally: ({ count, best }) => count === 0 ? "Encara no s’ha mesurat res."
+    : count === 1 ? best === null ? "Una versió, i no és millor que la d’avui." : `«${best}» és millor que la d’avui.`
     : best === null ? `${count} versions, i cap no és millor que la d’avui.` : `${count} versions. «${best}» és la millor.`,
   compareBest: "La millor",
   compareNotBest: "No és la millor",
@@ -96,6 +109,7 @@ export const experiments: ExperimentsCopy = {
   keepThis: "Conserva aquest",
   keepValue: ({ value }) => `Conserva ${value}`,
   measureAgain: "Torna a mesurar",
+  repair: "Fes-ho reparar",
   tryDifferently: "Prova-ho diferent",
   dontTryAgain: "No ho tornis a provar",
   sayNext: "Digues alguna cosa per al proper intent…",
@@ -142,6 +156,8 @@ export const experiments: ExperimentsCopy = {
     script: { title: "Amb la meva pròpia ordre", line: "Imprimeix la mesura" },
   },
   scriptLabel: "Mesurat amb",
+  scriptPrints: "El que imprimeix l’ordre",
+  scriptPrintsLine: "Ha d’imprimir aquesta única línia, amb el número mesurat. Rep els tres noms a HAPPIER_EXPERIMENT_MEASURE, _UNIT i _SUBJECT.",
   startEnoughLabel: "Prou bo",
   startEnoughLine: "Això és prou bo, i llavors es pot aturar.",
   startEnoughOnly: "Això és prou bo.",
@@ -197,6 +213,12 @@ export const experiments: ExperimentsCopy = {
   startNoteMeasure: "Primer es mesura com està avui",
   startNoteAgent: "Veus el número d’avui abans de provar res",
   startRefused: "Aquest inici no s’ha acceptat i no s’està executant res. Les teves opcions encara són aquí.",
+  repairRequest: ({ title, problem, command, prints }) => [
+    `L’experiment «${title}» no ha obtingut el número d’avui. ${problem}.`,
+    `Mesura amb aquesta ordre: ${command}`,
+    `Repara la mesura. L’ordre ha d’imprimir exactament aquesta única línia de JSON, amb el número mesurat:\n${prints}`,
+    "Després mesura com està avui i torna a proposar l’experiment, perquè el pugui començar.",
+  ].join("\n\n"),
   request: ({ objective, enough, aim, bold, mustStay, limits, note }) => [
     `Vull millorar això: ${objective}`,
     `Prou bo és ${enough}.${aim === null ? "" : ` Objectiu: ${aim}.`}`,

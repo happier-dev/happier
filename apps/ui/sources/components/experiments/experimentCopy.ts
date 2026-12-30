@@ -1,6 +1,7 @@
 import { t } from '@/text';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
 import { readExperimentBestValue, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
+import type { ExperimentReadingProblem } from './experimentViewFromRun';
 
 type Kind = Pick<ExperimentView, 'compared' | 'chosen'>;
 
@@ -20,6 +21,19 @@ export function describeExperimentOutcome(item: ExperimentTry, view: Kind): stri
         case 'not_confirmed': return t('experiments.outcomeNotConfirmed');
         case 'left_out': return t('experiments.outcomeLeftOut');
         case 'unmeasured': return t('experiments.outcomeUnmeasured');
+    }
+}
+
+/** Why there is no number, in the words of what the command did. */
+export function describeExperimentReadingProblem(problem: ExperimentReadingProblem): string {
+    if (problem.kind === 'other') return t('experiments.readingProblems.other', problem);
+    switch (problem.reason) {
+        case 'missing_report': return t('experiments.readingProblems.missing');
+        case 'malformed_report': return t('experiments.readingProblems.malformed', problem);
+        case 'truncated_report': return t('experiments.readingProblems.tooLong');
+        case 'command_failed': return t('experiments.readingProblems.failed', problem);
+        case 'revision_unavailable': return t('experiments.readingProblems.noVersion');
+        default: return t('experiments.readingProblems.unknown');
     }
 }
 
@@ -58,6 +72,9 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
     const best = readExperimentBestValue(view);
     const before = view.before.value;
     const bestName = view.tries.find((item) => item.id === view.bestId)?.name ?? null;
+    if (before === null && (view.end !== null || view.before.problem !== undefined)) {
+        return { sentence: t('experiments.headlineUnmeasured'), tally: t('experiments.tallyUnmeasured', { count: view.tries.length }) };
+    }
     const helped = view.tries.filter((item) => item.outcome === 'kept').length;
     return {
         sentence: before === null || best === null ? t('experiments.headlineMeasuring')
@@ -70,6 +87,12 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
 
 export function describeExperimentTime(hours: number): string {
     return hours < 1 ? t('experiments.timeMinutes', { count: Math.max(1, Math.round(hours * 60)) }) : t('experiments.timeHours', { count: Number(hours.toFixed(1)) });
+}
+
+/** The one line a measuring command prints, with the names it is asked for and a number in its place. */
+export function writeExperimentReadingLine(asked: Readonly<{ measure: string; unit: string; subject: string }>): string {
+    const at = new Date().setHours(0, 0, 0, 0);
+    return JSON.stringify({ kind: 'value', measure: asked.measure, unit: asked.unit, subject: asked.subject, period: { from: at, to: at + 1000 }, value: 2.4, coverage: 'complete' });
 }
 
 /** The person's choices as the message that asks an agent to work out the measurement and propose the experiment. */

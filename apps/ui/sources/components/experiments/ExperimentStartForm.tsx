@@ -18,7 +18,8 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ExperimentBoldnessPicture } from './ExperimentBoldnessPicture';
-import { describeExperimentTime } from './experimentCopy';
+import { CopyValueField } from '@/components/ui/copy/CopyValueField';
+import { describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import {
     EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
     type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay,
@@ -101,10 +102,14 @@ export function ExperimentStartForm(props: Readonly<{
                                 accessibilityLabel={t('experiments.measuredTitle')} testIdPrefix="experiment-start-measured" value={measuredBy}
                                 options={MEASURED_BY.map((id) => ({ id, title: t(`experiments.measuredBy.${id}.title`), subtitle: t(`experiments.measuredBy.${id}.line`) }))}
                                 onChange={(next) => { if (next && next !== measuredBy) onChange({ measurement: next === 'agent' ? null : '' }); }} />
-                            {draft.measurement !== null ? (
+                            {draft.measurement !== null ? (<>
                                 <FieldTextInput value={draft.measurement} onChangeText={(measurement) => onChange({ measurement })} accessibilityLabel={t('experiments.scriptLabel')} monospace
                                     placeholder="npm run bench -- --json" testID="experiment-start-script" />
-                            ) : null}
+                                <FieldItem label={t('experiments.scriptPrints')} supportingText={t('experiments.scriptPrintsLine')}>
+                                    <CopyValueField value={writeExperimentReadingLine({ measure: draft.objective.trim(), subject: draft.objective.trim(), unit })}
+                                        accessibilityLabel={t('experiments.scriptPrints')} testID="experiment-start-script-prints" />
+                                </FieldItem>
+                            </>) : null}
                         </View>
                     </FieldItem>
                 </>

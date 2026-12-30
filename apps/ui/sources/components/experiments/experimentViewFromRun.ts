@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 
+import type { WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { ExperimentAttempt, ExperimentReading, ExperimentRun, ExperimentStep } from '@/sync/domains/workflows/experimentRun';
 import { formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import type {
@@ -10,7 +11,7 @@ import { isLowerBetter, type ExperimentComparator } from './experimentStartDraft
 /** What the page reads from the accepted results of the starter's own steps. */
 const conditionSchema = z.object({
     id: z.string(), name: z.string(), kind: z.string(), mustStay: z.boolean(),
-    unit: z.optional(z.string()), measure: z.optional(z.string()), comparator: z.optional(z.string()), target: z.optional(z.string()),
+    unit: z.optional(z.string()), measure: z.optional(z.string()), subject: z.optional(z.string()), comparator: z.optional(z.string()), target: z.optional(z.string()),
 });
 const ruleSchema = z.object({
     conditions: z.array(conditionSchema), goodEnough: z.nullable(conditionSchema), aimFor: z.string(), repeats: z.number(), differentBeginning: z.boolean(),
@@ -30,8 +31,15 @@ const evaluationSchema = z.object({
     selectedIndex: z.optional(z.number()), keepVersion: z.optional(z.string()),
 });
 
+/** What a measuring command wrote; the reading keeps only that it couldn't be read. */
+const commandOutputSchema = z.object({ stdout: z.string(), stderr: z.string() });
+
 type Rule = z.infer<typeof ruleSchema>;
 type Condition = z.infer<typeof conditionSchema>;
+
+/** Why a measurement gave no number, with the words that show it: what the command wrote, or what it named instead. */
+export type ExperimentReadingProblem = Readonly<{ kind: 'unreadable'; reason: Extract<WorkflowReadingV1, { kind: 'unavailable' }>['reason']; wrote: string | null }>
+    | Readonly<{ kind: 'other'; named: string; asked: string }>;
 
 export type ExperimentViewLabels = Readonly<{
     title: string;
@@ -48,7 +56,10 @@ export type ExperimentViewLabels = Readonly<{
     unanswered: string;
     target: (comparator: ExperimentComparator, value: string) => string;
     describeUsage: (attempt: ExperimentAttempt) => string | null;
-    describeUnmeasured: (attempt: ExperimentAttempt) => string | undefined;
+    describeUnmeasured: (step: Pick<ExperimentStep, 'reason'>) => string | undefined;
+    describeReadingProblem: (problem: ExperimentReadingProblem) => string;
+    /** Says that this one was measured, and today wasn't. */
+    nothingToCompare: string;
 }>;
 
 function read<T>(schema: z.ZodMiniType<T>, step: ExperimentStep | undefined): T | undefined {
@@ -64,8 +75,25 @@ function middle(values: readonly number[]): number | null {
     return sorted.length % 2 === 1 ? upper : (upper + sorted[sorted.length / 2 - 1]!) / 2;
 }
 
+const NAMES = ['measure', 'unit', 'subject'] as const;
+
 function readValues(readings: readonly ExperimentReading[], primary: Condition | undefined): readonly number[] {
-    return readings.flatMap(({ reading }) => reading.kind === 'value' && (!primary?.measure || reading.measure === primary.measure) ? [reading.value] : []);
+    return readings.flatMap(({ reading }) => reading.kind === 'value' && NAMES.every((name) => !primary?.[name] || reading[name] === primary[name]) ? [reading.value] : []);
+}
+
+/** Why there is no number of what counts, although the command has run. */
+function readReadingProblem(readings: readonly ExperimentReading[], step: ExperimentStep | undefined, primary: Condition | undefined, conditions: readonly Condition[]): ExperimentReadingProblem | undefined {
+    for (const { reading } of readings) {
+        if (reading.kind === 'unavailable') {
+            const output = read(commandOutputSchema, step);
+            const lines = (reading.reason === 'command_failed' ? output?.stderr || output?.stdout : output?.stdout)?.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+            return { kind: 'unreadable', reason: reading.reason, wrote: (reading.reason === 'command_failed' ? lines?.at(-1) : lines?.[0])?.slice(0, 120) ?? null };
+        }
+        if (conditions.some((condition) => condition.kind === 'measure' && NAMES.every((name) => reading[name] === condition[name]))) continue;
+        const other = NAMES.find((name) => primary?.[name] && reading[name] !== primary[name]);
+        if (other) return { kind: 'other', named: reading[other], asked: primary![other]! };
+    }
+    return undefined;
 }
 
 /** The version the evaluator settled on: the one it kept, else the one it had measured again, else the best so far. */
@@ -144,15 +172,21 @@ function readEnd(run: ExperimentRun, reached: boolean, better: boolean): Experim
 
 /** Words and numbers for the page. Which try is best, and why one wasn't kept, was decided by the experiment's evaluator. */
 export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLabels): ExperimentView {
-    const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).findLast((item) => item !== undefined);
+    const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).findLast((item) => item !== undefined) ?? read(ruleSchema, run.rule);
     const compared = run.mode === 'compare';
-    const conditions = rule?.conditions ?? run.attempts.map((attempt) => comparedRuleSchema.safeParse(attempt.evaluation?.input).data?.conditions).find((item) => item !== undefined) ?? [];
+    const conditions = rule?.conditions ?? read(comparedRuleSchema, run.rule)?.conditions ?? run.attempts.map((attempt) => comparedRuleSchema.safeParse(attempt.evaluation?.input).data?.conditions).find((item) => item !== undefined) ?? [];
     const primary = rule?.goodEnough ?? conditions.find((condition) => condition.kind === 'measure' && !condition.mustStay);
     const beforeValues = readValues(run.baselineReadings, primary);
     const baselineUnit = run.baselineReadings.flatMap(({ reading }) => reading.kind === 'unavailable' ? [] : [reading.unit])[0];
     const measure = createMeasure(rule, primary, primary?.unit ?? baselineUnit, labels);
     const beforeEstimate = middle(beforeValues);
     let evaluatedBefore: number | null = null;
+    // Versions side by side are measured against the first of them.
+    const today = compared ? run.attempts.find((attempt) => attempt.scope.index === 0) : undefined;
+    const todayStep = run.baseline ?? today?.measurement;
+    const problem = (reading: ExperimentReadingProblem | undefined, step: ExperimentStep | undefined) => reading ? labels.describeReadingProblem(reading)
+        : step && (step.lifecycle === 'failed' || step.lifecycle === 'cancelled') ? labels.describeUnmeasured(step) : undefined;
+    const beforeProblem = beforeEstimate === null ? problem(readReadingProblem(run.baselineReadings.length ? run.baselineReadings : today?.readings ?? [], todayStep, primary, conditions), todayStep) : undefined;
     const confirmed = run.confirmation?.status ?? null;
     // Better in its try, measured again, and the evaluator kept none: nobody knows whether it holds.
     const unanswered = run.keptVersion.status === 'none' && confirmed === 'not_known';
@@ -223,7 +257,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         });
         const firstBroke = mustStay.find((entry) => entry.state === 'broke');
         const cost = labels.describeUsage(attempt);
-        const reason = outcome === 'unmeasured' ? labels.describeUnmeasured(attempt) : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
+        const reason = outcome === 'unmeasured' ? problem(measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions), attempt.measurement) ?? labels.describeUnmeasured(attempt)
+            ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined) : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
             : outcome === 'kept' && best && unanswered ? labels.unanswered : undefined;
         values.set(id, { values: measured, value });
         tries.push({
@@ -242,9 +277,9 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         }
     }
 
-    const objective = run.attempts.map((attempt) => objectiveSchema.safeParse(attempt.rule?.input).data?.objective).find((item) => item !== undefined);
+    const objective = [run.rule, ...run.attempts.map((attempt) => attempt.rule)].map((step) => objectiveSchema.safeParse(step?.input).data?.objective).find((item) => item !== undefined);
     return {
-        title: objective ?? labels.title, measure, before: { value: evaluatedBefore ?? beforeEstimate, readings: beforeValues }, tries, current, bestId,
+        title: objective ?? labels.title, measure, before: { value: evaluatedBefore ?? beforeEstimate, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,
         ...(compared ? { compared } : {}), ...(chosen && !fell ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end: readEnd(run, reached, bestId !== null || fell), confirmed,
         ...(run.confirmation?.measurementSource === 'independent' ? { confirmedByOwnCheck: true } : {}),
         ...(labels.spending ? { spending: labels.spending } : {}),
