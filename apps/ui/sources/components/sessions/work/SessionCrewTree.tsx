@@ -30,6 +30,10 @@ import { useProjectCrewReferences, type CrewReferences } from '@/hooks/projects/
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import { useSessionRunListAnswered } from '@/hooks/session/useSessionRunningExecutionRuns';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { getStorage, useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionSelector } from '@/sync/store/hooks';
@@ -49,7 +53,7 @@ import { useSessionCrewSourcePresentation } from './SessionCrewSetupRow';
 import { SessionCrewStandstillLine, SessionCrewStopAll } from './SessionCrewStopAll';
 import { useSessionCrewRowStart } from './useSessionCrewRowStart';
 import type { SessionCrewTreeRow, SessionCrewTreeStart } from './projectSessionCrewTree';
-import { useSessionWorkSources } from './sessionWorkSources';
+import { hasSessionWorkEvent, useSessionWorkSources } from './sessionWorkSources';
 import type { WorkItem, WorkStateGroups } from './workProjection';
 import { useWorkHelperPause } from './WorkHelperPause';
 import { useWorkRowDraft, WorkRowDraft } from './WorkRowDraft';
@@ -65,6 +69,7 @@ import { describeGoOnFailure, useWorkStops, type WorkStopView } from './workStop
 type TreePlace = Readonly<{ depth: number; continues: readonly boolean[]; last: boolean }>;
 
 const MARK_SIZE = ICON_SIZE.sm;
+const NOTHING_READ: StorageSubscriptionScope = Object.freeze({});
 /** The check over a mark: where it stands at the first level, how far each level goes in, and the height of a row's own two lines. */
 const CHECK_INSET = 14;
 const TREE_STEP = 24;
@@ -228,7 +233,9 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     const resolution = useServerCredentialAccountScopeResolution(props.presented && crewIds.length > 0 ? props.serverId : null);
     const crewReferences = useProjectCrewReferences(resolution.kind === 'bound' ? resolution.scope : null, crewIds);
     const started = props.inner.filter(branch => branch.starts.length > 0);
-    const pending = useNotStarted(props.inner.filter(branch => branch.starts.length === 0), props);
+    const notStarted = useNotStarted(props.inner.filter(branch => branch.starts.length === 0), props);
+    const wentOver = useWorkWentOver(props, notStarted.length > 0);
+    const pending = wentOver ? [] : notStarted;
     const automationCount = useMemberAutomationCount(props.presented && started.some(branch => branch.row.as === 'session'));
     const { onAddRow } = props;
     const [expanded, setExpanded] = React.useState(true);
@@ -278,6 +285,21 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
 function useNotStarted(rows: readonly SessionCrewTreeRow[], address: Readonly<{ sessionId: string; serverId: string; reportsRead: boolean; enabled?: boolean }>) {
     const listAnswered = useSessionRunListAnswered({ sessionId: address.sessionId, serverId: address.serverId, enabled: address.enabled ?? true });
     return rows.filter(({ row }) => row.as === 'session' ? address.reportsRead : listAnswered);
+}
+
+/**
+ * Another lead took this work over, as the line in this chat says, and nobody is led from here any more. Who has
+ * started since is only known at the new lead, so nothing is claimed here.
+ */
+function useWorkWentOver({ sessionId, serverId, groups }: Readonly<{ sessionId: string; serverId: string; groups: WorkStateGroups }>, asked: boolean): boolean {
+    const reads = asked && ![...groups.needsYou, ...groups.working, ...groups.recent].some(item => item.kind === 'session');
+    const scope = React.useMemo<StorageSubscriptionScope>(() => reads ? { sessions: [sessionId], sessionMessages: [sessionId] } : NOTHING_READ, [reads, sessionId]);
+    const messageIds = useStorage(state => reads
+        ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(serverId, sessionId))?.messageIdsOldestFirst : undefined, scope);
+    return React.useMemo(() => {
+        const transcript = messageIds && readStoredSessionTranscriptForAddress(getStorage().getState(), normalizeSessionAddress(serverId, sessionId));
+        return transcript ? hasSessionWorkEvent(messageIds, transcript.messagesById, event => event.kind === 'lead_changed') : false;
+    }, [messageIds, serverId, sessionId]);
 }
 
 function readCrewStartingAgentTargetKey(session: Session | null): string | null {

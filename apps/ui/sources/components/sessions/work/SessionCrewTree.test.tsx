@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { snapshotSessionRolesAtSpawnV1, type SessionCrewRosterV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { SESSION_WORK_EVENT_LOCAL_ID_PREFIX, SESSION_WORK_EVENT_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -80,6 +81,40 @@ it('shows the member that needs the person\u2019s own account and connects one o
         shown.mockRestore();
         await screen.unmount();
         await connection.dispose();
+    }
+});
+
+it('claims nobody has not started once another lead took over, unless helpers stayed here', async () => {
+    const initial = storage.getState();
+    const rows: SessionCrewRowV1[] = [{ rowId: 'hours', as: 'session', label: 'Hours', job: 'Opening hours' }];
+    const chat = (kind: string | null) => {
+        storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: 'home' }) }, sessionMessages: {} });
+        storage.getState().applyMessages('lead', kind === null ? [] : [{
+            role: 'event', id: 'line', seq: 1, localId: `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}line`, createdAt: 1, isSidechain: false,
+            content: { type: 'message', message: 'Codex leads from now on',
+                [SESSION_WORK_EVENT_SIDECAR_KEY]: { v: 1, kind, accountId: 'nora', helpers: [{ name: 'Codex', sessionId: 'new-lead' }] } },
+        }]);
+    };
+    const claims = async (working: readonly WorkItem[]) => {
+        const tree = projectSessionCrewTree({ rows, rowIdByItemKey: new Map(), groups: { ...NO_WORK, working } });
+        const screen = await renderScreen(<SessionCrewTree inner={tree.roots} groups={tree.groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead
+            roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
+            onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+        const shown = screen.findAllByType(ExpandableItem).some(item => item.props.testID === 'session-crew-pending');
+        await screen.unmount();
+        return shown;
+    };
+    try {
+        chat(null);
+        expect(await claims([])).toBe(true);
+        chat('paused');
+        expect(await claims([])).toBe(true);
+        chat('lead_changed');
+        expect(await claims([])).toBe(false);
+        // Only some went over: this Session still leads the others.
+        expect(await claims([session('holidays')])).toBe(true);
+    } finally {
+        storage.setState(initial, true);
     }
 });
 

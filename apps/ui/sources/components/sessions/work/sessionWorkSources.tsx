@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { readSessionWorkEventV1, SESSION_WORK_EVENT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
+import { readSessionWorkEventV1, SESSION_WORK_EVENT_LOCAL_ID_PREFIX, type SessionWorkEventV1 } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -385,17 +385,17 @@ export function SessionWorkPageOwner(props: SessionWorkPageAddress) {
     return shouldMount ? <SessionWorkPageSources {...props} fallback={fallback} /> : null;
 }
 
-function hasSavedWorkNotice(
+/** Whether the loaded chat keeps a line that says this about its helpers. */
+export function hasSessionWorkEvent(
     messageIdsOldestFirst: readonly string[],
     messagesById: Readonly<Record<string, Message>>,
-    accountId: string,
+    matches: (event: SessionWorkEventV1) => boolean,
 ): boolean {
-    // The committed save notice is evidence of a saved job while the Task owner catches up.
     for (let index = messageIdsOldestFirst.length - 1; index >= 0; index--) {
         const message = messagesById[messageIdsOldestFirst[index]!];
         if (message?.kind !== 'agent-event' || !message.localId?.startsWith(SESSION_WORK_EVENT_LOCAL_ID_PREFIX)) continue;
         const event = readSessionWorkEventV1(message.event);
-        if (event?.kind === 'saved_as_tasks' && event.accountId === accountId) return true;
+        if (event && matches(event)) return true;
     }
     return false;
 }
@@ -577,7 +577,9 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         if (!savedWorkNoticeIds || operationAccountId === null) return false;
         const transcript = readStoredSessionTranscriptForAddress(
             getStorage().getState(), normalizeSessionAddress(params.serverId, params.sessionId));
-        return transcript !== null && hasSavedWorkNotice(savedWorkNoticeIds, transcript.messagesById, operationAccountId);
+        // The committed save notice is evidence of a saved job while the Task owner catches up.
+        return transcript !== null && hasSessionWorkEvent(savedWorkNoticeIds, transcript.messagesById,
+            event => event.kind === 'saved_as_tasks' && event.accountId === operationAccountId);
     }, [operationAccountId, params.serverId, params.sessionId, savedWorkNoticeIds]);
     const workerReports = useStorage(useShallow((state) => {
         const messages = workerUpdates && readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.messagesById;
