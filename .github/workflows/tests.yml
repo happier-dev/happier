@@ -2348,6 +2348,9 @@ jobs:
           node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module
           -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
 
+      - name: Install Chromium for plugin UI browser tests
+        uses: ./.github/actions/install-ci-chromium
+
       - name: Run every plugin workspace test
         env:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
