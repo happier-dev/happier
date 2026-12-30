@@ -23866,6 +23866,7 @@ settingsSession: {
      agentHistory: ({ count }: { count: number }) => `Histórico do agente · ${count}`,
      new: "Novo chat lateral",
      unavailable: "Esta sessão não pode ser aberta no chat lateral.",
+     onlySessions: "Só as sessões podem ser abertas no chat lateral.",
    },
    machineResources: { ask: machineResourceUiTranslations.pt.ask, askSuggestions: machineResourceUiTranslations.pt.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.pt.widgets },

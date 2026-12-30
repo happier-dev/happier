@@ -5,6 +5,7 @@ import type { EntityDragItemV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { t } from '@/text';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
 import { invokeSideChatAction, registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatPresentation } from './sideChatPresentation';
@@ -61,6 +62,10 @@ describe('dropping a Session on Side Chat', () => {
             targetAvailable = false;
             item = { kind: 'session', scope, address: { serverId: scope.serverId, sessionId: 'deleted' } };
             expect(await runtime.perform('row', 'side-chat')).toMatchObject({ status: 'refused', reason: { code: 'not_found' } });
+
+            // A page that is not a Session, such as a merge request, is told so instead of being called a Session.
+            item = { kind: 'destination', scope, href: '/projects' };
+            expect(await runtime.perform('row', 'side-chat')).toMatchObject({ status: 'refused', reason: { message: t('sideChat.onlySessions') } });
 
             const foreign = { serverId: 'other-home', accountId: 'account' };
             runtime.registerSource({ id: 'foreign', scope: foreign, isCurrent: () => true,

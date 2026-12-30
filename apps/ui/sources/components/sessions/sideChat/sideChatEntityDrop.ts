@@ -48,6 +48,12 @@ function resolveLauncherSessionItem(
     return null;
 }
 
+/** Whether the item names a Session at all, on any Home: a merge request or a Project is refused in its own words. */
+function namesSession(item: EntityDragItemV1 | null): boolean {
+    return item?.kind === 'session'
+        || (item?.kind === 'destination' && matchWorkspaceDestinationRoute(item.href)?.routeKey === 'session/[id]');
+}
+
 /**
  * The Side Chat launcher as a drop place: a Session from this Home opens through `ui.side_chat.open`, the same
  * Action the menu and keyboard use, so the mounted Side Chat owner keeps every placement and availability rule.
@@ -78,7 +84,8 @@ export function createSideChatLauncherDropTarget(input: Readonly<{
             const admission: ReturnType<EntityDropTarget['resolve']> = target
                 ? { status: 'allowed', effect: { actionId: SIDE_CHAT_ACTION_IDS.open, input: { target },
                     preview: { glyph: 'open', verb: t('sideChat.openInSideChat'), target: t('sideChat.title') } } }
-                : { status: 'refused', reason: unavailable() };
+                : { status: 'refused', reason: namesSession(item.kind === 'workspace-tab' ? input.resolveWorkspaceTab?.(item.tabId) ?? null : item)
+                    ? unavailable() : { code: 'side_chat_not_a_session', message: t('sideChat.onlySessions') } };
             lastHover = item.kind !== 'workspace-tab' ? { item, admission } : null;
             return admission;
         },

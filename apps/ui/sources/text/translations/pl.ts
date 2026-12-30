@@ -23585,6 +23585,7 @@ settingsSession: {
      agentHistory: ({ count }: { count: number }) => `Historia agenta · ${count}`,
      new: "Nowy czat boczny",
      unavailable: "Tej sesji nie można otworzyć w czacie bocznym.",
+     onlySessions: "W czacie bocznym można otwierać tylko sesje.",
    },
    machineResources: { ask: machineResourceUiTranslations.pl.ask, askSuggestions: machineResourceUiTranslations.pl.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.pl.widgets },

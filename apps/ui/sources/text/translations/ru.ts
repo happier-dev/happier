@@ -23715,6 +23715,7 @@ settingsSession: {
      agentHistory: ({ count }: { count: number }) => `История агента · ${count}`,
      new: "Новый боковой чат",
      unavailable: "Эту сессию нельзя открыть в боковом чате.",
+     onlySessions: "В боковом чате можно открывать только сессии.",
    },
    machineResources: { ask: machineResourceUiTranslations.ru.ask, askSuggestions: machineResourceUiTranslations.ru.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.ru.widgets },

@@ -23396,6 +23396,7 @@ settingsSession: {
      agentHistory: ({ count }: { count: number }) => `智能体历史 · ${count}`,
      new: "新建侧边聊天",
      unavailable: "无法在侧边聊天中打开此会话。",
+     onlySessions: "侧边聊天中只能打开会话。",
    },
    machineResources: { ask: machineResourceUiTranslations.zhHans.ask, askSuggestions: machineResourceUiTranslations.zhHans.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.zhHans.widgets },

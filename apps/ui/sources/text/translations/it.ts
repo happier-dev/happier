@@ -23771,6 +23771,7 @@ settingsSession: {
      agentHistory: ({ count }: { count: number }) => `Cronologia dell’agente · ${count}`,
      new: "Nuova chat laterale",
      unavailable: "Questa sessione non può essere aperta nella chat laterale.",
+     onlySessions: "Solo le sessioni si possono aprire nella chat laterale.",
    },
    machineResources: { ask: machineResourceUiTranslations.it.ask, askSuggestions: machineResourceUiTranslations.it.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.it.widgets },

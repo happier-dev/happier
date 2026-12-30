@@ -18184,6 +18184,7 @@ settingsSession: {
     agentHistory: ({ count }: { count: number }) => `代理歷史 · ${count}`,
     new: "新增側邊聊天",
     unavailable: "無法在側邊聊天中開啟此工作階段。",
+    onlySessions: "側邊聊天中只能開啟工作階段。",
   },
   machineResources: { ask: machineResourceUiTranslations.zhHant.ask, askSuggestions: machineResourceUiTranslations.zhHant.askSuggestions },
   machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.zhHant.widgets },

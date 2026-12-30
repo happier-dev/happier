@@ -23648,6 +23648,7 @@ settingsSession: {
      agentHistory: ({ count }: { count: number }) => `Historique de l’agent · ${count}`,
      new: "Nouvelle discussion latérale",
      unavailable: "Cette session ne peut pas être ouverte dans une discussion latérale.",
+     onlySessions: "Seules les sessions peuvent s’ouvrir dans une discussion latérale.",
    },
    machineResources: { ask: machineResourceUiTranslations.fr.ask, askSuggestions: machineResourceUiTranslations.fr.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.fr.widgets },

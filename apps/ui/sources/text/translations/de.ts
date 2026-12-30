@@ -23889,6 +23889,7 @@ settingsSession: {
      agentHistory: ({ count }: { count: number }) => `Agent-Verlauf · ${count}`,
      new: "Neuer Nebenchat",
      unavailable: "Diese Session lässt sich im Nebenchat nicht öffnen.",
+     onlySessions: "Im Nebenchat lassen sich nur Sessions öffnen.",
    },
    machineResources: { ask: machineResourceUiTranslations.de.ask, askSuggestions: machineResourceUiTranslations.de.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.de.widgets },

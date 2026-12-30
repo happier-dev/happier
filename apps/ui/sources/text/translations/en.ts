@@ -436,6 +436,7 @@ const enSideChat = {
   agentHistory: ({ count }: { count: number }) => `Agent history · ${count}`,
   new: "New Side Chat",
   unavailable: "This Session can’t be opened in Side Chat.",
+  onlySessions: "Only Sessions can be opened in Side Chat.",
 };
 
 const { promptPickerTranslations } = feature_promptPickerTranslations;

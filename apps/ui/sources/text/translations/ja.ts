@@ -23685,6 +23685,7 @@ settingsSession: {
      agentHistory: ({ count }: { count: number }) => `エージェントの履歴 · ${count}`,
      new: "新しいサイドチャット",
      unavailable: "このセッションはサイドチャットで開けません。",
+     onlySessions: "サイドチャットで開けるのはセッションだけです。",
    },
    machineResources: { ask: machineResourceUiTranslations.ja.ask, askSuggestions: machineResourceUiTranslations.ja.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.ja.widgets },
