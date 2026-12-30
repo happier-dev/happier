@@ -1,3 +1,5 @@
+import { isUserShellToolInput } from '@/sync/domains/messages/userShellToolInput';
+
 export type ToolViewDetailLevel = 'title' | 'compact' | 'summary' | 'full';
 
 export function resolveToolViewDetailLevel(params: {
@@ -10,6 +12,10 @@ export function resolveToolViewDetailLevel(params: {
     const override = params.detailLevelByToolName?.[params.toolName];
     if (override === 'title' || override === 'compact' || override === 'summary' || override === 'full') {
         return override;
+    }
+
+    if (isUserShellToolInput(params.toolInput)) {
+        return params.detailLevelDefault === 'full' ? 'full' : 'summary';
     }
 
     const sessionMode = (params.toolInput as any)?._happier?.sessionMode ?? (params.toolInput as any)?._happy?.sessionMode;

@@ -1,3 +1,5 @@
+import { readClaudeShellRow } from '@happier-dev/protocol';
+
 import type { RawJSONLines } from '../types';
 
 /**
@@ -77,9 +79,9 @@ export function readClaudeControlCommandRowShape(message: RawJSONLines): ClaudeC
   if (text === null) return null;
   const trimmed = text.trim();
   if (message.isMeta === true && trimmed.startsWith('<local-command-caveat>')) return { kind: 'local_caveat' };
-  const shellInput = message.isMeta === true ? null : /^<bash-input>([\s\S]*)<\/bash-input>$/u.exec(trimmed);
-  if (shellInput) return { kind: 'shell_command', command: `!${shellInput[1]}` };
-  if (message.isMeta !== true && /^<bash-(?:stdout|stderr)>/u.test(trimmed)) return { kind: 'shell_output' };
+  const shellRow = message.isMeta === true ? null : readClaudeShellRow(text, { allowRepeatedInputTags: true });
+  if (shellRow?.kind === 'input') return { kind: 'shell_command', command: shellRow.command };
+  if (shellRow?.kind === 'output') return { kind: 'shell_output' };
   if (trimmed.startsWith(CLAUDE_CONTROL_COMMAND_TRANSCRIPT_PREFIXES[1])) return { kind: 'stdout' };
   if (!trimmed.startsWith(CLAUDE_CONTROL_COMMAND_TRANSCRIPT_PREFIXES[0])) return null;
   const nameMatch = COMMAND_NAME_TAG.exec(trimmed);

@@ -22,7 +22,7 @@ describe('createClaudeUnifiedAcceptedPromptTranscriptDiscovery', () => {
     };
   }
 
-  it.each([' echo hi', 'echo hi'])('accepts exact native bash input and completes a local command once (%j)', (command) => {
+  it.each([' echo hi', 'echo hi', "printf '%s' '</bash-input><bash-input>'"])('accepts exact native bash input and completes a local command once (%j)', (command) => {
     const completed: string[] = [];
     const consumed: RawJSONLines[] = [];
     const discovery = createClaudeUnifiedAcceptedPromptTranscriptDiscovery({

@@ -45,3 +45,4 @@ export {
   type ClaudeOauthCredentialMetadata,
   type ClaudeOauthEntitlementMetadata,
 } from './oauthProfile.js';
+export { readClaudeRelayedShellRow, readClaudeShellRow } from './shellRows.js';

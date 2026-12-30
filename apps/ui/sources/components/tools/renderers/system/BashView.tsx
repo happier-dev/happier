@@ -3,6 +3,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ToolCall } from '@/sync/domains/messages/messageTypes';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { CommandView } from '@/components/sessions/transcript/CommandView';
+import { isUserShellToolInput } from '@/sync/domains/messages/userShellToolInput';
 import { Metadata } from '@/sync/domains/state/storageTypes';
 import { extractShellCommand, stripShellCommandPreludeForDisplay } from '@happier-dev/protocol';
 import { readBashBackgroundTaskId } from '../../normalization/parse/backgroundTask';
@@ -51,16 +52,12 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
 
     const maxStreamingChars = isFullView ? 8000 : 2000;
     const maxCompletedChars = 6000;
-    const streamingStdout = parsedStreams?.stdout ? tailTextWithEllipsis(parsedStreams.stdout, maxStreamingChars) : null;
-    const streamingStderr = parsedStreams?.stderr ? tailTextWithEllipsis(parsedStreams.stderr, maxStreamingChars) : null;
-    const completedStdout =
-        parsedStreams?.stdout
-            ? (isFullView ? parsedStreams.stdout : tailTextWithEllipsis(parsedStreams.stdout, maxCompletedChars))
-            : unparsedOutput;
-    const completedStderr =
-        parsedStreams?.stderr
-            ? (isFullView ? parsedStreams.stderr : tailTextWithEllipsis(parsedStreams.stderr, maxCompletedChars))
-            : null;
+    const stdout = parsedStreams?.stdout?.trim() ? parsedStreams.stdout : null;
+    const stderr = parsedStreams?.stderr?.trim() ? parsedStreams.stderr : null;
+    const streamingStdout = stdout ? tailTextWithEllipsis(stdout, maxStreamingChars) : null;
+    const streamingStderr = stderr ? tailTextWithEllipsis(stderr, maxStreamingChars) : null;
+    const completedStdout = stdout && !isFullView ? tailTextWithEllipsis(stdout, maxCompletedChars) : stdout ?? unparsedOutput;
+    const completedStderr = stderr && !isFullView ? tailTextWithEllipsis(stderr, maxCompletedChars) : stderr;
 
     return (
         <>
@@ -70,7 +67,7 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
                     stdout={state === 'running' ? streamingStdout : (state === 'completed' ? completedStdout : null)}
                     stderr={state === 'running' ? streamingStderr : (state === 'completed' ? completedStderr : null)}
                     error={error}
-                    hideEmptyOutput
+                    hideEmptyOutput={state !== 'completed' || !isUserShellToolInput(input)}
                     fullWidth={isFullView}
                 />
                 {cwd ? (

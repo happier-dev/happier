@@ -8,6 +8,7 @@ import { log } from '@/log';
 
 export type HostedTranscriptExport = Readonly<{
     sessionId: string;
+    agentId?: string | null;
     seqs?: readonly number[];
     loadedMessages?: readonly Message[];
     format: TranscriptExportFormat;
@@ -70,6 +71,7 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
         const pagePath = { sessionId: params.sessionId, scope: 'all' as const, beforeSeq };
         const result = await runSessionMessagesPagePipeline({
             sessionId: params.sessionId,
+            agentId: params.agentId,
             sessionEncryptionMode: params.encryptionMode,
             page: { direction: 'older', ...pagePath, requestPath: buildSessionMessagesPath(pagePath) },
             purpose: 'older',

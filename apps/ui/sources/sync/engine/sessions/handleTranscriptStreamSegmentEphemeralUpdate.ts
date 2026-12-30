@@ -1,3 +1,4 @@
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ApiMessage } from '@/sync/api/types/apiTypes';
 import type { DecryptedMessage, Session } from '@/sync/domains/state/storageTypes';
 import type { SessionMessageRole } from '@happier-dev/protocol';
@@ -172,7 +173,7 @@ async function applyTranscriptStreamSegmentEphemeralUpdate(
         decrypted.localId,
         decrypted.createdAt,
         contentForNormalize,
-        { messageRole: decrypted.messageRole ?? undefined },
+        { agentId: resolveAgentIdFromSessionMetadata(session.metadata), messageRole: decrypted.messageRole ?? undefined },
     );
 
     const normalized = telemetryFields

@@ -945,6 +945,8 @@ export {
   readClaudeSlashCommandNames,
   formatClaudePeerMessageText,
   readClaudePeerMessage,
+  readClaudeRelayedShellRow,
+  readClaudeShellRow,
   type ClaudePeerMessage,
   type ClaudeActivityStatusSignal,
   type ClaudeSdkSkillsOption,

@@ -53,6 +53,22 @@ describe('CommandView (selection)', () => {
     }
   });
 
+  it('omits the prompt line when only output is known', async () => {
+    const { CommandView } = await import('./CommandView');
+
+    const { tree } = await renderScreen(<CommandView command="" stdout="hello" stderr={null} error={null} />);
+
+    expect(tree.findAllByType('Text' as any).map((node) => node.props.children)).toEqual(['hello']);
+  });
+
+  it('reports whitespace-only output as no output', async () => {
+    const { CommandView } = await import('./CommandView');
+
+    const { tree } = await renderScreen(<CommandView command="" stdout={'\n'} stderr={null} error={null} />);
+
+    expect(tree.findAllByType('Text' as any)).toHaveLength(1);
+  });
+
   it('renders legacy output text as selectable', async () => {
     const { CommandView } = await import('./CommandView');
 

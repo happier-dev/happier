@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { parsePermissionIntentAlias, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
+import { parsePermissionIntentAlias, resolveAgentIdFromSessionMetadata, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { fetchSessionTranscriptLocalIdPresence } from '@/sync/api/session/sessionMessagesApi';
 import { ensureSessionRuntimeForPendingInput } from '@/sync/ops';
@@ -1643,13 +1643,21 @@ class Sync {
           });
       }
 
-      private getMessageDecryptBatchOptions() {
+      private getSessionMessagesPageOptions() {
           return {
               initialMessageDecryptBatchSize: this.syncTuning.initialMessageDecryptBatchSize,
               messageDecryptBatchSize: this.syncTuning.messageDecryptBatchSize,
               messageDecryptYieldDelayMs: this.syncTuning.messageDecryptYieldDelayMs,
+              hydrateSessionAgent: this.hydrateSessionAgentForTranscript,
           };
       }
+
+      private hydrateSessionAgentForTranscript = async (sessionId: string, serverId?: string): Promise<string | null> => {
+          const hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, serverId });
+          return hydration.kind === 'available'
+              ? resolveAgentIdFromSessionMetadata(storage.getState().sessions[sessionId]?.metadata)
+              : null;
+      };
 
       private syncJsThreadLagTelemetryRuntime(): void {
           if (!this.jsThreadLagTelemetry) {
@@ -6072,7 +6080,7 @@ class Sync {
                           deferHistoryStartCoverage: true,
                       });
                   },
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
               // A loaded zero-row transcript is warm state, not a first-ever load. When the
@@ -6152,7 +6160,7 @@ class Sync {
                               afterSeq: cursor, expectedGap, page,
                           });
                       },
-                      ...this.getMessageDecryptBatchOptions(),
+                      ...this.getSessionMessagesPageOptions(),
                       log,
                   });
 
@@ -6196,7 +6204,7 @@ class Sync {
                               afterSeq: prefixMaxSeqBeforeSnapshot, expectedGap, page,
                           });
                       },
-                      ...this.getMessageDecryptBatchOptions(),
+                      ...this.getSessionMessagesPageOptions(),
                       log,
                   });
               },
@@ -6518,7 +6526,7 @@ class Sync {
               this.deferredForwardLoadingSessions.add(sessionId);
               return;
           }
-          const normalizedMessages = normalizeDirectTranscriptMessages(page.items);
+          const normalizedMessages = normalizeDirectTranscriptMessages(page.items, directSessionLink.providerId);
           if (options?.mode === 'replace') this.resetSessionTranscriptState(sessionId);
           let changedMessageIds: readonly string[] = [];
           if (normalizedMessages.length > 0) {
@@ -6643,7 +6651,7 @@ class Sync {
                   return 0;
               }
 
-              const normalizedMessages = normalizeDirectTranscriptMessages(tail.items);
+              const normalizedMessages = normalizeDirectTranscriptMessages(tail.items, directSessionLink.providerId);
               if (normalizedMessages.length > 0) {
                   this.applyMessages(sessionId, normalizedMessages, { notifyVoice: false });
               }
@@ -6701,11 +6709,12 @@ class Sync {
           }>,
       ): Promise<void> {
           const session = storage.getState().sessions[sessionId] ?? null;
-          if (!readDirectSessionLink(session?.metadata)) {
+          const directSessionLink = readDirectSessionLink(session?.metadata);
+          if (!directSessionLink) {
               return;
           }
 
-          const normalizedMessages = normalizeDirectTranscriptMessages(items);
+          const normalizedMessages = normalizeDirectTranscriptMessages(items, directSessionLink.providerId);
           if (normalizedMessages.length > 0) {
               const applied = this.applyMessages(sessionId, normalizedMessages, { notifyVoice: false, notifyActivity: true });
               // Keep the legacy Direct text fallback for the native and desktop apps.
@@ -6934,7 +6943,7 @@ class Sync {
                           console.error('Failed to load older direct session messages: page cursor did not advance');
                           return { loaded: 0, hasMore: true, status: 'not_ready' };
                       }
-                      const normalizedMessages = normalizeDirectTranscriptMessages(page.items);
+                      const normalizedMessages = normalizeDirectTranscriptMessages(page.items, directSessionLink.providerId);
                       let changedMessageIds: readonly string[] = [];
                       if (normalizedMessages.length > 0) {
                           changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false }).changed;
@@ -7039,7 +7048,7 @@ class Sync {
                   request: requestMessages,
                   sessionReceivedMessages: this.sessionReceivedMessages,
                   applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
 
@@ -7216,7 +7225,7 @@ class Sync {
                   getWindowState: () => this.getSessionTargetWindowState(normalizedSessionId),
                   setWindowState: (state) => this.setSessionTargetWindowState(normalizedSessionId, state),
                   now: () => Date.now(),
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
           } catch (error) {
@@ -7316,7 +7325,7 @@ class Sync {
                           { allowHasMoreInference: true },
                       );
                   },
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
               if (!shouldContinue()) return 'not_ready';
@@ -7757,7 +7766,7 @@ class Sync {
                           afterSeq, expectedGap, page,
                       });
                   },
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
 
@@ -7830,7 +7839,7 @@ class Sync {
                   sessionReceivedMessages: this.sessionReceivedMessages,
                   applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
                   onNormalizedMessages: (messages) => ingestWorkspaceMutationMessages(sessionId, messages),
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
           } catch (error) {
@@ -8468,6 +8477,7 @@ class Sync {
               hydrateSessionById: (sessionId, reason) => {
                   this.hydrateSessionShellByIdFromSocket(sessionId, reason, sourceServerId, shouldContinue);
               },
+              hydrateSessionAgent: (sessionId) => this.hydrateSessionAgentForTranscript(sessionId, sourceServerId ?? undefined),
               applyMessages: (sessionId, messages) => this.applyMessages(sessionId, messages),
                 onSessionVisible: (sessionId) => this.onSessionVisible(sessionId),
               onPendingQueueSettled: (sessionId) => this.requestTranscriptReconciliationForUncommittedLocalOutbound(

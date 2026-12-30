@@ -88,4 +88,18 @@ describe('resolveToolViewDetailLevel', () => {
 
         expect(level).toBe('summary');
     });
+
+    it('keeps the output of a shell command the user ran visible unless Bash is overridden', () => {
+        const resolve = (detailLevelDefault: 'compact' | 'full', override?: 'title') => resolveToolViewDetailLevel({
+            toolName: 'Bash',
+            toolInput: { _happier: { userShell: true } },
+            detailLevelDefault,
+            detailLevelDefaultLocalControl: 'title',
+            detailLevelByToolName: override ? { Bash: override } : {},
+        });
+
+        expect(resolve('compact')).toBe('summary');
+        expect(resolve('full')).toBe('full');
+        expect(resolve('compact', 'title')).toBe('title');
+    });
 });

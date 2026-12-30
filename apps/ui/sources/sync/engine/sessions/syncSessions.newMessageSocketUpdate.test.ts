@@ -520,6 +520,25 @@ describe('handleNewMessageSocketUpdate', () => {
         expect(onMessageGapDetected).not.toHaveBeenCalled();
     });
 
+    it('normalizes a malformed decrypted user row when the Session Agent is unknown', async () => {
+        const { params, applyMessages } = buildHarness({
+            getSessionEncryption: () => ({
+                decryptMessage: async () => ({
+                    id: 'm2',
+                    localId: null,
+                    createdAt: 1_000,
+                    content: { role: 'user', content: { type: 'text' } },
+                }),
+            }),
+        });
+
+        await handleNewMessageSocketUpdate(params);
+
+        expect(applyMessages).toHaveBeenCalledWith('s1', [expect.objectContaining({
+            id: 'm2', role: 'user', content: { type: 'text', text: '[Unparsed user message]' },
+        })]);
+    });
+
     it('applies decrypted messages when projection routing is disabled and the session is not yet hydrated', async () => {
         const { params, applyMessages, fetchSessions, markSessionMaterializedMaxSeq, applySessions } = buildHarness({
             getSession: () => undefined,
@@ -609,6 +628,25 @@ describe('handleNewMessageSocketUpdate', () => {
         expect(onNormalizedMessagesApplied).not.toHaveBeenCalled();
         expect(markSessionMaterializedMaxSeq).not.toHaveBeenCalled();
         expect(onMessageGapDetected).not.toHaveBeenCalled();
+    });
+
+    it('keeps shell-like text literal when an existing Session has no known Agent after hydration', async () => {
+        const { params, applyMessages } = buildHarness({
+            updateData: buildUpdate({
+                sid: 's1', messageId: 'shell', messageSeq: 2,
+                content: { t: 'plain', v: {
+                    role: 'user', content: { type: 'text', text: '<bash-input>pwd</bash-input>' }, meta: { sentFrom: 'cli' },
+                } },
+            }),
+            getSession: () => ({ ...buildSession('s1'), encryptionMode: 'plain' }),
+            hydrateSessionAgent: async () => null,
+        });
+
+        await handleNewMessageSocketUpdate(params);
+
+        expect(applyMessages).toHaveBeenCalledWith('s1', [expect.objectContaining({
+            id: 'shell', role: 'user', content: { type: 'text', text: '<bash-input>pwd</bash-input>' },
+        })]);
     });
 
     it('does not log an error when session encryption is missing for an unknown session (fetches sessions)', async () => {

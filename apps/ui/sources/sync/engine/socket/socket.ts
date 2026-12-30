@@ -1191,6 +1191,7 @@ export async function handleSocketUpdate(params: {
     applySessions: ApplySessions;
     fetchSessions: () => void;
     hydrateSessionById?: (sessionId: string, reason: SocketSessionHydrationReason) => void;
+    hydrateSessionAgent?: (sessionId: string) => Promise<string | null>;
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => void;
     onSessionVisible: (sessionId: string) => void;
     onPendingQueueSettled?: (sessionId: string) => void;
@@ -1229,6 +1230,7 @@ export async function handleSocketUpdate(params: {
         applySessions,
         fetchSessions,
         hydrateSessionById,
+        hydrateSessionAgent,
         applyMessages,
         onSessionVisible,
         onPendingQueueSettled,
@@ -1273,6 +1275,7 @@ export async function handleSocketUpdate(params: {
         applySessions,
         fetchSessions,
         hydrateSessionById,
+        hydrateSessionAgent,
         applyMessages,
         onSessionVisible,
         onPendingQueueSettled,
@@ -1344,6 +1347,7 @@ export async function handleUpdateContainer(params: {
     applySessions: ApplySessions;
     fetchSessions: () => void;
     hydrateSessionById?: (sessionId: string, reason: SocketSessionHydrationReason) => void;
+    hydrateSessionAgent?: (sessionId: string) => Promise<string | null>;
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => void;
     onSessionVisible: (sessionId: string) => void;
     onPendingQueueSettled?: (sessionId: string) => void;
@@ -1382,6 +1386,7 @@ export async function handleUpdateContainer(params: {
         applySessions,
         fetchSessions,
         hydrateSessionById,
+        hydrateSessionAgent,
         applyMessages,
         onSessionVisible,
         onPendingQueueSettled,
@@ -1447,6 +1452,8 @@ export async function handleUpdateContainer(params: {
             updateData,
             getSessionEncryption: (sessionId) => encryption.getSessionEncryption(sessionId),
             getSession: getSocketSessionApplyBase,
+            hydrateSessionAgent,
+            shouldContinue,
             getSessionProjection: (sessionId) => getSocketSessionApplyBase(sessionId) ?? storage.getState().sessionListRenderables[sessionId],
             applyCacheOnlySessionProjectionPatch: (patchParams) => applyCacheOnlyDurableMessageProjectionPatch({
                 ...patchParams,
@@ -1520,6 +1527,8 @@ export async function handleUpdateContainer(params: {
             updateData,
             getSessionEncryption: (sessionId) => encryption.getSessionEncryption(sessionId),
             getSession: getSocketSessionApplyBase,
+            hydrateSessionAgent,
+            shouldContinue,
             getSessionProjection: (sessionId) => getSocketSessionApplyBase(sessionId) ?? storage.getState().sessionListRenderables[sessionId],
             applyCacheOnlySessionProjectionPatch: (patchParams) => applyCacheOnlyDurableMessageProjectionPatch({
                 ...patchParams,

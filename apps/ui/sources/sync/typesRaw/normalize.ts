@@ -9,10 +9,11 @@ import {
     markSyntheticNoResponseMeta,
     SYNTHETIC_NO_RESPONSE_TEXT,
 } from '../domains/messages/syntheticNoResponseMessageMeta';
+import { USER_SHELL_TOOL_INPUT } from '../domains/messages/userShellToolInput';
 import { markUnsupportedContentMeta } from '../domains/messages/unsupportedContentMeta';
 import { hasSessionMediaRenderItems } from '../domains/sessionMedia/sessionMediaMessageMeta';
 import { rawRecordSchema, type AgentEvent, type RawAgentContent, type RawRecord, type UsageData } from './schemas';
-import { isSessionToolAnswerDeliveryMeta, normalizeClaudeActivityStatusSignal, readClaudeAgentToolResultModelId, readClaudeAssistantModelId, readClaudePeerMessage } from '@happier-dev/protocol';
+import { isSessionToolAnswerDeliveryMeta, normalizeClaudeActivityStatusSignal, readClaudeAgentToolResultModelId, readClaudeAssistantModelId, readClaudePeerMessage, readClaudeRelayedShellRow } from '@happier-dev/protocol';
 import { buildUsageDataFromTokenCountMessage } from './tokenCountUsage';
 
 // Normalized types
@@ -285,12 +286,22 @@ function normalizeContextCompactionEventData(
     return event;
 }
 
+export function isPossibleClaudeRelayedShellRow(raw: unknown): boolean {
+    if (!isPlainRecord(raw) || raw.role !== 'user' || !isPlainRecord(raw.content)) return false;
+    if (raw.content.type !== 'text' || typeof raw.content.text !== 'string') return false;
+    return readClaudeRelayedShellRow({
+        text: raw.content.text,
+        agentId: 'claude',
+        sentFrom: isPlainRecord(raw.meta) ? raw.meta.sentFrom : undefined,
+    }) !== null;
+}
+
 export function normalizeRawMessage(
     id: string,
     localId: string | null,
     createdAt: number,
     rawInput: unknown,
-    opts?: Readonly<{ seq?: number; messageRole?: SessionMessageRole | null }>,
+    opts?: Readonly<{ seq?: number; messageRole?: SessionMessageRole | null; agentId?: string | null }>,
 ): NormalizedMessage | null {
     const seq = typeof opts?.seq === 'number' && Number.isFinite(opts.seq) ? Math.trunc(opts.seq) : undefined;
 
@@ -461,13 +472,43 @@ export function normalizeRawMessage(
         if (isClaudeLocalCommandTranscriptValue(raw.content)) {
             return null;
         }
+        const shellRow = readClaudeRelayedShellRow({
+            text: raw.content.text,
+            agentId: opts?.agentId,
+            sentFrom: raw.meta?.sentFrom,
+        });
+        if (shellRow?.kind === 'output') {
+            // The row does not name its command, which can also be a prompt sent from the app, so the
+            // output gets its own card below the user's command.
+            const toolUseId = `claude-shell:${id}`;
+            return {
+                id,
+                ...(seq !== undefined ? { seq } : {}),
+                localId,
+                createdAt,
+                role: 'agent',
+                isSidechain: false,
+                content: [
+                    { type: 'tool-call', id: toolUseId, name: 'Bash', input: USER_SHELL_TOOL_INPUT, description: null, uuid: id, parentUUID: null },
+                    {
+                        type: 'tool-result',
+                        tool_use_id: toolUseId,
+                        content: { stdout: shellRow.stdout, stderr: shellRow.stderr },
+                        is_error: false,
+                        uuid: id,
+                        parentUUID: null,
+                    },
+                ],
+                meta: raw.meta,
+            };
+        }
         return {
             id,
             ...(seq !== undefined ? { seq } : {}),
             localId,
             createdAt,
             role: 'user',
-            content: raw.content,
+            content: shellRow ? { ...raw.content, text: shellRow.command } : raw.content,
             isSidechain: false,
             meta: raw.meta,
         };
