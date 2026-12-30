@@ -16,12 +16,16 @@ export const HappierTextDiffViewer = React.memo<TextDiffViewerProps>((props) => 
     const intraLineDiff = useIntraLineWordDiffConfig();
 
     const keepAnchors = props.hunks !== undefined;
-    const lines = React.useMemo(() => buildTextDiffDisplayLines({
-        oldText: props.oldText,
-        newText: props.newText,
-        contextLines,
-        intraLineDiff,
-    }, keepAnchors), [contextLines, intraLineDiff, keepAnchors, props.newText, props.oldText]);
+    const lines = React.useMemo(() => (
+        !keepAnchors && props.precomputedLines !== undefined
+            ? props.precomputedLines
+            : buildTextDiffDisplayLines({
+                oldText: props.oldText,
+                newText: props.newText,
+                contextLines,
+                intraLineDiff,
+            }, keepAnchors)
+    ), [contextLines, intraLineDiff, keepAnchors, props.newText, props.oldText, props.precomputedLines]);
 
     const view = (
         <View style={props.virtualized ? styles.virtualizedBody : undefined}>

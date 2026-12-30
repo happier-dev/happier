@@ -21,8 +21,12 @@ export function buildToolFileDiffLines(file: Readonly<{
         return buildCodeLinesFromUnifiedDiff({ unifiedDiff: file.unifiedDiff, hideFilePrelude: true, intraLineDiff });
     }
     if (typeof file.oldText !== 'string' || typeof file.newText !== 'string') return [];
-    return buildTextDiffDisplayLines({ oldText: file.oldText, newText: file.newText,
-        contextLines: fullContext ? toolDiffContextLines(file.oldText, file.newText) : 3 });
+    return buildTextDiffDisplayLines({
+        oldText: file.oldText,
+        newText: file.newText,
+        contextLines: fullContext ? toolDiffContextLines(file.oldText, file.newText) : 3,
+        intraLineDiff,
+    });
 }
 
 export function projectToolDiffLines(lines: readonly CodeLine[], prefix: string) {

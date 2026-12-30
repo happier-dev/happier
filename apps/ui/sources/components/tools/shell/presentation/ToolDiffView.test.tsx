@@ -28,6 +28,7 @@ installToolShellPresentationCommonModuleMocks({
         return createStorageModuleStub({
             useSetting: (key: string) => {
                 if (key === 'wrapLinesInDiffs') return wrapLinesSetting;
+                if (key === 'filesDiffIntraLineWordDiffEnabled') return true;
                 return undefined;
             },
             useWorkspaceReviewCommentsDrafts: () => [],
@@ -229,5 +230,41 @@ describe('ToolDiffView', () => {
         expect(props.onPressAddComment).toBeUndefined();
         expect(props.isCommentActive).toBeUndefined();
         expect(props.renderAfterLine).toBeUndefined();
+    });
+
+    it('passes matching precomputedLines to DiffViewer mode="text" when review comments are enabled and omits them otherwise', async () => {
+        const { ToolDiffView } = await toolDiffViewModule;
+        const { buildTextDiffDisplayLines } = await import('@/components/ui/code/diff/happier/textDiffDisplayLines');
+        const { INTRA_LINE_WORD_DIFF_LIMITS } = await import('@/components/ui/code/diff/useIntraLineWordDiffConfig');
+        const oldText = 'const x = 1;\n';
+        const newText = 'const x = 2;\n';
+
+        // Neither review comments nor Find active -> no precomputed lines allocated or passed.
+        reviewCommentsFeatureEnabled = false;
+        await renderScreen(React.createElement(ToolDiffView, {
+            sessionId: 'session-1',
+            filePath: 'src/foo.ts',
+            oldText,
+            newText,
+        }));
+        expect(diffViewerSpy.mock.calls.at(-1)?.[0]?.precomputedLines).toBeUndefined();
+
+        // Review comments active -> passes precomputedLines matching exact context & intra-line config.
+        reviewCommentsFeatureEnabled = true;
+        await renderScreen(React.createElement(ToolDiffView, {
+            sessionId: 'session-1',
+            filePath: 'src/foo.ts',
+            oldText,
+            newText,
+        }));
+        const props = diffViewerSpy.mock.calls.at(-1)?.[0];
+        const expected = buildTextDiffDisplayLines({
+            oldText,
+            newText,
+            contextLines: 3,
+            intraLineDiff: { enabled: true, ...INTRA_LINE_WORD_DIFF_LIMITS },
+        });
+        expect(expected[0]?.renderIntraLineDiffSegments).not.toBeNull();
+        expect(props.precomputedLines).toEqual(expected);
     });
 });

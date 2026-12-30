@@ -35,4 +35,49 @@ describe('HappierTextDiffViewer hunk separators', () => {
             ['5 unchanged lines', true], ['2 unchanged lines', true],
         ]);
     });
+
+    it('reuses precomputedLines only when hunk anchors are not requested', async () => {
+        const textDiffModule = await import('./textDiffDisplayLines');
+        const { INTRA_LINE_WORD_DIFF_LIMITS } = await import('@/components/ui/code/diff/useIntraLineWordDiffConfig');
+        const { HappierTextDiffViewer } = await import('./HappierTextDiffViewer');
+        const oldText = 'await db.payments.insert(event)';
+        const newText = 'await db.payments.upsert(event)';
+        const precomputedLines = textDiffModule.buildTextDiffDisplayLines({
+            oldText,
+            newText,
+            contextLines: 3,
+            intraLineDiff: { enabled: true, ...INTRA_LINE_WORD_DIFF_LIMITS },
+        }, false);
+
+        const buildSpy = vi.spyOn(textDiffModule, 'buildTextDiffDisplayLines');
+        try {
+            const reusedScreen = await renderScreen(
+                <HappierTextDiffViewer
+                    mode="text"
+                    oldText={oldText}
+                    newText={newText}
+                    contextLines={3}
+                    precomputedLines={precomputedLines}
+                />,
+            );
+            expect(reusedScreen.findAllByType(codeLinesViewType)[0]!.props.lines).toBe(precomputedLines);
+            expect(buildSpy).not.toHaveBeenCalled();
+
+            // When hunks are requested, keepAnchors=true must recompute anchored lines rather than reusing unanchored precomputedLines.
+            const anchoredScreen = await renderScreen(
+                <HappierTextDiffViewer
+                    mode="text"
+                    oldText={oldText}
+                    newText={newText}
+                    contextLines={3}
+                    precomputedLines={precomputedLines}
+                    hunks={{}}
+                />,
+            );
+            expect(anchoredScreen.findAllByType(codeLinesViewType)[0]!.props.lines).not.toBe(precomputedLines);
+            expect(buildSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            buildSpy.mockRestore();
+        }
+    });
 });

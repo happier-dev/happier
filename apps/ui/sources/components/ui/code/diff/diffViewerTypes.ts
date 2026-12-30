@@ -150,6 +150,7 @@ export type TextDiffViewerProps = DiffViewerBaseProps & Readonly<{
     oldText: string;
     newText: string;
     contextLines?: number;
+    precomputedLines?: readonly CodeLine[];
     /**
      * `prose`: R5, the reading face for instructions people read (two labelled sides, proportional type,
      * soft bands, no hunk headers). `code` (default) is the code diff.
