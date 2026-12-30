@@ -63,6 +63,11 @@ const { projectComposerDocumentSnapshot } = await import('@/components/sessions/
 const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
 const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput');
 const { useWorkflowMakeRepeatable } = await import('./useWorkflowMakeRepeatable');
+const { useSessionUseAgain } = await import('@/components/sessions/work/useSessionUseAgain');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { useSessionChatReveal } = await import('@/components/sessions/panes/useSessionChatReveal');
+const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+const { SessionCockpitSurfaceNavigationProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation');
 const { CommittedMessageActions } = await import('@/components/sessions/transcript/messageActions/CommittedMessageActions');
 const { resolveSelectableMessageText } = await import('@/components/sessions/transcript/messageSelection/resolveSelectableMessageText');
 const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -272,4 +277,31 @@ it.each(['unmounted', 'readOnly', 'conflict'] as const)('keeps the draft and doe
     expect(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: session.id })?.document).toMatchObject({ composer: { text: { value: expected } } });
     expect(focused).not.toHaveBeenCalled();
     expect(visibleModals()).toHaveLength(0);
+});
+
+it('Use again on an archived Session writes the request from a page without the composer and brings the chat forward', async () => {
+    const scope = { serverId: state.serverId, accountId: 'account-a' };
+    const session = createSessionFixture({ id: 'source-session', serverId: state.serverId, active: false, archivedAt: 1 });
+    getStorage().setState({ profileScope: scope, sessions: { [session.id]: session } });
+    writeExistingSessionDraft({ scope, sessionId: session.id, patch: { text: 'keep me' } });
+    const surfaces: string[] = [];
+    let latest: ReturnType<typeof useSessionUseAgain> | undefined;
+    function Host(props: Readonly<{ accessLevel?: 'view' }>) {
+        latest = useSessionUseAgain({ sessionId: session.id, serverId: state.serverId, session: { ...session, ...props },
+            accountScope: scope, iconColor: 'black', openWork: () => {}, revealChat: useSessionChatReveal(createSessionPaneScopeId(session.id, state.serverId)) });
+        return null;
+    }
+    const page = (host: React.ReactElement) => <AppPaneProvider><SessionCockpitSurfaceNavigationProvider
+        value={{ switchSurface: surface => { surfaces.push(surface); }, returnToPreviousSurface: () => {} }}>{host}</SessionCockpitSurfaceNavigationProvider></AppPaneProvider>;
+    const offered = () => latest?.item?.submenu?.readChoices?.().some(row => row.id === 'header.useAgain.workflow') === true;
+    const screen = await renderScreen(page(<Host />));
+    expect(offered()).toBe(true);
+    await act(async () => { latest!.select('header.useAgain.workflow'); });
+    const { prompt } = buildWorkflowAgentAuthoringSeed({ kind: 'repeatable', sessionId: session.id, serverId: state.serverId });
+    await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: session.id })?.document)
+        .toMatchObject({ composer: { text: { value: `keep me\n${prompt}` } } }));
+    expect(surfaces).toEqual(['chat']);
+    // Somebody who can only read the Session has no composer to ask from.
+    await screen.update(page(<Host accessLevel="view" />));
+    expect(offered()).toBe(false);
 });

@@ -35,10 +35,14 @@ export function useSessionUseAgain(input: Readonly<{
     iconColor: string;
     /** Opens the Session's Work, where the edits made to its Crew can update it. */
     openWork: () => void;
+    /** Shows the Session's chat, where the request for a Workflow waits to be sent. */
+    revealChat: () => void;
+    /** A cached Session is on screen while the rest of it loads: how it started isn't known yet. */
+    loading?: boolean;
 }>) {
-    const { sessionId, serverId, session, accountScope, iconColor } = input;
+    const { sessionId, serverId, session, accountScope, iconColor, loading = false } = input;
     const router = useRouter();
-    const workflow = useWorkflowMakeRepeatable({ sessionId, serverId });
+    const workflow = useWorkflowMakeRepeatable({ sessionId, serverId, revealsChat: true });
     const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
     const roles = React.useMemo(() => readSessionRolesV1(ownerMetadata), [ownerMetadata]);
     // A Workflow step's agents are the Workflow's.
@@ -53,8 +57,8 @@ export function useSessionUseAgain(input: Readonly<{
     const startedFrom = crewSource?.kind === 'session_edit' ? crewSource.crew : crewSource?.kind === 'crew' ? crewSource : undefined;
     const changed = crewSource?.kind === 'session_edit' && startedFrom ? crewRoles?.crew?.editedRowIds?.length ?? 0 : 0;
     const hasTeam = own && (crewRoles?.crew?.rows.length ?? 0) > 0;
-    // Asking the agent needs its composer; an archived Session has none.
-    const workflowOffered = workflow.available && !session?.archivedAt;
+    // Asking the agent needs its composer: a Session shared only to read has none, an archived one wakes on the message.
+    const workflowOffered = workflow.available && session?.accessLevel !== 'view';
 
     const readChoices = useEventCallback((): DropdownMenuItem[] => {
         const row = (id: string, icon: IconName, title: string, subtitle: string, disabled = false): DropdownMenuItem => ({
@@ -62,19 +66,22 @@ export function useSessionUseAgain(input: Readonly<{
         });
         const presetReady = own && serverId !== null && projectSessionStartPresetEditorSetup(session, serverId).status === 'ready';
         return [
-            ...(own ? [row(PRESET_ID, 'sliders-horizontal', t('crews.useAgainPreset'),
-                t(presetReady ? 'crews.saveAsPreset' : 'crews.useAgainPresetUnavailable'), !presetReady)] : []),
-            ...(hasTeam ? [row(CREW_ID, 'users', t('crews.useAgainCrew'), changed > 0 ? t('crews.changesSinceStart', { count: changed })
-                : startedFrom ? t('crews.openNamed', { name: startedFrom.crewName }) : t('crews.saveFromSession'))] : []),
-            ...(workflowOffered ? [row(WORKFLOW_ID, 'tree-structure', t('crews.useAgainWorkflow'), t('workflows.authoring.repeatableDescription'))] : []),
+            ...(own ? [row(PRESET_ID, 'sliders-horizontal', t('crews.saveAsPreset'),
+                t(presetReady ? 'crews.useAgainPreset' : loading ? 'common.loading' : 'crews.useAgainPresetUnavailable'), !presetReady)] : []),
+            ...(hasTeam ? [row(CREW_ID, 'users', startedFrom
+                ? t(changed > 0 ? 'crews.updateNamed' : 'crews.openNamed', { name: startedFrom.crewName }) : t('crews.saveFromSession'),
+                changed > 0 ? t('crews.changesSinceStart', { count: changed }) : t('crews.saveFromSessionHint'))] : []),
+            ...(workflowOffered ? [row(WORKFLOW_ID, 'tree-structure', t('crews.useAgainWorkflow'), t('crews.useAgainWorkflowHint'))] : []),
         ];
     });
     const available = own || workflowOffered;
+    // An open menu reads its rows again once the Session has loaded: a render later, when `readChoices` sees that Session.
+    const loadedForMenu = React.useDeferredValue(!loading);
     const item = React.useMemo((): DropdownMenuItem | null => available ? {
         id: SESSION_USE_AGAIN_MENU_ID, testID: SESSION_USE_AGAIN_MENU_ID, title: t('crews.useAgain'),
         icon: <Icon name="arrows-clockwise" size={16} color={iconColor} />,
         submenu: { items: [], readChoices },
-    } : null, [available, iconColor, readChoices]);
+    } : null, [available, iconColor, loadedForMenu, readChoices]);
 
     const select = useEventCallback((actionId: string): boolean => {
         if (actionId === PRESET_ID) {
@@ -85,6 +92,7 @@ export function useSessionUseAgain(input: Readonly<{
             else crewOffer?.saveAsNew();
         } else if (actionId === WORKFLOW_ID) {
             void workflow.openRepeatable();
+            input.revealChat();
         } else return false;
         return true;
     });

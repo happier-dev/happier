@@ -26,7 +26,7 @@ export function StaysBehindNotice({ removed, omittedRoleRows, testID }: Readonly
         <ItemGroup>
             <Item testID={testID} mode="info" showChevron={false} subtitleLines={0} icon={<Icon name="lock" />}
                 title={t('crews.staysBehind')}
-                subtitle={joinList([t('crews.staysBehindConversation'), ...removed.map(portableSetupOmissionLabel)])} />
+                subtitle={[t('crews.staysBehindConversation'), ...removed.map(portableSetupOmissionLabel)].join(' · ')} />
         </ItemGroup>
     </>;
 }

@@ -150,7 +150,7 @@ describe('Use again in the Session menu', () => {
         openWork.mockReset();
         let latest: ReturnType<typeof useSessionUseAgain> | undefined;
         function Host() {
-            latest = useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork,
+            latest = useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork, revealChat: () => {},
                 accountScope: { serverId, accountId: 'account' } });
             return null;
         }
@@ -173,7 +173,7 @@ describe('Use again in the Session menu', () => {
         const { serverId } = await serveCrew();
         const menu = await openUseAgain(finished(editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), builder)), serverId);
         await vi.waitFor(() => expect(menu.choices().map(row => [row.title, row.disabled]).slice(0, 2)).toEqual([
-            [t('crews.useAgainPreset'), false], [t('crews.useAgainCrew'), false],
+            [t('crews.saveAsPreset'), false], [t('crews.saveFromSession'), false],
         ]));
         await menu.select('header.useAgain.preset');
         expect(navigation.push.mock.calls.at(-1)?.[0]).toContain('fromSession=lead-session');
@@ -196,6 +196,25 @@ describe('Use again in the Session menu', () => {
             disabled: true, subtitle: t('crews.useAgainPresetUnavailable'),
         });
         expect(menu.choices().some(row => row.id === 'header.useAgain.crew')).toBe(false);
+    });
+
+    it('claims nothing about a cached Session that is still loading, and an open menu then shows what it loaded', async () => {
+        const { serverId } = await serveCrew();
+        // The open menu reads its rows while rendering, as the shared menu does.
+        const OpenMenu = ({ item }: Readonly<{ item: ReturnType<typeof useSessionUseAgain>['item'] }>) => {
+            const rows = React.useMemo(() => item?.submenu?.readChoices?.() ?? [], [item]);
+            return <>{rows.map(row => `[${String(row.title)}: ${String(row.subtitle)}]`).join('')}</>;
+        };
+        function Host({ session, loading }: Readonly<{ session: Session; loading: boolean }>) {
+            return <OpenMenu item={useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork, revealChat: () => {}, loading,
+                accountScope: { serverId, accountId: 'account' } }).item} />;
+        }
+        const text = (screen: Awaited<ReturnType<typeof renderScreen>>) => JSON.stringify(screen.tree.toJSON());
+        const screen = await renderScreen(<Host session={finished(null, false)} loading />);
+        expect(text(screen)).toContain(`[${t('crews.saveAsPreset')}: ${t('common.loading')}]`);
+        await screen.update(<Host session={finished(startedRoles())} loading={false} />);
+        await vi.waitFor(() => expect(text(screen)).toContain(`[${t('crews.saveAsPreset')}: ${t('crews.useAgainPreset')}]`));
+        expect(text(screen)).toContain(t('crews.saveFromSessionHint'));
     });
 
     it('opens the Crew the Session started from, or its Work when the Session changed it', async () => {

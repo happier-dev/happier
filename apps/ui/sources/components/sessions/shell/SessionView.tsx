@@ -147,6 +147,7 @@ import { useRegisterSessionPaneDriver } from "@/components/sessions/panes/useReg
 import { useTerminalJumpShortcut } from "@/components/sessions/terminal/jump/useTerminalJumpShortcut";
 import { useSessionAddressForSessionId, useSessionPluginRuntime, type SessionPluginRuntimeState } from "@/components/sessions/plugins/useSessionPluginRuntime";
 import { createSessionPaneScopeId } from "@/components/sessions/panes/sessionPaneScopeId";
+import { useSessionChatReveal } from "@/components/sessions/panes/useSessionChatReveal";
 import { SessionBoardControllerProvider, useMountedSessionBoardController } from "@/components/sessions/board/SessionBoardControllerProvider";
 import { SessionScreenTestIdsProvider } from "./sessionScreenTestIds";
 import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
@@ -1568,8 +1569,9 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         paneRef.current.openRight({ tabId: 'agents' });
         paneRef.current.setRightTab('agents');
     }, []);
+    const revealSessionChat = useSessionChatReveal(paneScopeId);
     const { item: useAgainItem, select: selectUseAgain } = useSessionUseAgain({ sessionId, serverId: currentSessionRouteServerId ?? null, session,
-        accountScope: sessionAccountBinding?.scope ?? null, iconColor: theme.colors.text.secondary, openWork: openSessionWork });
+        accountScope: sessionAccountBinding?.scope ?? null, iconColor: theme.colors.text.secondary, loading: routeHydrationPending, openWork: openSessionWork, revealChat: revealSessionChat });
     const handleHeaderExtraItemSelect = React.useCallback((actionId: string, anchor?: ShareSheetAnchor) => {
         if (actionId === 'header.openRunningPrograms' && programsAvailable) {
             setProgramsPanel({ key: programsKey, fromOverflow: true });

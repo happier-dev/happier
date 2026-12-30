@@ -22,8 +22,8 @@ const crew: CrewArtifactV1 = {
     lead: { rowId: 'lead', as: 'session', label: 'Release 3.0', job: 'Run the release and tell me at each merge',
         setup: { kind: 'custom', setup: { ...createEmptyCustomProfile(), preferredAgentTargetKey: buildBackendTargetKeyV2(claude) } } },
     members: [
-        { rowId: 'builder', as: 'session', label: 'Builder', job: 'Fix blockers and bump package versions', parentRowId: 'lead' },
-        { rowId: 'writer', as: 'session', label: 'Writer', job: 'Draft the release notes', parentRowId: 'lead' },
+        { rowId: 'builder', as: 'session', label: 'Builder', job: 'Fix blockers and bump package versions' },
+        { rowId: 'writer', as: 'session', label: 'Writer', job: 'Draft the release notes' },
         { rowId: 'scout', as: 'subagent', label: 'Scout', job: 'CI failures and flaky tests' },
     ],
 };
@@ -55,7 +55,7 @@ export function UseAgainSpecimen({ frame }: Readonly<{ frame: string }>) {
 function MenuFrame({ started }: Readonly<{ started: boolean }>) {
     const [open, setOpen] = React.useState(false);
     const [source] = React.useState(() => session(started));
-    const { item } = useSessionUseAgain({ sessionId: 'release', serverId: 'home', session: source, iconColor: 'gray', openWork: () => {},
+    const { item } = useSessionUseAgain({ sessionId: 'release', serverId: 'home', session: source, iconColor: 'gray', openWork: () => {}, revealChat: () => {},
         accountScope: { serverId: 'home', accountId: 'account' } });
     return <DropdownMenu open={open} onOpenChange={setOpen} onSelect={() => {}} items={item ? [item] : []}
         trigger={({ toggle }) => <RoundButton testID="use-again-open" size="small" title={t('common.more')} onPress={toggle} />} />;
