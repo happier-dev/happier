@@ -168,6 +168,20 @@ it.each([
   expect((await fixture.queryAllByRole('button')).filter(button => button.name === 'Mark as done')).toHaveLength(1);
 });
 
+it('leaves the result of an accepted Task to its changes, and keeps it where there are none to follow', async () => {
+  const accepted = (pullRequestUrl?: string) => ({ state: 'completed',
+    acceptance: { returnVersion: 3, by: { kind: 'person' as const, accountId: 'me' } },
+    earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.',
+      ...(pullRequestUrl === undefined ? {} : { pullRequestUrl }) } });
+  const linked = await mountNode(<TriageTaskReturned review={accepted('https://example.test/pull/61')} complete={null}
+    acceptedBy={{ you: true }} />, 'returned-accepted-linked');
+  expect(await linked.getByRole('link', { name: 'See the changes' })).toBeTruthy();
+  expect(await linked.queryByText('Both emails are written.')).toBeUndefined();
+  const plain = await mountNode(<TriageTaskReturned review={accepted()} complete={null} acceptedBy={{ you: true }} />, 'returned-accepted-plain');
+  expect(await plain.getByText('You accepted it.')).toBeTruthy();
+  expect(await plain.getByText('Both emails are written.')).toBeTruthy();
+});
+
 it('attributes a Run report to Save only when the result was recorded at Save', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const { source, ...localRef } = HAPPIER_TASK;

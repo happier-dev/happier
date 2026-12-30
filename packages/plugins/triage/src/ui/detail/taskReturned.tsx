@@ -132,8 +132,12 @@ export function TriageTaskReturned(props: Readonly<{
       </Row>
     </Row>
   );
-  if (complete === null) return result === null && accepted === null ? null
-    : <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>{accepted}{result}</Stack>;
+  if (complete === null) {
+    // The link leads to the result; without one, this is the only place to read it.
+    const shown = accepted !== null && changesUrl !== undefined ? null : result;
+    return shown === null && accepted === null ? null
+      : <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>{accepted}{shown}</Stack>;
+  }
   const pullRequest = acceptance?.pullRequest;
   const said = [
     props.agentName === undefined ? undefined
