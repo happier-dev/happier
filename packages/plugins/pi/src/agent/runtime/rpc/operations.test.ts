@@ -4210,7 +4210,7 @@ describe('createPiRuntimeOperations', () => {
         agentTurnId: 'provider-turn-empty',
         diagnostic: expect.objectContaining({
           code: 'pi_empty_provider_response',
-          message: expect.stringContaining('without returning an assistant message'),
+          message: expect.stringContaining('without returning an answer'),
         }),
       }),
     ]));
@@ -4283,7 +4283,7 @@ describe('createPiRuntimeOperations', () => {
     ]));
     const failedTurn = events.find((event) => event.kind === 'turn-failed');
     expect(JSON.stringify(failedTurn)).not.toContain('req_sensitive');
-    expect(JSON.stringify(failedTurn)).not.toContain('without returning an assistant message');
+    expect(JSON.stringify(failedTurn)).not.toContain('without returning an answer');
   });
 
   it('publishes the exact Provider diagnostic retained beside a retry-suppression message', async () => {

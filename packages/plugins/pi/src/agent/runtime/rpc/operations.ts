@@ -805,7 +805,7 @@ function createRuntimeOperations(params: Readonly<{
       || activeTurnHadToolRefusal || admissionOutput.hasIncompleteOutput(turn.turnId))) return false;
     const emittedAtMs = Date.now();
     settledTurnFailure = new Error(providerFailure?.diagnostic.sanitizedPreview
-      ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.');
+      ?? 'The agent finished without returning an answer.');
     if (providerFailure?.failureCause) Object.assign(settledTurnFailure, { failureCause: providerFailure.failureCause });
     admissionOutput.emit({
       kind: 'turn-failed',
@@ -1079,7 +1079,7 @@ function createRuntimeOperations(params: Readonly<{
       stopping: turn !== null && pendingCancellation?.turnId === turn.turnId,
       nowMs: () => Date.now(),
     });
-    if (projectedEvents.some((event) => event.kind === 'message-delta')) {
+    if (projectedEvents.some((event) => event.kind === 'message-delta' && event.channel === 'assistant')) {
       activeTurnAssistantMessageObserved = true;
     }
     for (const event of projectedEvents) {

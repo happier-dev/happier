@@ -92,7 +92,7 @@ const engines: ReadonlyArray<{
   }, empty: { replay: engine => finishOpenCode(engine, 'stop'), reason: /OpenCode (?:finished|stopped) without writing an answer/ } },
   // Pi RPC from a local Anthropic SSE response with stop_reason max_tokens.
   { name: 'Pi', withEngine: withPiEngine, limit: engine => engine.vendor.replay!(piOutputLimit.frames),
-    empty: { replay: engine => engine.vendor.finishTurn(), reason: /Pi completed the turn without returning an assistant message/ } },
+    empty: { replay: engine => engine.vendor.finishTurn(), reason: /The agent finished without returning an answer/ } },
   // ACP v1 PromptResponse.stopReason. Each row exercises the Agent's actual host runtime.
   ...([
     ['Antigravity', acp.withAntigravityEngine], ['Auggie', acp.withAuggieEngine],

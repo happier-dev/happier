@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describeEngine } from './engineContract';
@@ -6,6 +7,52 @@ import { openSession, startRun } from './host';
 import { withPiEngine } from './pi';
 
 describeEngine('Pi', withPiEngine);
+
+// Pi 1.12.0 RPC, from the only-thinking Session and Workflow recordings.
+const thought = 'SAYTHOUGHT only';
+const thinkingMessage = {
+  role: 'assistant', content: [{ type: 'thinking', thinking: thought, thinkingSignature: 'sig' }], stopReason: 'stop',
+};
+const thinkingOnly = [
+  { type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } },
+  { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: thought } },
+  { type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: thought } },
+  { type: 'message_end', message: thinkingMessage },
+  { type: 'turn_end', message: thinkingMessage },
+  { type: 'agent_end', messages: [thinkingMessage], willRetry: false },
+];
+const noAnswer = 'The agent finished without returning an answer.';
+
+it('explains a thinking-only Pi Session turn and accepts a follow-up', () => withPiEngine(async engine => {
+  const session = await openSession(engine, 'First prompt');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!(thinkingOnly);
+    expect(await session.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(noAnswer) });
+    await session.send('Next prompt');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    await engine.vendor.say('The next answer.');
+    await engine.vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => expect(session.shown()).toContain('The next answer.'));
+  } finally { await session.dispose(); }
+}));
+
+it('fails a Workflow step when Pi thinks without answering', () => withPiEngine(async engine => {
+  const run = await startRun(engine, 'First prompt', { bounded: true, workflowRunId: 'pi-thinking-only' });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!(thinkingOnly);
+    await run.outcome();
+    const publicRun = run.readRun()!;
+    const outcome = await observeWorkflowDetachedExecutionRunInput({
+      runId: publicRun.runId, localInputId: publicRun.inputTurns!.last!.inputIds[0]!, get: run.readRunResponse,
+    });
+    expect(outcome).toMatchObject({ kind: 'failed', code: 'pi_empty_provider_response',
+      message: expect.stringContaining(noAnswer) });
+    expect(outcome).not.toHaveProperty('result');
+  } finally { await run.dispose(); }
+}));
 
 it('keeps the first Pi extension notice and model discovery while the version probe is pending', () => {
   const version = Promise.withResolvers<void>();

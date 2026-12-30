@@ -312,7 +312,7 @@ it.each(['read-only', 'plan'] as const)('shows the declined Pi tool in a complet
 
       expect(await session.outcome()).toMatchObject({
         status: 'failed',
-        reason: expect.stringContaining('without returning an assistant message'),
+        reason: expect.stringContaining('without returning an answer'),
       });
     } finally {
       await session.dispose();
