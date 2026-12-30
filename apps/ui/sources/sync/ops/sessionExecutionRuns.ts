@@ -118,8 +118,8 @@ type SessionExecutionRunReadOptions = Readonly<{
 }>;
 
 /** Nobody answered for this Session: its process is gone, or it never had one that knows the call. */
-export function isSessionRunHostAbsentFailure(errorCode: string | undefined): boolean {
-    return errorCode !== undefined && [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_FOUND,
+export function isSessionRunHostAbsentFailure(errorCode: unknown): boolean {
+    return typeof errorCode === 'string' && [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_FOUND,
         RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
         'target_unavailable', 'execution_run_target_unavailable'].includes(errorCode);
 }

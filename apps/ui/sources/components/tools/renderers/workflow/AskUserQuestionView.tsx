@@ -710,9 +710,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const { answers, answerDetails } = buildQuestionFormAnswers(questions, answerForm);
 
         const ordinaryDraft = containsSecret ? {
-            selections: new Map([...selections].filter(([index]) => !questions[index]?.isSecret)),
-            freeformAnswers: new Map([...freeformAnswers].filter(([index]) => !questions[index]?.isSecret)),
-            notes: new Map([...notes].filter(([index]) => !questions[index]?.isSecret)),
+            selections: new Map<number, ReadonlySet<number>>([...selections].filter(([index]) => !questions[index]?.isSecret)),
+            freeformAnswers: new Map<number, string>([...freeformAnswers].filter(([index]) => !questions[index]?.isSecret)),
+            notes: new Map<number, string>([...notes].filter(([index]) => !questions[index]?.isSecret)),
         } : undefined;
 
         try {
