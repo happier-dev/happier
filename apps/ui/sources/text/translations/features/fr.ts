@@ -16824,7 +16824,7 @@ const fr: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `Vu par ${names}, non vérifié`,
           openFinding: 'Ouvrir le constat',
           showInQa: 'Voir dans QA',
-          noRecording: 'Il n’y a pas d’enregistrement. Les résultats restent valables.',
+          noRecording: 'Il n’y a pas d’enregistrement',
           partialRecording: ({ time }) => `L’enregistrement s’arrête à ${time}. Les étapes suivantes n’ont que leurs résultats.`,
           recordingFailed: 'L’enregistrement n’a pas pu être ouvert',
           browser: 'Navigateur',

@@ -97,7 +97,7 @@ const DOES = { types: 'reviewTests.types', chooses: 'reviewTests.chooses', opens
 /** A tester who names the text in the step's title has said it. */
 const QUOTES = [['“', '”'], ['"', '"'], ['‘', '’'], ['\'', '\'']] as const;
 const ORDER = ['opens', 'types', 'chooses', 'expects'] as const;
-const WHY = { secret: 'reviewTests.whySecret', protected: 'reviewTests.whyProtected', unreadable: 'reviewTests.whyUnreadable', withheld: 'reviewTests.whyWithheld', agent: 'reviewTests.whyAgent' } as const;
+const WHY = { secret: 'reviewTests.whySecret', protected: 'reviewTests.whyProtected', unreadable: 'reviewTests.whyUnreadable', withheld: 'reviewTests.whyWithheld', agent: 'reviewTests.whyAgent', notDone: 'reviewTests.whyNotDone' } as const;
 
 type Shown = readonly Readonly<{ text: string; named?: true }>[];
 /** Never a blank: Space goes by its name where it was pressed as a key or nothing else is there, and an empty text says so. */

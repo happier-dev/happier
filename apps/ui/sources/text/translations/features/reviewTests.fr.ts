@@ -20,6 +20,7 @@ export const reviewTests = createReviewTestTranslations({
     secretDoes: 'Tu choisis un secret enregistré à chaque exécution, et un agent le saisit',
     leftOut: 'Absente du test',
     whyAgent: 'Ce que le testeur a fait ici ne peut pas être rejoué. Que doit faire le test ?',
+    whyNotDone: 'Le testeur n’a pas pu faire cette étape. Que doit faire le test ?',
     whySecret: 'Un secret a été saisi ici. Il ne fait pas partie du test.',
     whyWithheld: 'Ce qui a été saisi ici n’est pas conservé, car cela peut être privé. Que doit faire le test ?',
     withAgent: 'Laisser un agent la faire',

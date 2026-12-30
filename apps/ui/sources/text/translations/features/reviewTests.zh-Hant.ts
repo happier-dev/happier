@@ -20,6 +20,7 @@ export const reviewTests = createReviewTestTranslations({
     secretDoes: '每次執行時你選擇一個已儲存的密鑰，由代理程式輸入',
     leftOut: '不在測試中',
     whyAgent: '測試者在這裡的操作無法重播。測試應該怎麼做？',
+    whyNotDone: '測試者未能完成此步驟。測試應該怎麼做？',
     whySecret: '這裡輸入過一個密鑰。它不屬於測試。',
     whyWithheld: '此處輸入的內容可能是私密資訊，因此未保留。測試應該怎麼做？',
     withAgent: '交給代理程式',

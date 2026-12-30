@@ -16788,7 +16788,7 @@ const ca: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `Vist per ${names}, sense comprovar`,
           openFinding: 'Obre la troballa',
           showInQa: 'Mostra-ho a QA',
-          noRecording: 'No hi ha gravació. Els resultats continuen sent vàlids.',
+          noRecording: 'No hi ha gravació',
           partialRecording: ({ time }) => `La gravació s’atura a ${time}. Els passos posteriors només tenen resultats.`,
           recordingFailed: 'No s’ha pogut obrir la gravació',
           browser: 'Navegador',

@@ -20,6 +20,7 @@ export const reviewTests = createReviewTestTranslations({
     secretDoes: 'Tries un secret desat a cada execució i un agent l’introdueix',
     leftOut: 'Fora de la prova',
     whyAgent: 'El que va fer aquí el provador no es pot repetir. Què ha de fer la prova?',
+    whyNotDone: 'El provador no va poder fer aquest pas. Què ha de fer la prova?',
     whySecret: 'Aquí es va introduir un secret. No forma part de la prova.',
     whyWithheld: 'El que es va introduir aquí no es conserva, perquè pot ser privat. Què ha de fer la prova?',
     withAgent: 'Que ho faci un agent',

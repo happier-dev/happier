@@ -744,7 +744,7 @@ export const en: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `Seen by ${names}, not checked`,
           openFinding: 'Open finding',
           showInQa: 'See it in QA',
-          noRecording: 'There is no recording. The results still count.',
+          noRecording: 'There is no recording',
           partialRecording: ({ time }) => `The recording stops at ${time}. Later steps have results only.`,
           recordingFailed: 'The recording couldn’t be opened',
           browser: 'Browser',

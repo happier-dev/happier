@@ -24,6 +24,7 @@ export type ReviewTestCopy = Readonly<{
     secretDoes: string;
     leftOut: string;
     whyAgent: string;
+    whyNotDone: string;
     whySecret: string;
     whyWithheld: string;
     withAgent: string;

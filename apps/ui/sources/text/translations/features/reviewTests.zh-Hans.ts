@@ -20,6 +20,7 @@ export const reviewTests = createReviewTestTranslations({
     secretDoes: '每次运行时你选择一个已保存的密钥，由智能体输入',
     leftOut: '不在测试中',
     whyAgent: '测试者在这里的操作无法重放。测试应该怎么做？',
+    whyNotDone: '测试者未能完成此步骤。测试应该怎么做？',
     whySecret: '这里输入过一个密钥。它不属于测试。',
     whyWithheld: '此处输入的内容可能是私密信息，因此未保留。测试应该怎么做？',
     withAgent: '交给智能体',

@@ -16821,7 +16821,7 @@ const pl: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `Tak widzi to ${names}, bez sprawdzenia`,
           openFinding: 'Otwórz ustalenie',
           showInQa: 'Zobacz w QA',
-          noRecording: 'Nie ma nagrania. Wyniki nadal są ważne.',
+          noRecording: 'Nie ma nagrania',
           partialRecording: ({ time }) => `Nagranie kończy się na ${time}. Późniejsze kroki mają tylko wyniki.`,
           recordingFailed: 'Nie udało się otworzyć nagrania',
           browser: 'Przeglądarka',

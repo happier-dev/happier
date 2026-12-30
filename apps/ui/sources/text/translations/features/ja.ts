@@ -16741,7 +16741,7 @@ const ja: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `${names}が見た結果（未確認）`,
           openFinding: '指摘を開く',
           showInQa: 'QAで見る',
-          noRecording: '録画はありません。結果は有効です。',
+          noRecording: '録画はありません',
           partialRecording: ({ time }) => `録画は${time}で終わっています。以降の手順は結果のみです。`,
           recordingFailed: '録画を開けませんでした',
           browser: 'ブラウザ',

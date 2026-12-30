@@ -34,8 +34,8 @@ export type ReviewTestStep = Readonly<{
   step: ReviewTryItStepResultV1;
   /** Set while the captured steps alone don't replay it. */
   open: 'agent' | 'secret' | null;
-  /** Why it is open: a secret was entered, a protected field was used, its text can't be read, it was kept back, or it can't be replayed. */
-  why: 'secret' | 'protected' | 'unreadable' | 'withheld' | 'agent' | null;
+  /** Why it is open: a secret was entered, a protected field was used, its text can't be read, it was kept back, it can't be replayed, or the tester didn't get to do it. */
+  why: 'secret' | 'protected' | 'unreadable' | 'withheld' | 'agent' | 'notDone' | null;
   /** A Saved Secret can stand in for what was entered. */
   takesSecret: boolean;
   /** The recorded page checks this step replays. */
@@ -111,7 +111,8 @@ export function readReviewTestSteps(captured: Captured, steps: readonly ReviewTr
       checks: replayed.filter(leaf => leaf.actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1).length,
       open: open.length === 0 ? null : onlyFills && (has('needs_saved_secret') || has('protected_operand')) ? 'secret' : 'agent',
       why: open.length === 0 ? null : has('needs_saved_secret') ? 'secret' : has('protected_operand') ? 'protected'
-        : has('session_operand_unavailable') ? 'unreadable' : withheld ? 'withheld' : 'agent',
+        : has('session_operand_unavailable') ? 'unreadable' : withheld ? 'withheld'
+        : (step.verdict === 'could_not_do' || step.verdict === 'not_run') && !step.actions.some(action => action.status === 'succeeded') ? 'notDone' : 'agent',
       takesSecret: open.length > 0 ? onlyFills && (withheld || has('needs_saved_secret') || has('protected_operand')) : texts.filter(text => text.does === 'types' && !text.continues).length === 1,
       secretInputs: new Map(open.flatMap(item => item.actionIndex === undefined || item.suggestedInput === undefined ? [] : [[item.actionIndex, item.suggestedInput]])),
       needsCheck: unproven ? checkOf('step', unproven.expected) : null };

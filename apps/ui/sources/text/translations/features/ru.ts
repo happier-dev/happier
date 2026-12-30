@@ -16831,7 +16831,7 @@ const ru: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `Со слов: ${names}, без проверки`,
           openFinding: 'Открыть замечание',
           showInQa: 'Показать в QA',
-          noRecording: 'Записи нет. Результаты остаются в силе.',
+          noRecording: 'Записи нет',
           partialRecording: ({ time }) => `Запись обрывается на ${time}. Для следующих шагов есть только результаты.`,
           recordingFailed: 'Не удалось открыть запись',
           browser: 'Браузер',

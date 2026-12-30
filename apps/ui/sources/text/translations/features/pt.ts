@@ -16782,7 +16782,7 @@ const pt: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `Visto por ${names}, sem verificação`,
           openFinding: 'Abrir constatação',
           showInQa: 'Ver em QA',
-          noRecording: 'Não há gravação. Os resultados continuam válidos.',
+          noRecording: 'Não há gravação',
           partialRecording: ({ time }) => `A gravação termina em ${time}. As etapas seguintes têm apenas resultados.`,
           recordingFailed: 'Não foi possível abrir a gravação',
           browser: 'Navegador',

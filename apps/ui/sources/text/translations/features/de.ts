@@ -16789,7 +16789,7 @@ const de: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `Von ${names} gesehen, nicht geprüft`,
           openFinding: 'Befund öffnen',
           showInQa: 'In QA ansehen',
-          noRecording: 'Es gibt keine Aufzeichnung. Die Ergebnisse gelten trotzdem.',
+          noRecording: 'Es gibt keine Aufzeichnung',
           partialRecording: ({ time }) => `Die Aufzeichnung endet bei ${time}. Spätere Schritte haben nur Ergebnisse.`,
           recordingFailed: 'Die Aufzeichnung konnte nicht geöffnet werden',
           browser: 'Browser',

@@ -329,6 +329,15 @@ it('leaves a step open for the person when it can’t be replayed for a reason t
   expect(readReviewTestSteps(unknown, REPORT.steps.filter(item => item.scenarioId === 'sign-in')).map(item => item.open)).toEqual(['agent', null]);
 });
 
+it('says that the tester couldn’t do a step, not that it can’t be replayed', () => {
+  const blocked = { ...REPORT, steps: REPORT.steps.map(item => item.scenarioId === 'sign-in' ? { ...item, verdict: 'could_not_do' as const, actions: [], moments: [] } : item) };
+  const captured = captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, blocked).drafts[0]!;
+  const told = { ...blocked, steps: blocked.steps.map(item => ({ ...item, verdict: 'passed' as const })) };
+  const why = (report: typeof blocked | typeof told) => readReviewTestSteps(captured, report.steps.filter(item => item.scenarioId === 'sign-in')).map(item => item.why);
+  expect(new Set(why(blocked))).toEqual(new Set(['notDone']));
+  expect(new Set(why(told))).toEqual(new Set(['agent']));
+});
+
 it('replays ordinary typed text, and asks for text the tester’s host kept back', async () => {
   const typed = (extra: Partial<ReviewTryItStepResultV1['actions'][number]>) => ({ requestId: 'typed', actionId: 'browser.automation.type', status: 'succeeded' as const, ...extra });
   const report = (action: ReturnType<typeof typed>): ReviewTryItReportV1 => ({ ...REPORT, steps: [REPORT.steps[0]!, step('save', 'save-2', 'Type the name', [action, sees('Big dining')])] });

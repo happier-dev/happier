@@ -20,6 +20,7 @@ export const reviewTests = createReviewTestTranslations({
     secretDoes: '実行のたびに保存済みシークレットを選ぶと、エージェントが入力します',
     leftOut: 'テストに含めません',
     whyAgent: 'テスターの操作はそのまま再現できません。テストではどうしますか？',
+    whyNotDone: 'テスターはこのステップを実行できませんでした。テストではどうしますか？',
     whySecret: 'ここでシークレットが入力されました。テストには含まれません。',
     whyWithheld: 'ここに入力された内容は、非公開の可能性があるため保存されていません。テストではどうしますか？',
     withAgent: 'エージェントに任せる',

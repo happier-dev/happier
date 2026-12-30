@@ -16702,7 +16702,7 @@ const zhHant: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `${names} 看到，未經檢查`,
           openFinding: '開啟發現',
           showInQa: '在 QA 中檢視',
-          noRecording: '沒有錄影，結果仍然有效。',
+          noRecording: '沒有錄影',
           partialRecording: ({ time }) => `錄影在 ${time} 處結束，之後的步驟只有結果。`,
           recordingFailed: '無法開啟錄影',
           browser: '瀏覽器',

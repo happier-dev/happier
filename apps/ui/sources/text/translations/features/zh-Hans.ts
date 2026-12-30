@@ -16681,7 +16681,7 @@ const zhHans: ReviewWalkthroughTranslations = {
           seenUnchecked: ({ names }) => `${names} 看到，未经检查`,
           openFinding: '打开发现',
           showInQa: '在 QA 中查看',
-          noRecording: '没有录像，结果仍然有效。',
+          noRecording: '没有录像',
           partialRecording: ({ time }) => `录像在 ${time} 处结束，之后的步骤只有结果。`,
           recordingFailed: '无法打开录像',
           browser: '浏览器',
