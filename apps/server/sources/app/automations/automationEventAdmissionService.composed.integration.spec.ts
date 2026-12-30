@@ -5647,8 +5647,9 @@ describe("Automation Event admission", () => {
     it.each([
         { scenario: "after an admitted and a filtered real poll", retryRefused: false, repeatedFilter: false, observedCount: 2, admittedCount: 1, skippedCount: 1 },
         { scenario: "after a real refusal and admitted replay", retryRefused: true, repeatedFilter: false, observedCount: 1, admittedCount: 1, skippedCount: 0 },
-        { scenario: "after a filtered delivery is repeated by the MCP server", retryRefused: false, repeatedFilter: true, observedCount: 2, admittedCount: 0, skippedCount: 1 },
-    ])("reads MCP source counts $scenario, preserving them on an empty poll", async ({ retryRefused, repeatedFilter, observedCount, admittedCount, skippedCount }) => {
+        { scenario: "after a filtered delivery is repeated by the MCP server", retryRefused: false, repeatedFilter: true, observedCount: 1, admittedCount: 0, skippedCount: 1 },
+        { scenario: "for a genuine observation-only definition", retryRefused: false, repeatedFilter: false, observationOnly: true, observedCount: 1, admittedCount: 0, skippedCount: 0 },
+    ])("reads MCP source counts $scenario, preserving them on an empty poll", async ({ retryRefused, repeatedFilter, observationOnly = false, observedCount, admittedCount, skippedCount }) => {
         const [mcp, { assembleAutomationRuntime }, installation, { default: axios }, { Client }, { Server }, { InMemoryTransport }] = await Promise.all([
             import("../../../../cli/scripts/testkit/sep3415Events"),
             import("../../../../cli/src/plugins/runtime/composition/automationAssembly"),
@@ -5686,10 +5687,19 @@ describe("Automation Event admission", () => {
                     filter: { v: 1, all: [{ op: "eq", field: "/data/id", value: 1 }] }, maximumObservationAgeMs: null },
             })),
         } });
+        if (observationOnly) {
+            await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+                templateCiphertext: JSON.stringify(AutomationObservationOnlyDefinitionV1Schema.parse({
+                    kind: "observationOnly", templateVersion: 1,
+                })),
+            } });
+            await db.automationAssignment.deleteMany({ where: { automationId: AUTOMATION_ID } });
+        }
         if (retryRefused) await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: false } });
         const admissionKinds: string[] = [];
         let replayAfterRestart = false;
-        const settledCursor = repeatedFilter ? "counter-replay" : retryRefused ? "counter-1" : "counter-2";
+        const singleOccurrence = observationOnly || retryRefused;
+        const settledCursor = repeatedFilter ? "counter-replay" : singleOccurrence ? "counter-1" : "counter-2";
         const app = createAuthenticatedTestApp();
         const [{ registerAccountProfileRoute }, { registerAccountEncryptionRoutes }, { featuresRoutes }] = await Promise.all([
             import("@/app/api/routes/account/registerAccountProfileRoute"),
@@ -5730,7 +5740,7 @@ describe("Automation Event admission", () => {
                     await emptyPollReleased;
                     emptyPollReturned = true;
                 }
-                return { events: first ? (retryRefused ? [1] : [1, 2]).map(id => ({ eventId: `counter-${id}`, name: source.eventName,
+                return { events: first ? (singleOccurrence ? [1] : [1, 2]).map(id => ({ eventId: `counter-${id}`, name: source.eventName,
                     timestamp: eventTimestamp, data: { id }, cursor: `counter-${id}` })) : [],
                     cursor: first ? settledCursor : "counter-empty", hasMore: false, nextPollMs: first ? 1 : 60_000 };
             });
@@ -5829,6 +5839,8 @@ describe("Automation Event admission", () => {
                 expect(admissionKinds).toEqual(["skipped", "observed"]);
                 await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
                     .resolves.toEqual([expect.objectContaining({ disposition: "filter_rejected", reasonCode: "filtered" })]);
+            } else if (observationOnly) {
+                expect(admissionKinds).toEqual(["observed"]);
             } else {
                 expect(admissionKinds).toEqual(retryRefused ? ["blocked", "admitted"] : ["admitted", "skipped"]);
             }
