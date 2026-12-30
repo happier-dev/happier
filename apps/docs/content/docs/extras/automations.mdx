@@ -916,8 +916,9 @@ started the Run; both kinds of Workflow use that same destination relation.
 ### Move one waiting Run
 
 Use **Run somewhere else** on a waiting schedule occurrence to choose an
-available computer. For a Workflow saved in a repository, that computer needs
-its own checkout of the same Project. With a plain Account, the Home refuses a
+available computer. In 0.3 development builds, a scheduled Workflow that uses
+a computer's Project checkout can move to another computer with its own
+checkout of that Project. With a plain Account, the Home refuses a
 computer with no matching checkout before moving the Run. With an end-to-end
 encrypted Account, the chosen computer checks after it claims the Run. If it
 cannot find a checkout of the Project, the Run fails before any step starts.

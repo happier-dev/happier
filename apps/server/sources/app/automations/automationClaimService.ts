@@ -648,12 +648,17 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
             if (content.envelope.t === "plain") {
                 const definition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(content.envelope.v);
                 if (!definition.success) return { error: "ineligible_state" } as const;
-                if (isRepositoryWorkflowBindingV1(definition.data.workflowTarget?.workflowDefinitionId)) {
+                const { workspace, workflowTarget } = definition.data;
+                const repositoryWorkflow = isRepositoryWorkflowBindingV1(workflowTarget?.workflowDefinitionId);
+                if (repositoryWorkflow || workspace?.workspaceRefId) {
                     const serverId = await readCurrentServerIdentityId(process.env, tx);
                     const census = serverId && await listProjectAccountRowsInTx(tx, { accountId, serverId, kinds: ["workspace-ref"] });
                     const refs = census && census.status === "listed" ? census.rows.flatMap(({ content }) =>
                         content?.t === "plain" && "rootPath" in content.v.value ? [content.v.value] : []) : [];
-                    if (!serverId || !resolveScheduledRepositoryWorkflowCheckoutV1(refs, definition.data.workspace, { serverId, machineId })) {
+                    const checkout = serverId
+                        ? resolveScheduledRepositoryWorkflowCheckoutV1(refs, workspace, { serverId, machineId }, { repositoryWorkflow })
+                        : repositoryWorkflow ? null : workspace;
+                    if (!checkout) {
                         return { error: "target_unavailable", details: { reason: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } } as const;
                     }
                 }

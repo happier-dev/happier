@@ -730,7 +730,12 @@ describe("automationClaimService (integration)", () => {
         });
     });
 
-    it.each(["plain", "e2ee"] as const)("moves and claims a repository occurrence with a recoverable missing checkout (%s)", async mode => {
+    it.each([
+        { mode: "plain", kind: "repository" },
+        { mode: "e2ee", kind: "repository" },
+        { mode: "plain", kind: "inline" },
+        { mode: "e2ee", kind: "inline" },
+    ] as const)("moves and claims a Project occurrence with a recoverable missing checkout ($mode $kind)", async ({ mode, kind }) => {
         const original = randomUUID();
         const destination = randomUUID();
         const encrypted = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
@@ -740,9 +745,12 @@ describe("automationClaimService (integration)", () => {
         await Promise.all([publishInstalledTestMachine(original), publishInstalledTestMachine(destination)]);
         const homeId = await getOrCreateServerIdentityId(process.env);
         const workflow = 'repo:.happier/workflows/nightly.yaml';
-        const rule = await createAutomationWithAssignments({ accountId, machineIds: [original], name: "Repository occurrence" });
-        const definition = { workspace: { directory: "/source", workspaceRefId: "source" },
-            executionTarget: { kind: "session" }, workflowTarget: { workflowDefinitionId: workflow, owner: null } };
+        const rule = await createAutomationWithAssignments({ accountId, machineIds: [original], name: "Project occurrence" });
+        const template = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/source", prompt: "Work" });
+        if (template.workflow.t !== "plain") throw new Error("Expected plain fixture");
+        const workspace = { directory: "/source", workspaceRefId: "source" };
+        const definition = kind === "repository" ? { workspace, executionTarget: { kind: "session" },
+            workflowTarget: { workflowDefinitionId: workflow, owner: null } } : { ...template.workflow.v, workspace };
         const content = encrypted ? { t: "encrypted", c: sealAccountScopedBlobCiphertext({
             kind: "automation_template_payload", material: encrypted.cliEncryption, payload: definition,
             writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At:
@@ -751,10 +759,8 @@ describe("automationClaimService (integration)", () => {
             }), randomBytes: tweetnacl.randomBytes,
         }) } : { t: "plain", v: definition };
         await db.automation.update({ where: { id: rule.id }, data: {
-            targetType: null, workflowDefinitionId: encrypted ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : workflow,
-            templateCiphertext: JSON.stringify({ ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/source", prompt: "Work" }),
-                workflow: content,
-            }),
+            targetType: null, workflowDefinitionId: kind === "inline" ? null : encrypted ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : workflow,
+            templateCiphertext: JSON.stringify({ ...template, workflow: content }),
         } });
         const now = new Date();
         const cause = AutomationRunCauseSchema.parse({

@@ -143,7 +143,10 @@ it('History says since when a date waits and for which computer, moves it, and n
     expect(screen.findHostByTestId('waiting-occurrence:date-1')).toBeNull();
 });
 
-it('a Workflow of a repository moves only to a computer with its Project, and one given back for it can move again', async () => {
+it.each([
+    { kind: 'workflow', ref: 'repo:.happier/workflows/report.yaml' },
+    { kind: 'inline', definition: { version: 1, inputs: [], blocks: [] } },
+] as const)('a Project date can move to a computer with its checkout ($kind)', async target => {
     runs = [queuedDate(Date.now() - 2 * DAY)];
     await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true), machine('desk', 'Desk', true));
     const ref = (id: string, machineId: string) => ({ id, serverId, machineId, rootPath: `/${id}`, projectKey: 'shop-project', createdAtMs: 1 });
@@ -156,7 +159,7 @@ it('a Workflow of a repository moves only to a computer with its Project, and on
         checkouts(ref('shop-copy', 'shop'), ref('desk-copy', 'desk'));
         storage.setState({ workflowTriggerSetsById: { report: { automationId: 'report', revision: 1, enabled: true, triggers: [],
             // What a list says of it while the computer with its file is off.
-            health: 'source_unavailable', sourceUnavailableCode: 'target_unavailable', target: { kind: 'workflow', ref: 'repo:.happier/workflows/report.yaml' },
+            health: target.kind === 'inline' ? 'available' : 'source_unavailable', sourceUnavailableCode: 'target_unavailable', target,
             project: { machineId: 'shop', directory: '/shop-copy', workspaceRefId: 'shop-copy' } } } as never });
     });
     await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');

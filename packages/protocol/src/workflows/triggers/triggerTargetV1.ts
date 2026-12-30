@@ -55,24 +55,29 @@ export function usesExistingRepositoryWorkflowCheckoutV1(project: Readonly<{
     && placement.configuredSandbox === undefined && placement.projectFilesSource === undefined
     && (placement.projectFiles === undefined || placement.projectFiles.kind === 'none'));
 }
-/** A scheduled repository Workflow uses the saved Project and the claiming computer's own checkout. */
+/**
+ * Use the claiming computer's checkout of the saved Project. Repository Workflows always need an
+ * existing checkout. Other Workflows keep their workspace unless it names another computer's checkout.
+ */
 export function resolveScheduledRepositoryWorkflowCheckoutV1(
   refs: readonly WorkspaceRefV1[],
   workspace: Readonly<{ directory: string; workspaceRefId?: string; sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'] }> | undefined,
   target: Readonly<{ serverId: string; machineId: string }>,
+  options: Readonly<{ repositoryWorkflow: boolean }> = { repositoryWorkflow: true },
 ) {
-  if (!workspace?.workspaceRefId) return null;
+  const unchanged = options.repositoryWorkflow ? null : workspace ?? null;
+  if (!workspace?.workspaceRefId) return unchanged;
   const source = resolveWorkspaceRefV1(refs, { serverId: target.serverId, id: workspace.workspaceRefId });
   if (source.kind !== 'resolved' || isManagedWorkspaceRefV2(source.ref)
-    || !usesExistingRepositoryWorkflowCheckoutV1({ ...workspace, machineId: source.ref.machineId })) return null;
+    || !usesExistingRepositoryWorkflowCheckoutV1({ ...workspace, machineId: source.ref.machineId })) return unchanged;
   if (source.ref.machineId === target.machineId) return workspace;
 
+  const sourceDirectory = resolveWorkspaceSubpathV1(source.ref.rootPath, workspace.directory);
+  if (!sourceDirectory.ok) return unchanged;
+  const relative = getPathRemainderWithinBase(sourceDirectory.path, source.ref.rootPath);
+  if (relative === null) return unchanged;
   const checkout = resolveProjectCheckoutOnMachineV1(refs, projectWorkspaceRefV1(source.ref), target.machineId);
   if (checkout.kind !== 'resolved') return null;
-  const sourceDirectory = resolveWorkspaceSubpathV1(source.ref.rootPath, workspace.directory);
-  if (!sourceDirectory.ok) return null;
-  const relative = getPathRemainderWithinBase(sourceDirectory.path, source.ref.rootPath);
-  if (relative === null) return null;
   const directory = resolveWorkspaceSubpathV1(checkout.ref.rootPath, relative || '.');
   if (!directory.ok) return null;
 

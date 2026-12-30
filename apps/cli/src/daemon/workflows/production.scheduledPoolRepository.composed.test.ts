@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
-import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -93,7 +93,8 @@ let releaseHome = () => {};
 
 /** One enrolled computer of a Machine Pool, claiming the Runs that a guest's schedule or event trigger starts. */
 async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event' | 'preset'; choice?: object; guestAccounts?: readonly string[];
-  forgeAccepts?: string; refuse?: string; checkoutWorkflow?: true; encrypted?: true; realProjectTrust?: true }>) {
+  forgeAccepts?: string; refuse?: string; checkoutWorkflow?: true; inlineInCheckout?: true;
+  encrypted?: true; realProjectTrust?: true }>) {
   const root = await realpath(await createTempDir('scheduled-pool-repository-'));
   onTestFinished(() => removeTempDir(root));
   const homeFolder = join(root, 'home');
@@ -298,8 +299,9 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
             ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling }),
         }),
         openTriggeredRepository: requester.invokeProjectFilesSource,
-        ...(input.checkoutWorkflow ? { resolveCurrentWorkspaceRefs: async () => priorCheckout ? [authoredCheckout, checkout] : [checkout],
-          readRepositoryWorkflow: async ({ workflow, commit, project }) => {
+        ...(input.checkoutWorkflow || input.inlineInCheckout
+          ? { resolveCurrentWorkspaceRefs: async () => priorCheckout ? [authoredCheckout, checkout] : [checkout] } : {}),
+        ...(input.checkoutWorkflow ? { readRepositoryWorkflow: async ({ workflow, commit, project }) => {
             expect(project).toMatchObject({ machineId, directory: checkout.rootPath, workspaceRefId: checkout.id });
             if (checkoutRefusal) throw Object.assign(new Error(checkoutRefusal), {
               code: 'target_unavailable', details: { reason: checkoutRefusal },
@@ -330,17 +332,18 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
         definition: { v: 1, sourceInstanceId: evidence.sourceInstanceId, sourceConfig: {},
           displayLabel: 'Pull request', filter: null, maximumObservationAgeMs: null },
       })) : undefined;
+      const authoredWorkspace = { directory: authoredCheckout.rootPath, workspaceRefId: authoredCheckout.id,
+        ...(priorCheckout ? { sessionPlacement: { kind: 'machine', target: { serverId: homeId, machineId: authoredCheckout.machineId } } } : {}) };
       const claim = { runId, attempt: 1, expectedRevision: 0, accountCurrentness, automationId: 'nightly', automationCause: cause, causeWorkDepth: 0,
         automationEvidenceEnvelope, triggerDefinitionEnvelope,
         ...(input.checkoutWorkflow ? { workflowDefinitionId: material ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : workflow } : {}),
         definitionEnvelope: seal('automation_template_payload', input.checkoutWorkflow ? {
           executionTarget: { kind: 'session' },
-          workspace: { directory: authoredCheckout.rootPath, workspaceRefId: authoredCheckout.id,
-            ...(priorCheckout ? { sessionPlacement: { kind: 'machine', target: { serverId: homeId, machineId: 'original-machine' } } } : {}) },
+          workspace: authoredWorkspace,
           workflowTarget: { workflowDefinitionId: workflow, owner: null },
         } : {
           executionTarget: { kind: 'session' },
-          workspace: { directory: '~', sessionPlacement: {
+          workspace: input.inlineInCheckout ? authoredWorkspace : { directory: '~', sessionPlacement: {
             ...(directPreset ? { kind: 'preset', homeId, presetId: 'repository-preset' }
               : { kind: 'pool', homeId, poolId: '64c30260-70d7-4144-9065-e6adead71f0f' }),
             projectFiles: { kind: 'git_clone', source: RUN_REPOSITORY.source, branch, ...input.choice },
@@ -511,6 +514,29 @@ describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflo
     const withProject = await computer.tick(2_000, undefined, undefined, undefined, false, 'same_project');
     expect(withProject.outcome, JSON.stringify(withProject.outcome)).toMatchObject({ state: 'succeeded' });
     await expect(readFile(marker, 'utf8')).resolves.toBe('destination checkout');
+  });
+
+  it.each([undefined, true] as const)('runs a moved inline schedule in the assigned Project (encrypted=%s)', async encrypted => {
+    const computer = await createPoolComputer({ startedBy: 'schedule', inlineInCheckout: true, encrypted });
+    const input = join(computer.checkout.rootPath, 'sentinel.txt');
+    const output = join(computer.checkout.rootPath, 'second-step.txt');
+    await writeFile(input, 'same computer');
+    const local = await computer.tick(1_000);
+    expect(local.outcome).toMatchObject({ state: 'succeeded' });
+    await expect(readFile(output, 'utf8')).resolves.toBe('same computer');
+    await rm(output);
+
+    const missing = await computer.tick(2_000, undefined, undefined, undefined, false, 'different_project');
+    expect.soft(missing.outcome).toMatchObject({
+      state: 'failed', reason: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, admission: 'refused',
+    });
+    expect(missing.rows).toHaveLength(0);
+    await expect(readFile(output, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await writeFile(input, 'assigned computer');
+    const moved = await computer.tick(3_000, undefined, undefined, undefined, false, 'same_project');
+    expect(moved.outcome).toMatchObject({ state: 'succeeded' });
+    await expect(readFile(output, 'utf8')).resolves.toBe('assigned computer');
   });
 
   it('runs the requester’s saved file and refuses later bytes until the requester approves them', async () => {

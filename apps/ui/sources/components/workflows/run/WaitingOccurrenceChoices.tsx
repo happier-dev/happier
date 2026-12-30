@@ -109,22 +109,24 @@ function OtherMachines(props: Readonly<{ testID: string; serverId: string; accou
 }
 
 /**
- * A Workflow that lives in a repository runs only where its Project is. Undefined while the App can't tell, and for every
- * other Workflow: the computer that takes the date then says so itself.
+ * Use the saved Project to rule out computers without a checkout. When the App cannot resolve
+ * the Project, the computer that takes the date checks its workspace at admission.
  */
 function useMissingProjectReason(automationId: string, accountLifetime: ServerAccountScopeLifetime | null) {
     const ids = React.useMemo(() => [automationId], [automationId]);
     // The file itself can't be read while its computer is off, so this asks the saved target and Project only.
     const saved = useHeldWorkflowTriggerSets(ids, accountLifetime).get(automationId);
-    const workspace = saved?.target?.kind === 'workflow' && isRepositoryWorkflowBindingV1(saved.target.ref) ? saved.project : undefined;
+    const repositoryWorkflow = saved?.target?.kind === 'workflow' && isRepositoryWorkflowBindingV1(saved.target.ref);
+    const workspace = saved?.project?.workspaceRefId ? saved.project : undefined;
     const refs = useProjectAccountRows(rows => rows && isProjectAccountRowsCensusComplete(rows)
         && areServerAccountScopesEqual(rows.scope, accountLifetime?.scope) ? rows.workspaceRefs : null, workspace !== undefined);
     return React.useMemo(() => {
         const source = refs?.find(ref => ref.id === workspace?.workspaceRefId);
         if (!refs || !source) return undefined;
-        return (machine: Machine) => resolveScheduledRepositoryWorkflowCheckoutV1(refs, workspace, { serverId: source.serverId, machineId: machine.id })
+        return (machine: Machine) => resolveScheduledRepositoryWorkflowCheckoutV1(refs, workspace,
+            { serverId: source.serverId, machineId: machine.id }, { repositoryWorkflow })
             ? undefined : t('projectWorkers.copyMissingFact');
-    }, [refs, workspace]);
+    }, [refs, workspace, repositoryWorkflow]);
 }
 
 const MENU_WIDTH_PX = 300;

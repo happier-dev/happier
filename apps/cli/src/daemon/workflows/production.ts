@@ -2824,9 +2824,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const repositoryWorkflow = parseWorkflowDefinitionRefV1(workflowRef)?.kind === 'repo' ? workflowRef : null;
       if (repositoryWorkflow && restricted) return refuse('source', WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1);
       const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
+      const scheduled = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'schedule';
+      const checkoutRequiredMessage = 'This computer needs an unambiguous checkout of the Workflow’s Project. Open the Project on this computer and retry, or move the occurrence to another computer.';
       let storedWorkspace = storedDefinition.data.workspace;
       let repositoryWorkspaceRefs: Awaited<ReturnType<NonNullable<typeof params.resolveCurrentWorkspaceRefs>>> | undefined;
-      if (repositoryWorkflow && claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'schedule') {
+      if (repositoryWorkflow && scheduled) {
         try {
           repositoryWorkspaceRefs = await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
         } catch {
@@ -2838,7 +2840,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         });
         if (!checkout) return {
           ...refuse('source', WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1),
-          message: 'This computer needs an unambiguous checkout of the Workflow’s Project. Open the Project on this computer and retry, or move the occurrence to another computer.',
+          message: checkoutRequiredMessage,
         };
         storedWorkspace = checkout;
       }
@@ -3196,13 +3198,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (restricted && deploymentOccurrence.kind === 'available') return refuse('deployment_occurrence', 'source_unavailable');
       const prepareClaimWorkspace = async () => {
         let workspaceRefs: readonly import('@happier-dev/protocol').WorkspaceRefV1[] = [];
-        const { sessionPlacement, workspaceRefId, directory } = claimWorkspace;
-        if (restricted && sessionPlacement?.kind === 'in_place') return { ok: false, code: 'workspace_unavailable' } as const;
+        let workspace = claimWorkspace;
+        if (restricted && workspace.sessionPlacement?.kind === 'in_place') return { ok: false, code: 'workspace_unavailable' } as const;
         // A preset runs on the computer made for this claim. Its source Project belongs to another computer.
-        const onPreset = sessionPlacement?.kind === 'preset';
+        const onPreset = workspace.sessionPlacement?.kind === 'preset';
         // A Restricted computer also can't open the person's list of Projects.
-        const claimWorkspaceRefId = onPreset || restricted ? undefined : workspaceRefId;
-        if (claimWorkspaceRefId || sessionPlacement?.kind === 'in_place') {
+        const usesClaimWorkspaceRef = !onPreset && !restricted && Boolean(workspace.workspaceRefId);
+        if (usesClaimWorkspaceRef || workspace.sessionPlacement?.kind === 'in_place') {
           try {
             workspaceRefs = repositoryWorkspaceRefs ?? await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
           } catch {
@@ -3210,6 +3212,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             return { ok: false, code: 'workspace_unavailable' } as const;
           }
         }
+        // Repository Workflows already selected a checkout to read their definition.
+        if (scheduled && !repositoryWorkflow && usesClaimWorkspaceRef) {
+          const checkout = resolveScheduledRepositoryWorkflowCheckoutV1(workspaceRefs, workspace, {
+            serverId: workspaceServerId, machineId: params.machineId,
+          }, { repositoryWorkflow: false });
+          if (!checkout) return { ok: false, code: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, message: checkoutRequiredMessage } as const;
+          workspace = checkout;
+        }
+        const { directory, sessionPlacement, workspaceRefId } = workspace;
         // Setup may have been what makes this folder. No step will look for it.
         const unused = claim.creationSetupFailure === undefined ? undefined
           : { definition: { ...source.definition, blocks: [] }, pathIsDirectory: async () => true, inspectLocation: async () => null };
@@ -3226,7 +3237,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           return opened.presetProjectFiles;
         };
         let presetClaim: { projectFiles?: SessionProjectFilesV1 } | undefined;
-        if (onPreset && !unused) {
+        if (sessionPlacement?.kind === 'preset' && !unused) {
           presetClaim = {};
           if (accountEncryption && sessionPlacement.projectFiles === undefined) {
             try {
@@ -3242,9 +3253,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const poolProject = sessionPlacement?.kind === 'pool' ? placeWorkflowPoolRunV1(executionTarget, sessionPlacement) : undefined;
         let projectTarget = poolProject && unused === undefined ? poolProject
           : { machineId: params.machineId, directory: onPreset && unused ? WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 : directory,
-            ...(claimWorkspaceRefId ? { workspaceRefId: claimWorkspaceRefId } : {}),
+            ...(usesClaimWorkspaceRef && workspaceRefId ? { workspaceRefId } : {}),
             ...(sessionPlacement && sessionPlacement.kind !== 'pool' && unused === undefined ? { sessionPlacement } : {}) };
-        const repositoryFiles = onPreset ? sessionPlacement.projectFiles ?? presetClaim?.projectFiles
+        const repositoryFiles = sessionPlacement?.kind === 'preset' ? sessionPlacement.projectFiles ?? presetClaim?.projectFiles
           : sessionPlacement?.kind === 'pool' && (cause.kind === 'trigger' || cause.kind === 'manual') ? sessionPlacement.projectFiles : undefined;
         // A named repository is opened once on the enrolled computer for the whole Run.
         // The attempt names the folder: a claim that ended before its Run was accepted leaves an unfinished one behind.
