@@ -84,7 +84,7 @@ function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Inp
   return materializeWorkflowAcceptedSnapshotV1({ definition, context, admission: { kind: 'user' }, effects: { resolveTargetAvailability: available }, ...overrides });
 }
 
-it('pins the exact shell text from a direct Run and refuses invalid and triggered command inputs', async () => {
+it('pins the exact shell text from a direct Run and refuses supplied commands without direct authority', async () => {
   const actionId = 'machines.command.run';
   const measure = './bench --suite "price page"';
   const commandDefinition = { version: 1, inputs: [{ name: 'measure', valueType: 'string', required: true }],
@@ -123,8 +123,18 @@ it('pins the exact shell text from a direct Run and refuses invalid and triggere
   }
   await expect(materialize({ definition: commandDefinition, context: { ...context, inputs: { measure: 'invalid\0command' } }, effects }))
     .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  const admitLeaf = async () => { throw new Error('command input must be refused first'); };
   await expect(materialize({ definition: commandDefinition, context: admittedContext, effects,
-    admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('command input must be refused first'); } } }))
+    admission: { kind: 'trigger', workDepth: 0, admitLeaf } }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  await expect(materialize({ definition: commandDefinition, effects,
+    context: { ...admittedContext, actionCaller: { kind: 'session', sessionId: 'origin', starterDepth: 1, turnDepth: 1 } },
+    admission: { kind: 'agent', admitLeaf } }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  const parent = { version: 1, blocks: [{ kind: 'workflow', id: 'child', workflowRef: 'builtin:child',
+    input: { measure: { kind: 'literal', value: measure } } }] };
+  await expect(materialize({ definition: parent,
+    effects: { ...effects, readWorkflowDefinition: async () => ({ definition: commandDefinition }) } }))
     .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
 });
 

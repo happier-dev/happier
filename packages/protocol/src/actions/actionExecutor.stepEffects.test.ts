@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
-import { WorkflowBlockSchema, WorkflowIngressBlockSchema, WorkflowInsertBlockV1Schema } from '../workflows/workflowV1.js';
+import { WorkflowActionFieldBindingV1Schema, WorkflowBlockSchema, WorkflowDefinitionV1Schema, WorkflowIngressBlockSchema, WorkflowInsertBlockV1Schema } from '../workflows/workflowV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
@@ -16,13 +16,26 @@ describe('workflow effect Actions', () => {
     }
   });
 
-  it('keeps workflow command text literal while permitting bound environment values', () => {
+  it('accepts a whole declared string for a command and refuses composed command bindings', () => {
+    const wholeInput = { kind: 'input', name: 'commandText' };
     const block = {
-        kind: 'action', id: 'command', actionId: 'machines.command.run',
-        input: { command: { kind: 'input', name: 'untrusted' }, env: { kind: 'literal', value: { VALUE: 'literal' } } },
+      kind: 'action', id: 'command', actionId: 'machines.command.run',
+      input: { command: wholeInput },
     };
+    expect(WorkflowDefinitionV1Schema.safeParse({ version: 1, blocks: [block],
+      inputs: [{ name: 'commandText', valueType: 'string', required: true }] }).success).toBe(true);
+    const composedCommands = [
+      { ...wholeInput, path: ['text'] },
+      { kind: 'text', document: { text: 'printf hello', references: [] }, input: [wholeInput] },
+      { kind: 'list', items: [wholeInput] },
+      { kind: 'result', producer: { blockId: 'previous' }, path: ['command'] },
+    ];
     for (const schema of [WorkflowBlockSchema, WorkflowIngressBlockSchema, WorkflowInsertBlockV1Schema]) {
-      expect(schema.safeParse(block).success).toBe(false);
+      expect(schema.safeParse(block).success).toBe(true);
+      for (const command of composedCommands) {
+        expect(WorkflowActionFieldBindingV1Schema.safeParse(command).success).toBe(true);
+        expect(schema.safeParse({ ...block, input: { command } }).success).toBe(false);
+      }
       expect(schema.safeParse({ ...block, input: {
         command: { kind: 'literal', value: 'printf "%s" "$VALUE"' }, env: { kind: 'input', name: 'values' },
       } }).success).toBe(true);
