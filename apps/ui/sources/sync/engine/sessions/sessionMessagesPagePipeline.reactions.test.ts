@@ -284,7 +284,7 @@ describe('Plan E Session reaction page clearing and wake event presentation', ()
         try {
             await sent.promise;
             // Another device of the same Account removed the reaction before this read.
-            await act(read);
+            await act(async () => { await read(); });
             await act(async () => {
                 answer.resolve(Response.json({ facts: [fact] }));
                 expect((await adding).kind).toBe('succeeded');
