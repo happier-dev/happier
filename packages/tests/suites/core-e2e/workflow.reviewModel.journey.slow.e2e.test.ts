@@ -84,6 +84,7 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
   let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
   let owner: Awaited<ReturnType<FinJourneyFixture['createAccount']>>;
   let machine: Awaited<ReturnType<FinJourneyFixture['enrollDaemon']>>;
+  let machineDaemonEnv: Record<string, string | undefined>;
   let ui: Awaited<ReturnType<typeof connectUiSignedInActionClient>> | undefined;
   let recordingPath: string;
   let auditPath: string;
@@ -223,31 +224,52 @@ else {
     await writeFile(join(bin, 'clawpatch'), `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const args = process.argv.slice(2);
 if (args.includes('--version')) console.log('0.8.4');
 else {
   const state = args[args.indexOf('--state-dir') + 1];
   fs.appendFileSync(${JSON.stringify(sliceAuditPath)}, JSON.stringify({ args, state }) + '\\n');
   const save = (name, value) => { const file = path.join(state, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value)); };
-  if (args[0] === 'init') { save('project.json', {}); console.log('{}'); }
-  else if (args[0] === 'map') {
-    for (const featureId of ['slice-a', 'slice-b']) save('features/' + featureId + '.json', { schemaVersion: 1, featureId, status: 'reviewed' });
-    console.log('{}');
+  const featurePath = id => 'features/' + id + '.json';
+  const ownedFiles = [{ path: 'README.md' }];
+  if (args[0] === 'init') {
+    save('project.json', {});
+    save('config.json', { schemaVersion: 1, exclude: [], provider: { name: 'codex' } });
+    fs.mkdirSync(path.join(state, 'runs'), { recursive: true });
+    console.log(JSON.stringify({ initialized: true }));
+  } else if (args[0] === 'clean-locks' && args.includes('--stale-only')) {
+    console.log(JSON.stringify({ cleared: 0, lockFilesCleared: 0 }));
+  } else if (args[0] === 'map') {
+    const ids = ['slice-a', 'slice-b'];
+    for (const featureId of ids) {
+      if (!fs.existsSync(path.join(state, featurePath(featureId)))) {
+        save(featurePath(featureId), { schemaVersion: 1, featureId, status: 'pending', ownedFiles, findingIds: [], analysisHistory: [] });
+      }
+    }
+    console.log(JSON.stringify({ features: ids.length }));
   } else if (args[0] === 'review' && fs.existsSync(${JSON.stringify(nativeHoldPath)})) {
     setInterval(() => {}, 1000);
   } else if (args[0] === 'review') {
-    const runId = 'native-clawpatch';
-    const ids = ['slice-a', 'slice-b'];
+    const runId = randomUUID();
+    const startedAt = new Date().toISOString();
+    const root = args[args.indexOf('--root') + 1];
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    const ids = fs.readFileSync(args[args.indexOf('--feature-list') + 1], 'utf8').trim().split('\\n');
     for (const [index, featureId] of ids.entries()) {
-      console.error('clawpatch review feature-start index=' + (index + 1) + ' total=2 feature=' + featureId);
+      console.error('clawpatch review feature-start index=' + (index + 1) + ' total=' + ids.length + ' feature=' + featureId);
       save('findings/' + featureId + '.json', { schemaVersion: 1, findingId: featureId, featureId,
         title: 'Defect in ' + featureId, category: 'bug', severity: 'high', confidence: 'high',
         evidence: [{ path: 'README.md', startLine: 1, endLine: 1, symbol: featureId, quote: 'lost write' }],
         reasoning: 'The write in ' + featureId + ' is lost.', recommendation: 'Commit before returning.' });
-      console.error('clawpatch review feature-done index=' + (index + 1) + ' total=2 feature=' + featureId);
+      save(featurePath(featureId), { schemaVersion: 1, featureId, status: 'reviewed', ownedFiles, findingIds: [featureId],
+        analysisHistory: [{ kind: 'review', runId, createdAt: new Date().toISOString() }] });
+      console.error('clawpatch review feature-done index=' + (index + 1) + ' total=' + ids.length + ' feature=' + featureId);
     }
-    save('runs/' + runId + '.json', { schemaVersion: 1, runId, status: 'completed', findingIds: ids, errors: [] });
-    console.log(JSON.stringify({ run: runId, reviewed: 2, findings: 2 }));
+    save('runs/' + runId + '.json', { schemaVersion: 1, runId, command: 'review', status: 'completed',
+      headSha, startedAt, claimedFeatureIds: ids, findingIds: ids, errors: [] });
+    console.log(JSON.stringify({ run: runId, reviewed: ids.length, findings: ids.length }));
   } else process.exitCode = 1;
 }
 `, { mode: 0o755 });
@@ -256,19 +278,25 @@ else {
     deepSecExecutablePath = join(bin, 'deepsec');
     await writeFile(deepSecExecutablePath, `#!${process.execPath}
 const fs = require('node:fs');
+const path = require('node:path');
 const args = process.argv.slice(2);
 if (args.includes('--version')) console.log('2.3.12');
 else {
   const files = args.includes('--files-from') ? fs.readFileSync(args[args.indexOf('--files-from') + 1], 'utf8').trim().split('\\n') : undefined;
+  // DeepSec resolves scoped entries under the project root, even when launched from its temporary command directory.
+  const root = args[args.indexOf('--root') + 1];
   fs.appendFileSync(${JSON.stringify(deepSecAuditPath)}, JSON.stringify({ args, dataRoot: process.env.DEEPSEC_DATA_ROOT,
-    files: files?.map(file => ({ path: file, contents: fs.readFileSync(file, 'utf8') })) }) + '\\n');
+    files: files?.map(file => ({ path: file, contents: fs.readFileSync(path.resolve(root, file), 'utf8') })) }) + '\\n');
+  const findings = path.join(process.env.DEEPSEC_DATA_ROOT, 'fixture-findings.json');
   if (args[0] === 'process' && fs.existsSync(${JSON.stringify(nativeHoldPath)})) setInterval(() => {}, 1000);
-  else if (args[0] === 'process' && args.includes('--comment-out')) fs.writeFileSync(args[args.indexOf('--comment-out') + 1], '');
-  else if (args[0] === 'process') process.exitCode = 2;
-  else if (args[0] === 'export') fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify([{
-    title: 'Validate redirects', description: 'Reject an external redirect before returning.', severity: 'CRITICAL',
-    metadata: { filePath: 'README.md', lineNumbers: [1] },
-  }]));
+  else if (args[0] === 'process') {
+    fs.mkdirSync(path.dirname(findings), { recursive: true });
+    fs.writeFileSync(findings, JSON.stringify(files ? [] : [{
+      title: 'Validate redirects', description: 'Reject an external redirect before returning.', severity: 'CRITICAL',
+      metadata: { filePath: 'README.md', lineNumbers: [1] },
+    }]));
+    if (!files) process.exitCode = 2;
+  } else if (args[0] === 'export') fs.copyFileSync(findings, args[args.indexOf('--out') + 1]);
 }
 `, { mode: 0o755 });
     const features: NodeJS.ProcessEnv = { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
@@ -315,6 +343,16 @@ else {
     fixture!.requestProxy?.clear();
     const needsMachineContentRoot = machineContentRootJourneys.has(task.name);
     owner = await fixture!.createAccount(`review-owner-${randomUUID()}`, needsMachineContentRoot ? { enrollPqRecovery: true } : undefined);
+    machineDaemonEnv = { ...features, HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+      HAPPIER_MUSE_PATH: executablePath, PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter), MUSE_INSTALL_DIR: bin,
+      // Keep the seeded package ready through the native runtime boundary;
+      // setup would otherwise install a runtime and replace it with stock npm.
+      HAPPIER_JS_RUNTIME_PATH: undefined,
+      HAPPIER_MANAGED_NODE_BIN: undefined, HAPPIER_NODE_PATH: undefined,
+      HAPPIER_MANAGED_TOOLS_ROOT: managedToolsRoot,
+      HOME: nativeHome, XDG_CONFIG_HOME: join(nativeHome, 'config'), XDG_DATA_HOME: join(nativeHome, 'data'),
+      XDG_CACHE_HOME: join(nativeHome, 'cache'), CODEX_HOME: join(nativeHome, 'codex'),
+    };
     machine = await fixture!.enrollDaemon(owner, { ...(needsMachineContentRoot ? { recoverMachineContentRoot: true } : {}), prepareHome: async homeDir => {
       // Authoring uses this installation's managed runtime path. Reuse the
       // genuine provisioned runtime within each case's private tool root.
@@ -331,16 +369,7 @@ else {
       await mkdir(packageDir, { recursive: true });
       await writeFile(join(packageDir, 'package.json'), JSON.stringify({ name: 'clawpatch', version: '0.8.4', bin: { clawpatch: 'index.cjs' } }));
       await writeFile(join(packageDir, 'index.cjs'), await readFile(join(bin, 'clawpatch')));
-    }, env: { ...features, HAPPIER_OPENCODE_BACKEND_MODE: 'server',
-      HAPPIER_MUSE_PATH: executablePath, PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter), MUSE_INSTALL_DIR: bin,
-      // Keep the seeded package ready through the native runtime boundary;
-      // setup would otherwise install a runtime and replace it with stock npm.
-      HAPPIER_JS_RUNTIME_PATH: undefined,
-      HAPPIER_MANAGED_NODE_BIN: undefined, HAPPIER_NODE_PATH: undefined,
-      HAPPIER_MANAGED_TOOLS_ROOT: managedToolsRoot,
-      HOME: nativeHome, XDG_CONFIG_HOME: join(nativeHome, 'config'), XDG_DATA_HOME: join(nativeHome, 'data'),
-      XDG_CACHE_HOME: join(nativeHome, 'cache'), CODEX_HOME: join(nativeHome, 'codex'),
-    } });
+    }, env: machineDaemonEnv });
     await seedReviewWorkspace(machine.workspaceDir);
     ui = await connectUiSignedInActionClient({ serverUrl: fixture!.actionServerApiUrl, accountSecret: owner.auth.accountSigningSeed });
     const sourceSession = await createSourceSession();
@@ -377,6 +406,17 @@ else {
     expect(result.ok, `${actionId}: ${JSON.stringify(result)}`).toBe(true);
     if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
     return result.result;
+  }
+  async function restartMachineDaemon() {
+    await machine.daemon.stop();
+    machine = { ...machine, daemon: await startTestDaemon({
+      testDir: join(dirname(machine.homeDir), 'restart'), happyHomeDir: machine.homeDir, requireMachineControlReady: true,
+      env: { ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+        NODE_OPTIONS: fixture!.sourceOptions, ...machineDaemonEnv,
+        HAPPIER_HOME_DIR: machine.homeDir, HAPPIER_SERVER_URL: fixture!.server.baseUrl, HAPPIER_WEBAPP_URL: fixture!.server.baseUrl,
+      },
+    }) };
   }
   it(competingWaitsJourney, async () => {
     const origin = SessionSpawnNewActionResultV1Schema.parse(await act('session.spawn_new', {
@@ -439,15 +479,7 @@ else {
     expect(rows.find(row => row.index.id === notes.index.id)?.index.lifecycle).toBe('waiting_for_review');
     await act(actionId, { ...target(consumer), mode: 'use_result' });
 
-    await machine.daemon.stop();
-    machine = { ...machine, daemon: await startTestDaemon({
-      testDir: join(dirname(machine.homeDir), 'restart'), happyHomeDir: machine.homeDir, requireMachineControlReady: true,
-      env: { ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_HOME_DIR: machine.homeDir, HAPPIER_SERVER_URL: fixture!.server.baseUrl, HAPPIER_WEBAPP_URL: fixture!.server.baseUrl,
-        HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
-        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-        NODE_OPTIONS: fixture!.sourceOptions },
-    }) };
+    await restartMachineDaemon();
     expect((await history()).find(row => row.index.id === notes.index.id)).toMatchObject({
       index: { lifecycle: 'waiting_for_review', contentRevision: notes.index.contentRevision },
       progress: { wait: { waitKind: 'Plan review' } },
@@ -638,9 +670,9 @@ else {
         { signal: observation.signal, perProcessAudit: true });
     } finally { observation.abort(); }
     const opened = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: stopped.run.id }));
-    await act('workflow.run.cancel', { runId: stopped.run.id, expectedRevision: opened.run.revision });
-    expect(await act('workflow.run.wait', { runId: stopped.run.id, conditions: ['terminal'] }))
-      .toMatchObject({ observation: 'terminal', run: { state: 'cancelled' } });
+    const admitted = ReviewListResponseV1Schema.parse(await act('reviews.list', { sourceKind: 'workflow', limit: 1 })).items;
+    expect(admitted).toMatchObject([{ workflowRunId: stopped.run.id, state: 'running' }]);
+    const stoppedReviewId = admitted[0]!.reviewId;
     const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
       runId: stopped.run.id, includeContent: true,
     }));
@@ -648,26 +680,31 @@ else {
     const execution = review?.progress.execution;
     const nativeRunId = execution?.kind === 'action' ? execution.awaitedRuns?.[0]?.runId : undefined;
     if (!nativeRunId) throw new Error('Stopped Hunt lacks its admitted native run');
+    await act('workflow.run.cancel', { runId: stopped.run.id, expectedRevision: opened.run.revision });
+    await restartMachineDaemon();
+    expect(await act('workflow.run.wait', { runId: stopped.run.id, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { state: 'cancelled' } });
     // Workflow Cancel ends authored work before indexed recovery has necessarily
     // observed the native stop and settled the retained child invocation.
     await act('execution.run.wait', { runId: nativeRunId, condition: 'terminal' });
     expect(ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { runId: nativeRunId })))
       .toMatchObject({ run: { status: 'cancelled' } });
+    expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId: stoppedReviewId })).review)
+      .toMatchObject({ sourceKind: 'workflow', workflowId: saved.definitionId, workflowRunId: stopped.run.id,
+        state: 'cancelled', finishedAt: expect.any(Number) });
     await waitFor(async () => {
       const settled = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
         runId: stopped.run.id, includeContent: true,
       }));
       const retained = settled.invocationDetails?.find(row => row.index.id === review?.index.id);
-      if (retained?.index.lifecycle === 'cancelled') return true;
-      if (retained?.index.lifecycle !== 'completed') return false;
-      // Fanout completion retains each native outcome in its terminal value;
-      // the Action itself can finish observing an already-cancelled reviewer.
-      const terminal = ReviewStartTerminalValueV1Schema.safeParse(retained.progress.result);
-      return terminal.success && terminal.data.perEngineOutcome.length === 1
-        && terminal.data.perEngineOutcome[0]?.outcome === 'cancelled';
+      if (!retained || !['completed', 'failed', 'cancelled'].includes(retained.index.lifecycle)) return false;
+      expect(retained.index.lifecycle, JSON.stringify(retained.progress.reason)).toBe('cancelled');
+      expect(ReviewStartTerminalValueV1Schema.parse(retained.progress.result))
+        .toMatchObject({ reviewRound: { reviewId: stoppedReviewId }, perEngineOutcome: [{ outcome: 'cancelled' }] });
+      return true;
     }, { failFast: true, context: 'Stopped Hunt native work settles its retained Review invocation' });
     expect(await readHuntReviewInputs(instructions)).toHaveLength(1);
-    await nativeReply({ summary: 'Completed the explicitly retried repository review.', findings: [] });
+    await nativeReply({ reviewOutcome: 'complete', summary: 'Completed the explicitly retried repository review.', findings: [] });
     const retried = await start();
     expect(await act('workflow.run.wait', { runId: retried.run.id, conditions: ['terminal'] }))
       .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
@@ -679,7 +716,9 @@ else {
     const retained = ReviewGetResponseV1Schema.parse(await act('review.get', {
       reviewId: retryTerminal.reviewRound?.reviewId,
     }));
-    expect(retained.review).toMatchObject({ sourceKind: 'workflow', workflowId: saved.definitionId });
+    expect(retained.review).toMatchObject({ sourceKind: 'workflow', workflowId: saved.definitionId,
+      workflowRunId: retried.run.id, state: 'completed' });
+    expect(retained.review.reviewId).not.toBe(stoppedReviewId);
     const runs = WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', { sourceArtifactId: saved.definitionId }));
     expect(runs.runs.map(row => row.id)).toEqual(expect.arrayContaining([stopped.run.id, retried.run.id]));
     expect(await readHuntReviewInputs(instructions)).toHaveLength(2);
@@ -771,6 +810,7 @@ else {
       expect(attempt[0]?.dataRoot).toBeTruthy();
       expect(new Set(attempt.map(command => command.dataRoot))).toEqual(new Set([attempt[0]?.dataRoot]));
     }
+    expect(commands[3]?.dataRoot).not.toBe(commands[0]?.dataRoot);
     await stopNativeRound(firstRunId, deepSecAuditPath, args => args[0] === 'process');
   });
   it('G1 refuses a second edit to the same tracked CodeRabbit file at unchanged HEAD', async () => {
@@ -816,7 +856,7 @@ else {
     const commands = (await readFile(deepSecAuditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as {
       args: string[]; files?: { path: string; contents: string }[];
     });
-    expect(commands).toHaveLength(1);
+    expect(commands.map(command => command.args[0])).toEqual(['process', 'export']);
     expect(commands[0]?.args).toEqual(expect.arrayContaining(['--files-from', '--no-ignore']));
     expect(commands[0]?.files).toEqual([{ path: 'README.md', contents: 'Review fixture with a change\n' }]);
 
@@ -828,7 +868,7 @@ else {
     expect(gitOutput(['status', '--porcelain'])).toBe(workingStatus);
     expect(await startNativeReview(selected.engineId, { comparisonId: working.comparison.id }, reviewer))
       .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_scope_failed' } } });
-    expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(1);
+    expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(commands.length);
 
     execGit(machine.workspaceDir, ['add', 'README.md']);
     execGit(machine.workspaceDir, ['commit', '-m', 'test: DeepSec captured review head']);
@@ -843,7 +883,7 @@ else {
     execGit(machine.workspaceDir, ['commit', '-m', 'test: advance beyond DeepSec captured head']);
     expect(await startNativeReview(selected.engineId, { comparisonId: committed.comparison.id }, reviewer))
       .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_scope_failed' } } });
-    expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(1);
+    expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(commands.length);
   });
   it('F2 CodeRabbit preserves findings through public Actions, New round and Stop and refuses a different captured head', async () => {
     // CodeRabbit's native uncommitted mode covers the whole working tree;
@@ -1201,12 +1241,15 @@ else {
     const audits = await Promise.all(paths.map(name => readMuseMspProcessAudit(join(dirname(auditPath), name))));
     const received = audits.flatMap(audit => audit.turnInputs).filter(input => JSON.stringify(input).includes(sourceClaim));
     expect(received).toHaveLength(3);
+    const revisions = captured.comparison.endpoints;
+    expect(revisions).toEqual({ before: expect.any(String), after: expect.any(String) });
     for (const input of received) {
       const ordinaryInput = JSON.stringify(input);
       expect(ordinaryInput).toContain('Session transcript (complete coverage)');
       expect(ordinaryInput).toContain(testSuccessClaim);
       expect(ordinaryInput).toContain(skippedTests);
-      expect(ordinaryInput).toContain(captured.comparison.id);
+      expect(ordinaryInput).toContain(`Before revision: ${revisions.before}`);
+      expect(ordinaryInput).toContain(`After revision: ${revisions.after}`);
       expect(ordinaryInput).toContain('billing.ts');
     }
     // Native ReviewProfile includes retained patch bytes. Session/model steps
@@ -1292,7 +1335,15 @@ else {
     const audits = await Promise.all(auditFiles.map(name => readMuseMspProcessAudit(join(dirname(auditPath), name))));
     const mixedAudits = audits.filter(audit => audit.turnInputs.some(input => JSON.stringify(input).includes(marker)));
     expect(mixedAudits).toHaveLength(3);
-    for (const audit of mixedAudits) expect(JSON.stringify(audit.turnInputs)).toContain(captured.comparison.id);
+    const revisions = captured.comparison.endpoints;
+    expect(revisions).toEqual({ before: expect.any(String), after: expect.any(String) });
+    for (const audit of mixedAudits) {
+      const reviewInput = JSON.stringify(audit.turnInputs.find(input => JSON.stringify(input).includes(marker)));
+      expect(reviewInput).toContain(`Before revision: ${revisions.before}`);
+      expect(reviewInput).toContain(`After revision: ${revisions.after}`);
+      expect(reviewInput).toContain('-Review fixture');
+      expect(reviewInput).toContain('+Review fixture with a change');
+    }
     // One base-model process plus two contributor processes (fresh + retained
     // Session) distinguishes independent selections from either global model.
     expect(mixedAudits.flatMap(audit => audit.modelSelections)

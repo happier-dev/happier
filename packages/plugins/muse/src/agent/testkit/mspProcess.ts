@@ -276,12 +276,13 @@ function writeAudit() {
     if (!process.env.MUSE_TEST_AUDIT_PATH) return;
     const path = process.env.MUSE_TEST_AUDIT_PATH;
     const fs = require('node:fs');
-    fs.writeFileSync(path + '.tmp', JSON.stringify({ initializeCount, initializedCount, methods: requests,
+    // Several stand-ins share one audit; each prepares its own bytes.
+    fs.writeFileSync(path + '.' + process.pid + '.tmp', JSON.stringify({ initializeCount, initializedCount, methods: requests,
         commandCount: commands.length, commandTargets, turnInputs, modelSelections, modelListSessionIds, viewPages, sessionReads, earlyTurnCount, readinessState, cwd: process.cwd(), args: process.argv.slice(1),
         autoUpdate: process.env.MUSE_NO_AUTO_UPDATE, selectedHome: process.env.MUSE_TEST_SELECTED_HOME,
         nativeResponseCount: receipts.length,
         ...(decisionPlayback?.inspect() ?? { receiptCount: receipts.length, decisionCount: 0, released: false, decisionAckPending: false }) }));
-    fs.renameSync(path + '.tmp', path);
+    fs.renameSync(path + '.' + process.pid + '.tmp', path);
 }
 function remap(value) {
     if (typeof value === 'string') return commandIds.get(value) || value;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { readWorkflowActionOutputRefusalV1 } from './workflowActionOutputRefusalV1.js';
@@ -118,6 +118,28 @@ describe('a source control operation that did not happen', () => {
     expect(readWorkflowActionOutputRefusalV1('scm.remote.push', { success: false })).toEqual({ code: 'COMMAND_FAILED' });
     expect(readWorkflowActionOutputRefusalV1('scm.remote.push', { success: true })).toBeNull();
     expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/push', refused)).toBeNull();
+  });
+});
+
+describe('repository Review completion', () => {
+  const cancelled = { key: 'reviewer-1', outcome: 'cancelled' };
+  const failed = { key: 'reviewer-2', outcome: 'failed', errorCode: 'native_review_failed' };
+  const receipt = (...perEngineOutcome: readonly unknown[]) => ({ reviewedFingerprint: null, commentIds: [], perEngineOutcome });
+  const input = { scope: 'repository' };
+
+  it('settles a stopped Hunt as cancelled and retains a native stop reason when present', () => {
+    expect.soft(readWorkflowActionOutputRefusalV1(REVIEW_START_ACTION_ID_V1, receipt(cancelled), input))
+      .toEqual({ code: 'cancelled', lifecycle: 'cancelled' });
+    expect(readWorkflowActionOutputRefusalV1(REVIEW_START_ACTION_ID_V1,
+      receipt({ ...cancelled, errorCode: 'turn_interrupted', error: 'The reviewer was stopped.' }), input))
+      .toEqual({ code: 'turn_interrupted', message: 'The reviewer was stopped.', lifecycle: 'cancelled' });
+  });
+
+  it('keeps a failed Hunt distinct from a prepared Review with its own settlement', () => {
+    expect(readWorkflowActionOutputRefusalV1(REVIEW_START_ACTION_ID_V1, receipt(cancelled, failed), input))
+      .toEqual({ code: 'review_output_unavailable' });
+    expect(readWorkflowActionOutputRefusalV1(REVIEW_START_ACTION_ID_V1, receipt(cancelled),
+      { ...input, reviewRoundSettlement: 'workflow' })).toBeNull();
   });
 });
 

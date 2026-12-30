@@ -140,11 +140,14 @@ export function readWorkflowActionOutputRefusalV1(
     const reviewers = receipt.data.perEngineOutcome;
     const first = reviewers[0];
     if (!first || reviewers.some(reviewer => reviewer.outcome === 'completed')) return null;
+    const cancellation = reviewers.every(reviewer => reviewer.outcome === 'cancelled')
+      ? { lifecycle: 'cancelled' } as const : undefined;
     if (first.errorCode && reviewers.every(reviewer => reviewer.errorCode === first.errorCode)) {
-      return { code: first.errorCode, ...(reviewers.length === 1 && first.failureCause ? { failureCause: first.failureCause } : {}),
+      return { code: first.errorCode, ...cancellation,
+        ...(reviewers.length === 1 && first.failureCause ? { failureCause: first.failureCause } : {}),
         ...(reviewers.length === 1 && first.error ? { message: first.error } : {}) };
     }
-    return { code: 'review_output_unavailable' };
+    return { code: cancellation ? 'cancelled' : 'review_output_unavailable', ...cancellation };
   }
   const record = output as Readonly<Record<string, unknown>>;
   if (record.ok === false && typeof record.code === 'string') {
