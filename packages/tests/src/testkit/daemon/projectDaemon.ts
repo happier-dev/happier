@@ -162,6 +162,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
     const advertisedServerId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
     if (!advertisedServerId) throw new Error('Fixture Home identity unavailable');
     const serverId = advertisedServerId;
+    const actionHome = { serverId, serverApiUrl: actionServerApiUrl };
     async function createPlainAccount() {
       const auth = await createTestAccountRecoveryAuth(server.baseUrl, await createTestAuth(server.baseUrl));
       // The Home decides the mode of a new Account; an existing one switches only through a client migration.
@@ -211,25 +212,24 @@ export async function startProjectDaemonFixture(params: Readonly<{
             serverUrl: actionServerApiUrl, scope: 'user' }, { onConnected: resolve, onError: reject });
           disposals.push(() => automationObserver.dispose());
         });
-        const openInvocationContext = async (cliCredentials: StoredCredentials) => {
+        const openInvocationContext = (cliCredentials: StoredCredentials) => runWithServerHttpBaseUrl(actionHome, async () => {
           const observation = acquireRequesterAccountEncryptionCurrentness({ accountId,
             token: cliCredentials.token, serverBaseUrl: actionServerApiUrl });
           disposals.push(() => observation.dispose());
           const currentness = await observation.readWitness();
-          const snapshot = await runWithServerHttpBaseUrl(actionServerApiUrl, () => bootstrapAccountSettingsContext({
+          const snapshot = await bootstrapAccountSettingsContext({
             credentials: cliCredentials, mode: 'blocking', publication: 'invocation', allowCacheFallback: false,
             expectedAccountEncryptionMode: currentness.mode, minSettingsVersion: currentness.settingsVersion,
             honorAccountSettingsModeEnv: false,
-          }));
+          });
           const isCurrent = async (signal?: AbortSignal) => {
             if (!live || signal?.aborted) return false;
             if (observation.isCurrent(currentness)) return true;
             const observed = await observation.read(signal);
             return live && !signal?.aborted && sameRequesterAccountEncryptionCurrentness(observed, currentness);
           };
-          const savedSecretOperationContext = runWithServerHttpBaseUrl(actionServerApiUrl,
-            () => createInvocationSavedSecretOperationContextV1({ credentials: cliCredentials, snapshot,
-              serverHttpBaseUrl: actionServerApiUrl, isCurrent }));
+          const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials: cliCredentials, snapshot,
+            serverHttpBaseUrl: actionServerApiUrl, isCurrent });
           disposals.push(async () => { savedSecretOperationContext.withdrawCatalog(); await savedSecretOperationContext.isCurrent(); });
           const settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness,
             operationContext: savedSecretOperationContext });
@@ -243,16 +243,16 @@ export async function startProjectDaemonFixture(params: Readonly<{
             if (!current) throw new Error('Project Account settings lifetime retired');
             return current;
           }, savedSecretOperationContext);
-          const ensureSettingsCurrent = async (signal?: AbortSignal) => {
+          const ensureSettingsCurrent = (signal?: AbortSignal) => runWithServerHttpBaseUrl(actionHome, async () => {
             if (!await settingsPublication.ensureCurrent(signal)) throw new Error('Project Account settings unavailable');
             if (!await approvalProfiles.ensureCurrent(signal)) throw new Error('Project Account approval profiles unavailable');
-          };
+          });
           const executorOptions = { credentials: cliCredentials, readCredentials: async () => cliCredentials,
-            serverId, serverIdentityId: serverId, serverApiUrl: actionServerApiUrl,
+            ...actionHome, serverIdentityId: serverId,
             actionsSettingsProvider, savedSecretOperationContext };
           return { isCurrent, ensureSettingsCurrent, executorOptions,
             executor: createCliActionExecutorFromCredentials(executorOptions) };
-        };
+        });
         const createCliActions = async (cliCredentials: StoredCredentials) => {
           let invocation = await openInvocationContext(cliCredentials);
           // The product admits each request at the Account's present encryption identity. A predecessor

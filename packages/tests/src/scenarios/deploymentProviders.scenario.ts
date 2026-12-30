@@ -42,6 +42,13 @@ function deploymentProviderEnv(fixture: TeamSetupFFixture, boundary: DeploymentP
     NODE_OPTIONS: `${fixture.sourceOptions} --import ${new URL('../testkit/deploymentProvidersHttpPreload.mjs', import.meta.url).href}` };
 }
 
+function describeConnectRefusal(attempt: ReturnType<typeof ConnectedAccountAttemptResponseSchema.parse>) {
+  if (!('code' in attempt)) return '';
+  const diagnostic = attempt.status === 'unavailable' ? PluginDiagnosticDataV1Schema.safeParse(attempt.diagnostic) : undefined;
+  const message = diagnostic?.success ? diagnostic.data.message : undefined;
+  return ` (${attempt.code}${message ? `: ${message}` : ''})`;
+}
+
 function deploymentProviderInvoker({ account, machine }: PreparedDeploymentProviderAccount) {
   return async (actionId: ActionId, input: unknown,
     context: Parameters<typeof account.executeWithApproval>[3] = {}) => {
@@ -107,15 +114,14 @@ export async function runFreshDeploymentProviderConnect(fixture: TeamSetupFFixtu
         attemptId: begun.attemptId, expectedConfigurationRevision: configuration.revision,
       }));
     }
-    const diagnostic = begun.status === 'unavailable' ? PluginDiagnosticDataV1Schema.safeParse(begun.diagnostic) : undefined;
-    const refusal = 'code' in begun ? ` (${begun.code}${diagnostic?.success ? `: ${diagnostic.data.message}` : ''})` : '';
-    expect(begun, `${provider} Connect must reach its manual credential continuation${refusal}`)
+    expect(begun, `${provider} Connect must reach its manual credential continuation${describeConnectRefusal(begun)}`)
       .toMatchObject({ status: 'awaitingManual' });
     if (begun.status !== 'awaitingManual') throw new Error(`${provider} Connect did not await credentials (${begun.status})`);
     const connected = ConnectedAccountAttemptResponseSchema.parse(await invoke('connectedServices.authentication.submitManual', {
       attemptId: begun.attemptId, fields: { token },
     }));
-    expect(connected, `${provider} provider verification must settle Connected`).toMatchObject({ status: 'connected' });
+    expect(connected, `${provider} provider verification must settle Connected${describeConnectRefusal(connected)}`)
+      .toMatchObject({ status: 'connected' });
     if (connected.status !== 'connected') throw new Error(`${provider} Connect did not settle (${connected.status})`);
     credentialRef = connected.account;
   }
