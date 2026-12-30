@@ -78,7 +78,7 @@ export function ArrangePagePanel(props: Readonly<{
         show(parts, out);
     };
     const done = async () => {
-                const result = await arrange(arrangement);
+        const result = await arrange(arrangement);
         if (result.ok) onClose();
         else setRefused(true);
     };

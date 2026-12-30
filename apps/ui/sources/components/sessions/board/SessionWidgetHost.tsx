@@ -1059,7 +1059,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                     onSave={(choice) => onSetNetwork?.(choice) ?? Promise.resolve({ ok: false, message: t('sessionBoard.item.network.failed') })} />
             </WidgetFlowShell> : null}
             {arrangeOpen && readyItem ? <WidgetFlowShell anchorRef={card.anchorRef}
-                title={t('keptPages.arrangeTitle')} onRequestClose={closeArrange} testID={`${testID}.arrangeShell`}>
+                title={t('keptPages.arrangeTitle')} pageInView onRequestClose={closeArrange} testID={`${testID}.arrangeShell`}>
                 <ArrangePagePanel page={pageParts} onClose={closeArrange} testID={`${testID}.arrange`} />
             </WidgetFlowShell> : null}
             {snapshotOpen && readyItem && copyAccount && props.item.revision !== null ? <WidgetFlowShell anchorRef={card.anchorRef}
