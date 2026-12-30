@@ -138,6 +138,7 @@ import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscuss
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { DiscussionHeldDraft } from './DiscussionHeldDraft';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { describeDiscussionAudience, useDiscussionReviewedAudience, type DiscussionReviewedAudience } from './discussionAudience';
 import { resolveAccountActorPresentation, resolveAccountActorWrittenName } from '@/sync/domains/account/accountActorPresentation';
@@ -254,7 +255,7 @@ const styles = StyleSheet.create((theme) => ({
     // messages' text, past the face column and the row's selection edge, as the lab's request card does (T2-A).
     threadTextLine: { paddingLeft: theme.space.s16 + THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 },
     deliveryStatus: { color: theme.colors.text.secondary, fontSize: 12 },
-    error: { color: theme.colors.text.destructive, textAlign: 'center' },
+    error: { color: theme.colors.text.destructive },
     retry: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
     audienceReview: { gap: theme.space.s8, paddingTop: theme.space.s4 },
     audienceReviewActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
@@ -1831,8 +1832,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             action={{ label: t('sessionConversation.discussion.closeTab'), onPress: closeSurface }}
         />;
         if (!draft.text) return stateChrome(denied);
-        const draftText = <View style={styles.stateLine}>
-            <Text selectable testID="session-discussion-revoked-draft">{draft.text}</Text>
+        const draftText = <View style={[styles.stateLine, threadColumn]}>
+            <DiscussionHeldDraft text={draft.text} scope={props.scope} onClose={closeSurface} />
         </View>;
         if (externalComment) return <>{externalComment.fallback}{draftText}</>;
         return stateChrome(<ScrollView>{denied}{draftText}</ScrollView>);
@@ -2220,7 +2221,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
 
                     </>
                     : closedToPlainAccount ? null
-                    : <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-read-only" size="line" kind="denied" title={t('session.collaboration.discussion.locked')} /></View>}
+                    : <><View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-read-only" size="line" kind="denied" title={t('session.collaboration.discussion.locked')} /></View>
+                        {draft.text ? <View style={[styles.stateLine, threadColumn]}><DiscussionHeldDraft text={draft.text} scope={props.scope}
+                            onClose={() => draft.setComposer({ text: '', mentions: [] })} /></View> : null}</>}
                 </>}
         composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
             roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available',

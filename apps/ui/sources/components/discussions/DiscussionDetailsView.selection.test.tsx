@@ -3358,9 +3358,32 @@ describe('DiscussionDetailsView selection', () => {
       const unsentText = screen.findByTestId('session-discussion-revoked-draft');
       expect(unsentText?.props.selectable).toBe(true);
       expect(unsentText?.props.children).toBe('My unsent reply');
+      await press(screen, 'session-discussion-held-draft-copy');
+      expect(clipboard).toHaveBeenLastCalledWith('My unsent reply');
     } finally {
       thread.status = previousStatus;
       draftState.text = previousText;
+    }
+  });
+
+  it('keeps what somebody was writing when only their right to post ends, and Copy and close puts it away', async () => {
+    const { capabilities } = snapshot.threads['discussion-a'].summary;
+    const before = { postMessages: capabilities.postMessages, text: draftState.text };
+    capabilities.postMessages = false;
+    draftState.text = 'Free delivery from 50';
+    try {
+      const screen = await renderScreen(<DiscussionDetailsView active
+        target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+      expect(screen.findByTestId('session-discussion-read-only')).not.toBeNull();
+      expect(screen.findByTestId('session-discussion-message-content-message-a')).not.toBeNull();
+      expect(screen.findByTestId('session-discussion-revoked-draft')?.props.children).toBe('Free delivery from 50');
+      await press(screen, 'session-discussion-held-draft-copy-close');
+      expect(clipboard).toHaveBeenLastCalledWith('Free delivery from 50');
+      expect(draftState.setComposer).toHaveBeenLastCalledWith({ text: '', mentions: [] });
+      expect(repositoryPost).not.toHaveBeenCalled();
+    } finally {
+      capabilities.postMessages = before.postMessages;
+      draftState.text = before.text;
     }
   });
 

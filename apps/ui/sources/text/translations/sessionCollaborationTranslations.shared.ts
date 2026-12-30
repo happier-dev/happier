@@ -53,6 +53,7 @@ participants: { title: "Participants", loading: "Checking who’s here…", here
         unreadMentionCount: ({ count }: { count: number }, formatNumber: FormatNumber) => count === 1 ? '1 unread mention' : `${formatNumber(count)} unread mentions`,
         mentioned: 'You were mentioned', unreadConversations: 'Unread Discussions',
         messageCount: ({ count }: { count: number }, formatNumber: FormatNumber) => count === 1 ? '1 message' : `${formatNumber(count)} messages`,
+        heldDraft: { title: 'What you were writing. Only you have it.', copyAndClose: 'Copy and close' },
         viaAgent: 'Via Agent', externalSender: 'Someone outside Happier', viaExternal: ({ conversation }: { conversation: string }) => `Via ${conversation}`, guestReply: ({ name }: { name: string }) => `${name} will see your name and your reply through the public link.`, guestReplyEveryone: 'Everyone with the link will see your name and your reply.', guestReplyClosed: 'The public link is closed. Guests no longer see replies.',
         reviewedAudience: {
             visibleTo: ({ who }: { who: string }) => `Visible to ${who}`, onlyYou: 'Visible to only you',
