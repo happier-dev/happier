@@ -5,6 +5,7 @@ import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-
 import type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentHostedPreviewReadinessV1, readDeploymentManagedPreviewRuntimeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentSourceLabelV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -309,7 +310,7 @@ export function deploymentHistoryLead(
  * says nothing more when there is none (DR4 D4).
  */
 export function deploymentHistorySubject(
-  attempt: Readonly<{ title?: string | undefined; source?: Parameters<typeof deploymentRevisionLabel>[0] | null | undefined }>,
+  attempt: Readonly<{ title?: string | undefined; source?: DeploymentReviewRevisionV1 | null | undefined }>,
 ): string | null {
   if (attempt.source?.kind === 'repository' && attempt.source.subject?.trim()) return attempt.source.subject.trim();
   const title = attempt.title?.trim() || null;

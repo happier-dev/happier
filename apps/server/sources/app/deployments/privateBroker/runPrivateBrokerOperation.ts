@@ -8,7 +8,10 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { log } from '@/utils/logging/log';
 import type { BrokerEntryConsumeRefusal, connectPrivateBrokerStore } from './privateBrokerStore';
 
-export const brokerFailure = <TError extends string>(errorCode: TError) => ({ ok: false as const, error: errorCode, errorCode });
+/** One member per code: a caller with several possible codes keeps `error` and `errorCode` equal. */
+type BrokerFailure<TError extends string> = TError extends string ? { ok: false; error: TError; errorCode: TError } : never;
+export const brokerFailure = <TError extends string>(errorCode: TError) =>
+    ({ ok: false, error: errorCode, errorCode }) as BrokerFailure<TError>;
 export const brokerUnavailable = () => brokerFailure('broker_operation_unavailable');
 export const brokerUncertain = () => brokerFailure('broker_operation_outcome_uncertain');
 
