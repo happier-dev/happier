@@ -766,7 +766,7 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
     while (one) {
       tell({ now: [one.folder] });
       const repeats = one.group.every(file => entry.open[file]?.reason === AGAIN);
-      const options = one.large ? '--large --queue-first' : repeats ? '--queue-last' : '';
+      const options = [one.large && '--large', repeats && '--queue-last'].filter(Boolean).join(' ');
       const run = await (one.kind === 'database'
         ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: LONGEST, options: `--required-tools=docker ${options}` })
         : launch(sha, one.folder, command(one), { minutes: 45, options }));

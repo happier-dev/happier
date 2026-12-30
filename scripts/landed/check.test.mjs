@@ -1027,7 +1027,7 @@ test('a run that lost a part to memory keeps what was known, adds what failed, a
   write('apps/stack/bin/hstack-exec', launcher);
   commit('test: more memory', 'THREE');
   assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/good.test.ts is good']);
-  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large --queue-first/u, 'they run again with more memory');
+  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large (?!--queue-first)/u, 'they run again with more memory, and before nobody');
 });
 
 for (const failing of [false, true]) {
@@ -1167,7 +1167,7 @@ test('ordinary tests have one place in the line, the others wait in the same lin
   assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/big.integration.test.ts', 'packages/a/src/one.test.ts'], page);
   const lines = () => readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
   const asked = lines();
-  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-\w+|large)/gu) ?? []).join(' ')).sort(), ['', '', '--large --queue-first']);
+  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-\w+|large)/gu) ?? []).join(' ')).sort(), ['', '', '--large']);
   entry.open['packages/a/src/big.integration.test.ts'] = { reason: 'they run again, as each night or after a change beside them', next: 'round', tried: 1 };
   assert.match((await tests()).page, /^Red now/mu);
   assert.match(lines()[asked.length], / --queue-last/u);
