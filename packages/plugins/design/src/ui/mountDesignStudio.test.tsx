@@ -4078,9 +4078,12 @@ it('follows a guest pin, preserves a refused reaction, and sends the reply back 
   expect(repoHeadline(reopened.root).textContent).toBe('Pricing');
   await openComments(reopened);
   expect(reopened.root.querySelector('.dce-pin')).toBeNull();
-  expect(await guestReview.post({ name: 'Guest Reviewer', text: 'Could we show the yearly price?', pin })).toMatchObject({
-    ok: true, value: { id: 'guest-pin', opened: { pin } },
+  expect(await guestReview.post({ name: 'Guest Reviewer', text: 'Could we show the yearly price?', pins: [pin] })).toMatchObject({
+    ok: true, value: { id: 'guest-pin', opened: { pins: [pin] } },
   });
+  // One mark is stored as it always was, so notes from before sets of photos read the same way.
+  expect(rows[0]!.content).toMatchObject({ t: 'plain', v: { publicReview: { name: 'Guest Reviewer', pin } } });
+  expect(rows[0]!.content).not.toHaveProperty('v.publicReview.pins');
 
   await act(async () => changed?.());
   const ownerPin = await vi.waitFor(() => {
@@ -4132,7 +4135,7 @@ it('follows a guest pin, preserves a refused reaction, and sends the reply back 
   });
   await act(async () => button(thread, 'Send').click());
   expect(await guestReview.list()).toMatchObject({ ok: true, value: { comments: [
-    { id: 'guest-pin', mine: true, opened: { pin } },
+    { id: 'guest-pin', mine: true, opened: { pins: [pin] } },
     { replyTo: 'guest-pin', mine: false, opened: { text: 'Yes, I will add it.' } },
   ] } });
   await reopened.unmount();
