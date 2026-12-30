@@ -5,6 +5,7 @@ import type { Browser, Page } from 'playwright';
 import { vi } from 'vitest';
 
 import { relativeLineHeight } from '@/components/ui/text/webUnistylesFontOverrides';
+import { BUNDLED_FONTS, WEB_VARIABLE_FACE_WEIGHTS } from '@/constants/bundledFonts';
 
 /**
  * Real browser geometry for a react-native-web tree rendered in jsdom.
@@ -241,12 +242,37 @@ function layoutMarkup(container: HTMLElement): string {
     return clone.innerHTML;
 }
 
+// The App draws its own fonts. Without them every computer measures with a font it happens to have,
+// and text that overflows on one fits on another. Upright Inter comes from the variable file at the
+// weight the App declares on the web; text without a family takes Inter's regular face here.
+const APP_FONT_DIR = path.resolve(process.cwd(), 'sources/assets/fonts');
+const APP_FONT_ORIGIN = 'https://app-fonts.invalid/';
+const fontFace = (family: string, file: string, weight = '') =>
+    `@font-face{font-family:'${family}';src:url('${APP_FONT_ORIGIN}${file}');${weight}}`;
+const APP_FONT_FACES = Object.values(BUNDLED_FONTS).flatMap((font) => Object.values(font.faces).flatMap((face) => {
+    const variable: keyof typeof WEB_VARIABLE_FACE_WEIGHTS | undefined = 'variable' in face ? face.variable : undefined;
+    if (variable === undefined) {
+        const file = [`${face.family}.ttf`, `${face.family}-Regular.ttf`].find((name) => existsSync(path.join(APP_FONT_DIR, name)));
+        if (file === undefined) throw new Error(`measureWebLayout: no font file for ${face.family}`);
+        return [fontFace(face.family, file)];
+    }
+    const weight = `font-weight:${WEB_VARIABLE_FACE_WEIGHTS[variable]}`;
+    return [face.family, ...(variable === 'regular' ? ['Inter'] : [])].map((family) => fontFace(family, 'InterVariable.ttf', weight));
+})).join('');
+
+async function serveAppFonts(page: Page): Promise<void> {
+    await page.route(`${APP_FONT_ORIGIN}*`, (route) => route.fulfill({
+        path: path.join(APP_FONT_DIR, path.basename(new URL(route.request().url()).pathname)),
+        contentType: 'font/ttf', headers: { 'Access-Control-Allow-Origin': '*' },
+    }));
+}
+
 function serialize(container: HTMLElement, width: number): string {
     // The live document owns theme variables and input modality. Preserve its
     // root attributes through the browser boundary, using the DOM's serializer.
     const html = container.ownerDocument.documentElement.cloneNode(false) as HTMLElement;
     const openingHtml = html.outerHTML.replace(/<\/html>$/u, '');
-    return `<!doctype html>${openingHtml}<head><meta charset="utf-8"><style>${serializeStyles(container)}</style>`
+    return `<!doctype html>${openingHtml}<head><meta charset="utf-8"><style>${APP_FONT_FACES}</style><style>${serializeStyles(container)}</style>`
         + '<style>html,body{margin:0;font-family:Inter,Arial,sans-serif;-webkit-font-smoothing:antialiased}</style>'
         + `</head><body><div id="root" style="display:flex;flex-direction:column;width:${width}px">${serializeMarkup(container)}</div></body></html>`;
 }
@@ -266,6 +292,12 @@ async function loadBrowserLayout(
         if (top || left) offsets.push({ index, top, left });
     });
     await page.setContent(serialize(container, width));
+    const missingFonts = await page.evaluate(async () => {
+        void document.body.offsetHeight; // Layout asks for the fonts this markup uses.
+        await document.fonts.ready;
+        return Array.from(document.fonts).filter((face) => face.status === 'error').map((face) => face.family);
+    });
+    if (missingFonts.length > 0) throw new Error(`measureWebLayout: the App's fonts did not load (${missingFonts.join(', ')})`);
     if (offsets.length === 0) return;
 
     await page.evaluate(({ offsets, expectedElementCount }) => {
@@ -352,6 +384,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
         } else {
             page = await browser!.newPage({ viewport });
         }
+        await serveAppFonts(page);
         const { settle } = options;
         if (settle !== undefined) {
             // Owners measure in chains (a probe sizes a field, the field then measures its content), so

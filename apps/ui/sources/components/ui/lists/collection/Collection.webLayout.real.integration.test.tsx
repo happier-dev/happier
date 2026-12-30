@@ -143,8 +143,8 @@ it.each([
     const root = createRoot(host);
     const noop = () => {};
     const Chrome = fOrigin ? FToolbarChrome : React.Fragment;
-    // At 1330 px, arriving freshness compacts to its count and the Run on chip keeps the machine name.
-    const render = (label?: string) => <View style={{ width: fOrigin ? 1330 : 1300 }}><CoreCollectionScope renderPageScroller={renderPageScroller}>
+    // At 1300 px, arriving freshness compacts to its count and the Run on chip keeps the machine name.
+    const render = (label?: string) => <View style={{ width: 1300 }}><CoreCollectionScope renderPageScroller={renderPageScroller}>
         <Chrome><CollectionToolbar testID="toolbar" slots={{
             title: <Select label="Page" presentation="segmented" value={tasks ? 'tasks' : 'prs'} onChange={noop}
                 options={[{ value: 'tasks', label: 'Tasks' }, { value: 'prs', label: 'PRs & Issues' }]} />,

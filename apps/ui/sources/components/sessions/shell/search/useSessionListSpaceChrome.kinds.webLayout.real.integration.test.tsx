@@ -64,7 +64,7 @@ it('keeps fitting kind labels whole and exposes overflow through More in the nar
     window.dispatchEvent(new Event('resize'));
     try {
         // A narrowed column has less room than the default column below.
-        await act(async () => root.render(<View style={{ width: 287 }}><KindsBand /></View>));
+        await act(async () => root.render(<View style={{ width: 262 }}><KindsBand /></View>));
         const options = { viewport: { width: 1440, height: 360 }, texts: words, settle: (replay: () => Promise<void>) => act(replay) };
         const layout = await measureWebLayout(host, options);
         const more = host.querySelector<HTMLElement>('[data-testid="session-list-kinds:more"]');

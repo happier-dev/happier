@@ -65,7 +65,7 @@ async function withStrip(
     });
     const draw = (activeTabKey: string, entries: readonly DetailsTabState[] = tabs) => act(async () => {
         root.render(
-            <View style={{ marginLeft: 859, width: 532 }}>
+            <View style={{ marginLeft: 859, width: 490 }}>
                 <View {...{ dir: direction }} style={{ flexDirection: 'row', alignItems: 'center', height: 36, gap: 2 }}>
                     <DetailsTabStrip pane={pane}
                         group={{ id: 'group:1', tabs: entries, tabKeys: entries.map(tab => tab.key), activeTabKey, isFocused: true }}

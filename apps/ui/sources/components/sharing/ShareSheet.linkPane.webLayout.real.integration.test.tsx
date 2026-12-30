@@ -2,7 +2,6 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 
@@ -39,10 +38,6 @@ const { useDocumentPublicLinkController } = await import('./documents/useDocumen
 const { t } = await import('@/text');
 
 const noop = () => {};
-// The shipped font decides where the words wrap, and with it how tall the pane is.
-const faces = document.head.appendChild(document.createElement('style'));
-faces.textContent = ['Regular', 'Medium', 'SemiBold'].map(weight => `@font-face{font-family:"Inter-${weight}";src:url(data:font/ttf;base64,${
-    readFileSync(`${process.cwd()}/sources/assets/fonts/Inter-${weight}.ttf`).toString('base64')})}`).join('\n');
 function DesignShare({ onClose }: { onClose: () => void }) {
     // Links are read and written on the Home, outside this test: the pane shows a link that isn't made yet.
     const link = { ...useDocumentPublicLinkController({ artifactId: 'poster', kind: 'design_preview.v1', enabled: false, canManage: true,
