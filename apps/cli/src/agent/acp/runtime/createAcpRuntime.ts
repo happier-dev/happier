@@ -745,6 +745,7 @@ export function createAcpRuntime(params: {
   let resetInProgress = false;
   let resetFlight: Promise<void> | null = null;
   let runtimeGeneration = 0;
+  let promptStopSequence = 0;
   let liveSessionModels: ReturnType<typeof readAcpSessionModelsMetadata> = null;
   let hasLiveModelCatalog = false;
   let observedModelId: string | null = null;
@@ -2701,9 +2702,12 @@ export function createAcpRuntime(params: {
       createRejectedBeforeProviderEffectError(new Error('ACP runtime reset before prompt delivery')));
   };
 
-  const assertPromptCanReachProvider = (generation: number, turn: RuntimeTurnState): void => {
-    assertPromptRuntimeGeneration(generation);
-    if (turn.pendingTurnOutcome?.kind === 'aborted') {
+  const capturePromptDeliveryScope = () => ({ generation: runtimeGeneration, stopSequence: promptStopSequence });
+  type PromptDeliveryScope = ReturnType<typeof capturePromptDeliveryScope>;
+
+  const assertPromptCanReachProvider = (scope: PromptDeliveryScope, turn: RuntimeTurnState): void => {
+    assertPromptRuntimeGeneration(scope.generation);
+    if (scope.stopSequence !== promptStopSequence || turn.pendingTurnOutcome?.kind === 'aborted') {
       throw new DOMException('ACP turn was cancelled before prompt delivery', 'AbortError');
     }
   };
@@ -2711,12 +2715,12 @@ export function createAcpRuntime(params: {
   const submitSteerPrompt = async (
     b: AcpRuntimeBackend,
     providerSessionId: string,
-    generation: number,
+    scope: PromptDeliveryScope,
     turn: RuntimeTurnState,
     prompt: string,
     options?: InFlightSteerPromptOptions,
   ): Promise<AcpPromptSubmissionEvidence | null> => {
-    assertPromptCanReachProvider(generation, turn);
+    assertPromptCanReachProvider(scope, turn);
     if (turn !== turnState) {
       throw createRejectedBeforeProviderEffectError(
         new Error('ACP steer target ended before prompt delivery'),
@@ -2766,7 +2770,7 @@ export function createAcpRuntime(params: {
     hostInputLocalId?: string | null,
   ): Promise<void> => {
     let turn = turnState;
-    const generation = runtimeGeneration;
+    const scope = capturePromptDeliveryScope();
     const providerSessionId = sessionId;
     if (!providerSessionId) {
       throw createRejectedBeforeProviderEffectError(
@@ -2788,7 +2792,7 @@ export function createAcpRuntime(params: {
           logger.debug(`[${params.provider}] Prior turn settlement failed before host prompt submission`, error);
         });
       }
-      assertPromptRuntimeGeneration(generation);
+      assertPromptCanReachProvider(scope, priorTurn);
       if (priorTurn === turnState) {
         // The prior provider turn ended without rotating turnState (for example, status:error while
         // adopted by the host already queued transcript flush and error surfacing onto
@@ -2801,7 +2805,7 @@ export function createAcpRuntime(params: {
           });
         }
       }
-      assertPromptCanReachProvider(generation, priorTurn);
+      assertPromptCanReachProvider(scope, priorTurn);
       return rebindHostTurn();
     };
 
@@ -2811,7 +2815,7 @@ export function createAcpRuntime(params: {
     } catch (error) {
       throw createRejectedBeforeProviderEffectError(error);
     }
-    assertPromptCanReachProvider(generation, turn);
+    assertPromptCanReachProvider(scope, turn);
     if (hostCallerTurn !== null && hostCallerTurn !== turnState) {
       turn = rebindHostTurn();
     }
@@ -2827,7 +2831,7 @@ export function createAcpRuntime(params: {
       let handledAsSteer = false;
 
       while (b.hasActiveProviderTurn?.() === true && !handledAsSteer) {
-        assertPromptCanReachProvider(generation, turn);
+        assertPromptCanReachProvider(scope, turn);
         if (!canSteerProviderTurn) {
           if (!b.waitForResponseComplete) {
             throw createRejectedBeforeProviderEffectError(
@@ -2852,7 +2856,7 @@ export function createAcpRuntime(params: {
             }
           : undefined;
         try {
-          submissionEvidence = await submitSteerPrompt(b, providerSessionId, generation, turn, prompt, steerOptions);
+          submissionEvidence = await submitSteerPrompt(b, providerSessionId, scope, turn, prompt, steerOptions);
           handledAsSteer = true;
         } catch (steerError) {
           if (
@@ -2868,7 +2872,7 @@ export function createAcpRuntime(params: {
       }
 
       if (!handledAsSteer) {
-        assertPromptCanReachProvider(generation, turn);
+        assertPromptCanReachProvider(scope, turn);
         try {
           if (metadata && b.sendPromptPayloadWithEvidence) {
             submissionEvidence = await b.sendPromptPayloadWithEvidence(providerSessionId, { text: prompt, meta: metadata });
@@ -2988,6 +2992,8 @@ export function createAcpRuntime(params: {
 
     async cancel(options?: AgentCancelOptions): Promise<void> {
       if (!sessionId) return;
+      // Stop also withdraws submissions waiting on a turn whose transcript is still settling.
+      promptStopSequence += 1;
       const providerSessionId = sessionId;
       const turn = turnState;
       if (params.promptTurnOwner === 'provider') {
@@ -3260,7 +3266,7 @@ export function createAcpRuntime(params: {
         throw new Error(`${params.provider} ACP session was not started`);
       }
 
-      const generation = runtimeGeneration;
+      const scope = capturePromptDeliveryScope();
       const turn = turnState;
       const b = await ensureBackend();
       const {
@@ -3268,7 +3274,7 @@ export function createAcpRuntime(params: {
       } = options ?? {};
       let submissionEvidence: AcpPromptSubmissionEvidence | null;
       try {
-        submissionEvidence = await submitSteerPrompt(b, providerSessionId, generation, turn, prompt, options === undefined ? undefined : deliveryIdentity);
+        submissionEvidence = await submitSteerPrompt(b, providerSessionId, scope, turn, prompt, options === undefined ? undefined : deliveryIdentity);
       } catch (error) {
         if (error instanceof AcpPromptSubmissionPhaseError) {
           if (error.phase === 'rejected_before_effect') {

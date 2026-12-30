@@ -1679,9 +1679,12 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     await runtime.flushTurn();
   });
 
-  it.each(['reset', 'stop', 'provider cancellation'] as const)('does not send a waiting host prompt after %s', async (action) => {
+  it.each(['reset', 'stop', 'stop after turn retirement', 'provider cancellation'] as const)('does not send a waiting host prompt after %s', async (action) => {
     const priorCompletion = createDeferred<AcpTurnOutcome>();
     const priorWaitStarted = createDeferred<void>();
+    const transcriptCommit = createDeferred<void>();
+    const transcriptCommitStarted = createDeferred<void>();
+    const providerCancelStarted = createDeferred<void>();
     let providerTurnActive = true;
     const sendPrompt = vi.fn(async () => {});
     const published: string[] = [];
@@ -1692,6 +1695,7 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
         return priorCompletion.promise;
       },
       cancel: async () => {
+        providerCancelStarted.resolve();
         providerTurnActive = false;
         priorCompletion.reject(new DOMException('Stopped', 'AbortError'));
       },
@@ -1702,6 +1706,12 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
       inFlightSteer: { enabled: false },
       session: createBasicSessionClientWithOverrides({
         sendAgentMessage: (_provider, body) => { published.push(body.type); },
+        sendAgentMessageCommitted: async (_provider, body) => {
+          if (body.type === 'message' && body.message === 'prior output') {
+            transcriptCommitStarted.resolve();
+            await transcriptCommit.promise;
+          }
+        },
       }),
       messageBuffer: new MessageBuffer(),
       mcpServers: {},
@@ -1722,6 +1732,16 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
       priorCompletion.resolve({ kind: 'completed', stopReason: 'end_turn' });
     } else if (action === 'stop') {
       await runtime.cancel();
+    } else if (action === 'stop after turn retirement') {
+      base.emit({ type: 'model-output', fullText: 'prior output', fullTextScope: 'segment' });
+      providerTurnActive = false;
+      base.emit({ type: 'status', status: 'idle', turnFinished: true });
+      priorCompletion.resolve({ kind: 'completed', stopReason: 'end_turn' });
+      await transcriptCommitStarted.promise;
+      const cancellation = runtime.cancel();
+      await providerCancelStarted.promise;
+      transcriptCommit.resolve();
+      await cancellation;
     } else {
       providerTurnActive = false;
       priorCompletion.resolve({ kind: 'aborted', stopReason: 'cancelled' });
@@ -1735,7 +1755,13 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
       expect(error).toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
     } else {
       expect(error).toMatchObject({ name: 'AbortError' });
-      expect(published.filter(type => type === 'turn_cancelled')).toEqual(['turn_cancelled']);
+      if (action !== 'stop after turn retirement') {
+        expect(published.filter(type => type === 'turn_cancelled')).toEqual(['turn_cancelled']);
+      } else {
+        runtime.beginTurn();
+        await runtime.sendPromptWithMeta({ text: 'submitted after Stop' });
+        expect(sendPrompt).toHaveBeenCalledExactlyOnceWith('sess_main', 'submitted after Stop');
+      }
     }
   });
 
