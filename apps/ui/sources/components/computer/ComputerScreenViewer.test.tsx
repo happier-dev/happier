@@ -807,6 +807,32 @@ describe('ComputerScreenViewer', () => {
     expect(use.agentNote).toBeUndefined();
   });
 
+  it('says in its bar what the person allowed, and names what a stop is letting go of (lab computer LV, K)', async () => {
+    const screen = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', presence: { kind: 'stopping', controlEpoch: 1 } })} />);
+    expect(screen.findByTestId('v-access')).toBeTruthy();
+    expect(screen.getTextContent()).toContain('computerUse.presentation.canSeeAndUse');
+    expect(screen.getTextContent()).toContain('computerUse.presentation.stoppingDetail');
+    await screen.update(<ComputerScreenViewer {...props({ access: 'see' })} />);
+    expect(screen.getTextContent()).toContain('computerUse.presentation.canSee');
+    expect(screen.getTextContent()).not.toContain('computerUse.presentation.canSeeAndUse');
+    // A phone's bar keeps its room for the window and the Machine.
+    await screen.update(<ComputerScreenViewer {...props({ access: 'use', compact: true })} />);
+    expect(screen.findByTestId('v-access')).toBeNull();
+  });
+
+  it('shows the key that takes control only where there is a keyboard', async () => {
+    vi.stubGlobal('window', { matchMedia: globalThis.matchMedia, addEventListener: () => {}, removeEventListener: () => {} });
+    try {
+      const screen = await renderScreen(<ComputerScreenViewer {...props({ access: 'use' })} />);
+      expect(screen.findByTestId('v-presence-take-control')).toBeTruthy();
+      expect(screen.getTextContent()).toContain('Esc');
+      pointer.coarse = true;
+      const phone = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', compact: true })} />);
+      expect(phone.findByTestId('v-presence-take-control')).toBeTruthy();
+      expect(phone.getTextContent()).not.toContain('Esc');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('never says the window closed when the stream stopped on a failure: it says it is unavailable and retries', async () => {
     const onRetry = vi.fn();
     const stopped = (reasonCode?: string) =>
@@ -836,8 +862,12 @@ describe('ComputerScreenViewer', () => {
     await failed.pressByTestIdAsync('v-unavailable-card-action');
     expect(onRetry).toHaveBeenCalledTimes(1);
 
+    expect(failed.findByTestId('v-presence-frame')).toBeTruthy();
+
     const ended = await renderScreen(<ComputerScreenViewer {...stopped()} />);
     expect(ended.findByTestId('v-ended')).toBeTruthy();
+    // Nobody controls a window that is gone (lab computer ST).
+    expect(ended.findByTestId('v-presence-frame')).toBeNull();
   });
 
   it('keeps the last picture dimmed with its time and a way to retry while the stream is paused', async () => {

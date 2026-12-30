@@ -5970,6 +5970,9 @@ const computerUseTranslations = { ca: {
             screenUnavailableBody: 'Està en línia, però l’escriptori no ha respost. Happier necessita una sessió d’escriptori iniciada per mostrar-la.',
             openingTitle: ({ target, machine }) => `Obrint ${target} a ${machine}…`,
             openingBody: 'Apareixerà aquí tan bon punt arribi la primera imatge.',
+            canSee: 'Pot veure',
+            canSeeAndUse: 'Pot veure i fer servir',
+            stoppingDetail: ({ machine }) => `Deixant anar el ratolí i el teclat de ${machine}`,
         },
         strip: {
             using: ({ target }) => `Fent servir ${target}`,

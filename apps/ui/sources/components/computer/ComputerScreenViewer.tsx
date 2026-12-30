@@ -83,6 +83,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
     },
+    barAccess: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        flexShrink: 0,
+    },
+    barAccessLabel: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+    },
     barTitle: {
         ...Typography.variant('label', 'semiBold'),
         flexShrink: 1,
@@ -231,7 +241,7 @@ export function computerCaptureNeedsPermission(props: Pick<ComputerScreenViewerP
  * the person can only watch: the capsule says so once and offers no Take control.
  */
 export function resolveComputerPresenceCapsule(
-    props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'appName' | 'targetTitle' | 'checking' | 'inputDenied' | 'onTakeControl' | 'onHandBack' | 'onCheckAgain'>,
+    props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'appName' | 'targetTitle' | 'machineName' | 'checking' | 'inputDenied' | 'onTakeControl' | 'onHandBack' | 'onCheckAgain'>,
 ): Omit<BrowserPresenceCapsuleProps, 'testID' | 'compact' | 'placement'> {
     return {
         presence: props.presence,
@@ -239,6 +249,10 @@ export function resolveComputerPresenceCapsule(
         agentTitle: resolveComputerAgentTitle(props),
         agentNote: props.inputDenied ? t('computerUse.presentation.controlNotAllowed')
             : props.access === 'see' ? t('computerUse.presentation.seeOnly') : undefined,
+        stoppingDetail: props.access === 'see' ? undefined : props.machineName
+            ? t('computerUse.presentation.stoppingDetail', { machine: keepHyphenatedNameTogether(props.machineName) }) : undefined,
+        // Esc is a layer of its own while the agent acts (`useEscapeTakesControl`).
+        takeControlKey: 'Esc',
         checking: props.checking,
         // A see-only share gives the agent no mouse or keyboard, so there is no control to take from it.
         onTakeControl: props.inputDenied || props.access === 'see' ? undefined : props.onTakeControl,
@@ -459,6 +473,8 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const restView = fillsPane && pageRect && viewport ? remoteViewerFillTransform(viewport, pageRect, pictureSize ?? pageRect) : null;
     const shownRect = restView && pageRect ? { x: pageRect.x * restView.scale + restView.x, y: pageRect.y * restView.scale + restView.y,
         width: pageRect.width * restView.scale, height: pageRect.height * restView.scale } : pageRect;
+    // The shared window is gone, so there is nothing left to control: the card's Choose a window is the one step.
+    const windowClosed = !pictureUp && (surfaceState === 'ended' || recovery?.cause === 'source_lost');
     const [menuOpen, setMenuOpen] = React.useState(false);
     const recordingFailure = props.recording?.failure;
     const recordingFailurePresentation = recordingFailure ? presentActionExecutionFailure(recordingFailure,
@@ -634,6 +650,15 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                         <SessionViewerMachineMark name={machine} online={props.machineOnline} testID={`${testID}-machine`} />
                     ) : null}
                 </View>
+                {/* What the person allowed, said where the window is named (lab `computer` LV); a phone's bar has no room. */}
+                {props.shared && props.access && !props.compact ? (
+                    <View style={stylesheet.barAccess} testID={`${testID}-access`}>
+                        <Icon name={props.access === 'see' ? 'eye' : 'hand'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+                        <Text style={stylesheet.barAccessLabel} numberOfLines={1}>
+                            {t(props.access === 'see' ? 'computerUse.presentation.canSee' : 'computerUse.presentation.canSeeAndUse')}
+                        </Text>
+                    </View>
+                ) : null}
                 {props.shared && props.recording?.recording ? (
                     <BrowserRecordingCapsule recording={props.recording.recording} onStop={props.recording.onStop} testID={`${testID}-recording`} />
                 ) : null}
@@ -715,7 +740,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                     />
                 ) : null}
             </View>
-            {props.shared && props.chrome !== 'none' && !needsPermission ? (
+            {props.shared && props.chrome !== 'none' && !needsPermission && !windowClosed ? (
                 // Reserve the capsule's own height below the picture and its input controls. A dock
                 // over the picture can cover Escape and the keyboard toggle when the picture fills it.
                 <BrowserPresenceFooter

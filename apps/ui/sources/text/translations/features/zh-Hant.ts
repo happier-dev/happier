@@ -5890,6 +5890,9 @@ const computerUseTranslations = { 'zh-Hant': {
             screenUnavailableBody: '它在線上，但桌面沒有回應。Happier 需要一個已登入的桌面工作階段才能顯示它。',
             openingTitle: ({ target, machine }) => `正在 ${machine} 上開啟${target}…`,
             openingBody: '第一幀畫面到達後會立即顯示在這裡。',
+            canSee: '可查看',
+            canSeeAndUse: '可查看並使用',
+            stoppingDetail: ({ machine }) => `正在釋放 ${machine} 上的滑鼠和鍵盤`,
         },
         strip: {
             using: ({ target }) => `正在使用 ${target}`,

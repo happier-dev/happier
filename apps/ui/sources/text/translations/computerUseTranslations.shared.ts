@@ -201,6 +201,11 @@ export type ComputerUseTranslations = Readonly<{
         screenUnavailableBody: string;
         openingTitle: (params: Readonly<{ target: string; machine: string }>) => string;
         openingBody: string;
+        /** What the person allowed, as a fact in the viewer's bar. */
+        canSee: string;
+        canSeeAndUse: string;
+        /** While the agent stops: what the Machine is letting go of. */
+        stoppingDetail: (params: MachineParams) => string;
     }>;
     strip: Readonly<{
         using: (params: Readonly<{ target: string }>) => string;
@@ -424,6 +429,9 @@ export const computerUseTranslationsEnglish = { en: {
             screenUnavailableBody: 'It’s online, but its desktop didn’t answer. Happier needs a signed‑in desktop session to show it.',
             openingTitle: ({ target, machine }) => `Opening ${target} on ${machine}…`,
             openingBody: 'It appears here as soon as the first picture arrives.',
+            canSee: 'Can see',
+            canSeeAndUse: 'Can see and use',
+            stoppingDetail: ({ machine }) => `Releasing the mouse and keyboard on ${machine}`,
         },
         strip: {
             using: ({ target }) => `Using ${target}`,

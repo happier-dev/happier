@@ -5869,6 +5869,9 @@ const computerUseTranslations = { 'zh-Hans': {
             screenUnavailableBody: '它在线，但桌面没有响应。Happier 需要一个已登录的桌面会话才能显示它。',
             openingTitle: ({ target, machine }) => `正在 ${machine} 上打开${target}…`,
             openingBody: '第一帧画面到达后会立即显示在这里。',
+            canSee: '可查看',
+            canSeeAndUse: '可查看并使用',
+            stoppingDetail: ({ machine }) => `正在释放 ${machine} 上的鼠标和键盘`,
         },
         strip: {
             using: ({ target }) => `正在使用 ${target}`,

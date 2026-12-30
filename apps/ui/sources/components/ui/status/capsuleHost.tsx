@@ -116,6 +116,7 @@ export const CORE_CAPSULE_HOST: HappierCapsuleHost = {
             accessibilityLabel={props.iconOnly && props.leading ? props.title : undefined}
             loading={props.loading}
             leading={props.leading}
+            trailing={props.trailing}
             onPress={props.onPress}
             disabled={props.disabled}
             accessibilityHint={props.accessibilityHint}

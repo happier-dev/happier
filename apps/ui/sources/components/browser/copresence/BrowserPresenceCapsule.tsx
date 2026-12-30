@@ -12,6 +12,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
+import { KeyboardShortcutHint } from '@/components/ui/keyboard/KeyHint';
 import { CORE_CAPSULE_HOST, useCoreCapsuleColors } from '@/components/ui/status/capsuleHost';
 import { useRemoteViewerHandBackOffer } from '@/components/stream/RemoteViewerControlBar';
 import type { BrowserAgentActivity, BrowserCopresence } from '@/sync/domains/browser/automation/copresence';
@@ -80,6 +81,10 @@ export type BrowserPresenceCapsuleProps = Readonly<{
     /** This surface's words for the person's control ("Claude is paused · You have control of Safari"). */
     humanTitle?: string;
     humanDetail?: string;
+    /** This surface's words for what is being let go while the agent stops ("Releasing the mouse…"). */
+    stoppingDetail?: string;
+    /** A key that takes control too ("Esc"), shown in the button where there is a keyboard. */
+    takeControlKey?: string;
     /** The takeover control's label where the surface says it differently ("Stop" in the session strip). */
     takeControlLabel?: string;
     /** Opens the surface this capsule narrates (the session-wide line's Watch). */
@@ -115,7 +120,7 @@ export function BrowserPresenceCapsule(props: BrowserPresenceCapsuleProps): Reac
             ? props.agentNote
             : resolveAgentDetail(props.presence, props.agentDetail),
         stopping: t('browserPresence.stopping', { agent: agentName }),
-        stoppingDetail: t('browserPresence.stoppingDetail'),
+        stoppingDetail: props.stoppingDetail ?? t('browserPresence.stoppingDetail'),
         humanTitle: props.humanTitle ?? t('browserPresence.youHaveControl'),
         humanDetail: props.humanDetail ?? null,
         pausedUntilHandBack: t('browserPresence.pausedUntilHandBack', { agent: agentName }),
@@ -138,6 +143,7 @@ export function BrowserPresenceCapsule(props: BrowserPresenceCapsuleProps): Reac
             copy={copy}
             renderAgentMark={renderAgentMark}
             onTakeControl={props.onTakeControl}
+            takeControlKeyHint={props.takeControlKey ? <KeyboardShortcutHint label={props.takeControlKey} /> : undefined}
             onHandBack={props.onHandBack}
             onCheckAgain={props.onCheckAgain}
             checking={props.checking}

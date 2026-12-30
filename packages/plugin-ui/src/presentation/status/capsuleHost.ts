@@ -60,6 +60,8 @@ export type HappierCapsuleHost = Readonly<{
     accessibilityHint?: string;
     loading?: boolean;
     leading?: ReactNode;
+    /** Drawn after the title: the key that does the same thing. */
+    trailing?: ReactNode;
     /**
      * Draw only `leading`, keeping `title` as the accessible name: the capsule asks for this where its
      * container is too narrow to hold the label. A host that cannot draw it keeps the labelled button.

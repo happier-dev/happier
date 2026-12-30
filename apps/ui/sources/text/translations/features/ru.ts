@@ -6004,6 +6004,9 @@ const computerUseTranslations = { ru: {
             screenUnavailableBody: 'Машина в сети, но её рабочий стол не ответил. Чтобы показать его, Happier нужен рабочий стол с выполненным входом.',
             openingTitle: ({ target, machine }) => `Открываем ${target} на ${machine}…`,
             openingBody: 'Оно появится здесь, как только придёт первое изображение.',
+            canSee: 'Может видеть',
+            canSeeAndUse: 'Может видеть и использовать',
+            stoppingDetail: ({ machine }) => `Освобождает мышь и клавиатуру на ${machine}`,
         },
         strip: {
             using: ({ target }) => `Использует ${target}`,

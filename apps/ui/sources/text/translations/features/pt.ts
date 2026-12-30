@@ -5964,6 +5964,9 @@ const computerUseTranslations = { pt: {
             screenUnavailableBody: 'Está online, mas o ambiente de trabalho não respondeu. O Happier precisa de uma sessão de ambiente de trabalho iniciada para o mostrar.',
             openingTitle: ({ target, machine }) => `A abrir ${target} em ${machine}…`,
             openingBody: 'Aparece aqui assim que chegar a primeira imagem.',
+            canSee: 'Pode ver',
+            canSeeAndUse: 'Pode ver e usar',
+            stoppingDetail: ({ machine }) => `Liberando o mouse e o teclado em ${machine}`,
         },
         strip: {
             using: ({ target }) => `Usando ${target}`,

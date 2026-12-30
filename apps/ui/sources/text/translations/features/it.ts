@@ -5978,6 +5978,9 @@ const computerUseTranslations = { it: {
             screenUnavailableBody: 'È online, ma il desktop non ha risposto. Happier ha bisogno di una sessione desktop con accesso eseguito per mostrarlo.',
             openingTitle: ({ target, machine }) => `Apertura di ${target} su ${machine}…`,
             openingBody: 'Apparirà qui appena arriva la prima immagine.',
+            canSee: 'Può vedere',
+            canSeeAndUse: 'Può vedere e usare',
+            stoppingDetail: ({ machine }) => `Rilascia mouse e tastiera su ${machine}`,
         },
         strip: {
             using: ({ target }) => `Usa ${target}`,

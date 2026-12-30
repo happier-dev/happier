@@ -43,11 +43,11 @@ const MACHINE = 'MacBook Pro';
 const TITLE = 'Sign in to Lumen';
 
 const TARGETS: readonly ComputerTargetEntry[] = [
-    { target: { kind: 'window', displayId: ':0', pid: 101, windowId: 1 }, title: TITLE },
-    { target: { kind: 'window', displayId: ':0', pid: 102, windowId: 2 }, title: 'iPhone 16 · Lumen' },
-    { target: { kind: 'window', displayId: ':0', pid: 103, windowId: 3 }, title: 'Sign-in v3 — Figma' },
-    { target: { kind: 'window', displayId: ':0', pid: 104, windowId: 4 }, title: 'lumen — zsh' },
-    { target: { kind: 'display', displayId: ':0' }, title: 'Built-in display' },
+    { target: { kind: 'window', displayId: ':0', pid: 101, windowId: 1 }, title: TITLE, appName: 'Safari' },
+    { target: { kind: 'window', displayId: ':0', pid: 102, windowId: 2 }, title: 'iPhone 16 · Lumen', appName: 'Simulator' },
+    { target: { kind: 'window', displayId: ':0', pid: 103, windowId: 3 }, title: 'Sign-in v3', appName: 'Figma' },
+    { target: { kind: 'window', displayId: ':0', pid: 104, windowId: 4 }, title: 'lumen · zsh', appName: 'Terminal' },
+    { target: { kind: 'display', displayId: ':0' }, title: 'Built-in display', width: 3024, height: 1964 },
 ];
 /** A shared Use person's list: only their own bot desktop (a virtual display) and the windows on it. */
 const GUEST_TARGETS: readonly ComputerTargetEntry[] = [
@@ -165,6 +165,8 @@ function ViewerFrame(props: Readonly<{ presence: keyof typeof PRESENCE; stream: 
             targetKind="window"
             machineName={MACHINE}
             shared={props.shared !== false}
+            appName="Safari"
+            access="use"
             stream={stream}
             presence={PRESENCE[props.presence]}
             agentActing={props.presence === 'agent'}

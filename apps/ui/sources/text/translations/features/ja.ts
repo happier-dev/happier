@@ -5929,6 +5929,9 @@ const computerUseTranslations = { ja: {
             screenUnavailableBody: 'オンラインですが、デスクトップが応答しませんでした。表示するにはサインイン済みのデスクトップセッションが必要です。',
             openingTitle: ({ target, machine }) => `${machine}で${target}を開いています…`,
             openingBody: '最初の画像が届くとすぐにここに表示されます。',
+            canSee: '見ることができます',
+            canSeeAndUse: '見て使えます',
+            stoppingDetail: ({ machine }) => `${machine} のマウスとキーボードを解放しています`,
         },
         strip: {
             using: ({ target }) => `${target} を使用中`,

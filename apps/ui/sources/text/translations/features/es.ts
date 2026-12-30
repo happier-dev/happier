@@ -5865,6 +5865,9 @@ const computerUseTranslations = { es: {
             screenUnavailableBody: 'Está en línea, pero su escritorio no respondió. Happier necesita una sesión de escritorio iniciada para mostrarla.',
             openingTitle: ({ target, machine }) => `Abriendo ${target} en ${machine}…`,
             openingBody: 'Aparecerá aquí en cuanto llegue la primera imagen.',
+            canSee: 'Puede ver',
+            canSeeAndUse: 'Puede ver y usar',
+            stoppingDetail: ({ machine }) => `Soltando el ratón y el teclado de ${machine}`,
         },
         strip: {
             using: ({ target }) => `Usando ${target}`,

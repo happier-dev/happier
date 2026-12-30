@@ -6005,6 +6005,9 @@ const computerUseTranslations = { fr: {
             screenUnavailableBody: 'Elle est en ligne, mais son bureau n’a pas répondu. Happier a besoin d’une session de bureau ouverte pour l’afficher.',
             openingTitle: ({ target, machine }) => `Ouverture de ${target} sur ${machine}…`,
             openingBody: 'Elle apparaît ici dès que la première image arrive.',
+            canSee: 'Peut voir',
+            canSeeAndUse: 'Peut voir et utiliser',
+            stoppingDetail: ({ machine }) => `Libère la souris et le clavier de ${machine}`,
         },
         strip: {
             using: ({ target }) => `Utilise ${target}`,

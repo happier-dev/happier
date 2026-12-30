@@ -5994,6 +5994,9 @@ const computerUseTranslations = { pl: {
             screenUnavailableBody: 'Jest online, ale jego pulpit nie odpowiedział. Happier potrzebuje zalogowanej sesji pulpitu, aby go pokazać.',
             openingTitle: ({ target, machine }) => `Otwieranie ${target} na ${machine}…`,
             openingBody: 'Pojawi się tutaj, gdy tylko dotrze pierwszy obraz.',
+            canSee: 'Może widzieć',
+            canSeeAndUse: 'Może widzieć i używać',
+            stoppingDetail: ({ machine }) => `Zwalnia mysz i klawiaturę na ${machine}`,
         },
         strip: {
             using: ({ target }) => `Używa ${target}`,
