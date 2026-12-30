@@ -242,6 +242,36 @@ it.each([false, true])('keeps what the parent Workflow asks for in the admitted 
   } } } });
 });
 
+it('names the new Run where the old inputs named theirs, and keeps the old one where this start points at it', async () => {
+  const repeatedId = '22222222-2222-4222-8222-222222222222';
+  const stored = new Map<string, ReturnType<typeof runSnapshot>>();
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') {
+      const snapshot = stored.get(String(operation.runId));
+      if (!snapshot) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      return snapshot;
+    }
+    if (operation.operation === 'invocations.list') return { invocations: [] };
+    if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+    const base = runSnapshot();
+    const id = String(operation.runId);
+    stored.set(id, { ...base, run: { ...base.run, id }, keyCensus: { ...base.keyCensus, runId: id }, acceptedEnvelope: String(operation.acceptedEnvelope) });
+    return { kind: 'created', run: stored.get(id)!.run };
+  } }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+  });
+  const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
+    externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
+  const authored = { ...definition, inputs: [{ name: 'card', valueType: 'string' as const, required: true }, { name: 'measured', valueType: 'string' as const, required: true }] };
+  const start = async (id: string, source: Record<string, unknown>, inputs: Record<string, string>) => {
+    await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId: id, source: { kind: 'inline', definition: authored, ...source }, inputs }), context });
+    return WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input: { runId: id }, context })).acceptedContext.inputs;
+  };
+  await start(runId, {}, { card: runId, measured: 'nothing yet' });
+  expect(await start(repeatedId, { replay: { runId } }, { card: runId, measured: runId })).toEqual({ card: repeatedId, measured: runId });
+});
+
 it.each(['literal', 'text'] as const)('admits a real machines.command.run leaf through the current Action contract (%s)', async (bindingKind) => {
   const deps = ownerDeps({ execute: async (op) => {
     if (op.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });

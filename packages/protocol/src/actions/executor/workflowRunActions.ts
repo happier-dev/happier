@@ -472,7 +472,10 @@ function readStoredAcceptedContent(runId: string, snapshot: Pick<ReturnType<type
   return opened.content;
 }
 
-/** A Run whose inputs name the Run itself (a Design panel's Board card) names the new Run once it is repeated. */
+/**
+ * A Run whose inputs name the Run itself (a Design panel's Board card) names the new Run once it is repeated.
+ * An input this start changed says what it means: an experiment that keeps a version points at the Run that measured it.
+ */
 function renameRunInReplayInput(value: JsonValue, from: string, to: string): JsonValue {
   if (value === from) return to;
   if (Array.isArray(value)) return value.map((entry: JsonValue) => renameRunInReplayInput(entry, from, to));
@@ -489,7 +492,8 @@ function readWorkflowReplayInputsV1(
   const inputs = replay?.intent === 'another_round' ? acceptedInputs : requestedInputs ?? acceptedInputs;
   if (!replay || newRunId === undefined) return inputs;
   return Object.fromEntries(Object.entries(inputs)
-    .map(([name, value]) => [name, renameRunInReplayInput(value, replay.runId, newRunId)]));
+    .map(([name, value]) => [name, acceptedInputs[name] !== undefined && sameStrictJsonValue(acceptedInputs[name], value)
+      ? renameRunInReplayInput(value, replay.runId, newRunId) : value]));
 }
 
 function readWorkflowOccurrenceReplayRoleOverridesV1(
