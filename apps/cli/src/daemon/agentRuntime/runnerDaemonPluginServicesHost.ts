@@ -158,7 +158,9 @@ export function projectRunnerDaemonPluginServicesFailure(
         : { code: causeCode.success ? causeCode.data : code,
             stage: preparationStage ?? 'dispatch' };
     const retryable = pluginError?.retryable ?? providerError?.retryable
-        ?? (options?.classifyHomeRead ? classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable : undefined);
+        // A stopping daemon has no registry; the one that follows it answers.
+        ?? (options?.classifyHomeRead ? candidateCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE'
+            || classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable : undefined);
     const teamRefusal = readTeamCredentialRefusal(error);
     return {
         code,

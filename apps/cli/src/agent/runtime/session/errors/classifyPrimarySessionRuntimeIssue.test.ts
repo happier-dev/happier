@@ -244,15 +244,20 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     },
   );
 
-  it.each([new Error('PRIVATE_PREPARATION_DETAILS'), new StructuredInputComposerAttachmentUnavailableError()])(
-    'keeps a failed host preparation out of Provider outage classification', (error) => {
+  it.each([
+    ['preparation_pending', new Error('PRIVATE_PREPARATION_DETAILS')],
+    // Nothing in this Session can open the attachment, so waiting doesn't help.
+    ['attachment_unavailable', new StructuredInputComposerAttachmentUnavailableError()],
+  ] as const)(
+    'keeps a failed host preparation out of Provider outage classification (%s)', (code, error) => {
       const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex',
         error, preparingPrompt: true, occurredAt: 100 });
-      expect(issue).toMatchObject({ code: 'preparation_pending', source: 'dependency_failure' });
+      expect(issue).toMatchObject({ code, source: 'dependency_failure' });
       expect(issue.sanitizedPreview).toMatch(/prompt.*prepared/iu);
       expect(JSON.stringify(issue)).not.toContain('PRIVATE_');
       const published = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex',
-        error: { code: issue.code, details: { v: 1, source: issue.source } }, occurredAt: 100 });
+        error: { code: issue.code, details: { v: 1, source: issue.source,
+          ...(issue.failureCause ? { failureCause: issue.failureCause } : {}) } }, occurredAt: 100 });
       expect(published).toEqual(issue);
     },
   );

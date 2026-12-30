@@ -11501,7 +11501,7 @@ describe('startDaemonSessionControlRuntime', () => {
             status: 'accepted' as const,
             localId: request.localId,
         }));
-        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+        const registryLease = {
             registry: {
                 composerAttachments: {
                     isDeclared: vi.fn(() => true),
@@ -11517,7 +11517,12 @@ describe('startDaemonSessionControlRuntime', () => {
             },
             source: 'active',
             release,
-        });
+        };
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue(registryLease);
+        // The daemon's controller serves the same registry once its plugins have started.
+        const executableRegistry = vi.spyOn(pluginReloadController, 'acquireExecutableRuntimeRegistry')
+            .mockResolvedValue(registryLease as never);
+        onTestFinished(() => { executableRegistry.mockRestore(); });
         // The attachment runs for the person of this Session: their held Account travels with the call.
         const requesterAccount = { accountId: 'attachment-person' };
         const requesterSignIn = { bootstrap: { savedSecretOperationContext: requesterAccount }, isCurrent: async () => true,
@@ -11646,7 +11651,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
             expect(enqueueSessionPendingByMachine).toHaveBeenCalledOnce();
-            const response = await dispatch?.(
+            const resolveAttachment = () => dispatch?.(
                 AgentRuntimeDaemonServiceRequestV1Schema.parse({
                     v: 1,
                     context: { token: 'a'.repeat(43), sessionId },
@@ -11685,7 +11690,13 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             );
 
-            expect(response).toEqual({
+            executableRegistry.mockResolvedValueOnce(null);
+            expect(await resolveAttachment()).toMatchObject({ ok: false, error: {
+                cause: { code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', stage: 'registry_acquisition' }, retryable: true,
+            } });
+            expect(resolveForDispatch).not.toHaveBeenCalled();
+
+            expect(await resolveAttachment()).toEqual({
                 ok: true,
                 result: {
                     kind: 'turn_contributions',

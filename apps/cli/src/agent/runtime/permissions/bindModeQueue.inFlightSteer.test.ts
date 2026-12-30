@@ -202,7 +202,8 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(reportPromptEffectMayHaveOccurred).not.toHaveBeenCalled();
     expect(queue.size()).toBe(0);
     expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
-      localIds: ['invalid-steer'], failure: { code: expect.any(String), retryable: kind !== 'missing_skill' },
+      // This Session has no attachment resolver for its whole life, so trying again can't help.
+      localIds: ['invalid-steer'], failure: { code: expect.any(String), retryable: kind === 'private_reference' },
     }));
     expect(session.getMetadataSnapshot().replaySeedV1.seedText).toBe('SEED');
     expect(session.getMetadataSnapshot().replaySeedV1.dispatchedToLocalId).toBeUndefined();
