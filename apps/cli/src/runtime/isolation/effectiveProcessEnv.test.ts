@@ -21,14 +21,10 @@ describe('effectiveProcessEnv', () => {
     expect(normalizeEnvVarKeyForPlatform('  GEMINI_HOME  ', 'win32')).toBe('gemini_home');
   });
 
-  it('deletes exactly the named keys on POSIX and all matching spellings on Windows', () => {
+  it('strips every spelling of a withheld environment key', () => {
     const env: NodeJS.ProcessEnv = { GEMINI_HOME: '/a', gemini_home: '/b', KEEP: '1' };
-    deleteEnvVarKeys(env, ['  GEMINI_HOME  ', ''], 'linux');
-    expect(env).toEqual({ gemini_home: '/b', KEEP: '1' });
-
-    const mixedEnv: NodeJS.ProcessEnv = { GEMINI_HOME: '/a', Gemini_Home: '/b', KEEP: '1' };
-    deleteEnvVarKeys(mixedEnv, [' gemini_home '], 'win32');
-    expect(mixedEnv).toEqual({ KEEP: '1' });
+    deleteEnvVarKeys(env, ['  Gemini_Home  ', '']);
+    expect(env).toEqual({ KEEP: '1' });
   });
 
   it('applies overrides, deletes undefined values, and replaces mixed-case collisions on Windows without mutating baseEnv', () => {
