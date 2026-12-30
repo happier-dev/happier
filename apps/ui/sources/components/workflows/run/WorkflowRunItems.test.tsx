@@ -40,7 +40,8 @@ afterEach(async () => { await standardCleanup(); });
 async function renderItems(fixture: ReturnType<typeof createWorkflowRunItemsFixture>, overrides: Partial<React.ComponentProps<typeof WorkflowRunContent>> = {}) {
     return renderScreen(<WorkflowRunContent run={fixture.run} definition={fixture.definition} invocations={fixture.invocations}
         invocationEvidenceById={fixture.invocationEvidenceById} canInspectExecution invocationsLoaded invocationHistoryComplete
-        selectedInvocationId={null} onSelectInvocation={() => {}} view="items" onChangeView={() => {}} {...overrides} />, {
+        selectedInvocationId={null} onSelectInvocation={() => {}} firstFailedInvocationId={null} firstFailedInvocationResolution="resolved"
+        view="items" onChangeView={() => {}} {...overrides} />, {
         wrapper: ({ children }) => <ModalProvider><AppPaneProvider>{children}</AppPaneProvider></ModalProvider>,
     });
 }
