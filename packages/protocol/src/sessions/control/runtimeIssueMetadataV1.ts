@@ -1,3 +1,4 @@
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '../messages/pendingDeliveryBlockedReason.js';
 import {
   isComposerAttachmentResolutionIssue,
   readComposerAttachmentPluginRepairCode,
@@ -47,6 +48,7 @@ export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV
     ? issue.attachmentPluginRepairCode ?? readComposerAttachmentPluginRepairCode(failureCause?.preparationCause?.code)
     : undefined;
   const unsentWithdrawal = readUnsentDirectShareWithdrawalV1(issue);
+  const directRestart = failureCause?.actionCause?.phase === DIRECT_SIGN_IN_RESTART_FAILURE_PHASE;
   return {
     v: issue.v, scope: issue.scope, status: issue.status,
     code: readSessionRuntimeIssueCode(issue.code) ?? issue.source,
@@ -69,7 +71,9 @@ export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV
         ? { providerErrorCode } : {}),
       ...(failureCause.reason === undefined ? {} : { reason: failureCause.reason }),
       ...(unsentWithdrawal ? { actionCause: { phase: 'providers.team_credential.direct' as const, errorClass: 'Error' as const,
-        errorCode: 'access_removed', httpStatus: null, nativeErrorReason: unsentWithdrawal } } : {}),
+        errorCode: 'access_removed', httpStatus: null, nativeErrorReason: unsentWithdrawal } }
+        : directRestart ? { actionCause: { phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: 'Error' as const,
+          errorCode: null, httpStatus: null } } : {}),
     } } : {}),
   };
 }

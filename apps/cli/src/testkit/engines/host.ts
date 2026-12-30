@@ -434,6 +434,7 @@ export async function openSession(
     managedSession?: boolean;
     hasSessionManager?(): boolean;
     fixtureSessionId?: string;
+    notifyDaemonTurnLifecycle?: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
   },
   text: string | null,
   stored?: Metadata,
@@ -542,6 +543,8 @@ export async function openSession(
         }),
       }),
       enqueueAgentMessageCommitted: writeAgentRow, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
+      // writeTurn commits synchronously at this simulated Home boundary.
+      awaitTurnPublication: async () => {},
       sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
         sessionId: fixtureSessionId, workingDirectory: engine.cwd, provider, request,
         enqueueAgent: write, enqueueUser: write, clearAssistantSnapshot: () => {},
@@ -710,6 +713,7 @@ export async function openSession(
   });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
   const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials,
+    ...(engine.notifyDaemonTurnLifecycle ? { startedBy: 'daemon' } : {}),
     ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
     inputConsumer,
@@ -718,7 +722,9 @@ export async function openSession(
     setAbortRequestedCallback: callback => { stopTurn = callback; },
     config: { ...base.config, publishHostRuntimeEvent: identity.observeRuntimeEvent,
       formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
-    deps: { ...base.deps, registerKillSessionHandlerFn: registerKillSessionHandler, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
+    deps: { ...base.deps,
+      ...(engine.notifyDaemonTurnLifecycle ? { notifyDaemonConnectedServiceTurnLifecycleFn: engine.notifyDaemonTurnLifecycle } : {}),
+      registerKillSessionHandlerFn: registerKillSessionHandler, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
       termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined }) },
   });
   void running.catch(() => undefined);

@@ -481,7 +481,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       localId,
       ...(pendingProviderAction === 'send' && requestedAction?.kind === 'enqueue' ? { opensPendingDrain: true as const } : {}),
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
-      ...(causalPermissionAuthority && message[nativePendingVerifiedPresentOwner] === true
+      ...(message[nativePendingVerifiedPresentOwner] === true
         ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
       ...queuedPromptIdentityFields,
       ...(structuredInput ? { structuredInput } : {}),

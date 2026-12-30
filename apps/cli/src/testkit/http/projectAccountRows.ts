@@ -8,6 +8,8 @@ import {
 
 /** Home is the boundary; keep exact-checkout resolution real for unassociated test directories. */
 export function installEmptyProjectAccountRowsHttpBoundary(): () => void {
+  const previousGet = vi.isMockFunction(axios.get) ? axios.get.getMockImplementation() : undefined;
+  const previousPost = vi.isMockFunction(axios.post) ? axios.post.getMockImplementation() : undefined;
   const mode = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (!url.endsWith('/v1/account/encryption')) throw new Error(`Unexpected Account GET ${url}`);
     return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
@@ -16,7 +18,12 @@ export function installEmptyProjectAccountRowsHttpBoundary(): () => void {
     if (!url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)) throw new Error(`Unexpected Account POST ${url}`);
     return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
   });
-  return () => { rows.mockRestore(); mode.mockRestore(); };
+  return () => {
+    if (previousPost) rows.mockImplementation(previousPost);
+    else rows.mockRestore();
+    if (previousGet) mode.mockImplementation(previousGet);
+    else mode.mockRestore();
+  };
 }
 
 /** Home's exact-row read: the organization CAS and other selected reads ask for one key, never the census. */

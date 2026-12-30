@@ -6,6 +6,7 @@ import type { PendingRequestedActionV1 } from '../pending/pendingRequestedAction
 
 // Settlement-only request. The stored blocking reason remains runtime_config_blocked.
 export const BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG = 'block_undispatched_pending_runtime_config';
+export const DIRECT_SIGN_IN_RESTART_FAILURE_PHASE = 'session_runner.direct_sign_in_restart';
 
 export const TEAM_ACCESS_REMOVED = 'team_access_removed';
 export const PROVIDER_REJECTED_BEFORE_ACCEPTANCE = 'provider_rejected_before_acceptance';

@@ -84,7 +84,8 @@ export type NativeAgentNewTurnAdmissionOptions = Readonly<{
     signal: AbortSignal;
     /** Nobody sends a message for this turn now, so it brings no Git name. */
     keepsGitName?: true;
-    fromPendingInput?: true;
+    /** Home confirmed this Pending input was sent by its present owner. */
+    verifiedPresentOwnerPendingInput?: true;
 }>;
 
 export function copyCausalPermissionAuthorityForNativeRuntime(

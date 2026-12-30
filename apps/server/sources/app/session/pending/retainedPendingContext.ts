@@ -1,3 +1,7 @@
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { getActivePrismaRuntime } from '@/storage/db';
+
 import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPublisherPresence';
 import type { HomeSessionPublisherAuthority } from './hasExactCurrentPublisherAuthorityInTx';
 import { isSessionInputTargetCurrentForPublisherInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
@@ -102,7 +106,7 @@ export async function settleEndedRunnerPendingClaims(binding: SessionPublisherBi
     if (settled) await emitPendingChanged({ sessionId, changedByAccountId: binding.accountId, ...settled });
 }
 
-/** Release only inputs the retiring publisher never dispatched. */
+/** Release the inputs the retiring publisher never dispatched, including those a failed replacement left waiting. */
 export async function releaseUndispatchedPendingInputsInTx(
     tx: Tx,
     sessionId: string,
@@ -113,15 +117,24 @@ export async function releaseUndispatchedPendingInputsInTx(
         targetExecutionRunId: null,
         status: 'queued',
         deliveryState: 'blocked',
-        deliveryBlockedReason: 'host_retired_before_dispatch',
-    } as const;
-    const data = { deliveryState: null, deliveryBlockedReason: null, providerAction: null };
-    if (!target) return (await tx.sessionPendingMessage.updateMany({ where, data })).count;
+        deliveryBlockedReason: { in: ['host_retired_before_dispatch', 'runtime_config_blocked'] },
+    } satisfies Prisma.SessionPendingMessageWhereInput;
+    const data = { deliveryState: null, deliveryBlockedReason: null, providerAction: null,
+        deliveryFailure: getActivePrismaRuntime().DbNull };
 
-    const held = await tx.sessionPendingMessage.findMany({
+    const blocked = await tx.sessionPendingMessage.findMany({
         where,
-        select: { id: true, inputAdmissionReceipt: true },
+        select: { id: true, deliveryBlockedReason: true, deliveryFailure: true, inputAdmissionReceipt: true },
     });
+    const held = blocked.filter(row => row.deliveryBlockedReason === 'host_retired_before_dispatch'
+        || SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data?.failureCause?.actionCause?.phase
+            === DIRECT_SIGN_IN_RESTART_FAILURE_PHASE);
+    if (!target) {
+        for (const ids of portableQueryChunks({ values: held.map(row => row.id), bindingsPerValue: 1, fixedBindings: 0 })) {
+            if (ids.length) await tx.sessionPendingMessage.updateMany({ where: { id: { in: [...ids] } }, data });
+        }
+        return held.length;
+    }
     for (const row of held) {
         const receipt = placeInputAdmissionReceipt(row.inputAdmissionReceipt, target);
         await tx.sessionPendingMessage.update({

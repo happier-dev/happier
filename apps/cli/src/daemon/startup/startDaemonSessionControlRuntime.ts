@@ -130,7 +130,7 @@ import { createObservedAccountRunFollowRoutes } from '@/agent/runtime/session/fo
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { blockPendingQueueV2Delivery } from '@/api/session/pendingQueueV2Transport';
-import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { readTrackedSessionInputLiveWorkRequired } from '../lifecycle/readTrackedSessionInputLiveWork';
 import { endRunnerForItsPerson } from '../plannedRunnerRestart/endRunnerForItsPerson';
@@ -6755,9 +6755,13 @@ export async function startDaemonSessionControlRuntime(
       onSignaled: input.onSignaled,
       beforeSignal: input.beforeSignal,
       ...(input.requesterReason === 'request_auth_source_cutover' ? {} : {
-        prepareSignal: (signal: AbortSignal) => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
-          AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
-          undefined, input.acknowledgeForegroundWait),
+        prepareSignal: (signal: AbortSignal, acknowledgeForegroundWait: () => void) =>
+          prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
+            AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), undefined,
+            input.acknowledgeForegroundWait ? () => {
+              acknowledgeForegroundWait();
+              input.acknowledgeForegroundWait?.();
+            } : undefined),
       }),
       sessionId: input.sessionId,
       tracked: input.tracked,
@@ -16503,37 +16507,70 @@ export async function startDaemonSessionControlRuntime(
                   const sender = operation.witness.actionRequestAttributionV1;
                   const accountId = readSessionAccountId(trackedSession) ?? params.externalActionAccountId;
                   if (!refusedNativeSignIns.has(trackedSession) || startsOnlyByItsPerson(trackedSession)
-                    || operation.fromPendingInput !== true || sender?.origin != null || sender?.fromAnotherPerson
+                    || operation.fromPendingInput !== true || sender?.fromAnotherPerson
                     || !accountId || sender?.requester?.accountId !== accountId) return null;
 
-                  const restarted = await requestSessionRunnerVersionRuntimeRefresh({
-                    sessionId, tracked: trackedSession, reason: 'version_runtime_refresh',
-                    requesterReason: DIRECT_SIGN_IN_REFUSED_RESTART, beforeSignal: context.signal,
+                  const denial = { ok: true, result: { kind: 'turn.admission', status: 'denied',
+                    reason: DIRECT_SIGN_IN_REFUSED_RESTART } } as const;
+                  const foregroundWait = Promise.withResolvers<typeof denial>();
+                  const describeRestartFailure = (errorCode: string) => ({
+                    phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: 'Error' as const, errorCode, httpStatus: null,
                   });
-                  const completion = restarted.completion;
-                  if (completion?.ok) return { ok: true, result: { kind: 'turn.admission', status: 'denied',
-                    reason: DIRECT_SIGN_IN_REFUSED_RESTART } };
-
-                  const failure = completion?.ok === false ? completion : undefined;
-                  const code = failure?.reasonCode ?? failure?.status ?? restarted.notSignaledReason ?? 'session_target_unavailable';
-                  const errorCode = normalizeOptionalString(failure?.diagnostics?.errorCode)
-                    || normalizeOptionalString(failure?.diagnostics?.respawnTerminalReason) || code;
-                  const failureCause = { phase: 'session_runner.restart', errorClass: 'Error' as const, errorCode, httpStatus: null };
-                  const localId = operation.witness.inputId;
-                  // A failed replacement can outlive the retiring runner's admission RPC. Settle the
-                  // original input on its Home while it is still known to be undispatched.
-                  if (failure?.status === 'spawn_failed' && restarted.signaled) {
+                  const retainRestartFailure = async (
+                    reason: 'runtime_config_blocked' | typeof BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG,
+                    failureCause: ReturnType<typeof describeRestartFailure>,
+                  ) => {
+                    const { errorCode } = failureCause;
+                    // Settling an admitted input must survive the cancellation of the restart itself.
                     await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => blockPendingQueueV2Delivery({
-                      token: home.token, sessionId, localId, reason: BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG,
-                      signal: shutdownCancellationDomains.daemonWorkSignal,
+                      token: home.token, sessionId, localId: operation.witness.inputId, reason,
                       runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
                         code: errorCode, occurredAt: Date.now(),
                         failureCause: projectSessionRuntimeFailureCause({ failureCause }, 'client_start') },
                     })).catch(() => logger.debug('[DAEMON RUN] Could not retain Direct sign-in restart failure on Pending input', {
                       sessionId, errorCode,
                     }));
-                  }
-                  return { ok: false, error: { code, message: code, failureCause } };
+                  };
+                  let handedBackBeforeDispatch = false;
+                  let signalSent = false;
+                  // Reply once the receiving runner is waiting for this input to release
+                  // foreground custody. The same attempt already owns the next queue boundary.
+                  const restart = requestSessionRunnerVersionRuntimeRefresh({
+                    sessionId, tracked: trackedSession, reason: 'version_runtime_refresh',
+                    requesterReason: DIRECT_SIGN_IN_REFUSED_RESTART, beforeSignal: context.signal,
+                    acknowledgeForegroundWait: () => {
+                      handedBackBeforeDispatch = true;
+                      foregroundWait.resolve(denial);
+                    },
+                    onSignaled: () => { signalSent = true; },
+                  });
+                  const settled = restart.then(async (restarted): Promise<AgentRuntimeDaemonServiceResponseV1> => {
+                    const completion = restarted.completion;
+                    if (completion?.ok) return denial;
+
+                    const failure = completion?.ok === false ? completion : undefined;
+                    const code = failure?.reasonCode ?? failure?.status ?? restarted.notSignaledReason ?? 'session_target_unavailable';
+                    const errorCode = normalizeOptionalString(failure?.diagnostics?.errorCode)
+                      || normalizeOptionalString(failure?.diagnostics?.respawnTerminalReason) || code;
+                    const failureCause = describeRestartFailure(errorCode);
+                    if (!restarted.signaled && handedBackBeforeDispatch) {
+                      // The original runner still owns its claim, but this admission denied dispatch.
+                      await retainRestartFailure('runtime_config_blocked', failureCause);
+                    } else if (failure?.status === 'spawn_failed' && restarted.signaled) {
+                      // Retirement transferred custody, so guard against a later publisher claiming this input.
+                      await retainRestartFailure(BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, failureCause);
+                    }
+                    return { ok: false, error: { code, message: code, failureCause } };
+                  }, async (error: unknown) => {
+                    if (handedBackBeforeDispatch && !signalSent) {
+                      await retainRestartFailure('runtime_config_blocked', describeRestartFailure('session_target_unavailable'));
+                    }
+                    throw error;
+                  });
+                  void settled.catch((error: unknown) => logger.debug('[DAEMON RUN] Direct sign-in restart did not settle', {
+                    sessionId, error: serializeAxiosErrorForLog(error),
+                  }));
+                  return await Promise.race([foregroundWait.promise, settled]);
                 },
               } : {}),
               ...(request.operation.sealedGitIdentityV1 ? { sealedGitIdentityV1: request.operation.sealedGitIdentityV1 } : {}),

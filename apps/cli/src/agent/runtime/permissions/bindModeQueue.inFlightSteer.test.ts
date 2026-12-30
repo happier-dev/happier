@@ -865,6 +865,19 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
       .toEqual([['owner', true], ['guest', undefined]]);
   });
 
+  it('queues the present owner proof with a materialized input that has no causal permission metadata', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+    });
+
+    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', [nativePendingVerifiedPresentOwner]: true });
+    const input = await queue.waitForMessagesAndGetAsString();
+    expect(input?.message.localId).toBe('owner');
+    expect(input?.message[nativePendingVerifiedPresentOwner]).toBe(true);
+  });
+
   it('steers a completion-only structured message as its tagged notification text', async () => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue, spyPush, spyIsolate } = createQueue();

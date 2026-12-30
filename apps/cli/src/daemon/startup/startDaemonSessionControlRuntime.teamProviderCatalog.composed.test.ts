@@ -2131,7 +2131,8 @@ it.each([
         sessionRelationship: accountId === signInAccount.accountId ? 'owner' : 'sharedEditor' },
     });
     expect(actionRequestAttributionV1?.requester).toMatchObject({ accountId });
-    return h.dispatch({ kind: 'turn.admission.authorize', requestId: inputId, fromPendingInput: true, keepsGitName: true,
+    return h.dispatch({ kind: 'turn.admission.authorize', requestId: inputId, keepsGitName: true,
+      ...(accountId === signInAccount.accountId ? { fromPendingInput: true as const } : {}),
       witness: { turnId: inputId, inputId, userMessageSeq, userMessageSeqs: [userMessageSeq], actionRequestAttributionV1 } });
   }
   const admitted = { ok: true, result: { kind: 'turn.admission', status: 'admitted' } };

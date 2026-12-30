@@ -24327,8 +24327,10 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it.each(['idle', 'transcript-only input after stopped narrator', 'activity observation unavailable', 'remainder capture unavailable', 'active child', 'child exceeds existing budget', 'replacement exceeds observer budget', 'credential retirement',
-        'Stop before exit', 'shutdown before exit', 'adopted runner survives', 'native active', 'confirmed native with child', 'native starts during child', 'native active at startup', 'native read failure', 'native report omitted', 'Direct renewal replacement cannot start'] as const)('finishes a planned refresh after the child is idle, including shutdown respawn (%s)', async (childActivity) => {
+        'Stop before exit', 'shutdown before exit', 'adopted runner survives', 'native active', 'confirmed native with child', 'native starts during child', 'native active at startup', 'native read failure', 'native report omitted', 'Direct renewal replacement cannot start', 'Direct renewal replacement starts', 'Direct renewal stops before signal'] as const)('finishes a planned refresh after the child is idle, including shutdown respawn (%s)', async (childActivity) => {
         const failedDirectRenewal = childActivity === 'Direct renewal replacement cannot start';
+        const stoppedDirectRenewal = childActivity === 'Direct renewal stops before signal';
+        const directRenewal = failedDirectRenewal || stoppedDirectRenewal || childActivity === 'Direct renewal replacement starts';
         const home = await mkdtemp(join(tmpdir(), 'runner-child-restart-'));
         const previousConfiguration = { happyHomeDir: configuration.happyHomeDir,
             deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
@@ -24342,7 +24344,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const pendingId = 'send-after-native-refusal';
         const pendingBlocks: unknown[] = [];
         let sessionConnectedAccountProcessRuntime: Parameters<typeof startDaemonSessionControlRuntime>[0]['sessionConnectedAccountProcessRuntime'];
-        if (failedDirectRenewal) {
+        if (directRenewal) {
             const unexpected = async (): Promise<never> => { throw new Error('Unexpected credential operation'); };
             const owner = createConnectedAccountPurposeBindingOwner({
                 store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
@@ -24409,7 +24411,7 @@ describe('startDaemonSessionControlRuntime', () => {
         // Using the test worker PID would correctly preserve a surviving runner.
         tracked.runnerProcessIdentity = { pid: tracked.sessionRunnerPid ?? tracked.pid,
             processStartTimeMs: 100, processCommandHash: 'a'.repeat(64), processCommand: tracked.processCommand };
-        if (childActivity === 'remainder capture unavailable') {
+        if (childActivity === 'remainder capture unavailable' || stoppedDirectRenewal) {
             const previousReaddir = vi.mocked(filesystem.readdir).getMockImplementation()!;
             vi.mocked(filesystem.readdir).mockImplementation((async (path, options) => {
                 if (String(path) === '/proc') throw Object.assign(new Error('Fixture census unavailable'), { code: 'EACCES' });
@@ -24420,16 +24422,20 @@ describe('startDaemonSessionControlRuntime', () => {
         let signalSent = false;
         let signalledAttempt: TrackedSession['plannedRestartAdmission'];
         let attemptLiveAtSignal = false;
+        let observeDirectRunnerRetirement: (() => void) | undefined;
+        const osKill = process.kill.bind(process);
         const processKill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (directRenewal && Math.abs(pid) !== tracked.pid) return osKill(pid, signal);
             if (Math.abs(pid) === tracked.pid && signal === 'SIGTERM') {
                 signalledAttempt = tracked.plannedRestartAdmission;
                 attemptLiveAtSignal = Boolean(signalledAttempt && !signalledAttempt.signal.aborted);
                 signalSent = true;
+                observeDirectRunnerRetirement?.();
                 credentialProcessLive = false;
                 return true;
             }
             if (pid === tracked.pid && signal === 0 && (childActivity === 'adopted runner survives'
-                || (childActivity === 'credential retirement' && credentialProcessLive))) return true;
+                || ((childActivity === 'credential retirement' || directRenewal) && credentialProcessLive))) return true;
             if (signal === 0) throw Object.assign(new Error('missing fixture process'), { code: 'ESRCH' });
             return true;
         });
@@ -24468,6 +24474,49 @@ describe('startDaemonSessionControlRuntime', () => {
             await retainExecutionRunState(child);
         }
         fetchSessionByIdMock.mockResolvedValue({ id: tracked.happySessionId!, encryptionMode: 'plain' });
+        const receivingRunner = directRenewal ? await (async () => {
+            const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+            const { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } =
+                await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
+            const rpc = new RpcHandlerManager({ scopePrefix: tracked.happySessionId!, encryptionMode: 'plain', logger: () => {} });
+            const queued: string[] = [];
+            const inputLifetime = new AbortController();
+            onTestFinished(() => inputLifetime.abort());
+            const nextClaim = Promise.withResolvers<void>();
+            const queue = new MessageQueue2<{ mode: string }, string>(() => 'direct-renewal');
+            const consumer = createSessionProviderInputConsumer({
+                messageQueue: queue,
+                session: {
+                    hasPendingProviderInput: () => queued.length > 0,
+                    waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+                    materializeNextPendingMessageSafely: async () => {
+                        if (queued[0] === 'second-pending-input') nextClaim.resolve();
+                        return await rpc.runSessionPendingInput(inputLifetime.signal, async () => {
+                            const next = queued.shift();
+                            if (!next) return { type: 'no_pending' as const };
+                            queue.pushImmediate(next, { mode: 'default' });
+                            return { type: 'materialized' as const, localId: next, seq: 2, content: null };
+                        }) ?? { type: 'no_pending' };
+                    },
+                },
+            });
+            registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: rpc,
+                runnerRestartAdmission: createSessionRunnerRestartAdmission(() => rpc, {
+                    observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+                    // The loopback transport above owns the lifetime of the exact hold.
+                    readHoldCurrent: async () => null,
+                }),
+            });
+            return { consumer, queued, rpc, inputLifetime, nextClaim };
+        })() : null;
+        let queuedAtRetirement: string[] | undefined;
+        if (receivingRunner) {
+            observeDirectRunnerRetirement = () => {
+                queuedAtRetirement = [...receivingRunner.queued];
+                // The synthetic process disappears at SIGTERM. Stop its consumer at that same boundary.
+                receivingRunner.inputLifetime.abort();
+            };
+        }
         // Session RPC is a network boundary. Keep the real public Run projector and strict consumer.
         vi.mocked(callSessionRpc).mockImplementation(async request => {
             if (request.method === `${tracked.happySessionId}:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`
@@ -24480,6 +24529,11 @@ describe('startDaemonSessionControlRuntime', () => {
                         ...(childActivity === 'native report omitted' ? {} : { nativeRuntimeActivity: nativeActive ? 'active' : 'settled' }) };
                 }
                 expect(request.request).toMatchObject({ expectedPid: tracked.sessionRunnerPid ?? tracked.pid });
+                if (receivingRunner) {
+                    // The fixture transport maps the synthetic OS process to the in-process runner.
+                    return await receivingRunner.rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION,
+                        { ...request.request as object, expectedPid: process.pid }, { signal: request.signal });
+                }
                 if (action === 'restart_hold') {
                     await new Promise<void>(resolve => {
                         if (request.signal?.aborted) resolve();
@@ -24559,20 +24613,47 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         const renewAfterFailedTurn = async () => {
             const sessionId = tracked.happySessionId!;
-            const lifecycle = handlers!.handleConnectedServiceTurnLifecycle!;
-            const priorTurn = { sessionId, turnId: 'refused-native-turn' };
-            await lifecycle({ ...priorTurn, event: 'prompt_or_steer' });
-            await lifecycle({ ...priorTurn, event: 'task_started' });
-            await expect(lifecycle({ ...priorTurn, event: 'assistant_message_end',
-                terminalStatus: 'failed', nativeSignInRefused: true })).resolves.toMatchObject({ turnCustody: { status: 'recorded' } });
-
+            const { withClaudeEngine } = await import('@/testkit/engines/claude');
+            const { openSession } = await import('@/testkit/engines/host');
+            const { default: recording } = await import('@/testkit/engines/recordings/claude.json');
+            const lenderCredential = join(home, 'lender-credential');
+            await filesystem.writeFile(lenderCredential, 'revoked');
+            await withClaudeEngine(async engine => {
+                const markers: unknown[] = [];
+                const vendorSession = await openSession({ ...engine, fixtureSessionId: sessionId,
+                    notifyDaemonTurnLifecycle: async report => {
+                        const result = await handlers!.handleConnectedServiceTurnLifecycle!(report);
+                        markers.push({ report, result });
+                        return result;
+                    },
+                }, 'A message before the lender renews');
+                try {
+                    await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text))
+                        .toEqual([expect.stringContaining('A message before the lender renews')]));
+                    // The simulated vendor reads the lender's external sign-in.
+                    expect(await filesystem.readFile(lenderCredential, 'utf8')).toBe('revoked');
+                    await engine.vendor.replay(recording.cases['the sign-in was revoked'].frames);
+                    await vi.waitFor(() => expect(markers).toContainEqual({
+                        report: expect.objectContaining({ event: 'assistant_message_end', terminalStatus: 'failed', nativeSignInRefused: true }),
+                        result: expect.objectContaining({ status: 'continue', turnCustody: expect.objectContaining({ status: 'recorded' }) }),
+                    }));
+                    await filesystem.writeFile(lenderCredential, 'renewed');
+                } finally {
+                    await vendorSession.dispose();
+                }
+            });
+            const runner = receivingRunner!;
+            runner.queued.push(pendingId, 'second-pending-input');
+            const pending = await runner.consumer.waitForNextInput({ abortSignal: runner.inputLifetime.signal });
+            expect(pending?.message).toBe(pendingId);
             const dispatch = handlers!.agentRuntimeDaemonServices!.dispatch;
-            return await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+            const response = await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
                 v: 1, context: { token: 'e'.repeat(43), sessionId },
                 operation: { kind: 'turn.admission.authorize', requestId: pendingId, fromPendingInput: true, keepsGitName: true,
                     witness: { turnId: 'next-turn', inputId: pendingId, userMessageSeq: 2, userMessageSeqs: [2],
                         actionRequestAttributionV1: { requestRef: pendingId, requester: { accountId: 'owner-refresh', serverId: 'server-refresh' },
-                            persona: { sessionId, serverId: 'server-refresh' }, origin: null } } },
+                            persona: { sessionId, serverId: 'server-refresh' },
+                            origin: { kind: 'session', session: { sessionId, serverId: 'server-refresh' }, messageId: 'transcript-message' } } } },
             }), {
                 sessionId, trackedSession: tracked,
                 runner: { ...tracked.runnerProcessIdentity!, snapshotIdentity: 'snapshot:shared-claude' },
@@ -24585,6 +24666,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 invocationContext: { cwd: tracked.spawnOptions!.directory, environment: {}, providerBindingActive: false },
                 isCurrent: async () => trackedSessionsByKey.get(tracked.trackingKey) === tracked,
             });
+            // The input loop releases foreground custody only after turn admission returns.
+            runner.consumer.releaseInputBatch();
+            return response;
         };
         if (failedDirectRenewal) {
             // The old runner used this working directory. Lose it at the filesystem boundary before the replacement opens it.
@@ -24595,12 +24679,12 @@ describe('startDaemonSessionControlRuntime', () => {
             spawn.mockImplementation(actualSpawn.executeSpawnSessionRequest);
             onTestFinished(() => { spawn.mockImplementation(previousSpawn); });
         }
-        const refresh = failedDirectRenewal ? renewAfterFailedTurn() : childActivity === 'native active at startup'
+        const refresh = directRenewal ? renewAfterFailedTurn() : childActivity === 'native active at startup'
             ? runtime.restartStaleSessionRunnersAfterDaemonStart().then(result => result.status === 'completed' ? result.result.results[0] : undefined)
             : handlers?.handleSessionRunnerRestart?.({ sessionId: 'sess-refresh-drain', mode: 'force_current_cli', reason: 'capability_selection_change' },
                 childActivity === 'confirmed native with child' ? { allowNativeBackgroundInterruption: true } : undefined);
         let refreshResult: unknown;
-        void refresh?.then(result => { refreshResult = result; });
+        void refresh?.then(result => { refreshResult = result; }, () => undefined);
         try {
             if (childActivity === 'native active' || childActivity === 'native active at startup') {
                 await vi.waitFor(() => expect(nativeReads > 0 || signalSent).toBe(true));
@@ -24646,6 +24730,32 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(runtime.hasPendingRunnerRestarts()).toBe(false);
                 return;
             }
+            if (directRenewal) {
+                await expect(refresh).resolves.toMatchObject({ ok: true, result: {
+                    kind: 'turn.admission', status: 'denied', reason: 'direct_sign_in_refused_restart',
+                } });
+                if (stoppedDirectRenewal) {
+                    await vi.waitFor(() => expect(pendingBlocks).toEqual([expect.objectContaining({
+                        reason: 'runtime_config_blocked',
+                        runtimeIssueV1: expect.objectContaining({ code: 'remainder_capture_unavailable' }),
+                    })]));
+                    expect(signalSent).toBe(false);
+                    expect(trackedSessionsByKey.get(tracked.trackingKey)).toBe(tracked);
+                    expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
+                    return;
+                }
+                const { consumer, inputLifetime, nextClaim, queued } = receivingRunner!;
+                const nextInput = consumer.waitForNextInput({ abortSignal: inputLifetime.signal });
+                try {
+                    await nextClaim.promise;
+                    expect(queued).toEqual(['second-pending-input']);
+                    await vi.waitFor(() => expect(signalSent).toBe(true));
+                    expect(queuedAtRetirement).toEqual(['second-pending-input']);
+                } finally {
+                    inputLifetime.abort();
+                    await nextInput;
+                }
+            }
             // The real exit observer can settle a missing synthetic runner before
             // this observation. Successful completion is checked below; only the
             // explicit retirement/budget cases require it to remain pending here.
@@ -24676,12 +24786,19 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (failedDirectRenewal) {
                 await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
-                await expect(refresh).resolves.toMatchObject({ ok: false, error: {
-                    code: 'spawn_failed', failureCause: { errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING },
-                } });
-                expect(pendingBlocks).toEqual([expect.objectContaining({
+                await vi.waitFor(() => expect(pendingBlocks).toEqual([expect.objectContaining({
                     runtimeIssueV1: expect.objectContaining({ code: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }),
-                })]);
+                })]));
+                return;
+            }
+            if (directRenewal) {
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                await vi.waitFor(() => {
+                    expect(executeSpawnSessionRequest).toHaveBeenCalledTimes(1);
+                    expect(runtime.hasPendingRunnerRestarts()).toBe(false);
+                });
+                expect(vi.mocked(executeSpawnSessionRequest).mock.calls[0]?.[0].options).toMatchObject({ existingSessionId: tracked.happySessionId });
+                expect(pendingBlocks).toEqual([]);
                 return;
             }
             expect(tracked.plannedRestartReason).toBe('capability_selection_change');

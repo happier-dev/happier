@@ -6,6 +6,7 @@ import tweetnacl from 'tweetnacl';
 import { deriveAccountMachineKeyFromRecoverySecret, encodePlainMachineStoredContent, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER,
     SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineResponseV1Schema } from '@happier-dev/protocol';
 import type { PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { auth } from '@/app/auth/auth';
@@ -46,6 +47,8 @@ describe('a message that starts a stopped Session', () => {
         deliveryTiming: 'after_foreground_ready' | 'after_runtime_idle',
         mode: 'plain' | 'e2ee',
         foreground?: PendingForegroundState,
+        priorStartFailure?: 'after a replacement refused to start' | 'after Send now retries a replacement'
+            | 'Send retries before signal' | 'Send now retries before signal',
     ];
     it.each<DeliveryCase>([
         ['the computer', 'after_foreground_ready', 'plain'], ['the computer', 'after_runtime_idle', 'plain'],
@@ -54,7 +57,11 @@ describe('a message that starts a stopped Session', () => {
         ['the computer', 'after_foreground_ready', 'e2ee', 'ready'],
         ['the computer', 'after_foreground_ready', 'e2ee', 'active_steerable'],
         ['the computer', 'after_foreground_ready', 'e2ee', 'active_unsteerable'],
-    ])('starts or rejoins the Session with safe delivery (through %s, %s, %s, %s)', async (through, deliveryTiming, mode, foreground) => {
+        ['the computer', 'after_foreground_ready', 'plain', undefined, 'after a replacement refused to start'],
+        ['the computer', 'after_foreground_ready', 'plain', undefined, 'after Send now retries a replacement'],
+        ['the computer', 'after_foreground_ready', 'plain', undefined, 'Send retries before signal'],
+        ['the computer', 'after_foreground_ready', 'plain', undefined, 'Send now retries before signal'],
+    ])('starts or rejoins the Session with safe delivery (through %s, %s, %s, %s) %s', async (through, deliveryTiming, mode, foreground, priorStartFailure) => {
         const secret = new Uint8Array(32).fill(7);
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(
             tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey), encryptionMode: mode } });
@@ -99,6 +106,20 @@ describe('a message that starts a stopped Session', () => {
                     ...(resource.mode === 'e2ee' ? { ciphertext: encodeBase64(encrypt(resource.dataKey, 'dataKey', earlier)) }
                         : { content: { t: 'plain', v: earlier } }) } });
             expect(waiting.statusCode, waiting.body).toBe(200);
+            if (priorStartFailure === 'after a replacement refused to start' || priorStartFailure === 'after Send now retries a replacement') {
+                const blocked = await app.inject({
+                    method: 'POST', url: `/v2/sessions/${sessionId}/pending/earlier/delivery/block`,
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { reason: BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG,
+                        runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                            code: 'agent_signed_out', occurredAt: 2,
+                            failureCause: { phase: 'client_start', failureReason: 'unknown',
+                                actionCause: { phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: 'Error', errorCode: 'agent_signed_out', httpStatus: null } } } },
+                });
+                expect(blocked.statusCode, blocked.body).toBe(200);
+                expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: 'earlier' } } }))
+                    .toMatchObject({ deliveryState: 'blocked', deliveryFailure: { code: 'agent_signed_out' } });
+            }
             const readStart = () => db.session.findUniqueOrThrow({ where: { id: sessionId },
                 select: { pendingActivationRequestId: true, pendingActivationStatus: true } });
             expect(await readStart()).toEqual({ pendingActivationRequestId: null, pendingActivationStatus: null });
@@ -129,6 +150,16 @@ describe('a message that starts a stopped Session', () => {
             }));
             expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, admissionResult: { status: 'accepted', localId: 'later' } });
 
+            if (priorStartFailure === 'after Send now retries a replacement') {
+                const retry = await app.inject({
+                    method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/earlier/action`,
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { requestedAction: { v: 1, kind: 'send_now' } },
+                });
+                expect(retry.statusCode, retry.body).toBe(200);
+                expect(retry.json()).toMatchObject({ didUpdate: true, requestedAction: { kind: 'send_now' } });
+            }
+
             // The started or returning runner reports what the host knows of an Agent that says nothing about background work.
             const activity = createHostRuntimeActivityProjection({ sessionId, agentRuntimeApplicability: 'not_applicable',
                 enqueueRegisteredSessionStateFieldMutation: () => {} });
@@ -141,6 +172,28 @@ describe('a message that starts a stopped Session', () => {
                 actorUserId: owner.id, sessionId, publisherAuthority, deliveryTiming,
                 deliveryState: 'provider', foregroundState,
             });
+            if (priorStartFailure === 'Send retries before signal' || priorStartFailure === 'Send now retries before signal') {
+                const first = await materializeNextPendingMessage({ actorUserId: owner.id, sessionId, publisherAuthority,
+                    deliveryTiming, deliveryState: 'provider', foregroundState: 'ready' });
+                expect(first).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'earlier' } });
+                const pendingUrl = `/v2/sessions/${sessionId}/pending/earlier`;
+                const headers = { authorization: `Bearer ${token}` };
+                const blocked = await app.inject({ method: 'POST', url: pendingUrl + '/delivery/block', headers,
+                    payload: { reason: 'runtime_config_blocked',
+                        runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                            code: 'remainder_capture_unavailable', occurredAt: 2,
+                            failureCause: { phase: 'client_start', failureReason: 'unknown',
+                                actionCause: { phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: 'Error',
+                                    errorCode: 'remainder_capture_unavailable', httpStatus: null } } } },
+                });
+                expect(blocked.statusCode, blocked.body).toBe(200);
+                expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: 'earlier' } } }))
+                    .toMatchObject({ deliveryState: 'blocked', deliveryFailure: { code: 'remainder_capture_unavailable' } });
+                const requestedAction = { v: 1, kind: priorStartFailure === 'Send now retries before signal' ? 'send_now' : 'enqueue' };
+                const retry = await app.inject({ method: 'PATCH', url: pendingUrl + '/action', headers, payload: { requestedAction } });
+                expect(retry.statusCode, retry.body).toBe(200);
+                expect(retry.json()).toMatchObject({ didUpdate: true, requestedAction });
+            }
             const taken: string[] = [];
             if (foreground === 'active_steerable') {
                 const next = await claim(foreground);
@@ -160,6 +213,7 @@ describe('a message that starts a stopped Session', () => {
             }
             expect(start).toEqual({ pendingActivationRequestId: 'later', pendingActivationStatus: 'waiting' });
             expect(taken).toEqual(foreground === 'active_steerable' ? ['later', 'earlier'] : ['earlier', 'later']);
+            expect(await claim('ready')).toMatchObject({ ok: true, didMaterialize: false });
         } finally {
             uninstall();
             await app.close();
