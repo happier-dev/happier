@@ -24371,6 +24371,7 @@ settingsSession: {
         sheetSaveReplace: 'Substituir decisão',
         sheetConflict: 'A memória mudou enquanto você salvava. Nada foi salvo; o que você digitou continua aqui.',
         sheetRefused: 'Não foi possível salvar a decisão. O que você digitou continua aqui.',
+        sheetSessionMemoryOff: 'A memória desta sessão está desativada. Escolha outro local abaixo ou ative-a nas configurações de memória da sessão.',
         sheetTargetPerson: 'Salva na sua memória',
         sheetSaveTo: 'Salvar em',
         sheetSaveToOnlyMe: 'Só eu',

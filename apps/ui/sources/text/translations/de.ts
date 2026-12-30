@@ -24388,6 +24388,7 @@ settingsSession: {
         sheetSaveReplace: 'Entscheidung ersetzen',
         sheetConflict: 'Das Gedächtnis hat sich beim Speichern geändert. Nichts wurde gespeichert; dein Text ist noch da.',
         sheetRefused: 'Die Entscheidung konnte nicht gespeichert werden. Dein Text ist noch da.',
+        sheetSessionMemoryOff: 'Das Gedächtnis dieser Session ist ausgeschaltet. Wähle unten einen anderen Ort oder schalte es in den Gedächtniseinstellungen der Session ein.',
         sheetTargetPerson: 'Speichert in deinem Gedächtnis',
         sheetSaveTo: 'Speichern in',
         sheetSaveToOnlyMe: 'Nur ich',

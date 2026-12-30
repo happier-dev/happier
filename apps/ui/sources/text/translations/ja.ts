@@ -24186,6 +24186,7 @@ settingsSession: {
         sheetSaveReplace: '決定を置き換え',
         sheetConflict: '保存中にメモリーが変更されました。何も保存されていません。入力内容は残っています。',
         sheetRefused: '決定を保存できませんでした。入力内容は残っています。',
+        sheetSessionMemoryOff: 'このセッションのメモリはオフです。下で別の保存先を選ぶか、セッションのメモリ設定でオンにしてください。',
         sheetTargetPerson: 'あなたのメモリーに保存します',
         sheetSaveTo: '保存先',
         sheetSaveToOnlyMe: '自分のみ',

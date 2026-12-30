@@ -18650,6 +18650,7 @@ settingsSession: {
         sheetSaveReplace: '取代決定',
         sheetConflict: '儲存時記憶已變更。未儲存任何內容；你輸入的內容仍在。',
         sheetRefused: '無法儲存此決定。你輸入的內容仍在。',
+        sheetSessionMemoryOff: '此工作階段的記憶已關閉。請在下方選擇其他位置，或在這個工作階段的記憶設定中開啟。',
         sheetTargetPerson: '儲存到你的記憶',
         sheetSourceMessage: '來源 · 此訊息',
         sheetDisclosureDenied: '未儲存：此記憶會被看不到這段對話的人看到。你輸入的內容仍在。',

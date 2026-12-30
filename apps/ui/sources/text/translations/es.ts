@@ -24271,6 +24271,7 @@ settingsSession: {
         sheetSaveReplace: 'Reemplazar decisión',
         sheetConflict: 'La memoria cambió mientras guardabas. No se guardó nada; lo que escribiste sigue aquí.',
         sheetRefused: 'No se pudo guardar la decisión. Lo que escribiste sigue aquí.',
+        sheetSessionMemoryOff: 'La memoria de esta sesión está desactivada. Elige otro lugar abajo o actívala en los ajustes de memoria de la sesión.',
         sheetTargetPerson: 'Se guarda en tu memoria',
         sheetSaveTo: 'Guardar en',
         sheetSaveToOnlyMe: 'Solo yo',

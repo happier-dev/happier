@@ -24090,6 +24090,7 @@ settingsSession: {
         sheetSaveReplace: 'Zastąp decyzję',
         sheetConflict: 'Pamięć zmieniła się podczas zapisu. Nic nie zapisano; twój tekst nadal tu jest.',
         sheetRefused: 'Nie udało się zapisać decyzji. Twój tekst nadal tu jest.',
+        sheetSessionMemoryOff: 'Pamięć tej sesji jest wyłączona. Wybierz poniżej inne miejsce lub włącz ją w ustawieniach pamięci sesji.',
         sheetTargetPerson: 'Zapisuje w Twojej pamięci',
         sheetSaveTo: 'Zapisz w',
         sheetSaveToOnlyMe: 'Tylko ja',

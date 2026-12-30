@@ -23897,6 +23897,7 @@ settingsSession: {
         sheetSaveReplace: '替换决定',
         sheetConflict: '保存时记忆已更改。未保存任何内容；你输入的内容仍在。',
         sheetRefused: '无法保存此决定。你输入的内容仍在。',
+        sheetSessionMemoryOff: '此会话的记忆已关闭。请在下方选择其他位置，或在此会话的记忆设置中开启它。',
         sheetTargetPerson: '保存到你的记忆',
         sheetSaveTo: '保存到',
         sheetSaveToOnlyMe: '仅我自己',

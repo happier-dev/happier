@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { resolveHappierFutureLocalDateTime, toHappierLocalDateTimeDraft, type HappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { useSessionListRowSelector, useSessionSelector } from '@/sync/store/hooks';
 import { memoryDocumentActions, readMemoryActionOutcome, readMemoryDuplicateReview, readMemoryCreationReceipt,
   readMemoryDecisionTargets, type MemoryCreationReceipt, type MemoryDecisionTarget } from '@/sync/ops/promptLibrary/memoryDocuments';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
@@ -11,7 +11,7 @@ import { leadingCandidateId, type DuplicateChoiceKind, type DuplicateReview } fr
 import type { SaveMemoryDecisionSeed } from './memoryDecisionSeed';
 import { useMemoryCreationReceipt } from './useMemoryCreationReceipt';
 
-type Notice = 'pending' | 'conflict' | 'refused' | 'disclosure' | 'sourceUnavailable' | 'saved_unattached' | null;
+type Notice = 'pending' | 'conflict' | 'refused' | 'disclosure' | 'sourceUnavailable' | 'sessionMemoryOff' | 'saved_unattached' | null;
 type Expiry = 'never' | 'date';
 const NO_TARGETS: readonly MemoryDecisionTarget[] = Object.freeze([]);
 
@@ -20,6 +20,10 @@ function readSourceRefusal(errorCode: unknown): 'disclosure' | 'sourceUnavailabl
   if (!code.success) return null;
   return code.data === 'memory_decision_disclosure_denied' ? 'disclosure'
     : code.data === 'memory_decision_source_unavailable' ? 'sourceUnavailable' : null;
+}
+
+function isSessionMemoryOff(details: unknown): boolean {
+  return typeof details === 'object' && details !== null && 'reason' in details && details.reason === 'session_memory_off';
 }
 
 /** The shared decision sheet's data owner; presentation consumes these same draft and receipt facts. */
@@ -36,7 +40,10 @@ export function useSaveMemoryDecision(props: Readonly<{
   // a different Account, or this one signing out, ends it for good.
   const { displayBinding: binding } = usePinnedServerCredentialAccountScopeDisplayBinding(scopeId);
   const sessionId = sessionSource?.sessionId ?? '';
-  const sessionMetadataVersion = useSessionSelector(sessionId, serverId, session => session?.metadataVersion ?? null);
+  const heldMetadataVersion = useSessionSelector(sessionId, serverId, session => session?.metadataVersion ?? null);
+  // A decision can be remembered from a list, without its Session being opened here.
+  const listedMetadataVersion = useSessionListRowSelector(serverId, sessionId, row => row?.metadataVersion ?? null);
+  const sessionMetadataVersion = heldMetadataVersion ?? listedMetadataVersion;
   const ready = source.kind === 'discussion' || sessionMetadataVersion !== null;
   const [text, setText] = React.useState(props.seed.text);
   const [reason, setReason] = React.useState(props.seed.reason ?? '');
@@ -139,6 +146,7 @@ export function useSaveMemoryDecision(props: Readonly<{
       const outcome = readMemoryActionOutcome(result);
       const sourceRefusal = result.ok ? null : readSourceRefusal(result.errorCode);
       if (sourceRefusal) { setNotice(sourceRefusal); return; }
+      if (!result.ok && isSessionMemoryOff(result.details)) { setNotice('sessionMemoryOff'); return; }
       const receipt = readMemoryCreationReceipt(result);
       if (receipt) { retainCreationReceipt(receipt); props.onCreatedMemory?.(receipt); }
       if (outcome === 'applied') props.onSaved();

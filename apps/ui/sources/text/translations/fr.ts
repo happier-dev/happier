@@ -24153,6 +24153,7 @@ settingsSession: {
         sheetSaveReplace: 'Remplacer la décision',
         sheetConflict: 'Cette mémoire a changé pendant l’enregistrement. Rien n’a été enregistré ; votre texte est toujours là.',
         sheetRefused: 'Impossible d’enregistrer cette décision. Votre texte est toujours là.',
+        sheetSessionMemoryOff: 'La mémoire de cette session est désactivée. Choisissez un autre endroit ci-dessous ou activez-la dans les paramètres de mémoire de la session.',
         sheetTargetPerson: 'Enregistrée dans votre mémoire',
         sheetSaveTo: 'Enregistrer dans',
         sheetSaveToOnlyMe: 'Moi seul',

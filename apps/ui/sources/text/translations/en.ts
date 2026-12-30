@@ -2117,6 +2117,7 @@ const enMemoryContext = {
     sheetSaveReplace: 'Replace decision',
     sheetConflict: 'This memory changed while you were saving. Nothing was saved; what you typed is still here.',
     sheetRefused: 'Couldn’t save this decision. What you typed is still here.',
+    sheetSessionMemoryOff: 'This session’s memory is off. Choose another place below, or turn it on in the session’s Memory settings.',
     sheetTargetPerson: 'Saves to your memory',
     sheetSaveTo: 'Save to',
     sheetSaveToOnlyMe: 'Only me',

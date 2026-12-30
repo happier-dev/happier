@@ -24276,6 +24276,7 @@ settingsSession: {
         sheetSaveReplace: 'Sostituisci decisione',
         sheetConflict: 'La memoria è cambiata durante il salvataggio. Non è stato salvato nulla; il testo è ancora qui.',
         sheetRefused: 'Impossibile salvare la decisione. Il testo è ancora qui.',
+        sheetSessionMemoryOff: 'La memoria di questa sessione è disattivata. Scegli un altro posto qui sotto o attivala nelle impostazioni della memoria della sessione.',
         sheetTargetPerson: 'Salva nella tua memoria',
         sheetSaveTo: 'Salva in',
         sheetSaveToOnlyMe: 'Solo io',
