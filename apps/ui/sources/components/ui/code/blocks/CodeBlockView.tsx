@@ -38,6 +38,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     containerStyle,
     findRanges,
     markedLines,
+    growing = false,
     firstPartCharacters,
 }) => {
     const { drawn: code, rest } = useDrawnCode(wholeCode, findRanges, firstPartCharacters);
@@ -51,16 +52,20 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     const maxLineLength = syntax.maxLineLength ?? 0;
 
     const budget = React.useMemo(() => {
+        if (growing) return null;
         return evaluateCodeHighlightingBudget(code, { maxBytes, maxLines, maxLineLength });
-    }, [code, maxBytes, maxLineLength, maxLines]);
+    }, [code, growing, maxBytes, maxLineLength, maxLines]);
 
-    const shouldHighlight = syntax.mode !== 'off'
+    const shouldHighlight = !growing
+        && syntax.mode !== 'off'
         && Boolean(syntax.language)
-        && budget.withinBudget;
+        && Boolean(budget?.withinBudget);
 
     const lines = React.useMemo(
-        () => budget.lines ?? budget.normalizedCode.split('\n'),
-        [budget],
+        () => budget
+            ? (budget.lines ?? budget.normalizedCode.split('\n'))
+            : String(code ?? '').replace(/\r\n/g, '\n').split('\n'),
+        [budget, code],
     );
 
     const monoFontFamily = Typography.mono().fontFamily;
