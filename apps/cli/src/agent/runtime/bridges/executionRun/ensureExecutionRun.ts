@@ -21,7 +21,7 @@ import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { RegisterExecutionRunOccurrence } from './runOccurrenceWitness';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import type { ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunRequesterAccountId } from './requesterScope';
@@ -220,7 +220,7 @@ export async function ensureExecutionRun(args: Readonly<{
         controllers: args.controllers,
       });
       if (owned) {
-        voiceCtrl.cancelled = true;
+        cancelExecutionRunController(voiceCtrl);
         if (needsBudget) args.budgetRegistry?.releaseExecutionRun(args.runId);
       }
       await settleExecutionRunController({

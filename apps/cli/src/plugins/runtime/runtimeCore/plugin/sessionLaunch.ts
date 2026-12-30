@@ -6,6 +6,7 @@ import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFla
 import type { SessionAttachSecret } from '@/agent/runtime/sessionAttach';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { BackendTargetRefV2Schema, normalizeBackendTargetRefV2InputToV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -146,9 +147,13 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
         return null;
     }
     if (value.encryption === null) {
+        const { accountXWingPublicKey } = value;
         return {
             token: value.token,
             encryption: null,
+            // A guest may lend a recipient key without lending any content keys.
+            ...(accountXWingPublicKey instanceof Uint8Array && accountXWingPublicKey.byteLength === XWING_DRAFT11_PUBLIC_KEY_BYTES
+                ? { accountXWingPublicKey } : {}),
         };
     }
     const custody = value.accountE2eeCustody === 'historical' ? { accountE2eeCustody: 'historical' as const } : {};

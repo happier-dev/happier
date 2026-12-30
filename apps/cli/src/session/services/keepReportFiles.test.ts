@@ -12,6 +12,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
+import { reloadConfiguration } from '@/configuration';
 
 const sessionId = 'c123456789012345678901234';
 
@@ -46,7 +47,7 @@ describe('files a worker lists in its report', () => {
       : readHome(url, config));
     await updateMachineRegistration(() => ({ machineId: 'local-machine' }));
   });
-  afterEach(async () => { vi.restoreAllMocks(); await rm(folder, { recursive: true, force: true }); });
+  afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); reloadConfiguration(); await rm(folder, { recursive: true, force: true }); });
 
   it('are kept before the report is committed, and one that cannot be kept does not hold up the others', async () => {
     await writeFile(join(folder, 'sale.html'), '<h1>Sale</h1>');
@@ -60,19 +61,21 @@ describe('files a worker lists in its report', () => {
       { ...file('gone.csv'), notKept: { code: expect.any(String) } },
       { kind: 'preview_url', url: 'https://shop.test/' },
     ]);
+    expect(entryOf(1).artifactId).not.toBe(entryOf(0).artifactId);
     const header = decodePlainArtifactStoredContent(String(home.rows.get(entryOf().artifactId)?.header)) as Record<string, unknown>;
     expect(header).toMatchObject({ title: 'Sale page', projectKey: 'shop' });
     expect(readArtifactReturnedV1(header)).toMatchObject({ by: { kind: 'session', id: sessionId }, forSessionId: 'lead-session' });
   });
 
-  it.each(['changed', 'deleted'] as const)('stay one entry with the first bytes when the same return is repeated after the file was %s', async after => {
+  it.each(['changed', 'deleted', 'renamed'] as const)('stay one entry with the first bytes when the same return is repeated after the file was %s', async after => {
     await writeFile(join(folder, 'notes.txt'), 'first');
     await post([file('notes.txt')]);
     const first = entryOf();
     if (after === 'changed') await writeFile(join(folder, 'notes.txt'), 'second');
     else await rm(join(folder, 'notes.txt'));
-    await post([file('notes.txt')]);
-    expect(entryOf()).toEqual(first);
+    const path = after === 'renamed' ? 'renamed.txt' : 'notes.txt';
+    await post([file(path)]);
+    expect(entryOf()).toEqual({ ...first, sourcePath: path });
     expect(committed[1]?.eventId).toBe(committed[0]?.eventId);
     expect([...home.rows.keys()]).toEqual([first.artifactId]);
     expect(textOf(first.artifactId)).toEqual({ body: 'first' });
@@ -107,6 +110,22 @@ describe('files a worker lists in its report', () => {
     expect(committed[0]?.report.deliverables).toEqual([{ ...file('notes.txt'), notKept: { code: 'artifact_action_failed' } }]);
     expect(log.mock.calls).toEqual([[expect.any(String), expect.objectContaining({ actionId: 'artifact.publish_from_file', errorClass: 'SyntaxError' })]]);
     expect(JSON.stringify(log.mock.calls)).not.toContain('private');
+  });
+
+  it('commits the report when Home accepts a byte-free lookup and never answers', async () => {
+    await writeFile(join(folder, 'notes.txt'), 'first');
+    const readHome = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation((url, config) =>
+      new URL(url).pathname.startsWith('/v1/artifacts/')
+        ? new Promise(() => {}) : readHome(url, config));
+    vi.stubEnv('HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS', '1000');
+    reloadConfiguration();
+    await expect(post([file('notes.txt')])).resolves.toMatchObject({ persisted: true });
+    expect(committed[0]?.report).toMatchObject({
+      summary: 'The sale page is ready.',
+      deliverables: [{ ...file('notes.txt'), notKept: { code: 'transport_timeout' } }],
+    });
+    expect(home.writes).not.toHaveBeenCalled();
   });
 
   it('end with the return when it is cancelled', async () => {

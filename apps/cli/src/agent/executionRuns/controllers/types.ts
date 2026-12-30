@@ -201,6 +201,7 @@ export type ExecutionRunBackendController = {
   }>;
   /** Aborted when Stop or the daemon's end waits only until a finished answer is stored here. */
   homeDeliveryWait?: AbortController;
+  stopReportPublication?: () => void;
   terminalMarkerWritePromise?: Promise<void>;
   settlementPromise?: Promise<void>;
   terminalPromise: Promise<void>;
@@ -224,6 +225,7 @@ export type ExecutionRunVoiceAgentController = {
   voiceAgentId: string;
   cancelled: boolean;
   lastMarkerWriteAtMs: number;
+  stopReportPublication?: () => void;
   terminalMarkerWritePromise?: Promise<void>;
   settlementPromise?: Promise<void>;
   terminalPromise: Promise<void>;

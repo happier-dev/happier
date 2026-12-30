@@ -2602,6 +2602,50 @@ describe('createAccountArtifactStore', () => {
     expect(mockGet.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/public-shares')).toBe(false);
   });
 
+  it('ends a returned file commit when Home exceeds the Session Control HTTP budget', async () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const budget = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === configuration.sessionControlHttpTimeoutMs ? 10 : ms));
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    const lifecycle = new AbortController();
+    mockPost.mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      return { status: 200, data: { id: 'keep', headerVersion: 1, bodyVersion: 1 } };
+    });
+    try {
+      await expect(store.create({ artifactId: 'keep', body: 'return', signal: lifecycle.signal,
+        header: { returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker' } } } }))
+        .rejects.toMatchObject({ code: 'transport_timeout' });
+      expect(lifecycle.signal.aborted).toBe(false);
+    } finally {
+      budget.mockRestore();
+    }
+  });
+
+  it('keeps the Run lifecycle on a returned file upload past the Session Control HTTP budget', async () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const budget = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === configuration.sessionControlHttpTimeoutMs ? 10 : ms));
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    const lifecycle = new AbortController();
+    const artifactId = '00000000-0000-4000-8000-000000000033';
+    mockPost.mockImplementation(async (url: string, wire: unknown, options: { signal: AbortSignal }) => {
+      expect(new URL(url).pathname).toBe('/v1/artifacts/content/upload');
+      expect(Buffer.isBuffer(wire)).toBe(true);
+      expect(options.signal).toBe(lifecycle.signal);
+      await new Promise(resolve => setTimeout(resolve, 60));
+      return { status: 200, data: { id: artifactId, headerVersion: 1, bodyVersion: 1 } };
+    });
+    try {
+      await expect(store.create({ artifactId, signal: lifecycle.signal,
+        header: { returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker' } } },
+        binary: { bytes: Uint8Array.of(1, 2, 3), mime: 'application/octet-stream' } }))
+        .resolves.toMatchObject({ artifactId, revision: { bodyVersion: 1 } });
+    } finally {
+      budget.mockRestore();
+    }
+  });
+
   it('lets the operation lifecycle govern slow Artifact HTTP responses and cancellation', async () => {
     // Keep Axios real: the loopback HTTP peer is the only substituted boundary,
     // so a phase-local Axios timeout rejects valid work in this regression.

@@ -137,8 +137,8 @@ export function createCliMetadataActionDeps(
         by: { kind: 'session', id: params.sessionId }, ...(context.signal ? { signal: context.signal } : {}),
         forSessionId: leadSessionId,
         projectKey: normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? current.projectKey),
-        publish: (file, returnPublication) => artifactAction({ actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, input: file,
-          returnPublication, context, ...(context.signal ? { signal: context.signal } : {}) }),
+        publish: (file, returnPublication, signal) => artifactAction({ actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, input: file,
+          returnPublication, context, signal }),
         recordReturn: input => recordArtifactReturn(input, context) });
       const committed = await params.postSessionUpdate({ ...report,
         ...(leadSessionId && reportsOccurrence ? { directionReport: { leadSessionId, occurrence: reportsOccurrence } } : {}),

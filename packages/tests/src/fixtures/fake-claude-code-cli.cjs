@@ -1658,8 +1658,13 @@ async function runSdkStreamUntilEof() {
           text: JSON.stringify({
             summary: offer ? `${offer[1].toUpperCase()}_${offerPage ? 'SALE_PAGE' : 'PICTURES'}_REPORT` : `FAKE_DELEGATE_SUMMARY_${turn}`,
             deliverables: [{ id: `d_${turn}_1`, title: 'Fake deliverable', details: 'Fake details' }],
+            ...(offerPage ? { evidence: [{ kind: 'workspace_file', path: 'offer-evidence.md' }] } : {}),
             ...(reportDelegateEvidence ? {
-              evidence: [{ kind: 'check_outcome', name: 'worker verification', outcome: 'passed' }],
+              evidence: [
+                { kind: 'check_outcome', name: 'worker verification', outcome: 'passed' },
+                ...(submittedPrompt.includes('Return return.md.') && submittedPrompt.includes('workspace_file')
+                  ? [{ kind: 'workspace_file', path: 'return.md' }] : []),
+              ],
             } : {}),
           }),
         },

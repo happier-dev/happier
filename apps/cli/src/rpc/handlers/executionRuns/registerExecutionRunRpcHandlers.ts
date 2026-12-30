@@ -1,3 +1,4 @@
+import { createExecutionRunReportArtifacts } from '@/api/session/client/executionRuns/createExecutionRunReportArtifacts';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -90,6 +91,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   resolveAgentStartContext?: (context: RpcActionExecutorContext,
     options?: Parameters<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>[1],
     startInput?: Readonly<Record<string, unknown>>) => ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>;
+  reportArtifactSession?: Parameters<typeof createExecutionRunReportArtifacts>[0]['sessionActionParams'];
   readPromptCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
   /** This Session's own Account Action executor, for work already admitted to that Account's sign-in. */
   resolveOwnAccountActionExecutor?: (signal?: AbortSignal) => Promise<Pick<RpcActionExecutor, 'execute'> | null>;
@@ -233,6 +235,8 @@ export function registerExecutionRunRpcHandlers(
     : undefined;
   const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
   const host = new ExecutionRunHostBridge({
+    reportArtifacts: createExecutionRunReportArtifacts({ sessionActionParams: ctx.reportArtifactSession,
+      runtimeAccountId: ctx.runtimeAccountId, readOwnerAccountCredentials: ctx.readPromptCredentials }),
     readMachineMetadataSnapshot: ctx.readMachineMetadataSnapshot,
     resolveProtectedVoicePromptPreparation: ctx.resolveProtectedVoicePromptPreparation,
     resolveVoicePromptPreparation: async ({ sessionId, signal, workingDirectory }) => {

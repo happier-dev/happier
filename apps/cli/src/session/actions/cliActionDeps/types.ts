@@ -241,6 +241,8 @@ export type CliActionExactHomeTarget =
 export type CliActionDepsParams = Readonly<{
   /** The terminal's one-line Session list has no resume-status column. */
   includeSessionListResumeStatus?: boolean;
+  /** Workspace fixed by the host at Run admission, never by the report. */
+  admittedRunWorkspace?: Readonly<{ runId: string; directory: string }>;
   token: string;
   /** The installed sign-in behind a call that holds no keys. It seals a held Action for its person, and makes the
    * Session a proven limited API token may start. */

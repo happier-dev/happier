@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ArtifactReturnedV1, ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -32,8 +33,11 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   forSessionId?: string | null;
   projectKey?: string | null;
   signal?: AbortSignal;
+  /** Ends publication while allowing the host to commit the completed report. */
+  publicationSignal?: AbortSignal;
   /** `artifact.publish_from_file` of the host that commits the report, in the requester's own context. */
-  publish: (file: Readonly<{ path: string; title?: string }>, returnPublication: ArtifactReturnPublicationV1) => Promise<unknown>;
+  publish: (file: Readonly<{ path: string; title?: string }>, returnPublication: ArtifactReturnPublicationV1,
+    signal?: AbortSignal) => Promise<unknown>;
   recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; projectKey?: string; signal: AbortSignal }>) => Promise<unknown>;
 }>): Promise<Readonly<{ report: Report; eventId?: string }>> {
   const { report } = params;
@@ -43,16 +47,20 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     ...(params.forSessionId ? { forSessionId: params.forSessionId } : {}) };
   const hasFiles = deliverables.some(item => item.kind === 'workspace_file');
   const eventId = hasFiles ? params.eventId ?? randomUUID() : params.eventId;
+  const { signal, publicationSignal } = params;
+  const publication = signal && publicationSignal ? AbortSignal.any([signal, publicationSignal]) : publicationSignal ?? signal;
   const keep = async (item: WorkspaceFile, returnPublication: ArtifactReturnPublicationV1): Promise<WorkerDeliverableReferenceV1> => {
     const { notKept: _earlier, ...file } = item;
     let kept: unknown;
     try {
-      kept = await params.publish({ path: file.path, ...(file.title ? { title: file.title } : {}) }, returnPublication);
+      publication?.throwIfAborted();
+      kept = await raceWithAbort(params.publish({ path: file.path, ...(file.title ? { title: file.title } : {}) },
+        returnPublication, publication), publication);
     } catch (error) {
-      // Cancelling ends the whole return. Any other failure belongs to this file alone.
-      params.signal?.throwIfAborted();
-      const failure = readActionFailureEnvelope(error);
-      const errorCode = readErrorCode(error);
+      signal?.throwIfAborted();
+      const cause = publication?.aborted ? publication.reason : error;
+      const failure = readActionFailureEnvelope(cause);
+      const errorCode = readErrorCode(cause);
       if (!failure && !errorCode) logger.warnLocalFile('[KeepReportFiles] Unexpected failure', readUnexpectedActionErrorDiagnosticV1(error));
       kept = failure ?? { ok: false, errorCode: errorCode ?? 'artifact_action_failed' };
     }
@@ -65,21 +73,23 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   const project = params.projectKey ? { projectKey: params.projectKey } : {};
   const record = async ({ artifactId, bodyVersion }: ListedArtifact) => {
     let code: string | undefined;
+    const timeout = AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs);
+    const recordSignal = publication ? AbortSignal.any([publication, timeout]) : timeout;
     try {
-      // The report's ordinary Home budget also bounds its best-effort marker.
-      const timeout = AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs);
-      const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
-      const result = await params.recordReturn({ artifactId, bodyVersion, returned, ...project, signal });
-      params.signal?.throwIfAborted();
+      recordSignal.throwIfAborted();
+      const result = await raceWithAbort(params.recordReturn({ artifactId, bodyVersion, returned, ...project, signal: recordSignal }), recordSignal);
+      signal?.throwIfAborted();
       code = readActionFailureEnvelope(result)?.errorCode;
     } catch (error) {
-      params.signal?.throwIfAborted();
-      code = readActionFailureEnvelope(error)?.errorCode ?? readErrorCode(error) ?? 'artifact_action_failed';
+      signal?.throwIfAborted();
+      const cause = publication?.aborted ? publication.reason : error;
+      code = (timeout.aborted && !publication?.aborted ? 'transport_timeout' : undefined)
+        ?? readActionFailureEnvelope(cause)?.errorCode ?? readErrorCode(cause) ?? 'artifact_action_failed';
     }
     if (code) logger.infoFile('[Artifacts] Could not record return', { code });
   };
-  const kept = await Promise.all(deliverables.map(async item => {
-    if (item.kind === 'workspace_file' && eventId !== undefined) return keep(item, { returned, eventId, ...project });
+  const kept = await Promise.all(deliverables.map(async (item, outputIndex) => {
+    if (item.kind === 'workspace_file' && eventId !== undefined) return keep(item, { returned, eventId, outputIndex, ...project });
     if (isVersionedArtifact(item)) await record(item);
     return item;
   }));

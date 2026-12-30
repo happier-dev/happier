@@ -2521,6 +2521,53 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(http.post).not.toHaveBeenCalled();
   });
 
+  it('publishes the admitted Run workspace when the Session has a file with the same name', async () => {
+    const runDirectory = join(root, 'run-workspace');
+    await mkdir(runDirectory);
+    await writeFile(join(root, 'workspace', 'result.txt'), 'session bytes');
+    await writeFile(join(runDirectory, 'result.txt'), 'run bytes');
+    http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    http.post.mockImplementation(async (_url: string, value: { id: string }) => ({ status: 200,
+      data: { id: value.id, headerVersion: 1, bodyVersion: 1 } }));
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null },
+      sessionId: 'session', mode: 'plain', ctx: null,
+      rawSession: { machineId: 'local-machine', path: join(root, 'workspace'),
+        metadata: JSON.stringify({ machineId: 'local-machine', path: join(root, 'workspace') }) },
+      admittedRunWorkspace: { runId: 'run', directory: runDirectory } });
+    const executor = workspaceArtifactExecutor(host);
+    const context = { surface: 'cli' as const,
+      actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+      defaultSessionId: 'session', runtimeRunId: 'run', presentUserConfirmation: { actionId: 'artifact.publish_from_file' as const } };
+    await expect(executor.execute('artifact.publish_from_file', { path: 'result.txt' }, context)).resolves.toMatchObject({ ok: true });
+    await expect(executor.execute('artifact.publish_from_file', { path: 'result.txt' }, { ...context, runtimeRunId: 'another-run' }))
+      .resolves.toMatchObject({ ok: true });
+    const bodies = http.post.mock.calls.map(([, value]) => decodePlainArtifactStoredContent(String(readCarrierMutation(value).body)));
+    expect(bodies).toEqual([{ body: 'run bytes' }, { body: 'session bytes' }]);
+  });
+
+  it('refuses a guest’s admitted Run workspace outside their Session directory', async () => {
+    const runDirectory = join(root, 'outside-session');
+    await mkdir(runDirectory);
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null, requesterSessionCredentialScope: {
+      serverId: 'home', serverHttpBaseUrl: 'http://home', requesterSession: {
+        sessionId: 'session', attribution: { serverId: 'home', accountId: 'guest', machineId: 'local-machine', installationId: 'install' },
+        machineAdmission: { custodianAccountId: 'owner' },
+      },
+    } }, sessionId: 'session', mode: 'plain', ctx: null,
+    rawSession: { machineId: 'local-machine', path: join(root, 'workspace'),
+      metadata: JSON.stringify({ machineId: 'local-machine', path: join(root, 'workspace') }) },
+    admittedRunWorkspace: { runId: 'run', directory: runDirectory } });
+    const executor = workspaceArtifactExecutor(host);
+    const context = { surface: 'cli' as const,
+      actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+      defaultSessionId: 'session', runtimeRunId: 'run', presentUserConfirmation: { actionId: 'artifact.publish_from_file' as const } };
+    await expect(executor.execute('artifact.publish_from_file', { path: 'missing.txt' }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
   it('publishes only the authenticated caller workspace and refuses retargeting identity or another machine', async () => {
     await writeFile(join(root, 'workspace', 'result.txt'), 'result');
     http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });

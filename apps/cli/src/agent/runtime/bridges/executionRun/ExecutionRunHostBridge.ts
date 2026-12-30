@@ -168,9 +168,9 @@ import { captureExecutionRunResumeMaterialization, type ExecutionRunResumeMateri
 import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction, type ReviewNarrationInputAdmission } from './reviewNarrationAction';
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
-import { finishExecutionRun } from './finishExecutionRun';
+import { finishExecutionRun, type ExecutionRunReportArtifacts } from './finishExecutionRun';
 import { shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { abortExecutionRunReportPublication, cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import {
   createExecutionRunOccurrenceWitnessRegistry,
@@ -545,6 +545,7 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
   sessionInteractionHost?: NativeAgentSessionInteractionHostBinding;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
   reviewComments?: ReviewRunCommentService;
+  reportArtifacts?: ExecutionRunReportArtifacts;
   checkConnectedServicesGenerationCurrent?: (input: Readonly<{
     runId: string;
     registration: ExecutionRunConnectedServicesLaunchV1;
@@ -707,6 +708,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly homeRefused = new AbortController();
   private retainedRunRecovery: Promise<void> | null = null;
   private readonly controllers = new Map<string, ExecutionRunController>();
+  private readonly reportArtifacts: ExecutionRunHostBridgeOptions['reportArtifacts'];
+  private readonly reportPublications = new Map<string, AbortController>();
+  private readonly reportPublicationShutdown = new AbortController();
   private readonly reopeningPendingInput = new Map<string, { localId: string; attached: boolean }>();
   private readonly boundedRecoveryInputs = new Map<string, { localId: string; consumer?: ExecutionRunPendingInputConsumer }>();
   private readonly markerWriteChains = new Map<string, Promise<void>>();
@@ -1289,7 +1293,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       && !controller.turnInFlight && !this.readRunAttention(run, controller)
       && !this.waitsForProjectSetupAnswer(run, controller)
       && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable';
-    controller.cancelled = true;
+    cancelExecutionRunController(controller);
     if (canReopen) {
       this.runs.set(runId, { ...run, inputTurns });
       await settleExecutionRunController({ runId, controller, controllers: this.controllers,
@@ -1759,7 +1763,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     pendingReturn?: 'caller',
   ): Promise<void> {
     const { runId } = run;
-    if (controller) controller.cancelled = true;
+    if (controller) cancelExecutionRunController(controller);
     const finishedAtMs = this.getNowMs();
     try {
       await this.finishRun(runId, { status: 'failed', summary: error.message, finishedAtMs, error }, {
@@ -1794,7 +1798,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const admittedRun = { ...run, inputTurns: this.projectInputTurns(run, controller) };
       this.runs.set(runId, admittedRun);
       releaseInput();
-      controller.cancelled = true;
+      cancelExecutionRunController(controller);
       await settleExecutionRunController({ runId, controller, controllers: this.controllers });
       const reopened = await this.ensure(runId, { resume: 'if_running', admittedRun, reopenedForInput: localId, pendingReturn: 'caller' });
       if (reopened.ok) {
@@ -1959,7 +1963,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId) ?? null;
     if (!run || run.status !== 'running' || controller.cancelled) return;
 
-    controller.cancelled = true;
+    cancelExecutionRunController(controller);
     const finishedAtMs = this.getNowMs();
     const ended = projectIdleEndedExecutionRun(finishedAtMs);
     const output = {
@@ -2000,7 +2004,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId) ?? null;
     if (!run || run.status !== 'running' || controller.cancelled) return;
 
-    controller.cancelled = true;
+    cancelExecutionRunController(controller);
     const finishedAtMs = this.getNowMs();
     const summary = 'Voice agent runtime failed';
     const output = {
@@ -2101,6 +2105,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.readMachineMetadataSnapshot = opts.readMachineMetadataSnapshot;
     this.prepareRunTeamCredentialProviderBinding = opts.prepareRunTeamCredentialProviderBinding ?? null;
     this.reviewComments = opts.reviewComments;
+    this.reportArtifacts = opts.reportArtifacts;
     this.checkConnectedServicesGenerationCurrent = opts.checkConnectedServicesGenerationCurrent;
     this.readModelWithdrawal = opts.readModelWithdrawal;
     this.machineId = typeof opts.machineId === 'string' && opts.machineId.trim().length > 0
@@ -3954,6 +3959,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     pendingReturn?: 'caller',
   ): Promise<void> {
     let terminalTransitionClaimed = false;
+    const reportArtifacts = this.reportArtifacts;
+    const controllerAtSettlement = this.controllers.get(runId);
+    const pending = this.reportPublications.get(runId);
+    const publication = reportArtifacts ? pending ?? new AbortController() : undefined;
+    const stopPublication = publication ? () => abortExecutionRunReportPublication(publication) : undefined;
+    const ownPublication = publication && !pending;
+    if (ownPublication) {
+      this.reportPublications.set(runId, publication);
+      if (controllerAtSettlement?.cancelled) stopPublication?.();
+      if (controllerAtSettlement) controllerAtSettlement.stopReportPublication = stopPublication;
+    }
     try {
       terminalTransitionClaimed = await finishExecutionRun({
         runId,
@@ -3967,6 +3983,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         sendAcp: this.sendAcp,
         enqueueMarkerWrite: this.enqueueMarkerWrite.bind(this),
         terminalMarkerWritePromises: this.terminalMarkerWritePromises,
+        ...(reportArtifacts && publication ? {
+          reportArtifacts,
+          reportPublicationSignal: AbortSignal.any([publication.signal, this.reportPublicationShutdown.signal]),
+        } : {}),
         settleRequests: (run, controller) => {
           const session = this.sessionInteractionHost?.session;
           if (session?.sessionId === run.sessionId) {
@@ -4003,6 +4023,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       terminalTransitionClaimed = this.runs.get(runId)?.status !== 'running';
       throw error;
     } finally {
+      if (ownPublication) {
+        this.reportPublications.delete(runId);
+        if (controllerAtSettlement?.stopReportPublication === stopPublication && controllerAtSettlement)
+          controllerAtSettlement.stopReportPublication = undefined;
+      }
       this.emitPublicStateUpdated(runId);
       const completedRun = this.runs.get(runId);
       if (terminalTransitionClaimed && completedRun && completedRun.status !== 'running') {
@@ -6023,39 +6048,49 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const waiting = this.restoredRunWaits.get(runId);
     waiting?.abort();
     const cancelRetainedWait = intent === 'explicit_stop' && (waiting || this.runs.get(runId)?.interruptedInput);
-    const recoveryInput = this.boundedRecoveryInputs.get(runId);
-    this.boundedRecoveryInputs.delete(runId);
-    await recoveryInput?.consumer?.dispose();
-    const controller = this.controllers.get(runId);
-    if (controller?.kind === 'backend' && controller.delegatedTurn && !this.terminalMarkerWritePromises.has(runId)) {
-      const custody = controller.delegatedTurn;
-      controller.cancelled = true;
-      const childId = await custody.admission;
-      if (childId && this.runs.get(childId)?.status === 'running') await this.stopWithIntent(childId, intent);
-      await custody.settled;
+    const pending = this.reportPublications.get(runId);
+    const stopping = this.reportArtifacts && this.runs.get(runId)?.status === 'running' ? pending ?? new AbortController() : undefined;
+    if (stopping) {
+      this.reportPublications.set(runId, stopping);
+      abortExecutionRunReportPublication(stopping);
     }
-    const result = await stopExecutionRun({
-      runId,
-      intent,
-      runs: this.runs,
-      controllers: this.controllers,
-      terminalMarkerWritePromises: this.terminalMarkerWritePromises,
-      voiceAgentManager: this.voiceAgentManager,
-      getNowMs: this.getNowMs,
-      finishRun: this.finishRun.bind(this),
-      onPublicStateUpdated: (updatedRunId) => this.emitPublicStateUpdated(updatedRunId),
-      onStopped: async run => await this.emitLifecycleHookEvent({
-        eventId: 'executionRun.stopped',
+    try {
+      const recoveryInput = this.boundedRecoveryInputs.get(runId);
+      this.boundedRecoveryInputs.delete(runId);
+      await recoveryInput?.consumer?.dispose();
+      const controller = this.controllers.get(runId);
+      if (controller?.kind === 'backend' && controller.delegatedTurn && !this.terminalMarkerWritePromises.has(runId)) {
+        const custody = controller.delegatedTurn;
+        cancelExecutionRunController(controller);
+        const childId = await custody.admission;
+        if (childId && this.runs.get(childId)?.status === 'running') await this.stopWithIntent(childId, intent);
+        await custody.settled;
+      }
+      const result = await stopExecutionRun({
         runId,
-        payload: { sessionId: run.sessionId, runId, reason: 'user' },
-      }),
-    });
-    if (result.ok && cancelRetainedWait) {
-      await this.retainedRunWaitRecovery?.cancel(runId).catch(() => {
-        logger.warnLocalFile('[EXECUTION RUN] Could not cancel retained limit wait', { runId });
+        intent,
+        runs: this.runs,
+        controllers: this.controllers,
+        terminalMarkerWritePromises: this.terminalMarkerWritePromises,
+        voiceAgentManager: this.voiceAgentManager,
+        getNowMs: this.getNowMs,
+        finishRun: this.finishRun.bind(this),
+        onPublicStateUpdated: (updatedRunId) => this.emitPublicStateUpdated(updatedRunId),
+        onStopped: async run => await this.emitLifecycleHookEvent({
+          eventId: 'executionRun.stopped',
+          runId,
+          payload: { sessionId: run.sessionId, runId, reason: 'user' },
+        }),
       });
+      if (result.ok && cancelRetainedWait) {
+        await this.retainedRunWaitRecovery?.cancel(runId).catch(() => {
+          logger.warnLocalFile('[EXECUTION RUN] Could not cancel retained limit wait', { runId });
+        });
+      }
+      return result;
+    } finally {
+      if (stopping && !pending) this.reportPublications.delete(runId);
     }
-    return result;
   }
 
   async releaseCompletedWorkflowRuns(workflowRunId: string, accountId: string): Promise<void> {
@@ -6081,7 +6116,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     if (disposition === 'host_shutdown' && isRestingExecutionRunAfterHostLoss(run)) {
       if (controller) {
-        controller.cancelled = true;
+        cancelExecutionRunController(controller);
         await settleExecutionRunController({ runId, controller, controllers: this.controllers });
         if (this.controllers.has(runId)) return true;
       }
@@ -6091,7 +6126,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (isExecutionRunActive(run) || !isExecutionRunResultSettled(run)) return false;
 
     // Close native custody while keeping the result and exact resume identity.
-    if (controller) controller.cancelled = true;
+    if (controller) cancelExecutionRunController(controller);
     try {
       await this.finishRun(runId, { status: 'succeeded', finishedAtMs: this.getNowMs(), summary: run.summary },
         { output: run.latestToolResult }, run.structuredMeta);
@@ -6106,6 +6141,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return await this.disposePromise;
     }
 
+    abortExecutionRunReportPublication(this.reportPublicationShutdown);
     this.unsubscribeRetainedRunExpiry();
     this.unsubscribeHomeConnection?.();
     this.disposePromise = (async () => {
@@ -6131,7 +6167,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const remainingControllers = [...this.controllers.entries()];
       await Promise.allSettled(remainingControllers.map(async ([runId, ctrl]) => {
         if (this.controllers.get(runId) !== ctrl) return;
-        ctrl.cancelled = true;
+        cancelExecutionRunController(ctrl);
         this.budgetRegistry?.releaseExecutionRun(runId);
         if (ctrl.kind === 'voice_agent') {
           try {
@@ -6237,7 +6273,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } catch {
       const custodyError = createExecutionRunTranscriptCustodyError();
       const finishedAtMs = this.getNowMs();
-      ctrl.cancelled = true;
+      cancelExecutionRunController(ctrl);
       try {
         await this.finishRun(
           runId,

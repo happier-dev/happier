@@ -1,3 +1,5 @@
+import { realpath } from 'node:fs/promises';
+import { isAbsolute, relative, sep } from 'node:path';
 import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -335,6 +337,7 @@ function readConfigOptionsRecord(value: unknown): Record<string, SpawnConfigOpti
 export type CliActionDeps = ActionExecutorDeps & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'sessionSendMessage' | 'sessionList' | 'daemonMemorySearch' | 'daemonMemoryEnsureUpToDate' | 'executionRunStart' | 'agentsModelsList' | 'sessionActivityGet' | 'executionRunList' | 'detachedExecutionRunSend' | 'executionRunWait' | 'executionRunGet' | 'sessionFork' | 'daemonMemoryGetWindow' | 'sessionOpen' | 'sessionRollback'>> & Readonly<{
   prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
   prepareSessionInitialAutomations: CliWorkflowFamily['prepareSessionInitialAutomations'];
+  recordArtifactReturn: ReturnType<typeof createCliArtifactsActionDeps>['recordArtifactReturn'];
 }>;
 
 export function projectCliAccountCallerContext(context: ActionExecutorContext, homeAccountId: string | null): ActionExecutorContext {
@@ -940,8 +943,24 @@ export function createCliActionDeps(params: CliActionDepsParams,
 
   const resolveWorkspacePublishCaller = async (context: ActionExecutorContext, reviewedWorkspaceSessionId?: string) => {
     const caller = await resolveCliActionCallerSession({ ...callerSessionResolution(context), reviewedWorkspaceSessionId });
-    if (!caller?.directory || !caller.machineId || !(await requireLocalPromptActionMachine(caller.machineId)).ok) return null;
-    return { sessionId: caller.sessionId, machineId: caller.machineId, directory: caller.directory,
+    if (!caller?.machineId || !(await requireLocalPromptActionMachine(caller.machineId)).ok) return null;
+    const run = params.admittedRunWorkspace;
+    const admittedRun = run?.runId === context.runtimeRunId && caller.sessionId === params.sessionId ? run : undefined;
+    let directory = admittedRun?.directory ?? caller.directory;
+    if (!directory) return null;
+    const accountId = context.actionRequestAttributionV1?.requester?.accountId ?? homeAccountId;
+    const custody = params.credentials?.requesterSessionCredentialScope?.requesterSession;
+    const custodian = custody?.machineAdmission?.custodianAccountId
+      ?? context.externalActionExecutionAuthorization?.binding.custodianAccountId;
+    if (admittedRun && (custodian ? custodian !== accountId : custody !== undefined)) {
+      const forbidden = () => createActionExecuteFailureError(executionRunActionFailure('artifact_source_forbidden'));
+      if (!caller.directory) throw forbidden();
+      const resolved = await Promise.all([realpath(caller.directory), realpath(directory)]).catch(() => { throw forbidden(); });
+      const inside = relative(resolved[0], resolved[1]);
+      if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw forbidden();
+      directory = resolved[1];
+    }
+    return { sessionId: caller.sessionId, machineId: caller.machineId, directory,
       requiresManagedTarget: requiresManagedSessionWorkspace(caller.metadata),
       ...(context.runtimeRunId ? { runId: context.runtimeRunId } : {}) };
   };
@@ -2445,6 +2464,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       isCurrent: async () => !await projectHomeAdmission() && (!params.isCredentialCurrent || await params.isCredentialCurrent()),
     }) } : {}),
     allocateLibraryArtifactId: artifactsDeps.allocateLibraryArtifactId,
+    recordArtifactReturn: artifactsDeps.recordArtifactReturn,
     artifactAction: args => {
       const context = args.context;
       const root = context.externalActionExecutionAuthorization;

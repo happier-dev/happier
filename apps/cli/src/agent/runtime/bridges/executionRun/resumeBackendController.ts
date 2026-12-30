@@ -22,7 +22,7 @@ import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } 
 import { createDetachedExecutionRunTranscriptPublisher, type ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
 import { projectExecutionRunError } from './errors';
@@ -324,7 +324,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       // Release while the exact controller claim is still current. Settling first
       // would open a window where a successor can acquire the same run token and
       // then have that successor token released by this stale occurrence.
-      resumeCtrl.cancelled = true;
+      cancelExecutionRunController(resumeCtrl);
       args.budgetRegistry?.releaseExecutionRun(args.runId);
     }
     await settleExecutionRunController({

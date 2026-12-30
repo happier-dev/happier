@@ -36,7 +36,7 @@ import {
 import { logger } from '@/ui/logger';
 import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
 import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, endExecutionRunHomeDeliveryWait, readExecutionRunAnswerAdmission, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunError, ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -359,7 +359,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         await flushEndedTurn();
         await replyToEndedTurn();
         if (!keepAnswerUntilAdmission) dropFinishedAnswer();
-        return { ...input, text: profile.buildFollowUpPrompt?.(input.text) ?? input.text, ...(outputSchema ? { outputSchema } : {}) };
+        return { ...input, text: profile.buildFollowUpPrompt?.(input.text, start) ?? input.text, ...(outputSchema ? { outputSchema } : {}) };
       }
 
       dropFinishedAnswer();
@@ -430,7 +430,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
         if (backendCtrl.cancelled) return;
         if (raced.t === 'error' && raced.e instanceof ExecutionRunTurnCancelledError && raced.e.outcome !== 'failed') {
-          backendCtrl.cancelled = true;
+          cancelExecutionRunController(backendCtrl);
           endExecutionRunHomeDeliveryWait(backendCtrl);
           backendCtrl.boundedInput = undefined;
           backendCtrl.turnInFlight = false;
@@ -945,7 +945,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
     const message = error.message;
     if (isExecutionRunTimeoutError(e)) {
-      backendCtrl.cancelled = true;
+      cancelExecutionRunController(backendCtrl);
       // As with explicit Stop, provider cancellation cannot gate host terminal
       // truth or budget retirement after the timeout has already been decided.
       const runtimeId = backendCtrl.runtimeId;

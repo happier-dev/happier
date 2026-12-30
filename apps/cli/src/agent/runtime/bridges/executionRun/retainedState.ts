@@ -1,4 +1,6 @@
 import { z } from 'zod/mini';
+import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
+import { SessionUpdatePostInputV1Schema, type WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { AgentIsolationMemberNativeIdentitySchema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
 import { CodingPromptBehaviorOverridesV1Schema } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
@@ -195,6 +197,27 @@ export function isRestingExecutionRunAfterHostLoss(run: ExecutionRunState): bool
     && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable';
 }
 
+function projectFileReturnsAfterHostLoss(run: Pick<ExecutionRunState, 'structuredMeta' | 'latestToolResult'>) {
+  function markFiles<Report extends Readonly<{ deliverables?: readonly WorkerDeliverableReferenceV1[] }>>(report: Report): Report {
+    if (!report.deliverables?.some(file => file.kind === 'workspace_file' && !file.notKept)) return report;
+    return { ...report, deliverables: report.deliverables.map(file => file.kind === 'workspace_file' && !file.notKept
+      ? { ...file, notKept: { code: 'execution_run_host_lost' } } : file) };
+  }
+
+  if (run.structuredMeta?.kind === 'delegate_output.v1') {
+    const delegate = parseDelegateOutputV1(run.structuredMeta.payload);
+    if (!delegate?.workerReport) return {};
+    const workerReport = markFiles(delegate.workerReport);
+    if (workerReport === delegate.workerReport) return {};
+    const structuredMeta = { ...run.structuredMeta, payload: { ...delegate, workerReport } };
+    return { structuredMeta };
+  }
+  const parsed = SessionUpdatePostInputV1Schema.safeParse(run.latestToolResult);
+  if (!parsed.success) return {};
+  const report = markFiles(parsed.data);
+  return report === parsed.data ? {} : { latestToolResult: report };
+}
+
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
   if (record.state.status !== 'running') return record;
   const { usageLimitRecovery: _waitDisplay, interruptedInput: _interruptedInput, ...run } = record.state;
@@ -202,7 +225,7 @@ export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, 
   const terminalOccurrenceId = `${EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX}${run.runId}:${record.ownerProcessStartTimeMs ?? record.ownerPid}:${run.inputTurns?.occurrenceId ?? run.startedAtMs}`;
   if (run.finishedAtMs !== undefined) {
     // On a running Run only its finished answer sets this: the work was done, the host was lost before it ended the Run.
-    return { ...record, terminalEventId: terminalOccurrenceId, state: { ...run, status: 'succeeded', terminalOccurrenceId,
+    return { ...record, terminalEventId: terminalOccurrenceId, state: { ...run, ...projectFileReturnsAfterHostLoss(run), status: 'succeeded', terminalOccurrenceId,
       ...(run.inputTurns && current?.state === 'active'
         ? { inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: { ...current, state: 'completed' } } } : {}),
     } };

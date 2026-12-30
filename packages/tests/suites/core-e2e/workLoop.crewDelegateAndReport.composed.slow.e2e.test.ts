@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -153,10 +154,11 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     keepRunningAsBot = false,
     author = owner,
     launch: Partial<Awaited<ReturnType<typeof selectOwnAgentKey>>> & { permissionMode?: 'yolo' } = {},
+    computer = machine,
   ) {
     const started = await author.executeAsPerson('session.spawn_new', { ...launch, crewId, keepRunningAsBot,
-      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' } });
-    const joined = await joinSessionStart(author, machine.target.serverId, started);
+      executionTarget: computer.target, directory: { kind: 'path', path: computer.workspaceDir }, terminal: { mode: 'plain' } });
+    const joined = await joinSessionStart(author, computer.target.serverId, started);
     return readSessionId(succeeded(joined, 'session.spawn_new'));
   }
 
@@ -395,11 +397,12 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     }, 480_000);
 
   it('starts and reports on the requester’s Crew from a Session on another Account’s Machine (Presets and Crews U3, F4)', async () => {
-    await shareMachineWithRequester();
+    const computer = await fixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: nativeExecutable } });
+    await shareMachineWithRequester(requester, owner, computer);
     const crewId = await createCrew({ name: 'Release Crew', lead, members: [builder, check] }, requester);
     const ownKey = await selectOwnAgentKey(requester, SYNTHETIC_CREDENTIAL_MARKER + randomUUID());
     artifactReads([crewId]);
-    const leadId = await spawn(crewId, true, requester, { ...ownKey, permissionMode: 'yolo' });
+    const leadId = await spawn(crewId, true, requester, { ...ownKey, permissionMode: 'yolo' }, computer);
     expect(artifactReads([crewId])).toHaveLength(1);
     const leadMetadata = await requester.readSessionMetadata(leadId);
     expect(await roster(leadId, requester)).toContain(builder.rowId);
@@ -418,11 +421,11 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       type: 'startup_instructions', text: expect.stringContaining('subagents.delegate.start {"crewRowId":"builder"}'),
     }));
 
-    const daemonPid = machine.daemon.state.pid;
+    const daemonPid = computer.daemon.state.pid;
     fixture.requestProxy!.dropConnections();
     let lostControl = false;
     await waitFor(async () => {
-      const state = await readDaemonState(machine.homeDir);
+      const state = await readDaemonState(computer.homeDir);
       if (state?.pid !== daemonPid) return false;
       if (state.machineControlReady === false) lostControl = true;
       return lostControl && state.machineControlReady === true;
@@ -431,7 +434,10 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       .toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', error: expect.stringContaining('subagents.delegate.start') });
 
     const actionId = 'subagents.delegate.start';
-    const instructions = 'Work Loop delegate: describe the file change and its check outcome.';
+    const workspacePath = join(computer.workspaceDir, 'return.md');
+    const original = 'Evidence from the requester’s Build Run';
+    await writeFile(workspacePath, original);
+    const instructions = 'Work Loop delegate: describe the file change and its check outcome. Return return.md.';
     const delegate = await nativeAction(leadId, actionId, {
       sessionId: leadId, crewRowId: builder.rowId, instructions,
       permissionMode: 'default', notifyParentOnCompletion: true,
@@ -457,14 +463,20 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       if (result.run.status === 'running') return false;
       expect(result.run.status).toBe('succeeded');
       expect(result.structuredMeta?.kind).toBe('delegate_output.v1');
-      expect(result.structuredMeta?.payload).toMatchObject({ workerReport: {
-        deliverables: [{ kind: 'check_outcome', name: 'worker verification', outcome: 'passed' }],
+      expect(result.structuredMeta?.payload, JSON.stringify(result.structuredMeta?.payload)).toMatchObject({ workerReport: {
+        deliverables: [
+          { kind: 'check_outcome', name: 'worker verification', outcome: 'passed' },
+          { kind: 'artifact', artifactId: expect.any(String), bodyVersion: expect.any(Number), sourcePath: 'return.md' },
+        ],
       } });
       return true;
     }, { context: 'the Builder finishes and publishes its structured report', timeoutMs: turnWaitMs });
     const report = DelegateOutputV1Schema.parse((await readRun()).structuredMeta?.payload);
+    const file = report.workerReport?.deliverables?.[1];
+    if (file?.kind !== 'artifact' || file.bodyVersion === undefined) throw new Error('Missing returned Artifact edition');
+    const address = { artifactId: file.artifactId, revision: { bodyVersion: file.bodyVersion } };
     expect(report.summary).toContain('FAKE_DELEGATE_SUMMARY_');
-    await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes(report.summary),
+    await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes(report.summary) && prompt.includes(file.artifactId),
       { invocationId: leadInvocation, timeoutMs: turnWaitMs });
     await waitForApi(async () => {
       const session = await fetchSessionV2(fixture.server.baseUrl, requester.auth.token, leadId);
@@ -474,10 +486,40 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       && event.invocationId === leadInvocation && typeof event.userText === 'string'
       && event.userText.includes(report.summary))).toHaveLength(1);
 
+    const outside = join(computer.workspaceDir, '..', 'outside-crew-session');
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, 'return.md'), 'Synthetic file outside the guest Session');
+    const outsideInstructions = 'Work Loop delegate: check a different work folder. Return return.md.';
+    const outsideStart = ExecutionRunStartResponseSchema.parse(succeeded(await nativeAction(leadId, 'execution.run.start', {
+      sessionId: leadId, crewRowId: builder.rowId, intent: 'delegate', instructions: outsideInstructions, cwd: outside,
+      permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      notifyParentOnCompletion: false,
+    }, requester), 'guest start with a folder outside the Session'));
+    const readOutsideRun = async () => ExecutionRunGetResponseSchema.parse(succeeded(
+      await requester.execute('execution.run.get', { sessionId: leadId, runId: outsideStart.runId, includeStructured: true }), 'execution.run.get'));
+    await waitFor(async () => (await readOutsideRun()).run.attention?.kind === 'user_action_required',
+      { context: 'the outside Run reaches its question', timeoutMs: turnWaitMs });
+    const outsideEvents = await readFakeClaudeLogEvents(nativeLog);
+    const workerInput = outsideEvents.find(event => event.type === 'sdk_stdin'
+      && event.invocationId !== leadInvocation && typeof event.userText === 'string' && event.userText.includes(outsideInstructions));
+    expect(workerInput?.invocationId).toBeTypeOf('string');
+    const outsideInvocation = outsideEvents.find(event => event.type === 'invocation' && event.invocationId === workerInput?.invocationId);
+    expect(await realpath(String(outsideInvocation?.cwd))).toBe(await realpath(outside));
+    const outsideRequestId = (await readOutsideRun()).run.attention?.requestIds[0];
+    expect(succeeded(await requester.execute('session.user_action.answer', {
+      sessionId: leadId, requestId: outsideRequestId, answers: [{ question: 'path', answer: 'choice-1' }],
+    }), 'session.user_action.answer')).toMatchObject({ ok: true });
+    await waitFor(async () => (await readOutsideRun()).run.status === 'succeeded',
+      { context: 'the outside Run finishes successfully', timeoutMs: turnWaitMs });
+    expect((await readOutsideRun()).structuredMeta?.payload).toMatchObject({ workerReport: { deliverables: [
+      { kind: 'check_outcome', name: 'worker verification', outcome: 'passed' },
+      { kind: 'workspace_file', sessionId: leadId, path: 'return.md', notKept: { code: 'artifact_source_forbidden' } },
+    ] } });
+
     const direct = ExecutionRunStartResponseSchema.parse(succeeded(await nativeAction(leadId, 'execution.run.start', {
       sessionId: leadId, crewRowId: check.rowId, intent: 'delegate', instructions: 'Read the release notes.',
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', notifyParentOnCompletion: false,
-    }, requester), 'execution.run.start'));
+    }, requester), 'direct native Crew start'));
     expect(direct.runId).not.toBe(runId);
     const observations = fixture.takeRequestObservations();
     expect(observations.filter(({ method, path }) => method === 'POST' && path === '/v1/sessions')).toEqual([]);
@@ -486,6 +528,16 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
 
     expect(await outsider.execute('execution.run.get', { sessionId: leadId, runId, includeStructured: true }))
       .toMatchObject({ ok: false });
+
+    await writeFile(workspacePath, 'The requester’s later working copy');
+    await computer.daemon.stop();
+    const reopen = (author: Account) => author.withPersonActionClient(execute => execute('artifact.get', address));
+    const reopened = await reopen(requester);
+    expect(reopened, JSON.stringify(reopened)).toMatchObject({
+      ok: true, result: { artifact: { artifactId: file.artifactId,
+        revision: { bodyVersion: file.bodyVersion }, access: 'owner', body: original } },
+    });
+    expect(await reopen(owner)).toMatchObject({ ok: false });
   }, 480_000);
 
   it('starts an encrypted guest’s own library Crew rows on the borrowed Machine', async () => {

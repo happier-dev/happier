@@ -11,6 +11,9 @@ import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, Executio
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionFollowActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -48,6 +51,8 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
       surface: 'person', permissionMode: 'default',
     });
     expect(readSessionRoleIdV1(metadata)).toBeNull();
+    const offerEvidence = 'Evidence returned from the attached Organise sale-page helper';
+    await writeFile(join(machine.workspaceDir, 'offer-evidence.md'), offerEvidence);
     const context = { defaultSessionId: sessionId };
     const readLog = () => readFakeClaudeLogEvents(native.logPath);
     const transcript = (execute: Parameters<Parameters<typeof account.withPersonActionClient>[0]>[0]) =>
@@ -138,11 +143,23 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
           .map(event => event.requestId)).toEqual([
           `${season}-sale-page`, `${season}-pictures`, ...(season === 'autumn' ? ['autumn-pictures-retry'] : []),
         ]);
-        return answer;
+        const result = await startResult(`${season}-sale-page`);
+        if (!result.ok) throw new Error(`The sale-page helper was refused: ${result.errorCode}`);
+        const salePageRun = (await currentRuns()).find(candidate => candidate.runId !== runId);
+        if (!salePageRun) throw new Error('Missing attached sale-page Run');
+        const salePage = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', {
+          sessionId, runId: salePageRun.runId, includeStructured: true,
+        }));
+        const file = DelegateOutputV1Schema.parse(salePage.structuredMeta?.payload).workerReport?.deliverables?.[0];
+        expect(file).toMatchObject({ kind: 'artifact', artifactId: expect.any(String),
+          bodyVersion: expect.any(Number), sourcePath: 'offer-evidence.md' });
+        if (file?.kind !== 'artifact' || file.bodyVersion === undefined) throw new Error('Missing returned Organise file');
+        return { answer, address: { artifactId: file.artifactId, revision: { bodyVersion: file.bodyVersion } } };
       });
       const assertReopened = async () => account.withPersonActionClient(async execute => {
         const items = await transcript(execute)();
-        expect(items.filter(item => item.role === 'assistant' && item.text === answer.text)).toEqual([answer]);
+        expect(items.filter(item => item.role === 'assistant' && item.text === answer.answer.text)).toEqual([answer.answer]);
+        expect(await execute('artifact.get', answer.address)).toMatchObject({ ok: true, result: { artifact: { body: offerEvidence } } });
       });
       checkpoint = `reopen the ${season} answer from a fresh signed-in client`;
       await assertReopened();
@@ -158,10 +175,10 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
   }
 });
 
-async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
+async function assertIdleLeadWake(agentId: 'claude' | 'codex', accountMode: 'plain' | 'encrypted' = 'encrypted') {
   let checkpoint = 'start the disposable Postgres Home';
   onTestFailed(() => { console.info(`Work Loop fixture checkpoint: ${checkpoint}`); });
-  const testDir = run.testDir(`work-loop-delegate-and-report-${agentId}`);
+  const testDir = run.testDir(`work-loop-delegate-and-report-${agentId}-${accountMode}`);
   const database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   let fixture: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
   let alerts: Awaited<ReturnType<typeof startActivityWebhookCaptureServer>> | undefined;
@@ -169,10 +186,13 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
   try {
     const home = await startProjectDaemonFixture({
       testDir, dbProvider: 'postgres', personActionSurface: 'coreAction',
-      serverEnv: { DATABASE_URL: database.homeDatabaseUrl, SERVER_ROLE: 'api' },
+      serverEnv: { DATABASE_URL: database.homeDatabaseUrl, SERVER_ROLE: 'api',
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        ...(accountMode === 'plain' ? { HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
+      },
     });
     fixture = home;
-    const account = await home.createAccount('work-loop-lead');
+    const account = await home.createAccount('work-loop-lead', accountMode === 'plain' ? { encryptionMode: 'plain' } : {});
     const webhook = agentId === 'claude' ? await startActivityWebhookCaptureServer() : undefined;
     alerts = webhook;
     if (webhook) await saveActivityWebhook(account, webhook.url, false);
@@ -239,10 +259,17 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
     if (webhook) expect((await webhook.nextPayload()).payload).toMatchObject({ topic: 'ready', navigation: { sessionId } });
     await executeControl('session.permission_mode.set', { sessionId, permissionMode: 'default', applyTiming: 'immediate' });
 
+    const returnsFile = agentId === 'claude';
+    const original = '# Returned Run edition';
+    const workspacePath = join(machine.workspaceDir, 'return.md');
+    if (returnsFile) await writeFile(workspacePath, original);
+    let returnedFile: { artifactId: string; bodyVersion: number; runId: string } | undefined;
+
     checkpoint = 'connect the signed-in person Action client';
     await account.withPersonActionClient(async executePersonAction => {
       checkpoint = 'admit Delegate through the signed-in Action client';
-      const instructions = 'Work Loop delegate: describe the file change and its check outcome.';
+      const instructions = 'Work Loop delegate: describe the file change and its check outcome.'
+        + (returnsFile ? ' Return return.md.' : '');
       const actionId = 'subagents.delegate.start';
       const result = await executePersonAction(actionId, {
         sessionId, backendTargetKeys: ['agent:claude'], instructions, permissionMode: 'default', notifyParentOnCompletion: true,
@@ -285,9 +312,22 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
         if (observation.run.status === 'running') return false;
         expect(observation.run.status).toBe('succeeded');
         expect(observation.structuredMeta?.kind).toBe('delegate_output.v1');
-        expect(observation.structuredMeta?.payload).toMatchObject({ workerReport: {
-          deliverables: [{ kind: 'check_outcome', name: 'worker verification', outcome: 'passed' }],
-        } });
+        const report = DelegateOutputV1Schema.parse(observation.structuredMeta?.payload);
+        expect(report.workerReport?.deliverables?.[0]).toMatchObject({
+          kind: 'check_outcome', name: 'worker verification', outcome: 'passed',
+        });
+        if (returnsFile) {
+          expect(report.workerReport?.deliverables).toHaveLength(2);
+          const address = report.workerReport?.deliverables?.[1];
+          expect(address, JSON.stringify(address)).toMatchObject({
+            kind: 'artifact', artifactId: expect.any(String), bodyVersion: expect.any(Number), sourcePath: 'return.md',
+          });
+          if (address?.kind === 'artifact' && address.bodyVersion !== undefined) {
+            returnedFile = { artifactId: address.artifactId, bodyVersion: address.bodyVersion, runId };
+          }
+        } else {
+          expect(report.workerReport?.deliverables).toHaveLength(1);
+        }
         return true;
       }, { context: 'the admitted delegate publishes its result', timeoutMs: nativeTurnWaitMs });
     });
@@ -309,8 +349,33 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
       .filter(event => event.type === 'sdk_stdin' && event.invocationId === claudeInvocation
         && typeof event.userText === 'string' && event.userText.includes(summaryMarker));
     expect(wakes).toHaveLength(1);
+    if (returnedFile) expect(JSON.stringify(wakes[0])).toContain(returnedFile.artifactId);
     checkpoint = 'observe Finished delivery after the lead handles the result';
     if (webhook) expect((await webhook.nextPayload()).payload).toMatchObject({ topic: 'ready', navigation: { sessionId } });
+    if (returnsFile) {
+      checkpoint = 'open the returned edition with the source changed and its computer off';
+      if (!returnedFile) throw new Error('The Delegate report did not retain its file');
+      const { artifactId, bodyVersion, runId } = returnedFile;
+      await writeFile(workspacePath, '# Later working copy');
+      await machine.daemon.stop();
+      await account.withPersonActionClient(async execute => {
+        const response = await execute('artifact.get', { artifactId, revision: { bodyVersion } });
+        expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+        const reopened = ArtifactActionOutputSchemasV1['artifact.get'].parse(response.ok ? response.result : undefined);
+        expect(reopened.artifact?.revision.bodyVersion).toBe(bodyVersion);
+        expect(reopened.artifact?.body).toBe(original);
+
+        const listed = await execute('artifact.list', {});
+        expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true });
+        const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(listed.ok ? listed.result : undefined);
+        expect(inventory.nextCursor).toBeUndefined();
+        const outputs = inventory.items.filter(item => {
+          const by = readArtifactReturnedV1(item.header)?.by;
+          return by?.kind === 'execution_run' && by.id === runId;
+        });
+        expect(outputs.map(item => item.artifactId)).toEqual([artifactId]);
+      });
+    }
     if (codex) {
       if (!cli) throw new Error('Missing enrolled CLI for the Codex lead');
       checkpoint = 'follow a second Session from the idle Codex lead';
@@ -355,8 +420,8 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
   }
 }
 
-it('wakes an idle claude lead once with its settled Delegate Run report', { timeout: journeyTimeoutMs },
-  () => assertIdleLeadWake('claude'));
+it.each(['plain', 'encrypted'] as const)('wakes an idle claude lead once and reopens its %s Delegate file', { timeout: journeyTimeoutMs },
+  mode => assertIdleLeadWake('claude', mode));
 
 it('wakes an idle codex lead once with its settled Delegate Run report', { timeout: journeyTimeoutMs },
   () => assertIdleLeadWake('codex'));

@@ -1492,6 +1492,7 @@ export function registerSessionClientRuntimeHandlers(
             const { readRunnerExecutionRunModelWithdrawal } = await import('@/agent/runtime/session/process/runnerExecutionRunSnapshot');
             return await readRunnerExecutionRunModelWithdrawal({ ...input, sessionId: params.sessionId });
         },
+        reportArtifactSession: { ...sessionActionParams, rawSession: { machineId: sessionMachineId, path: workingDirectory } },
         readPromptCredentials: readOwnerAccountCredentials,
         resolveOwnAccountActionExecutor: async signal => {
             const roleParams = await resolveCredentialedRoleParams(signal);

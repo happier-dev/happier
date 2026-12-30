@@ -314,9 +314,8 @@ export function createCliArtifactActions(params: Readonly<{
           }
           if (!caller) return { ok: false, errorCode: 'artifact_source_unavailable', error: 'artifact_source_unavailable' };
           const savedBy = artifactSavedByFromActionContextV1(args.context);
-          return await publishArtifactFromWorkspaceFile({ store: params.store, caller, input, savedBy,
-            ...('returnPublication' in args && args.returnPublication ? { returnPublication: args.returnPublication } : {}),
-            ...(signal ? { signal } : {}) });
+          const returnPublication = 'returnPublication' in args ? args.returnPublication : undefined;
+          return await publishArtifactFromWorkspaceFile({ store: params.store, caller, input, savedBy, returnPublication, signal });
         }
         case 'artifact.revisions.list': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);

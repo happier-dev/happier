@@ -3,7 +3,7 @@ import type { ExecutionRunStopResponse } from '@happier-dev/protocol/execution/r
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
-import { isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
 import { projectInterruptedExecutionRun } from './retainedState';
 import { logger } from '@/ui/logger';
 import { readUnfinishedExecutionRunTurnResult } from './turnResult';
@@ -102,7 +102,7 @@ export async function stopExecutionRun(args: Readonly<{
       // The canonical reader is a pure projection over this same controller map.
       reader: createExecutionRunOccurrenceWitnessRegistry(args.controllers).reader,
     })?.occurrenceId;
-    ctrl.cancelled = true;
+    cancelExecutionRunController(ctrl);
     if (ctrl.kind === 'backend') ctrl.heldChildJobs?.close();
     if (ctrl.kind === 'backend' && stoppingTurn) {
       ctrl.lastInputTurn = { ...stoppingTurn, state: turnState, ...(interrupted ? { error: interrupted.error } : {}) };

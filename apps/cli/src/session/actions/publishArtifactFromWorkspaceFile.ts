@@ -230,13 +230,17 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
 }>) {
   const { returnPublication, store } = params;
   const options = { savedBy: params.savedBy, ...(params.signal ? { signal: params.signal } : {}) };
-  // The same path of the same report is one entry, whatever happened to the file since. A repeat gets what was
-  // returned the first time: its first version, even when somebody has edited the entry or the file is gone.
-  const artifactId = returnPublication && await store.resolveCreateSourceId(JSON.stringify(
-    ['returned', returnPublication.returned.by.kind, returnPublication.returned.by.id, returnPublication.eventId, params.input.path]), options);
-  const kept = artifactId && await store.read(artifactId, { signal: params.signal, ownerOnly: true, prepareRecipients: false, includeSharedAudience: false });
-  if (kept) return { artifactId, revision: { headerVersion: 1, bodyVersion: ARTIFACT_RETURNED_BODY_VERSION_V1 },
-    ...(typeof kept.header.mime === 'string' ? { mime: kept.header.mime } : {}) };
+  // The same output of the same report is one entry, even if its file changed, was renamed or is gone. Home could test
+  // guesses against the id of a sealed entry, so the file's name isn't part of it.
+  let artifactId: string | undefined;
+  if (returnPublication) {
+    const { returned: { by }, eventId, outputIndex } = returnPublication;
+    const source = JSON.stringify(['returned', by.kind, by.id, eventId, outputIndex]);
+    const existing = await store.lookupReturnedFile(source, ARTIFACT_RETURNED_BODY_VERSION_V1, params.signal);
+    artifactId = existing.artifactId;
+    if (existing.kept) return { artifactId, revision: { headerVersion: 1, bodyVersion: ARTIFACT_RETURNED_BODY_VERSION_V1 },
+      ...(existing.mime ? { mime: existing.mime } : {}) };
+  }
   const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input,
     ...(returnPublication ? { folderEntrypoint: 'index.html' } : {}), signal: params.signal });
   const { bundle: _bundle, ...content } = file.content;

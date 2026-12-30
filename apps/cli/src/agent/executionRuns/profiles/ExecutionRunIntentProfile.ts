@@ -192,7 +192,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   /** This one-shot Run takes further messages while it works. A profile without it keeps its one answer. */
   permitsBoundedFollowUp?: (start: ExecutionRunProfileStartParams) => boolean;
   /** The prompt for such a message, when the answer to it must keep the profile's result form. */
-  buildFollowUpPrompt?: (message: string) => string;
+  buildFollowUpPrompt?: (message: string, start: Readonly<{ sessionId: string | null }>) => string;
   buildPrompt: (params: ExecutionRunProfileStartParams) => string;
   /** Optional native response shaping; the ordinary prompt/repair contract still applies. */
   buildNativeOutputSchema?: (params: Pick<ExecutionRunProfileStartParams, 'intentInput'>) =>

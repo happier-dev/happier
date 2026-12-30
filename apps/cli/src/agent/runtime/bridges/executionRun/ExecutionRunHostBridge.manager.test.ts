@@ -5700,6 +5700,111 @@ describe('ExecutionRunManager (long-lived runs)', () => {
   });
 });
 
+describe('Run file returns through the registered host', () => {
+  it.each(['stop', 'session_closed', 'host_shutdown'] as const)('ends pending publication at %s and keeps the finished answer', async ending => {
+    const sessionId = `run-return-${ending}`;
+    const publishing = Promise.withResolvers<AbortSignal>();
+    const requester = { accountId: managerFixtureAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
+    const kept = new Set<string>();
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
+      sessionInteractionHost: createManagerParentHost(sessionId),
+      createRuntime: () => createStaticJsonRuntime(JSON.stringify({ summary: 'Work complete', deliverables: [], evidence: [
+        { kind: 'workspace_file', path: 'already.md' }, { kind: 'workspace_file', path: 'waiting.md' },
+      ] })),
+      reportArtifacts: () => ({ recordReturn: async () => ({ ok: true }), publish: async (file, _returned, signal) => {
+        if (file.path === 'already.md') {
+          kept.add(file.path);
+          return { artifactId: 'already-kept', revision: { bodyVersion: 1 } };
+        }
+        if (!signal) throw new Error('Expected the Run lifecycle signal');
+        publishing.resolve(signal);
+        return await new Promise(() => {});
+      } }),
+    });
+    try {
+      const { runId } = await manager.start({ sessionId, intent: 'delegate', instructions: 'Return both files',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }, permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        requesterWorkAttributionV1: requester, admittedAccountId: requester.accountId });
+      const signal = await publishing.promise;
+      if (ending === 'stop') await manager.stop(runId);
+      else await manager.dispose(ending);
+      expect(signal.aborted).toBe(true);
+      const returned = {
+        status: 'succeeded', structuredMeta: { payload: { workerReport: {
+          summary: 'Work complete', deliverables: [
+            { kind: 'artifact', artifactId: 'already-kept', bodyVersion: 1 },
+            { kind: 'workspace_file', path: 'waiting.md', notKept: { code: 'cancelled' } },
+          ],
+        } } },
+      };
+      expect(manager.get(runId)).toMatchObject(returned);
+      expect([...kept]).toEqual(['already.md']);
+      if (ending === 'host_shutdown') {
+        const successor = createExecutionRunManager({
+          parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
+          sessionInteractionHost: createManagerParentHost(sessionId),
+          createRuntime: () => createStaticJsonRuntime('Unexpected provider output'),
+          reportArtifacts: () => ({ recordReturn: async () => ({ ok: true }), publish: async file => {
+            kept.add(`successor:${file.path}`);
+            return { artifactId: 'duplicate', revision: { bodyVersion: 1 } };
+          } }),
+        });
+        try {
+          await expect(successor.getForRequest(runId, sessionId, requester, { scopedWorkProof: undefined }))
+            .resolves.toMatchObject(returned);
+          expect([...kept]).toEqual(['already.md']);
+        } finally {
+          await successor.dispose();
+        }
+      }
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('delivers the result with a typed file refusal when no requester was admitted', async () => {
+    const sessionId = 'file-return-session';
+    const admission = vi.spyOn(daemonControlHttp, 'daemonPost').mockResolvedValue({ admitted: true });
+    const readOwner = vi.fn(async () => defaultVoiceAccountCredentials);
+    const captured: { manager?: ExecutionRunManager } = {};
+    runtimeFactoryRef.current = () => createStaticJsonRuntime(JSON.stringify({ summary: 'Work complete',
+      deliverables: [], evidence: [{ kind: 'workspace_file', path: 'return.md' }] }));
+    try {
+      registerExecutionRunRpcHandlers({ registerHandler: () => {} }, {
+        sessionId, cwd: defaultExecutionRunManagerTestCwd, parentProvider: TEST_PRIMARY_BACKEND_ID,
+        resolveRunReportPolicy: async () => ({ preset: 'important' }),
+        sessionInteractionHost: createManagerParentHost(sessionId),
+        readPromptCredentials: readOwner, sendAcp: async () => {},
+        reportArtifactSession: { sessionId, token: defaultVoiceAccountCredentials.token, mode: 'plain', ctx: null },
+        executionRunProfileCatalog: buildExecutionRunProfileCatalog(),
+        resolveExecutionRunProfileCatalog: async () => ({ profileCatalog: buildExecutionRunProfileCatalog(),
+          engineRegistry: defaultExecutionRunManagerEngineRegistry,
+          readNativeOfferedModel: async ({ modelId }) => ({
+            id: modelId, name: modelId, capabilities: { structuredOutput: 'supported' },
+          }) }),
+        onManagerCreated: manager => { captured.manager = manager; },
+      });
+      if (!captured.manager) throw new Error('Production RPC factory did not publish its manager');
+      const manager = captured.manager;
+      const { runId } = await manager.start({ sessionId, intent: 'delegate', instructions: 'Return the file',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }, permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' });
+      await manager.waitForTerminal(runId);
+      expect(manager.get(runId)).toMatchObject({ status: 'succeeded',
+        structuredMeta: { payload: { workerReport: { summary: 'Work complete', deliverables: [
+          { kind: 'workspace_file', path: 'return.md', notKept: { code: 'permission_denied' } },
+        ] } } } });
+      expect(readOwner).not.toHaveBeenCalled();
+    } finally {
+      await captured.manager?.dispose();
+      runtimeFactoryRef.current = null;
+      admission.mockRestore();
+    }
+  });
+});
+
 describe('ExecutionRunManager (bounded external send)', () => {
   it('rebuilds bounded interrupt prompts using the intent profile (preserves strict JSON guidance)', async () => {
     const prompts: string[] = [];

@@ -154,6 +154,102 @@ function createFinishingRun(sessionId: string, overrides: Partial<ExecutionRunSt
 }
 
 describe('Session-owned Run completion and transcript custody', () => {
+  it('records an existing edition even when the Delegate reports no workspace files', async () => {
+    const sessionId = 'returned-artifact-session';
+    const artifact = { kind: 'artifact', artifactId: 'published-page', bodyVersion: 3 };
+    const fixture = createFinishingRun(sessionId, {
+      notifyParentOnCompletion: true, launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    const answer = DelegateProfile.onBoundedComplete({ start: fixture.runs.get(fixture.runId)!, finishedAtMs: 2,
+      rawText: JSON.stringify({ summary: 'Returned a page.', deliverables: [], evidence: [artifact] }) });
+    const recordReturn = vi.fn(async (_input: unknown) => ({ ok: true }));
+    await finishExecutionRun({ ...fixture, sendAcp: async () => {}, toolResult: { output: answer.toolResultOutput },
+      structuredMeta: answer.structuredMeta,
+      reportArtifacts: () => ({
+        publish: async () => { throw new Error('Unexpected file publication'); },
+        recordReturn,
+      }),
+    });
+    expect(recordReturn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      artifactId: artifact.artifactId, bodyVersion: artifact.bodyVersion,
+      returned: expect.objectContaining({ by: { kind: 'execution_run', id: fixture.runId, sessionId }, forSessionId: sessionId }),
+    }));
+    expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { deliverables: [artifact] } }]);
+  });
+
+  it('ends a pending file publication on lifecycle cancellation and still retains the Run outcome', async () => {
+    const sessionId = 'returned-file-session';
+    const file = { kind: 'workspace_file', sessionId, path: 'return.md' };
+    const fixture = createFinishingRun(sessionId, {
+      notifyParentOnCompletion: true, launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    const answer = DelegateProfile.onBoundedComplete({ start: fixture.runs.get(fixture.runId)!, finishedAtMs: 2,
+      rawText: JSON.stringify({ summary: 'Returned a file.', deliverables: [], evidence: [file] }) });
+    const stop = new AbortController();
+    const publishing = Promise.withResolvers<void>();
+    const pending = finishExecutionRun({ ...fixture, next: { ...fixture.next, summary: answer.summary },
+      sendAcp: async () => {}, structuredMeta: answer.structuredMeta, toolResult: { output: answer.toolResultOutput },
+      reportPublicationSignal: stop.signal,
+      reportArtifacts: () => ({
+        publish: () => {
+          publishing.resolve();
+          return new Promise(() => {});
+        },
+        recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
+      }),
+    });
+    expect(await Promise.race([publishing.promise.then(() => 'publishing'), pending.then(() => 'settled')])).toBe('publishing');
+    stop.abort(Object.assign(new Error('Home closed'), { code: 'transport_closed' }));
+    await expect(pending).resolves.toBe(true);
+    expect(fixture.runs.get(fixture.runId)).toMatchObject({ status: 'succeeded', summary: 'Returned a file.' });
+    expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: {
+      deliverables: [{ ...file, notKept: { code: 'transport_closed' } }],
+    } }]);
+  });
+
+  it('uses the first kept edition in the terminal envelope and WorkerUpdate when settlement is repeated', async () => {
+    const sessionId = 'returned-file-session';
+    const file = { kind: 'workspace_file', sessionId, path: 'return.md' };
+    const kept = { kind: 'artifact', artifactId: 'kept-result', bodyVersion: 1, sourcePath: file.path };
+    const editions = new Map<string, { artifactId: string; revision: { bodyVersion: number }; body: string }>();
+    let workspaceBody = 'first edition';
+    // Artifact storage is the only substituted boundary. A publication with a
+    // fresh identity would create another entry using the changed file.
+    const publishReportFile = async (_run: ExecutionRunState, _input: { path: string }, publication: { eventId: string }) => {
+      const existing = editions.get(publication.eventId);
+      if (existing) return existing;
+      const edition = { artifactId: editions.size ? 'duplicate-result' : kept.artifactId,
+        revision: { bodyVersion: 1 }, body: workspaceBody };
+      editions.set(publication.eventId, edition);
+      return edition;
+    };
+    const settle = async () => {
+      const fixture = createFinishingRun(sessionId, { notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' },
+        launch: { launchOrigin: { kind: 'session', sessionId } } });
+      const completed = DelegateProfile.onBoundedComplete({ start: fixture.runs.get(fixture.runId)!, finishedAtMs: 2,
+        rawText: JSON.stringify({ summary: 'Returned a file.', deliverables: [], evidence: [file] }) });
+      const transcript: unknown[] = [];
+      await finishExecutionRun({ ...fixture, next: { ...fixture.next, summary: completed.summary },
+        reportArtifacts: () => ({
+          publish: (input, publication) => publishReportFile(fixture.runs.get(fixture.runId)!, input, publication),
+          recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
+        }),
+        toolResult: { output: completed.toolResultOutput }, structuredMeta: completed.structuredMeta,
+        sendAcp: async (_provider, body, options) => {
+          if (body.type === 'tool-result') transcript.push(options?.meta?.happier);
+        } });
+      expect(transcript).toMatchObject([{ payload: { workerReport: { deliverables: [kept] } } }]);
+      const retained = await readRetainedExecutionRunRecord(fixture.runId);
+      expect(retained?.state.structuredMeta).toMatchObject({ payload: { workerReport: { deliverables: [kept] } } });
+      expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { deliverables: [kept] } }]);
+    };
+    await settle();
+    workspaceBody = 'changed edition';
+    await settle();
+    expect([...editions.values()]).toEqual([{ artifactId: kept.artifactId, revision: { bodyVersion: 1 }, body: 'first edition' }]);
+  });
+
+
   it('lets Stop join the completion that is acquiring local transcript custody', async () => {
     const bridge = await createBridge();
     const fixture = createFinishingRun('stop-during-custody', { runClass: 'long_lived' });

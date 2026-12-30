@@ -21,6 +21,9 @@ import { composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
+import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
+import { SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { keepReportFiles } from '@/session/services/keepReportFiles';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import {
   createExecutionRunTranscriptCustodyError,
@@ -39,6 +42,7 @@ import { redactTranscriptSecrets } from '@/api/session/client/transport/transcri
 import { logger } from '@/ui/logger';
 
 type EnqueueMarkerWrite = (runId: string, write: () => Promise<void>) => Promise<void>;
+export type ExecutionRunReportArtifacts = (run: ExecutionRunState) => Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn'>;
 
 function readExecutionRunMarkerResultSizeBytes(value: unknown): number | undefined {
   let serialized: string | undefined;
@@ -110,6 +114,8 @@ export async function finishExecutionRun(args: Readonly<{
   onWorkerUpdateRetained?: (input: RetainedExecutionRunWorkerUpdate) => void | Promise<void>;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   reviewComments?: ReviewRunCommentService;
+  reportArtifacts?: ExecutionRunReportArtifacts;
+  reportPublicationSignal?: AbortSignal;
 }>): Promise<boolean> {
   const existing = args.runs.get(args.runId);
   if (!existing || existing.status !== 'running' || args.terminalMarkerWritePromises.has(args.runId)) return false;
@@ -124,7 +130,7 @@ export async function finishExecutionRun(args: Readonly<{
   // host composes the summary, the only prose this writer masks; error messages come masked from the projector.
   const next = redactTerminalProse(args.next);
   const inputStructuredMeta = args.structuredMeta;
-  const terminalEventId = randomUUID();
+  let terminalEventId: string = randomUUID();
 
   // A retained result already published by the host was masked when it was stored.
   let toolResult = isRecordOutput(args.toolResult.output) && args.toolResult.output !== existing.latestToolResult
@@ -183,6 +189,32 @@ export async function finishExecutionRun(args: Readonly<{
   const materializationError = next.status === 'cancelled' ? undefined : readReviewFindingsMaterializationError(projected.materialization);
   toolResult = projected.toolResult;
   structuredMeta = projected.structuredMeta;
+
+  if (args.reportArtifacts && !reusesPublishedResult) {
+    const delegate = structuredMeta?.kind === 'delegate_output.v1' ? parseDelegateOutputV1(structuredMeta.payload) : null;
+    const report = delegate?.workerReport ?? SessionUpdatePostInputV1Schema.safeParse(toolResult.output).data;
+    if (report && workerDeliverablesBelongToSessionV1(report.deliverables, existing.sessionId)) {
+      const turnId = inputTurns?.current?.turnId ?? inputTurns?.last?.turnId ?? existing.callId;
+      const origin = existing.launch?.launchOrigin;
+      const { report: kept, eventId } = await keepReportFiles({
+        report, eventId: `run-return:${existing.runId}:${turnId}`,
+        by: { kind: 'execution_run', id: existing.runId, ...(existing.sessionId ? { sessionId: existing.sessionId } : {}) },
+        forSessionId: origin?.kind === 'session' ? origin.sessionId : undefined,
+        publicationSignal: args.reportPublicationSignal,
+        ...args.reportArtifacts(existing),
+      });
+      if (kept !== report) {
+        terminalEventId = eventId ?? terminalEventId;
+        const keptReport = { ...kept, summary: kept.summary.slice(0, workerDeliverableResultMaxLengthV1(kept.deliverables, kept)) };
+        if (delegate?.workerReport) {
+          structuredMeta = { kind: 'delegate_output.v1', payload: { ...delegate, workerReport: keptReport } };
+          toolResult = { ...toolResult, meta: { ...toolResult.meta, happier: structuredMeta } };
+        } else {
+          toolResult = { ...toolResult, output: keptReport };
+        }
+      }
+    }
+  }
 
   const resumeHandle: ExecutionRunResumeHandle | null = (() => {
     if (existing.retentionPolicy !== 'resumable') return null;

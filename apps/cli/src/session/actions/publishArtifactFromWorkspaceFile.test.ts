@@ -232,9 +232,9 @@ describe('explicit Artifact publication from the caller workspace', () => {
     });
     return home;
   };
-  const publishReturned = (target: ReturnType<typeof store>, path: string) => publishArtifactFromWorkspaceFile({ store: target,
+  const publishReturned = (target: ReturnType<typeof store>, path: string, outputIndex: number) => publishArtifactFromWorkspaceFile({ store: target,
     caller: { sessionId: 'session', machineId: 'machine', directory: join(root, 'workspace') }, input: { path },
-    returnPublication: { eventId: 'report-1', returned: { v: 1, at: 1, by: { kind: 'session', id: 'session' } } } });
+    returnPublication: { eventId: 'report-1', outputIndex, returned: { v: 1, at: 1, by: { kind: 'session', id: 'session' } } } });
 
   it('opens a returned text, picture and page folder again on an encrypted Account, and finds them when the return is repeated', async () => {
     const home = keepingHome();
@@ -247,7 +247,7 @@ describe('explicit Artifact publication from the caller workspace', () => {
     await writeFile(join(workspace, 'site', 'photo.png'), picture);
     const paths = ['notes.txt', 'photo.png', 'site'];
     const first: string[] = [];
-    for (const path of paths) first.push((await publishReturned(store('e2ee'), path)).artifactId);
+    for (const [index, path] of paths.entries()) first.push((await publishReturned(store('e2ee'), path, index)).artifactId);
     // Only a library id makes an opener ask for the Account's own key copy; the App asks the same question.
     expect(first.map(mayRecognizeOwnedResourceIdV1)).toEqual([false, false, false]);
 
@@ -260,17 +260,28 @@ describe('explicit Artifact publication from the caller workspace', () => {
     expect(Buffer.from(await bytesOf(first[1]!))).toEqual(picture);
     expect(JSON.parse(Buffer.from(await bytesOf(first[2]!)).toString('utf8'))).toMatchObject({ entrypoint: 'index.html',
       files: { 'photo.png': { contentBase64: picture.toString('base64') } } });
-    for (const [index, path] of paths.entries()) expect(await publishReturned(reopen, path)).toMatchObject({ artifactId: first[index] });
+    for (const [index, path] of paths.entries()) expect(await publishReturned(reopen, path, index)).toMatchObject({ artifactId: first[index] });
     expect([...home.rows.keys()]).toEqual(first);
   });
 
-  it('keeps a returned file for an Account that this computer can only seal for', async () => {
-    keepingHome();
-    await writeFile(join(root, 'workspace', 'notes.txt'), 'first');
-    const sealing = createAccountArtifactStore({ serverIdentityId: homeId, credentials: { token, encryption: null, accountXWingPublicKey: owner.xWingPublicKey },
+  it.each(['session', 'execution_run'] as const)('finds the first output of a repeated %s report by its position when the host can only seal for the requester', async kind => {
+    const home = keepingHome();
+    const workspace = join(root, 'workspace');
+    await writeFile(join(workspace, 'notes.txt'), 'first');
+    const sealing = () => createAccountArtifactStore({ serverIdentityId: homeId,
+      credentials: { token, encryption: null, accountXWingPublicKey: owner.xWingPublicKey },
       savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'session' }, getAccountEncryptionMode: async () => 'e2ee' });
-    const { artifactId } = await publishReturned(sealing, 'notes.txt');
-    expect(await store('e2ee').read(artifactId)).toMatchObject({ body: 'first' });
+    const submit = (path: string) => publishArtifactFromWorkspaceFile({ store: sealing(),
+      caller: { sessionId: 'session', machineId: 'machine', directory: workspace, runId: 'run' }, input: { path },
+      returnPublication: { eventId: 'report-1', outputIndex: 0, returned: { v: 1, at: 1, by: { kind, id: 'reporter' } } } });
+
+    const { artifactId } = await submit('notes.txt');
+    expect(await store('e2ee').read(artifactId)).toMatchObject({ body: 'first', header: { title: 'notes.txt' } });
+    await rm(join(workspace, 'notes.txt'));
+    await writeFile(join(workspace, 'renamed.txt'), 'changed');
+    expect(await submit('renamed.txt')).toMatchObject({ artifactId });
+    expect([...home.rows.keys()]).toEqual([artifactId]);
+    expect(await store('e2ee').read(artifactId)).toMatchObject({ body: 'first', header: { title: 'notes.txt' } });
   });
 
   it('does not create an Artifact when transfer fails or cancellation precedes it', async () => {
