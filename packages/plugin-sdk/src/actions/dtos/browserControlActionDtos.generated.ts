@@ -16,6 +16,7 @@ export type BrowserControlActionInputById = {
                 name: string;
                 origins: string[];
                 mode: 'answers' | 'block' | 'passThrough';
+                unanswered?: 'pass' | undefined;
                 answers?: undefined | {
                     method: string;
                     path: string;

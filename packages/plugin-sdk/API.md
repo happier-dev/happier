@@ -3431,6 +3431,7 @@
 | `./protocol` | `readOwnedAccountNoticeHeaderV1` | value | any |
 | `./protocol` | `readOwnedNoticeArtifactV1` | value | any |
 | `./protocol` | `readPaddedBase64DecodedLength` | value | any |
+| `./protocol` | `readSessionStartCheckoutChoiceV1` | value | any |
 | `./protocol` | `resolveAccountDisplayLabelV1` | value | any |
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
