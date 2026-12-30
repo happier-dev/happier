@@ -18,7 +18,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, verifySelectedBrokerEntry,
     withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
-import { classifyHomeGovernanceRefusal } from '@/sync/api/home/homeDomainActions';
+import { classifyHomeGovernanceRefusal, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 
 type Provider = HomeComputeProviderV1['provider'];
 type BrokerEntry = NonNullable<HomeComputeProviderV1['broker']>;
