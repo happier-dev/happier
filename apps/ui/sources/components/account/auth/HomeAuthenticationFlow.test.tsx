@@ -509,7 +509,8 @@ describe('HomeAuthenticationFlow', () => {
             ...(connect ? {} : { admissionReference: 'r'.repeat(43) }),
         }));
         const selectedAction = connect
-            ? actionFromEntry({ kind: 'authenticate', methodId: 'mtls', action: 'connect', mode: 'keyed', origin: 'home' })
+            ? actionFromEntry({ kind: 'authenticate', methodId: 'mtls', action: 'connect', mode: 'keyed', origin: 'home',
+                presentation: { displayName: 'Certificate' } })
             : mtlsAction;
         const screen = await renderScreen(<AuthProvider initialCredentials={credentials}>
             <HomeAuthenticationFlow
