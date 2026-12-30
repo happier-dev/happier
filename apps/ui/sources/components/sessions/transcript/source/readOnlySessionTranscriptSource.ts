@@ -154,7 +154,7 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
         },
         useWorkspacePath: () => useSelected((snapshot) => snapshot.workspacePath ?? null),
         useForkSupportSource: () => null,
-        useAuthorship: () => useSelected((snapshot) => snapshot.authorship),
+        useAuthorship: () => useSelectedEqual((snapshot) => snapshot.authorship),
         usePendingRequests: defaultUsePendingRequests,
         usePendingPermissionRequest(requestId) {
             if (this.usePendingRequests !== defaultUsePendingRequests) {
