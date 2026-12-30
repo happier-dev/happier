@@ -21,7 +21,7 @@ import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
-import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryV1.js';
+import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import {
   addAutomationStoredEnvelopeUtf8LimitIssue,

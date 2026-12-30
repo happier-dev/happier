@@ -1,9 +1,9 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationScheduleSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import {
-    BrokerDataViewDeliveryInputV1Schema, BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1,
-    type BrokerDataViewDeliveryPinV1,
+    BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { BrokerDataViewDeliveryInputV1Schema, type BrokerDataViewDeliveryPinV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryPinV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import {
     ConversationNotificationDestinationV1Schema, HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1,

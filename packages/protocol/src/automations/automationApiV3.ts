@@ -28,7 +28,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '../growth/growthPlacementV1.js';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerPressV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
-import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryV1.js';
+import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
 import { PrivateBrokerDataViewSeriesV1Schema } from '../dataViews/privateBrokerDataViewV1.js';
 
 import {

@@ -1,5 +1,4 @@
-import { BrokerPressV1Schema, BrokerSealedSecretV1Schema } from '../broker/brokerJobV1.js';
-import { BrokerPermissionRefV1Schema } from '../broker/brokerPermissionV1.js';
+import { BrokerPressV1Schema } from '../broker/brokerJobV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { SavedDatabaseQueryRefV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../deployments/deploymentIdentifiersV1.js';
@@ -38,16 +37,7 @@ export const BrokerDataViewDeliveryOperandV1Schema = lazyZodSchema(() => z.stric
 }));
 export type BrokerDataViewDeliveryOperandV1 = z.output<typeof BrokerDataViewDeliveryOperandV1Schema>;
 
-export const BrokerDataViewDeliveryInputV1Schema = lazyZodSchema(() => z.strictObject({
-    sealedOperand: BrokerSealedSecretV1Schema,
-}));
-
-export const BrokerDataViewDeliveryPinV1Schema = lazyZodSchema(() => z.strictObject({
-    brokerId: BrokerPressV1Schema.shape.brokerId,
-    permission: BrokerPermissionRefV1Schema,
-    input: BrokerDataViewDeliveryInputV1Schema,
-}));
-export type BrokerDataViewDeliveryPinV1 = z.output<typeof BrokerDataViewDeliveryPinV1Schema>;
+export { BrokerDataViewDeliveryInputV1Schema } from './brokerDataViewDeliveryPinV1.js';
 
 export const BrokerDataViewDeliveryRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
     previousObservation: z.optional(WorkflowAlertConditionStateV1Schema),
