@@ -1,4 +1,7 @@
+import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { ExternalActionServerPrincipalV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
+import type { ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -13,6 +16,7 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
 import { eventRouter } from "@/app/events/eventRouter";
 import { createStandardWebhooksHmacVerifierV1 } from "@/app/plugins/webhooks/verifiers/catalog";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
 import { cancelWorkflowRun } from "@/app/workflows/workflowRunService";
@@ -119,16 +123,16 @@ afterEach(async () => {
     await app.close();
 });
 
-async function connect() {
-    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-    const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(),
-        label: await preparePlainAccountApiTokenLabel(account.id, "Assistant") });
+async function connect(input?: Readonly<{ accountId: string; grant: ApiTokenGrantV1 }>) {
+    const accountId = input?.accountId ?? (await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } })).id;
+    const pat = await auth.createApiToken({ accountId, tokenId: randomUUID(),
+        label: await preparePlainAccountApiTokenLabel(accountId, "Assistant"), grant: input?.grant });
     const call = async (method: string, params: Record<string, unknown> = {}) => {
         const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
             headers: { authorization: `Bearer ${pat.token}` }, payload: { jsonrpc: "2.0", id: 1, method, params } }));
         return readRemoteMcpTestResponse(response) as { result?: any; error?: any };
     };
-    return { accountId: account.id, ...pat, call,
+    return { accountId, ...pat, call,
         subscribe: (name: string, args?: Record<string, unknown>, delivery: object = { mode: "webhook", url: WEBHOOK_URL, secret }) =>
             call("events/subscribe", { name, ...(args ? { arguments: args } : {}), delivery }) };
 }
@@ -162,8 +166,8 @@ async function createSession(accountId: string) {
     })).toMatchObject({ ok: true }) };
 }
 
-async function openStream(address: string, sessionId?: string, name = "session.finished") {
-    const { headers, payload } = remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${owner.token}` },
+async function openStream(address: string, sessionId?: string, name = "session.finished", token = owner.token) {
+    const { headers, payload } = remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}` },
         payload: { jsonrpc: "2.0", id: 7, method: "events/stream", params: { name, ...(sessionId ? { arguments: { sessionId } } : {}) } } });
     const closing = new AbortController();
     const response = await fetch(`${address}/mcp`, { method: "POST", signal: closing.signal,
@@ -171,6 +175,11 @@ async function openStream(address: string, sessionId?: string, name = "session.f
     const messages: Record<string, any>[] = [];
     let ended = false;
     const reading = (async () => {
+        if (response.headers.get("content-type")?.includes("application/json")) {
+            messages.push(await response.json() as Record<string, unknown>);
+            ended = true;
+            return;
+        }
         let pending = "";
         for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
             pending += chunk;
@@ -488,6 +497,96 @@ describe("events a connected assistant subscribes to", () => {
         await foreign.turn("complete", "t1");
         await settle();
         expect(deliveries).toEqual([]);
+    });
+
+    it.each(["named", "all"] as const)("delivers %s computer-granted events only for current Sessions of that computer", async (filter) => {
+        const { accountId } = owner;
+        const homeId = await getOrCreateServerIdentityId();
+        const makeComputer = (host: string) => db.machine.create({ data: {
+            id: randomUUID(), accountId, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host, platform: "linux", happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"), metadataVersion: 1,
+        } });
+        const [computerA, computerB] = await Promise.all([makeComputer("A"), makeComputer("B")]);
+        const [s1, s2] = await Promise.all([createSession(accountId), createSession(accountId)]);
+        const place = async (sessionId: string, computer: typeof computerA) => {
+            await db.accessKey.upsert({
+                where: { accountId_machineId_sessionId: { accountId, machineId: computer.id, sessionId } },
+                create: { accountId, machineId: computer.id, sessionId, data: "opaque" },
+                update: {},
+            });
+            await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+                homeId, accountId, sessionId, machineId: computer.id, installationId: computer.installationId!,
+            } } });
+        };
+        await place(s1.id, computerA);
+        await place(s2.id, computerB);
+        const computer = await connect({ accountId, grant: {
+            ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [computerA.id] },
+        } });
+        const session = await connect({ accountId, grant: {
+            ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [s1.id], machines: [] },
+        } });
+        const noStatus = await connect({ accountId, grant: {
+            ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [computerA.id] },
+            actions: { families: [], ids: [SESSION_TRANSCRIPT_GET_ACTION_ID_V1] },
+        } });
+        const eventName = "session.finished";
+        const s1Args = { sessionId: s1.id };
+        const s2Args = { sessionId: s2.id };
+        expect((await computer.subscribe(eventName, s2Args)).error).toMatchObject({ code: -32024 });
+        expect((await session.subscribe(eventName, s2Args)).error).toMatchObject({ code: -32024 });
+        expect((await noStatus.subscribe(eventName, s1Args)).error).toMatchObject({ code: -32024 });
+        const unfilteredWithoutStatus = await noStatus.subscribe(eventName);
+        expect(unfilteredWithoutStatus.error).toBeUndefined();
+        const sessionControl = await session.subscribe(eventName, s1Args);
+        const fullControl = await owner.subscribe(eventName);
+        expect(sessionControl.error).toBeUndefined();
+        expect(fullControl.error).toBeUndefined();
+        const forComputer = await computer.subscribe(eventName, filter === "named" ? s1Args : undefined);
+        expect(forComputer.error).toBeUndefined();
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const stream = await openStream(address, filter === "named" ? s1.id : undefined, eventName, computer.token);
+        const fromWebhook = (id: string) => deliveries
+            .filter(delivery => delivery.headers["x-mcp-subscription-id"] === id)
+            .map(({ json }) => json.data.turnId);
+        const fromStream = () => stream.messages
+            .filter(message => message.method === "notifications/events/event")
+            .map(message => message.params.data.turnId);
+        const finish = async (source: typeof s1, turnId: string) => {
+            await source.turn("begin", turnId);
+            await source.turn("complete", turnId);
+        };
+        try {
+            await vi.waitFor(() => expect(stream.messages).toContainEqual(expect.objectContaining({ method: "notifications/events/active" })));
+            await finish(s2, "outside");
+            await finish(s1, "inside");
+            await vi.waitFor(() => {
+                expect(fromWebhook(fullControl.result.id)).toEqual(expect.arrayContaining(["outside", "inside"]));
+                expect(fromWebhook(sessionControl.result.id)).toEqual(["inside"]);
+                expect(fromWebhook(forComputer.result.id)).toEqual(["inside"]);
+                expect(fromStream()).toEqual(["inside"]);
+            });
+
+            // Leave A's AccessKey in place. The committed placement, not an old key, owns the decision.
+            await place(s1.id, computerB);
+            await finish(s1, "moved");
+            await vi.waitFor(() => expect(fromWebhook(sessionControl.result.id)).toEqual(["inside", "moved"]));
+            await settle();
+            expect(fromWebhook(forComputer.result.id)).toEqual(["inside"]);
+            expect(fromStream()).toEqual(["inside"]);
+            expect(fromWebhook(unfilteredWithoutStatus.result.id)).toEqual([]);
+        } finally {
+            await stream.close();
+        }
+
+        const refused = await openStream(address, s2.id, eventName, computer.token);
+        try {
+            await vi.waitFor(() => expect(refused.ended).toBe(true));
+            expect(refused.messages).toContainEqual(expect.objectContaining({ error: expect.objectContaining({ code: -32024 }) }));
+        } finally {
+            await refused.close();
+        }
     });
 
     it("stops with the subscription, with the connection, and when another node takes the subscription over", async () => {

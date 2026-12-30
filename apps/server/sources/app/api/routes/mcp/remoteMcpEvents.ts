@@ -5,9 +5,14 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
-import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { SESSION_STATUS_GET_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import type { ExternalActionRequestEnvelopeV1, ExternalActionTargetV1 } from "@happier-dev/protocol/actions/externalActionApi";
-import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import {
+    evaluateApiTokenGrantV1,
+    isApiTokenActionEffectWithinTargetV1,
+    isApiTokenGrantActionAllowedV1,
+    readApiTokenGrantAvailabilityV1,
+} from "@happier-dev/protocol/auth/apiTokenGrant";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import {
     McpEventsStreamRequestSchema,
@@ -30,6 +35,7 @@ import { decodeStandardWebhookSigningKeyV1, signStandardWebhookV1 } from "@/app/
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveEffectiveWebappBaseUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { resolveApiTokenSessionTargetsWhereInTx } from "@/app/session/access/sessionAccessWhere";
 import { readCurrentSessionIdsInTx } from "@/app/session/access/sessionReadAdmission";
 import { parseStoredSessionTurnTranscriptAnchors } from "@/app/session/turns/parseSessionTurnState";
 import { db } from "@/storage/db";
@@ -184,8 +190,11 @@ async function canReceive(principal: VerifiedApiTokenPrincipal, subject: Subject
         return evaluateApiTokenGrantV1({ grant: principal.grant, actionId: "workflow.run.get", surface: "mcp" }).ok
             && await db.automationRun.count({ where: { id: subject.runId, accountId: principal.accountId } }) > 0;
     }
+    const { accountId, grant } = principal;
     const target = { kind: "session", sessionId: subject.sessionId } as const;
-    if (!evaluateApiTokenGrantV1({ grant: principal.grant, actionId: "session.status.get", surface: "mcp", target }).ok) return false;
+    if (readApiTokenGrantAvailabilityV1(grant)
+        || !isApiTokenGrantActionAllowedV1(grant, SESSION_STATUS_GET_ACTION_ID_V1, undefined, undefined, "mcp")
+        || (grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(grant, SESSION_STATUS_GET_ACTION_ID_V1, target))) return false;
     const authentication = readSessionAccessAuthenticationFromRequest({
         authAuthority: principal.authority,
         authTokenKind: "api_token",
@@ -193,9 +202,11 @@ async function canReceive(principal: VerifiedApiTokenPrincipal, subject: Subject
         authTokenAuthenticationEvidence: principal.authenticationEvidence,
         apiTokenPrincipal: principal,
     });
-    const readable = await inReadSnapshot(tx => readCurrentSessionIdsInTx(tx, {
-        accountId: principal.accountId, sessionIds: [subject.sessionId], authentication,
-    }));
+    const readable = await inReadSnapshot(async tx => {
+        // The Session query intersects Account access with the same grant scope as List Sessions.
+        const withinWhere = await resolveApiTokenSessionTargetsWhereInTx(tx, { accountId, authentication });
+        return readCurrentSessionIdsInTx(tx, { accountId, sessionIds: [subject.sessionId], authentication, withinWhere });
+    });
     return readable.has(subject.sessionId);
 }
 

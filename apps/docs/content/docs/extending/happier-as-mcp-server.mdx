@@ -190,7 +190,10 @@ doesn't have to keep looking:
 Each event also has a link that opens the Session or Run in Happier. The assistant
 gets events for Sessions you own, or for one Session it names that it may read,
 and for Runs you started or scheduled. What it may read is what you allowed when
-you connected it. The content comes from one of your computers. When none that can
+you connected it. A connection limited to a computer receives Session events only
+while those Sessions are assigned to that computer in Home. The connection also
+needs the Session Status Action to receive those events.
+The content comes from one of your computers. When none that can
 open it is online, the event arrives without the content. In a
 `session.needs_you` event, the list of pending requests includes only the
 request that triggered it, if that request is still open when Home reads it.
