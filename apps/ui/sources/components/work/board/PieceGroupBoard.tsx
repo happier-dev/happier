@@ -178,30 +178,31 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
         retainEmpty: only === null && (keepsEmpty || gathered !== undefined),
     }), [describeCount, entries, gathered, keepsEmpty, layout, only, round, shownGroups, theme, wide]);
     const boardAnatomy = React.useMemo((): CollectionAnatomy<Row<Entry>> => {
-        const of = <T,>(read: ((entry: Entry) => T) | undefined, whenStack: T) => (row: Row<Entry>) => row.entry === undefined || read === undefined ? whenStack : read(row.entry);
+        const ageOf = anatomy.card?.age ?? anatomy.age;
+        const factsOf = anatomy.card?.facts ?? anatomy.description;
         const countOf = (stack: Stack<Entry>) => stack.aside || round ? describeCount?.(stack.count, stack.aside) ?? String(stack.count)
             : stack.count === stack.of ? t('sessionWork.board.all', { count: String(stack.count) })
                 : t('workStatus.items.tally', { done: String(stack.count), total: String(stack.of) });
         return {
-            glyph: row => row.entry === undefined ? row.stack.part?.mark ?? null : anatomy.glyph(row.entry),
-            title: row => row.entry === undefined ? row.stack.part?.title ?? countOf(row.stack) : anatomy.title(row.entry),
-            age: row => row.entry === undefined ? row.stack.part === null ? null
-                : <Text variant="body" style={styles.quiet}>{countOf(row.stack)}</Text> : anatomy.age?.(row.entry) ?? null,
-            accessibilityLabel: row => row.entry === undefined
-                ? [row.stack.part?.title, countOf(row.stack), describePieceGroup(row.group)].filter(Boolean).join(', ') : anatomy.accessibilityLabel(row.entry),
-            testID: row => row.entry === undefined ? `${props.testID}-${row.key}` : anatomy.testID?.(row.entry) ?? `${props.testID}-card:${row.key}`,
+            glyph: row => row.stack === undefined ? anatomy.glyph(row.entry) : row.stack.part?.mark ?? null,
+            title: row => row.stack === undefined ? anatomy.title(row.entry) : row.stack.part?.title ?? countOf(row.stack),
+            accessibilityLabel: row => row.stack === undefined ? anatomy.accessibilityLabel(row.entry)
+                : [row.stack.part?.title, countOf(row.stack), describePieceGroup(row.group)].filter(Boolean).join(', '),
+            testID: row => row.stack === undefined ? anatomy.testID?.(row.entry) ?? `${props.testID}-card:${row.key}` : `${props.testID}-${row.key}`,
             columnTitles: anatomy.columnTitles,
             card: {
                 dense: true,
-                stacked: row => row.entry === undefined,
-                facts: row => row.entry === undefined ? (
+                stacked: row => row.stack !== undefined,
+                age: row => row.stack === undefined ? ageOf?.(row.entry) ?? null : row.stack.part === null ? null
+                    : <Text variant="body" style={styles.quiet}>{countOf(row.stack)}</Text>,
+                facts: row => row.stack === undefined ? factsOf?.(row.entry) ?? null : (
                     <View style={styles.stackFacts}>
                         {round || row.stack.aside ? null : <View style={styles.stackMarks}>{Array.from({ length: row.stack.count }, (_, index) => (
                             <PieceMark key={index} state={row.group} size={row.stack.count > 60 ? 7 : row.stack.count > 8 ? 13 : 22} theme={theme} />
                         ))}</View>}
                         <Text variant="meta" numberOfLines={1} style={styles.quiet}>{t('sessionWork.board.last', { name: String(anatomy.title(row.stack.last)) })}</Text>
                     </View>
-                ) : of(anatomy.card?.facts ?? anatomy.description, null)(row),
+                ),
                 above: row => row.begins === undefined ? null
                     : <PartHeading {...row.begins} first={rows.find(candidate => candidate.group === row.group) === row} testID={`${props.testID}-more:${row.group}:${row.begins.part?.key ?? ''}`}
                         onMore={() => setColumn(row.group)} />,
@@ -240,7 +241,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
             {column === null ? null : (
                 <View style={styles.oneColumn}>
                     <RoundButton size="small" display="secondary" title={t('sessionWork.board.allColumns')} testID={`${props.testID}-all-columns`}
-                        icon={<Icon name="arrow-left" size={14} />} onPress={() => setColumn(null)} />
+                        leading={<Icon name="arrow-left" size={14} />} onPress={() => setColumn(null)} />
                     <Text variant="body" emphasis="semiBold" accessibilityRole="header">{describePieceGroup(column)}</Text>
                     <Text variant="body" style={styles.quiet}>{entries.filter((entry) => columnOf(entry) === column).length}</Text>
                 </View>

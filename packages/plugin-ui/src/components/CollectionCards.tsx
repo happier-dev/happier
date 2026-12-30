@@ -367,7 +367,7 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   const actionsCorner = useContext(HappierCardActionsCornerContext);
   const mark = anatomy.glyph(item);
   const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && actionsCorner !== null;
-  const age = anatomy.age?.(item);
+  const age = (anatomy.card?.age ?? anatomy.age)?.(item);
   const facts = anatomy.card?.facts?.(item) ?? anatomy.description?.(item);
   const footer = anatomy.card?.footer?.render(item);
   const testID = anatomy.testID?.(item);

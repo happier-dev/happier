@@ -65,7 +65,7 @@ export function WorkComputersLine(props: Readonly<{ size: 'pane' | 'page'; at: W
                         <LimitStepper working={at.working} limit={limit} large />
                         <Text variant="body" style={styles.quiet}>{t('sessionWork.computers.atOnce')}</Text>
                     </View>
-                    <RoundButton size="small" display="secondary" accessibilityState={{ selected: limit.limit === null }} icon={limit.limit === null ? <Icon name="check" size={14} /> : undefined} title={t('sessionWork.computers.asMany')} testID="session-work-computers-as-many"
+                    <RoundButton size="small" display="secondary" selected={limit.limit === null} leading={limit.limit === null ? <Icon name="check" size={14} /> : undefined} title={t('sessionWork.computers.asMany')} testID="session-work-computers-as-many"
                         disabled={limit.set === undefined} onPress={() => limit.set?.(null)} />
                     <Text variant="meta" style={styles.quiet}>{t('sessionWork.computers.note')}</Text>
                     {limit.problem === null ? null : <FieldErrorText>{limit.problem}</FieldErrorText>}
@@ -110,7 +110,7 @@ export function WorkComputersLine(props: Readonly<{ size: 'pane' | 'page'; at: W
 function LimitStepper(props: Readonly<{ working: number; limit: Limit; large?: boolean }>) {
     const { limit, set } = props.limit;
     const shown = limit ?? props.working;
-    const figure = <Text variant={props.large ? 'title' : 'body'} emphasis="semiBold" tabularNumbers accessibilityLiveRegion="polite" testID="session-work-computers-limit"
+    const figure = <Text variant={props.large ? 'title' : 'body'} emphasis="semiBold" accessibilityLiveRegion="polite" testID="session-work-computers-limit"
         style={props.large ? styles.largeFigure : styles.figure}>{String(shown)}</Text>;
     if (set === undefined) return figure;
     return (
@@ -149,8 +149,8 @@ const styles = StyleSheet.create((theme) => ({
     dot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
     stepper: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-    figure: { minWidth: 30, textAlign: 'center', color: theme.colors.text.primary },
-    largeFigure: { minWidth: 44, textAlign: 'center', color: theme.colors.text.primary },
+    figure: { minWidth: 30, textAlign: 'center', fontVariant: ['tabular-nums'], color: theme.colors.text.primary },
+    largeFigure: { minWidth: 44, textAlign: 'center', fontVariant: ['tabular-nums'], color: theme.colors.text.primary },
     row: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 42, paddingHorizontal: 12, borderRadius: 12, backgroundColor: theme.colors.surface.inset },
     rowHovered: { opacity: 0.8 },
     rowText: { flex: 1, minWidth: 0, color: theme.colors.text.primary },

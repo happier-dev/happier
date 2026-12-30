@@ -246,6 +246,8 @@ export type CollectionAnatomy<Item> = Readonly<{
     above?: (item: Item) => ReactNode;
     /** On a dense Board: this card stands for several, drawn with the edges of the others beneath it. */
     stacked?: (item: Item) => boolean;
+    /** On a dense Board: the title's trailing age display, including live text. Defaults to the item's age. */
+    age?: (item: Item) => ReactNode;
     headerRight?: (item: Item) => ReactNode;
     /**
      * The marks of what the item brings together (an account's agents, a preset's tools), in the card's right slot:

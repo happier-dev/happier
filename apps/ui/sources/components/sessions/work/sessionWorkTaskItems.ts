@@ -63,9 +63,8 @@ function readTaskPause(taskId: string, state: string | undefined, readiness: Tod
 }
 
 /** Task facts shared by the Work view and a fresh list read for Save as tasks. */
-type SessionWorkTaskFacts = Omit<NonNullable<PluginWorkItemV1['task']>, 'state'> & Readonly<{
+type SessionWorkTaskFacts = NonNullable<PluginWorkItemV1['task']> & Readonly<{
     title: string;
-    state?: string;
     href?: string;
 }>;
 

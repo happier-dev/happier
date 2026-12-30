@@ -51,11 +51,11 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
         glyph: ({ group, item }) => item === undefined ? <PieceMark state={group} size={15} theme={theme} />
             : leads.has(item.key) ? null : <AgentMarkGlyph agentId={item.agentId} iconName={presentWorkItem(item).iconName} size={15} />,
         title: entry => (entry.item ?? entry.piece).title,
-        age: ({ group, item, workers }) => renderWorkTime(group, item, item ?? workers?.[0]),
         accessibilityLabel: entry => entry.item === undefined ? describePieceForReaders(entry.piece, entry.workers) : presentWorkItem(entry.item).accessibilityLabel,
         testID: ({ key }) => `session-work-board-card:${key}`,
         columnTitles: { title: '' },
         card: {
+            age: entry => renderWorkTime(entry.group, entry.item, entry.item === undefined ? entry.workers[0] : entry.item),
             // The column says the state: the line says who is on it and what goes on, and a state's own word where that says more.
             facts: entry => {
                 if (entry.item === undefined) {
