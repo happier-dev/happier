@@ -392,7 +392,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     queueWaiting: boolean;
     creditRefusal?: boolean;
     stopCreditRecoveryAt?: 'replacement attach' | 'turn admission' | 'provider submission' | 'provider continuation';
-    stopAt?: 'during move' | 'during continuation admission';
+    stopAt?: 'during move' | 'during continuation admission' | 'during continuation admission with a new message';
   }>) {
     const groupId = `claude-pool-continuation-${randomUUID()}`;
     const serviceId = creditRefusal ? 'anthropic' as const : CLAUDE_SUBSCRIPTION_SERVICE_ID;
@@ -416,6 +416,8 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     const phase = (name: string) => {
       if (holdBeforeProvider) console.info('[pool Stop journey]', name);
     };
+    const sendsDuringAdmission = stopAt === 'during continuation admission with a new message';
+    const holdsAdmission = stopAt === 'during continuation admission' || sendsDuringAdmission;
     let stopSessionId: string | undefined;
     let replacementAttachEntered = false;
     const releaseReplacementAttach = Promise.withResolvers<void>();
@@ -466,7 +468,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
             replacementAttachEntered = true;
             await releaseReplacementAttach.promise;
           }
-          if (stopAt === 'during continuation admission' && recoveryArmed && continuationPostId === undefined
+          if (holdsAdmission && recoveryArmed && continuationPostId === undefined
             && request.method === 'POST' && request.path === `/v2/sessions/${stopSessionId}/pending`) {
             continuationPostId = request.id;
             await releaseContinuationPost.promise;
@@ -672,7 +674,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
 
     if (stopAt) {
       stopSessionId = sessionId;
-      const stop = (onIssued?: () => void) => stopForegroundTurn(current, sessionId, undefined, onIssued);
+      const stop = (onIssued?: () => void) => stopForegroundTurn(current, sessionId, storedCredentials ?? undefined, onIssued);
       const old = { localId: randomUUID(), text: 'waiting alder before Stop' };
       const sendQueued = (row: typeof old) => send({ ...row, requestedAction: { v: 1, kind: 'enqueue' } });
       const text = 'pool continuation birch after partial output';
@@ -732,24 +734,51 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           }
         }
         releaseRecovery.resolve();
-        if (stopAt === 'during continuation admission') {
+        if (holdsAdmission) {
           await waitFor(() => continuationPostId !== undefined,
             { timeoutMs: 45_000, context: 'the daemon starts admitting the automatic continuation' });
           await stop();
+          await waitFor(async () => (await readSession()).latestTurnStatus === 'cancelled',
+            { timeoutMs: 45_000, context: 'Home applies Stop before continuation admission' });
+          if (sendsDuringAdmission) {
+            await sendQueued(next);
+            expect((await pending()).map(row => row.localId)).toEqual([next.localId]);
+          }
           releaseContinuationPost.resolve();
           await waitFor(() => continuationPostStatus !== null,
             { timeoutMs: 45_000, context: 'Home handles the delayed continuation admission' });
         }
         await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
           { timeoutMs: 45_000, context: 'the pool moves to B after Stop' });
+        if (sendsDuringAdmission) {
+          expect(continuationPostStatus).toBe(200);
+          await waitForAnswer(next);
+          expect((await providerInputs()).filter(event => event.account === 'b').map(event => event.input)).toEqual([next.text]);
+          const transcript = await fetchMessagesSince({ ...query, afterSeq: 0 });
+          const sentRows = transcript.filter(row => row.localId === next.localId);
+          expect(sentRows).toHaveLength(1);
+          expect(transcript.some(row => row.localId?.startsWith('connected-service-continuation:'))).toBe(false);
+          if (!storedCredentials) throw new Error('Expected account credentials for the encrypted Session');
+          const { crypto } = await openSessionForRead({
+            rawSession: await readSession(), accountEncryptionMode: 'e2ee', credentials: storedCredentials,
+          });
+          if (crypto?.mode !== 'e2ee') throw new Error('Expected an encrypted Session transcript');
+          const answers = transcript.filter(row => row.seq > sentRows[0]!.seq)
+            .map(row => JSON.stringify(decryptStoredSessionPayload({ ...crypto, value: row.content.c })));
+          expect(answers.filter(answer => answer?.includes(` replied to ${next.text}`))).toHaveLength(1);
+          expect(await pending()).toEqual([]);
+          return;
+        }
         if (stopAt === 'during continuation admission') {
+          expect(continuationPostStatus).toBe(400);
           await waitFor(async () => !(await readSession()).active && !(await hostedPid(sessionId)),
             { timeoutMs: 45_000, context: 'Stop closes the opening runner' });
           const afterStop = await inspect('after Stop');
           const expected = [['a', 'pool continuation ash'], ['a', text]];
           expect(afterStop.history).toEqual(expected);
           expect(afterStop.queue.every(row => row.localId.startsWith('connected-service-continuation:'))).toBe(true);
-          const credentials = { token: current.auth.token, encryption: { type: 'legacy' as const, secret: current.accountSecret } };
+          if (!storedCredentials) throw new Error('Expected account credentials for the encrypted Session');
+          const credentials = storedCredentials;
           const resume = (requestId: string) => runWithServerHttpBaseUrl(query.baseUrl, async () => {
             const rawSession = await fetchSessionById({ token: credentials.token, sessionId, reason: 'session-control' });
             if (!rawSession) throw new Error('The stopped Session is missing from Home');
@@ -824,6 +853,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         await writeFile(refusalSignal, '');
         releaseRecovery.resolve();
         releaseContinuationPost.resolve();
+        if (holdsAdmission) await writeFile(continuationSignal, '');
       }
       return;
     }
@@ -916,9 +946,12 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     { boundary: 'with two waiting messages', emitsPartialAnswer: true, warmHost: false, queueWaiting: true },
   ])('continues accepted input on the replacement pool account $boundary', checkPoolContinuation, 360_000);
 
-  it.each(['during move', 'during continuation admission'] as const)(
+  it.each(['during move', 'during continuation admission', 'during continuation admission with a new message'] as const)(
     'ends the turn and drains real messages on B when a person stops %s', async stopAt => {
-      await checkPoolContinuation({ emitsPartialAnswer: true, warmHost: false, queueWaiting: false, stopAt });
+      await checkPoolContinuation({
+        emitsPartialAnswer: true, warmHost: false, queueWaiting: false, stopAt,
+        creditRefusal: stopAt !== 'during move',
+      });
     }, 360_000,
   );
 
@@ -947,7 +980,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     let staleAttachReads = 0;
     let revision = 0;
     let accessToken = 'claude-test-access-0';
-    let refusing = false;
+    let refusalPrompt: string | undefined;
     const simultaneousPrompts = ['Use the marker for Session A.', 'Use the marker for Session B.'];
     const arrived = new Set<string>();
     const bothAtVendor = Promise.withResolvers<void>();
@@ -964,7 +997,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
             await bothAtVendor.promise;
             return { status: 401, body: { error: { type: 'authentication_error', message: 'OAuth token has expired.' } } };
           }
-          return refusing || suppliedToken !== accessToken
+          const matchesRefusal = refusalPrompt !== undefined
+            && typeof request?.userText === 'string' && request.userText.includes(refusalPrompt);
+          return matchesRefusal || suppliedToken !== accessToken
             ? { status: 401, body: { error: { type: 'authentication_error', message: 'OAuth token has expired.' } } }
             : { status: 200, body: {} };
         }
@@ -975,7 +1010,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           }
           revision += 1;
           accessToken = `claude-test-access-${revision}`;
-          refusing = false;
+          refusalPrompt = undefined;
         }
         return answerClaudeVendor(path, profileId, { access: accessToken, refresh: `claude-test-refresh-${revision}` });
       },
@@ -1054,20 +1089,25 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       const { sessionId, nativeId } = await openSession(label, previousSession);
       const vendorCallsBefore = vendor.requests().length;
       const renewalsBefore = renewals().length;
-      const refusalPrompt = `Use that conversation marker for ${label}.`;
+      const prompt = `Use that conversation marker for ${label}.`;
       const eventsBefore = (await events()).length;
-      refusing = true;
-      await sendUserMessage({ fixture, sessionId, text: refusalPrompt });
+      refusalPrompt = prompt;
+      await sendUserMessage({ fixture, sessionId, text: prompt });
       await waitFor(async () => (await events()).some(event => event.type === 'sdk_auth_refused'
-        && typeof event.userText === 'string' && event.userText.includes(refusalPrompt)), {
+        && typeof event.userText === 'string' && event.userText.includes(prompt)), {
         timeoutMs: 45_000, context: `${label}: the prior token is refused by inference`,
       });
-      const refusal = vendor.requests().slice(vendorCallsBefore).find(request => request.path === '/v1/messages');
+      const refusal = vendor.requests().slice(vendorCallsBefore).find(request => {
+        if (request.path !== '/v1/messages') return false;
+        const submitted = asRecord(JSON.parse(request.body))?.userText;
+        return typeof submitted === 'string' && submitted.includes(prompt);
+      });
       expect(refusal, label).toBeDefined();
 
       const continuations = async () => (await events()).slice(eventsBefore).filter(event => event.type === 'sdk_auth_accepted');
       const continued = await waitFor(async () => (await continuations()).length > 0 && await completed(sessionId), {
-        timeoutMs: 65_000, intervalMs: 250, context: `${label}: automatic continuation finishes`,
+        // The cold path must open a new Session host before it can continue.
+        timeoutMs: previousSession ? 65_000 : 90_000, intervalMs: 250, context: `${label}: automatic continuation finishes`,
       }).then(() => true, () => false);
       expect.soft(continued, label).toBe(true);
       expect.soft(renewals().length - renewalsBefore, label).toBe(1);
