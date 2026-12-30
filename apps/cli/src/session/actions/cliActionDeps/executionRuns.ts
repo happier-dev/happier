@@ -359,10 +359,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId } } : {}) } : undefined;
   };
 
+  /** An admitted Review is started with this computer's Account, from which the Home hides the guest's Session. */
+  const isHiddenGuestSession = (code: string) => code === 'encryption_material_unavailable' || code === 'session_not_found';
+
   /** An encrypted guest's Session opens only in its own process here, so what the daemon admitted to start in it goes straight there. */
   const readOwnProcessContext = async (code: string, sessionId: string, method: string, request: unknown, opts?: ExecutionRunActionTransportOptions) => {
-    if (code !== 'encryption_material_unavailable') return null;
     const review = readAdmittedAttachedReview(sessionId, method, request, opts);
+    if (review ? !isHiddenGuestSession(code) : code !== 'encryption_material_unavailable') return null;
     if (!review && !isAdmittedForSessionHere(sessionId, opts)) return null;
     const binding = opts?.externalActionExecutionAuthorization?.binding;
     const waitsForAdmittedStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
@@ -386,8 +389,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   };
 
   /** Without that process, only a message from the guest opens their Session again. */
-  const refuseWithoutTransport = (code: string, sessionId: string, opts?: ExecutionRunActionTransportOptions) =>
-    code === 'encryption_material_unavailable' && isAdmittedForSessionHere(sessionId, opts)
+  const refuseWithoutTransport = (code: string, sessionId: string, opts?: ExecutionRunActionTransportOptions, review?: LocalSessionRpcActionContext) =>
+    (review ? isHiddenGuestSession(code) : code === 'encryption_material_unavailable' && isAdmittedForSessionHere(sessionId, opts))
       ? { ok: false as const, code: 'requester_session_custody_unavailable', message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
         failureCause: { ...refuseActionOnSessionWithoutRequesterSignInV1().failureCause, errorCode: 'requester_session_custody_unavailable' } }
       : { ok: false as const, code };
@@ -1062,7 +1065,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
               request, undefined, ownProcess.hostPid);
         }
         return {
-          ...refuseWithoutTransport(transport.code, sessionId, opts),
+          ...refuseWithoutTransport(transport.code, sessionId, opts, review),
           ...(transport.candidates ? { candidates: transport.candidates } : {}),
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
         };

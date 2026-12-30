@@ -13985,15 +13985,14 @@ export async function startDaemonSessionControlRuntime(
           currentServerId: params.serverId,
           get currentServerHttpBaseUrl() { return params.serverBaseUrl; },
           receivingCustody: createInstalledAccountActionCustody(params.credentials, externalActionAccountId),
-          openRetainedSessionKey: async (binding, sessionId, signal) => {
+          openRetainedSession: async (binding, sessionId, signal) => {
             const { openOwnSessionHere } = await import('../spawn/resolveRestrictedDaemonSessionAttach');
             const { serverId, serverBaseUrl, credentials } = params;
-            const opened = await openOwnSessionHere({ sessionId, signal,
+            return await openOwnSessionHere({ sessionId, signal,
               person: { homeServerIdentityId: binding.serverIdentityId, attribution: {
                 serverId, accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId } },
               home: { token: credentials.token, serverId, serverHttpBaseUrl: serverBaseUrl },
             });
-            return opened?.material.dataEncryptionKey;
           },
           approvalAcknowledgement: createSignedRootActionApprovalAcknowledgement(),
           invokeResource: async (method, request, context) => {

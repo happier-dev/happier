@@ -293,8 +293,9 @@ type ExecuteExternalActionInput = Readonly<{
   /** Live installed-key witness; embeddings without it retain their admission verifier guard. */
   isInstallationCurrent?: () => boolean;
   verifyExecutionAuthorization?: VerifyExternalActionExecutionAuthorization;
-  openRetainedSessionKey?: (binding: ExternalActionExecutionAuthorizationBindingV1, sessionId: string, signal?: AbortSignal) =>
-    Promise<Uint8Array | undefined>;
+  /** The start this computer keeps for the binding's own person. Undefined for everybody else's Session. */
+  openRetainedSession?: (binding: ExternalActionExecutionAuthorizationBindingV1, sessionId: string, signal?: AbortSignal) =>
+    ReturnType<NonNullable<RpcActionExecutorContext['openRequesterSessionHere']>>;
   resolveEncryption?: ResolveExternalActionEncryption;
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
   resolveTarget: ResolveExternalActionTarget;
@@ -735,7 +736,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     let resolveEncryption: ResolveExternalActionEncryption | undefined;
     if (retainedTranscript && executionAuthorization?.success) {
       const { binding } = executionAuthorization.data;
-      retainedSessionKey = await input.openRetainedSessionKey?.(binding, retainedTranscript.sessionId, input.signal);
+      retainedSessionKey = (await input.openRetainedSession?.(binding, retainedTranscript.sessionId, input.signal))?.material.dataEncryptionKey;
       if (input.signal?.aborted) return cancelledBeforeOpen();
       if (!retainedSessionKey) return refuseExternalActionEnvelope(request, 'reviewed_input_unavailable');
       const material = { type: 'dataKey' as const, machineKey: retainedSessionKey };
@@ -1262,9 +1263,16 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let target: ExternalActionTargetV1 | null;
   let expectedSessionMachineId: string | undefined;
   let sharedSession = false;
+  let keptReviewSession: Extract<ExternalActionTargetV1, { kind: 'session' }> | undefined;
   trace('target_resolution.begin');
   try {
-    target = retainedTranscript ?? admittedControllerSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
+    // The Home hides another person's Session from this computer's Account. The start kept here for that person names it.
+    if (managedControllerCodec && root?.restrictedReviewStartCodec && reconciliation.target?.kind === 'session') {
+      const kept = await input.openRetainedSession?.(root, reconciliation.target.sessionId, input.signal);
+      if (kept) keptReviewSession = reconciliation.target;
+      kept?.material.dataEncryptionKey.fill(0);
+    }
+    target = retainedTranscript ?? admittedControllerSession ?? keptReviewSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
       actionId: actionId.data,
       actionInput: decodedInput,
       target: reconciliation.target,
@@ -1329,7 +1337,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
   }
 
-  if (admittedControllerSession || signedRestartTarget || signedResumeTarget) expectedSessionMachineId = input.currentMachineId;
+  if (admittedControllerSession || keptReviewSession || signedRestartTarget || signedResumeTarget) expectedSessionMachineId = input.currentMachineId;
 
   let admittedAuthorization: ExternalActionExecutionAuthorizationV1 | undefined = executionAuthorization?.success
     ? { ...(requesterContext?.authorization ?? executionAuthorization.data) } : undefined;
@@ -1753,6 +1761,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;
   let context: RpcActionExecutorContext = {
+    ...(keptReviewSession && root ? { openRequesterSessionHere: async (sessionId, signal) =>
+      sessionId === keptReviewSession.sessionId ? await input.openRetainedSession?.(root, sessionId, signal) : undefined } : {}),
     ...(admitOpenedManagedPresetShare ? { admitOpenedManagedPresetShare } : {}),
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
     ...(pressedActionChoices ? { actionsSettings: pressedActionChoices } : {}),

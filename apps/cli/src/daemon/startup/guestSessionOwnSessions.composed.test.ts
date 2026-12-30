@@ -615,6 +615,10 @@ async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof a
   configureRpc?: Parameters<typeof createS0DeploymentDaemonIngress>[0]['configureRpc']) {
   const { home, serverId, features } = fixture;
   const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true, operationProtocolCapabilities: computerRuns,
+    openRetainedSession: async (binding, sessionId, signal) => await (await import('../spawn/resolveRestrictedDaemonSessionAttach')).openOwnSessionHere({ sessionId, signal,
+      person: { homeServerIdentityId: binding.serverIdentityId,
+        attribution: { serverId, accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId } },
+      home: { token: fixture.ownerCredentials.token, serverId, serverHttpBaseUrl: home.baseUrl } }),
     ...(configureRpc ? { configureRpc, readAgentIsolation: keepsNobodyApart } : {}),
     resolveRequesterSessionBootstrap: async id => bootstrap && id === bootstrap.getBoundSessionId() ? { ...bootstrap, release: async () => {} } : null,
     ...(createExecutor ? { createExternalActionExecutor: ({ credentials, requester }) =>
@@ -2178,22 +2182,26 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   const started: Record<string, unknown>[] = [];
   let sessionCalls: RpcHandlerManager | undefined;
   const key = randomBytes(32);
-  const { fixture, guest, sessionId, createExecutor, bootstrap, run } = await openGuestJourney('e2ee', undefined, 'admin', { key, serve: calls => {
+  const { fixture, guest, sessionId, createExecutor, bootstrap, run, installed } = await openGuestJourney('e2ee', undefined, 'admin', { key, serve: calls => {
     sessionCalls = calls;
-    const receives = (method: string, answer: (runId: string) => object) => calls.registerHandler(method, async (request: object, context) => {
+    const receives = (method: string, answer: (runId: string) => object) => calls.registerHandler(method, async (request: { display?: { groupId?: string } }, context) => {
       const env = createEnvKeyScope([REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV]);
       env.patch({ [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId, attribution: { serverId: fixture.serverId } }),
         [REQUESTER_SESSION_ID_ENV]: sessionId });
       const held = (await takeRunStartHandoverForSession(context?.localActionContext?.actionRequestId).finally(() => env.restore()))?.review;
-      started.push({ ...request, key: held?.reviewRunKey, asks: held && readAccountIdFromToken(held.credentials.token) });
+      // A start signed for this computer carries the Review's key; a new round from their device hands it over with its sign-in.
+      const signed = context?.localActionContext?.externalActionExecutionAuthorization;
+      const carried = (await import('../sessionEncryption/requesterAccountActionContext')).readRequesterReviewKey(signed);
+      started.push({ ...request, key: held?.reviewRunKey ?? (carried && { discussionId: request.display?.groupId, reviewDataKey: encodeBase64(carried.dataKey), dataEncryptionKey: carried.dataEncryptionKey }),
+        asks: held ? readAccountIdFromToken(held.credentials.token) : signed?.binding.accountId });
       return answer(`review-run-${started.length}`);
     });
     receives(SESSION_RPC_METHODS.EXECUTION_RUN_START, runId => ({ runId, callId: 'review-call', sidechainId: 'review-side' }));
     receives(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, runId => ({ ok: true, result: { v: 1, kind: 'native', runId, callId: 'review-call', sidechainId: 'review-side',
       reviewRound: { reviewId: 'the-review', roundOrdinal: 2 } } }));
-  } });
+  } }, true);
   const { home, serverId, features } = fixture;
-  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.scm.backend.git'] } });
   fixture.cleanups.push(() => runtime.dispose());
   const endOwnProcess = await serveOwnProcess(fixture, guest, sessionId, () => sessionCalls!);
   const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap, rpc => {
@@ -2207,6 +2215,7 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
     return [RPC_METHODS.SCM_STATUS_SNAPSHOT, RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, RPC_METHODS.SCM_BACKEND_DESCRIBE,
       RPC_METHODS.SCM_DIFF_FILE, RPC_METHODS.SCM_CHANGE_INCLUDE, RPC_METHODS.SCM_COMMIT_CREATE];
   });
+  installed!.installHandlers(device.ingress);
   await startSessionHere(fixture, guest, true, 12_371, { sessionId, key });
   const git = (...args: string[]) => execFileSync('git', args, { cwd: home.baseDir, encoding: 'utf8' });
   git('init', '-q');
@@ -2241,8 +2250,9 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   expect(started, facts).toEqual([expect.objectContaining({ intent: 'review', asks: guest.accountId, permissionMode: 'read_only',
     backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
     key: { discussionId: record.id, reviewDataKey: expect.any(String), dataEncryptionKey: Buffer.from(record.dataEncryptionKey).toString('base64') } })]);
-  // Nothing else was signed for that computer, the Review itself included.
-  expect(fixture.signatures.map(path => path.split('/').at(-2)), facts).toEqual(['review.engines.list', 'execution.run.start']);
+  // One start was signed for that computer, and the Review it saved is the guest's alone.
+  expect(fixture.signatures.map(path => path.split('/').at(-2)), facts).toEqual(['review.start']);
+  expect(await db.artifact.count({ where: { accountId: home.accountId, reviewMetadata: { isNot: null } } })).toBe(0);
 
   // A new round goes to the same process, with the same Review's key. The computer keeps which Review the finished Run belongs to.
   const startedBy = { serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId };
@@ -2275,13 +2285,13 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   const named = await act('review.start', { instructions: 'Check it', permissionMode: 'read_only', reviewers: [{ kind: 'engine', engineId }],
     source: { kind: 'workingTree' } }, { machineId: home.machineId });
   expect(named, JSON.stringify(named)).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId: 'review-run-3' } }] } });
-  expect(fixture.signatures.map(path => path.split('/').at(-2))).toEqual(['review.engines.list', 'execution.run.start']);
+  expect(fixture.signatures.map(path => path.split('/').at(-2))).toEqual(['review.start']);
   const output = captureStdoutJsonOutput<{ ok: boolean }>();
   await runWithServerHttpBaseUrl(home.baseUrl, () => cmdSessionReviewStart(['review', 'start', sessionId, '--engines', engineId, '--instructions', 'Check it',
     '--permission-mode', 'read_only', '--json'], { readCredentialsFn: async () => device.credentials })).finally(() => output.restore());
   expect(output.json(), JSON.stringify(output.json())).toMatchObject({ ok: true });
   expect(started).toHaveLength(4);
-  expect(fixture.signatures.map(path => path.split('/').at(-2))).toEqual(['review.engines.list', 'execution.run.start', 'review.engines.list', 'execution.run.start']);
+  expect(fixture.signatures.map(path => path.split('/').at(-2))).toEqual(['review.start', 'review.start']);
 
   expect(await scm(RPC_METHODS.SCM_CHANGE_INCLUDE, { paths: ['changed.txt'] })).toMatchObject({ success: true });
   expect(git('diff', '--cached', '--name-only').trim()).toBe('changed.txt');

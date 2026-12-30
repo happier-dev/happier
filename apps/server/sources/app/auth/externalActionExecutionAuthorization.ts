@@ -6488,6 +6488,13 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             const scopedReviewId = deriveAdmittedDetachedReviewIdV1(verified.binding);
             const scopedArtifactPath = `/v1/artifacts/${encodeURIComponent(scopedReviewId)}`;
             if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === scopedArtifactPath) return true;
+            // An attached Review works in the requester's own Session on this installation; its input, and so its Session, is sealed.
+            const sessionPath = proof.method.toUpperCase() === 'GET' && proof.body === undefined ? /^\/v2\/sessions\/([^/?#%]+)(?:\?accessProjectionVersion=1)?$/u.exec(proof.path) : null;
+            if (sessionPath) {
+                const { accountId, machineId, installationId } = verified.binding;
+                const placed = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionPath[1]!, { admittedWork: true });
+                return placed?.accountId === accountId && placed.machineId === machineId && placed.installationId === installationId;
+            }
             const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
                 ? proof.body as Readonly<Record<string, unknown>> : null;
             if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts'

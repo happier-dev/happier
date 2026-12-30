@@ -807,8 +807,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ? attachedRequesterAuthorization : undefined;
       const plainScopedReview = callerAuthorization && callerAuthorization.binding.accountEncryptionMode === 'plain'
         && isAdmittedReviewStartBindingV1(callerAuthorization.binding);
+      const reviewKey = readRequesterReviewKey(callerAuthorization);
+      // A Run in the guest's own Session has that Session's sign-in. A detached one needs what was brought along.
       const reviewAuthorization = parsed.data.intent === 'review'
-        && (plainScopedReview || readRequesterReviewKey(callerAuthorization)?.runSignIns) ? callerAuthorization : undefined;
+        && (plainScopedReview || (sessionId === null ? reviewKey?.runSignIns : reviewKey)) ? callerAuthorization : undefined;
       const detachedRequesterAuthorization = runRequester?.authorization ?? reviewAuthorization;
       const requesterExecutionAuthorization = attachedRequesterAuthorization ?? reviewAuthorization;
       const requesterWorkAttributionV1 = admittedRequester ? admittedRequester.requesterWorkAttributionV1 : sessionId === null ? actionOptions?.requesterWorkAttributionV1

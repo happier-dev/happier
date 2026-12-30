@@ -143,7 +143,8 @@ async function restoreAdmittedReview(
     authorization, machineId: binding.machineId, installationId: installation.installationId,
     serverIdentityId: binding.serverIdentityId, installationPrivateKey: privateKey,
   });
-  if (!opened?.restrictedReviewBirth || !opened.runSignIns) return null;
+  // Only a Restricted Session needs its reviewers' sign-ins brought along. A Full one holds the guest's own.
+  if (!opened?.restrictedReviewBirth || binding.restrictedTarget && !opened.runSignIns) return null;
   const { projectRequesterReviewKey, retainRequesterReviewKey } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
   retainRequesterReviewKey(authorization, { ...projectRequesterReviewKey(opened.restrictedReviewBirth),
     runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles });

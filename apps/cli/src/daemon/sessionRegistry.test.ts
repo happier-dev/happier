@@ -344,7 +344,10 @@ describe('sessionRegistry', () => {
         resolveInstallationId: () => target.installationId, resolveRestrictedMachineScope: () => undefined,
         receivingCustody: testAccountActionCustody, externalActionMachineRequestPrivateKey: installation.secretKey,
         verifyExecutionAuthorization: async () => current,
-        openRetainedSessionKey: async (_binding, sessionId) => keyAvailable && sessionId === target.sessionId ? sessionKey.slice() : undefined,
+        openRetainedSession: async (_binding, sessionId) => keyAvailable && sessionId === target.sessionId ? {
+          material: { mode: 'e2ee' as const, dataEncryptionKey: sessionKey.slice() }, stoppedByPerson: false,
+          directory: '/', readProjectWorkspace: async () => { throw new Error('Not a Project read'); },
+        } : undefined,
         resolveTarget: async () => null, executor: { execute: async (_actionId, decoded, context) =>
           await registration.hostExternalSessionActionExecutor.execute(actionId, decoded, context) },
       });

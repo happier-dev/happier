@@ -134,7 +134,7 @@ describe('signed exact Execution Run preflight', () => {
       // The daemon supplies its retained Session custody, which carries a Session key only.
       openRequesterSessionHere: async id => id === sessionId ? {
         material: { mode: 'e2ee', dataEncryptionKey: new Uint8Array(32).fill(44) }, stoppedByPerson: true,
-        directoryKind: 'managed' as const,
+        directory: '/managed', directoryKind: 'managed' as const,
         readProjectWorkspace: async () => { throw new Error('Deletion should not read a Project'); },
       } : undefined,
     };

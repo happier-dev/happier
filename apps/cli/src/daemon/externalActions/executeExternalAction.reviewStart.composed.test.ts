@@ -1,5 +1,6 @@
 import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encrypt } from '@/api/encryption';
 import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { deleteRetainedExecutionRunHistory, retainExecutionRunState } from '@/daemon/executionRunRegistry';
@@ -168,6 +169,8 @@ type ReviewRequest = Readonly<{
   encrypted?: boolean;
   detachedEngine?: boolean;
   attachedEngine?: boolean;
+  /** As the command line asks: the Session's uncommitted changes, without naming its folder. */
+  sessionChanges?: boolean;
   stopAttached?: boolean;
   restrictedDaemonBearer?: boolean;
   twoReviewers?: boolean;
@@ -299,7 +302,7 @@ async function startReview(request: ReviewRequest = {}) {
       input: request.newRoundOf ? { runId: retainedRunId,
         ...(request.newRoundOf.sessionId ? { sessionId: request.newRoundOf.sessionId } : { target: { kind: 'detached' as const } }) }
         : request.attachedEngine
-        ? { sessionId: reviewedSessionId, cwd, scope: 'repository' as const, instructions: review.instructions,
+        ? { sessionId: reviewedSessionId, ...(request.sessionChanges ? {} : { cwd, scope: 'repository' as const }), instructions: review.instructions,
           reviewers: [{ kind: 'engine' as const, engineId: 'codex',
             connectedServices: restrictedAttachedReview ? reviewSignInSelection : null },
             ...(request.twoReviewers ? [{ kind: 'engine' as const, engineId: 'codex',
@@ -369,7 +372,8 @@ async function startReview(request: ReviewRequest = {}) {
           homeId, accountId: requesterId, installationId: installation.installationId,
         }),
       } : {}),
-      ...(nativeEngine && !request.restricted && !request.newRoundOf && !request.agentSession
+      // A Full guest's own Session holds their sign-in, so nothing else goes along for a Run in it.
+      ...(nativeEngine && !request.restricted && !request.newRoundOf && !request.agentSession && (!request.attachedEngine || request.restrictedInstallation)
         && (custodianAccountId !== requesterId || request.restrictedInstallation) ? {
           runSignIns: { ...request.provider?.signIns, ...(reviewChoicesReceipt ? { reviewChoicesReceipt } : {}),
             defaultsByAgentTargetKey: {}, accounts: [
@@ -407,9 +411,12 @@ async function startReview(request: ReviewRequest = {}) {
       getAccountEncryptionMode: async () => mode,
     }).read(artifactId, { prepareRecipients: false, includeSharedAudience: false,
       authorizationHeaders: async () => ({ Authorization: `Bearer ${held.token}` }) }));
+    const keptSessionKey = request.attachedEngine && request.encrypted ? new Uint8Array(32).fill(5) : undefined;
+    const sessionMetadata = (metadata: object) => keptSessionKey
+      ? encodeBase64(encrypt(keptSessionKey, 'dataKey', metadata), 'base64') : JSON.stringify(metadata);
     const sessionRow = (id: string) => ({ id, machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
-      seq: 0, createdAt: 1, updatedAt: 1, active: request.attachedEngine === true, activeAt: 1, encryptionMode: 'plain',
-      metadata: JSON.stringify({ machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
+      seq: 0, createdAt: 1, updatedAt: 1, active: request.attachedEngine === true, activeAt: 1,
+      encryptionMode: keptSessionKey ? 'e2ee' : 'plain', metadata: sessionMetadata({ machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
         flavor: 'claude', path: request.attachedEngine ? cwd : '/repo' }), metadataVersion: 1, metadataLayoutVersion: 0, agentState: null, agentStateVersion: 0,
       dataEncryptionKey: null, latestTurnStatus: 'completed', pendingCount: 0, pendingPermissionRequestCount: 0,
       pendingUserActionRequestCount: 0, effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
@@ -424,6 +431,7 @@ async function startReview(request: ReviewRequest = {}) {
         && installed.token !== token ? installedSettingsContent : settingsContent, version: 1 } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption/seal-currentness') return { status: 200, data: currentness };
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
       if (path.startsWith('/v2/sessions/')) {
         const requestedSessionId = path.split('/')[3]!;
         if (request.unsignedForeignCaller && requestedSessionId === otherSessionId) {
@@ -431,6 +439,9 @@ async function startReview(request: ReviewRequest = {}) {
           return { status: 404, data: { error: 'Not Found' } };
         }
         if (request.session === 'another person') return { status: 403, data: { error: 'Forbidden' } };
+        // The Home hides the guest's private Session from the computer's own Account.
+        if (request.attachedEngine && custodianAccountId !== requesterId
+          && config?.headers?.Authorization === `Bearer ${installed.token}`) return { status: 404, data: { error: 'Session not found' } };
         openedSessionReads.push(requestedSessionId);
         return { status: 200, data: { session: sessionRow(requestedSessionId) } };
       }
@@ -468,6 +479,7 @@ async function startReview(request: ReviewRequest = {}) {
     const savedFindings: StoredReviewCommentV1[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(String(url)).pathname;
+      if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
       if (path === `/v1/actions/${actionId}/execution-authorization/verify`
         || request.checkRunProofRequired && [EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1]
           .some(id => path === `/v1/actions/${id}/execution-authorization/verify`)) {
@@ -480,7 +492,7 @@ async function startReview(request: ReviewRequest = {}) {
       }
       if (path === `/v1/machines/${machineId}/admission/verify`) {
         expect(body).toMatchObject({ context: machineAdmission });
-        const methods = [RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, ...(request.repeatReviewerFromRunRead ? [SESSION_RPC_METHODS.EXECUTION_RUN_GET] : [])];
+        const methods = [RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, ...(request.sessionChanges ? [RPC_METHODS.SCM_STATUS_SNAPSHOT] : []), ...(request.repeatReviewerFromRunRead ? [SESSION_RPC_METHODS.EXECUTION_RUN_GET] : [])];
         expect(methods.map(method => `${machineId}:${method}`)).toContain((body as { method: string }).method);
         return { status: 200, data: { v: 1, ok: true, receivingMachineAdmission: machineAdmission } };
       }
@@ -648,6 +660,7 @@ async function startReview(request: ReviewRequest = {}) {
         actionAutomations: createEmptyActionAutomationPort(custodianAccountId),
         scmActionExecute: input => executeScmActionOperation({
           ...input, actionContext: input.context, workingDirectory: cwd,
+          ...(request.sessionChanges ? { authorizeSession: async (reviewedSession: string) => reviewedSession === sessionId } : {}),
           accessPolicy: { kind: 'restrictedRoots', roots: [cwd] }, registry,
         }),
       }) });
@@ -790,6 +803,11 @@ async function startReview(request: ReviewRequest = {}) {
       verifyExecutionAuthorization: current => verifyExternalActionExecutionAuthorizationCurrent({ ...current,
         privateKey: installationPrivateKey, installationId: installation.installationId, serverHttpBaseUrl: homeUrl }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: request.encrypted ? installed : credentials }),
+      // This computer keeps the start of a Session it runs for somebody else.
+      ...(keptSessionKey ? { openRetainedSession: async (kept, keptSessionId) =>
+        kept.accountId === requesterId && keptSessionId === sessionId ? { stoppedByPerson: false,
+          material: { mode: 'e2ee' as const, dataEncryptionKey: keptSessionKey.slice() },
+          directory: cwd, readProjectWorkspace: async () => ({ rows: { workspaceRefs: [] }, resolution: { kind: 'none' as const } }) } : undefined } : {}),
       executor: request.restricted || request.restrictedInstallation || request.encrypted ? createNativeExecutor() : createActionExecutor(createUnavailableActionTransportDeps()),
       prepareRequesterAccountContext: preparation => prepareInstalledRequesterAccountActionContext({ ...preparation,
         purpose: { kind: 'external_action' }, machineId, serverId: homeId, serverHttpBaseUrl: homeUrl,
@@ -1219,6 +1237,10 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
 
   it.each([false, true])('carries the Full guest’s Review admission into an attached finding (encrypted: %s)', async encrypted => {
     await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted });
+  });
+
+  it('reviews the uncommitted changes in the folder of the encrypted guest’s Session', async () => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted: true, sessionChanges: true });
   });
 
   it.each([false, true])('starts and reopens the Restricted guest’s attached Review (stop: %s)', async stopAttached => {

@@ -36,6 +36,7 @@ import { isRpcRequestOutcomeUnknown } from '@happier-dev/sync-client/rpc/rpcDisp
 import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { readAuthenticatedServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -181,14 +182,18 @@ export function createCliSessionActionTransport(
     const signal = operationSignal ?? caller?.context.signal;
     signal?.throwIfAborted();
     const requester = credentialsForRequester(caller?.context);
-    const credentials = (caller?.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && expectedSessionAddress
+    const requesterCredentials = (caller?.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && expectedSessionAddress
       ? readOwnEmbedComposerCredentials(caller.context.externalActionExecutionAuthorization,
         caller.actionId, expectedSessionAddress.sessionId, params.credentials) : undefined) ?? requester.credentials;
+    const normalized = String(idOrPrefix ?? '').trim();
+    // An admitted Review brings no sign-in of its guest. Their Session opens with its own key, which this computer keeps.
+    const kept = requesterCredentials || !caller ? undefined
+      : await (caller.context as RpcActionExecutorContext).openRequesterSessionHere?.(normalized, signal);
+    const credentials = requesterCredentials ?? (kept ? params.credentials : undefined);
     if (!credentials) {
       return { ok: false, code: requester.code };
     }
 
-    const normalized = String(idOrPrefix ?? '').trim();
     if (!normalized) {
       return { ok: false, code: 'session_not_found' };
     }
@@ -198,7 +203,7 @@ export function createCliSessionActionTransport(
       ?? (binding?.target.kind === 'session' && binding.actionId === caller?.actionId && readSignedSessionActionRpcV1(binding.actionId)
         ? { sessionId: binding.target.sessionId, serverId: binding.serverIdentityId } : undefined);
     const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
-    const exactSessionMaterial = credentials.token === params.credentials?.token
+    const exactSessionMaterial = kept ? { sessionId: normalized, material: kept.material } : credentials.token === params.credentials?.token
       ? readHostExactSessionMaterial(params, normalized) : undefined;
     const read = () => resolveSessionTransportContext({
       reason: 'session-action',
@@ -235,6 +240,7 @@ export function createCliSessionActionTransport(
     // A Session can move or lose access between Actions and between capability
     // preflight and admission. Resolve its current transport at each boundary.
     const transport = { ...resolved, homeServerIdentityId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) };
+    if (kept) return { ...transport, heldSessionOwnerMetadata: { path: kept.directory, machineId: binding?.machineId } };
     if (!credentials.heldWorkflowRun || resolved.mode !== 'e2ee') return transport;
 
     // Transport opened this exact Session with the held Run's key. Its owner

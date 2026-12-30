@@ -143,6 +143,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         readMetadata: () => MachineMetadataFieldReadV1;
         captureMetadataPort: () => MachineMetadataFieldPortV1;
     }>): readonly string[] | Promise<readonly string[]>;
+    /** The start this computer keeps for a person's Session, as its daemon opens it for them. */
+    openRetainedSession?: ExternalActionRpcRegistrationOptions['openRetainedSession'];
     /** Whether this Machine keeps people apart, as its daemon reads it for each request. */
     readAgentIsolation?: () => ReturnType<typeof readAgentIsolationSnapshot>;
     hostResourceFollow?: boolean;
@@ -313,6 +315,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     }
     registerExternalActionRpcHandler(rpc, {
         receivingCustody: testAccountActionCustody,
+        ...(input.openRetainedSession ? { openRetainedSession: input.openRetainedSession } : {}),
         ...(input.hostResourceFollow ? { invokeResource: (method, request, context) =>
             rpc.invokeLocal(method, request, { signal: context.signal, localActionContext: context.localActionContext, rpcContext: context }) } : {}),
         machineId: home.machineId, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,

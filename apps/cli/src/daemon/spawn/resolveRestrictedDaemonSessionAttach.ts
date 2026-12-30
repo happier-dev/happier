@@ -119,6 +119,7 @@ export async function openKeptScopedSession(kept: StoppedScopedSession,
 export type OwnSessionHere = Readonly<{
   material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }>;
   stoppedByPerson: boolean;
+  directory: string;
   directoryKind?: 'path' | 'managed';
   readProjectWorkspace: () => Promise<Readonly<{
     resolution: SessionProjectKeyResolutionV1<StartProjectV1['rows']['workspaceRefs'][number]>;
@@ -146,7 +147,7 @@ export async function openOwnSessionHere(input: Readonly<{
   const opened = (await openKeptScopedSession(kept, home, signal))?.opened;
   if (opened?.material.mode !== 'e2ee') return undefined;
   return { material: opened.material, stoppedByPerson: kept.personStoppedAt !== undefined,
-    directoryKind: kept.respawn.directoryKind, readProjectWorkspace: async () => {
+    directory: kept.respawn.directory, directoryKind: kept.respawn.directoryKind, readProjectWorkspace: async () => {
     const { directory, directoryKind } = kept.respawn;
     const { readScopedSessionStartProject } = await import('./readScopedSessionStartProject');
     const { startProjectMissing } = await import('./readRestrictedDaemonSessionEnvironment');

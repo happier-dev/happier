@@ -7983,6 +7983,23 @@ describe("external Action execution authorization", () => {
                 const withoutReviewBinding = round === 'new' ? register((await mintNewRound()).response) : undefined;
                 const send = (path: string, body: unknown, installationId?: string, method: 'POST' | 'GET' = 'POST') =>
                     asMachine(minted, path, body, installationId, method);
+                if (sessionId && !plain) {
+                    // The computer reads the Session this Review works in, and no other one.
+                    expect(minted.binding.restrictedReviewStartCodec).toBe(true);
+                    for (const query of ['', '?accessProjectionVersion=1']) {
+                        const read = await send(`/v2/sessions/${sessionId}${query}`, undefined, undefined, 'GET');
+                        expect(read.statusCode, read.body).toBe(200);
+                        expect(read.json()).toMatchObject({ session: { id: sessionId } });
+                    }
+                    const elsewhere = crypto.randomUUID();
+                    await db.session.create({ data: { id: elsewhere, accountId, tag: elsewhere, metadata: '{}', encryptionMode: 'plain' } });
+                    for (const other of [elsewhere, await createSession(shared.fixture.account.id)]) {
+                        const refused = await send(`/v2/sessions/${other}`, undefined, undefined, 'GET');
+                        expect(refused.statusCode, refused.body).toBe(401);
+                        expect(refused.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+                    }
+                    expect((await send(`/v1/sessions/${sessionId}/messages`, undefined, undefined, 'GET')).statusCode).not.toBe(200);
+                }
                 const commitPath = '/v1/reviews/comments/mutations/commitBatch';
                 let capturedPrepare: unknown;
                 let capturedCommit: unknown;

@@ -44,7 +44,7 @@ export type ExternalActionRpcRegistrationOptions = Readonly<{
   resolveEncryption?: ResolveExternalActionEncryption;
   receivingCustody: Parameters<typeof executeExternalAction>[0]['receivingCustody'];
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
-  openRetainedSessionKey?: Parameters<typeof executeExternalAction>[0]['openRetainedSessionKey'];
+  openRetainedSession?: Parameters<typeof executeExternalAction>[0]['openRetainedSession'];
   invokeResource?: Parameters<typeof executeExternalAction>[0]['invokeResource'];
   approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
   externalActionMachineRequestPrivateKey?: string | Uint8Array;
@@ -59,7 +59,7 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   | 'currentServerId'
   | 'currentServerHttpBaseUrl'
   | 'prepareRequesterAccountContext'
-  | 'openRetainedSessionKey'
+  | 'openRetainedSession'
   | 'resolveTarget'
   | 'executor'
   | 'resolveEncryption'
@@ -228,7 +228,7 @@ export function registerExternalActionRpcHandler(
       currentAccountId: accountId ?? undefined,
       currentServerHttpBaseUrl: options.currentServerHttpBaseUrl,
       prepareRequesterAccountContext: options.prepareRequesterAccountContext,
-      openRetainedSessionKey: options.openRetainedSessionKey,
+      openRetainedSession: options.openRetainedSession,
       currentInstallationId: installationId ?? undefined,
       ...(options.resolveRestrictedMachineScope && restrictedMachineScope === undefined ? { receivingFullMachine: true } : {}),
       // HTTP-port reconstruction reuses this ingress's admitted root. Keep
