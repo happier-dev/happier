@@ -22,6 +22,8 @@ import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/acco
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
+import { Prisma } from '@prisma/client';
+import { HOME_GOVERNANCE_POLICY_ID } from '@/app/home/governance/governancePolicy';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import {
     PROVIDER_BROKER_ROUTE_GRANT_TTL_MS,
@@ -4586,8 +4588,18 @@ describe('Team credential Provider broker admission', () => {
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
+        const originalHomePolicy = await db.homeGovernancePolicy.findUnique({ where: { id: HOME_GOVERNANCE_POLICY_ID } });
+        const homePolicy = { v: 1, enabledMethodIds: ['email_password', 'key_challenge'] };
+        const passwordOnlyPolicy = {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'email_password' }],
+        } as const;
         try {
-            const removed = await app.inject({
+            await db.homeGovernancePolicy.upsert({
+                where: { id: HOME_GOVERNANCE_POLICY_ID },
+                create: { id: HOME_GOVERNANCE_POLICY_ID, authenticationPolicy: homePolicy },
+                update: { authenticationPolicy: homePolicy },
+            });
+            const remove = () => app.inject({
                 method: 'POST',
                 url: '/v1/account/password/remove',
                 headers: { authorization: `Bearer ${requesterToken}` },
@@ -4605,9 +4617,33 @@ describe('Team credential Provider broker admission', () => {
                     },
                 },
             });
+            const lastMethod = await remove();
+            expect(lastMethod.statusCode, lastMethod.body).toBe(409);
+            expect(lastMethod.json()).toEqual({ error: 'last_login_method' });
+            await expect(db.accountPasswordCredential.count({ where: { accountId: fixture.requester.id } })).resolves.toBe(1);
+
+            await expect(inTx(tx => setTeamPolicyInTx(tx, {
+                actorAccountId: fixture.custodian.id,
+                teamId: fixture.team.id,
+                previousAuthenticationPolicy: { ...passwordOnlyPolicy, accepted: [...passwordOnlyPolicy.accepted] },
+                authenticationPolicy: {
+                    ...passwordOnlyPolicy,
+                    accepted: [...passwordOnlyPolicy.accepted, { kind: 'home_method', methodId: 'key_challenge' }],
+                },
+                authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [...passwordEvidence] },
+            }))).resolves.toMatchObject({ ok: true });
+            const removed = await remove();
             expect(removed.statusCode, removed.body).toBe(200);
         } finally {
             await app.close();
+            if (originalHomePolicy) {
+                await db.homeGovernancePolicy.update({
+                    where: { id: HOME_GOVERNANCE_POLICY_ID },
+                    data: { authenticationPolicy: originalHomePolicy.authenticationPolicy ?? Prisma.DbNull },
+                });
+            } else {
+                await db.homeGovernancePolicy.delete({ where: { id: HOME_GOVERNANCE_POLICY_ID } });
+            }
         }
         await expect(fixture.admit({ authority: qualifiedOpen.authority, resource, requestId: 'qualified-3' }))
             .resolves.toMatchObject({ ok: true });
