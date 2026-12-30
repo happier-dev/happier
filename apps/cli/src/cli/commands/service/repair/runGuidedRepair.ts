@@ -444,7 +444,7 @@ function retryHintFor(finding: RepairFinding, invoker: string): string {
       return `see message above · retry: ${code(`${invoker} doctor repair${target}`)}`;
     }
     case 'background_service_crash_looping':
-      return `see message above · inspect logs under ${code('~/.happier/logs/')}`;
+      return `see message above · read the log: ${code(`${invoker} service logs`)}`;
     case 'local_relay_lane_missing':
       return `see message above · retry: ${code(`${invoker} relay host install --channel ${finding.targetReleaseChannel}`)}`;
     case 'local_relay_version_stale':
