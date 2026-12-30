@@ -3,7 +3,7 @@ import { summarizeAgentRequestQuestions } from '@happier-dev/plugin-sdk/sessions
 
 import { isClaudeNativePreviewQuestion } from '../../../../permissions/askUserQuestion.js';
 
-import { isClaudeNativeDialogScrollIndicator, readClaudeNativeDialogScreenLines } from './nativeScreenCapture.js';
+import { isClaudeNativeDialogScrollIndicator, matchesClaudeRenderedLines, readClaudeNativeDialogScreenLines } from './nativeScreenCapture.js';
 
 export type ClaudeNativeQuestionPresentation = Readonly<{
   kind: 'question' | 'review';
@@ -54,26 +54,13 @@ function normalized(value: string): string {
   return value.trim().replace(/\s+/gu, ' ');
 }
 
-function matchesRenderedLines(lines: readonly string[], expected: string, allowDescription = false): boolean {
-  let text = '';
-  for (let index = 0; index < lines.length; index += 1) {
-    const next = lines[index]!;
-    // Reconstruct only the known provider text: a soft break can occur at a space
-    // or inside an unspaced word. Descriptions begin after the complete option label.
-    text += expected.startsWith(text + next) ? next : ` ${next}`;
-    if (text === expected) return allowDescription || index === lines.length - 1;
-    if (!expected.startsWith(text)) return false;
-  }
-  return false;
-}
-
 /** One display-text identity for question recognition, navigation and review. */
 export function matchesClaudeNativeQuestionText(actual: string, expected: string): boolean {
-  return matchesRenderedLines(actual.split('\n').map(normalized).filter(Boolean), normalized(expected));
+  return matchesClaudeRenderedLines(actual.split('\n').map(normalized).filter(Boolean), normalized(expected));
 }
 
 function matchesOptionLabel(option: ClaudeNativeQuestionPresentation['options'][number], expected: string): boolean {
-  return matchesRenderedLines([option.label, ...(option.continuationLines ?? []).map((line) => line.trim())], expected, true);
+  return matchesClaudeRenderedLines([option.label, ...(option.continuationLines ?? []).map((line) => line.trim())], expected, true);
 }
 
 function matchesQuestionHeading(presentation: ClaudeNativeQuestionPresentation, expected: string): boolean {
@@ -85,7 +72,7 @@ function matchesQuestionHeading(presentation: ClaudeNativeQuestionPresentation, 
   // The viewport may start in the middle of the question. Match its complete visible
   // suffix, preserving the same word-wrap rules used for full headings and choices.
   for (let start = text.indexOf(first); start >= 0; start = text.indexOf(first, start + 1)) {
-    if (matchesRenderedLines(lines, text.slice(start))) return true;
+    if (matchesClaudeRenderedLines(lines, text.slice(start))) return true;
   }
   return false;
 }

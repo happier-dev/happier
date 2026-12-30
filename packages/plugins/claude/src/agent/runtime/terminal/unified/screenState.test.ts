@@ -825,6 +825,31 @@ describe('Claude menu ownership', () => {
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
   });
 
+  it('keeps the legacy switch chooser answerable when its cache status wraps', () => {
+    const state = parseClaudeScreenState([
+      'Claude Code v2.1.170', '',
+      'Reading cached conversation to re-eval',
+      'uate context window…', '',
+      'Switch model?', '  1. Yes, switch', '  2. No, go back', '', '>',
+    ].join('\n'));
+    expect(state.switchModelDialogVisible).toBe(true);
+    expect(state.visibleDialogSelection?.options.map(({ shortcut }) => shortcut)).toEqual(['1', '2']);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
+  it('recognizes the resume chooser when a numbered option wraps', () => {
+    const state = parseClaudeScreenState([
+      'This session is 18h 2m old and 560.4k tokens.',
+      'To reduce startup time, Claude can resume from the saved summary or load the full session.',
+      '',
+      '❯ 1. Resume from summary',
+      '     (recommended)',
+      '  2. Resume full session',
+    ].join('\n'));
+    expect(state.resumeChoiceDialogOptions).toEqual(['resume_from_summary', 'resume_full_session']);
+    expect(state.visibleDialogSelection?.options[0]?.label).toBe('Resume from summary (recommended)');
+  });
+
   it.each([undefined, { x: 2, y: 7 }, { x: 9, y: 8 }])('ignores a full transcript quote above the active composer (cursor %j)', (cursor) => {
     const rows = [
       '● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back',
@@ -835,6 +860,39 @@ describe('Claude menu ownership', () => {
     expect(state.visibleDialogSelection).toBeNull();
     expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
     expect(state.composerContent).toBe('The draft\ncontinues');
+  });
+
+  it.each([
+    {
+      name: 'the cursor on a cropped chooser',
+      current: ['Proceed with the next step?', '❯ 1. Stop before retrying'],
+      cursor: { x: 2, y: 7 },
+    },
+    {
+      name: 'the cursor on a cropped chooser whose first option is out of view',
+      current: ['Proceed with the next step?', '❯ 2. Stop before retrying'],
+      cursor: { x: 2, y: 7 },
+    },
+    {
+      name: 'a focusless permission prompt',
+      current: [
+        'Do you want to proceed?',
+        '  1. Yes',
+        "  2. Yes, and don't ask again",
+        '  3. No, tell Claude what to do differently',
+      ],
+      cursor: undefined,
+    },
+  ])('does not reoffer a quoted switch menu over $name', ({ current, cursor }) => {
+    const rows = [
+      '● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back',
+      '', '────────────────────', ...current,
+    ];
+    const state = parseClaudeScreenState(rows.join('\n'), cursor ? { cursor } : undefined);
+    expect(state.switchModelDialogVisible).toBe(false);
+    expect(state.visibleDialogSelection).toBeNull();
+    expect(state.unrecognizedConfirmationDialog).toBeNull();
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
   });
 
   it('uses the active chooser heading when a previous menu is still visible', () => {
