@@ -39,7 +39,7 @@ const details = `${sizeLabel} · ${dateLabel}`;
 
 let browser: Browser;
 beforeAll(async () => {
-    browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), chromiumSandbox: true });
+    browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
 });
 afterAll(async () => { await browser?.close(); });
 

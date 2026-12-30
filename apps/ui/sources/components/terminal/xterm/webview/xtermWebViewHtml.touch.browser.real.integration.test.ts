@@ -7,7 +7,7 @@ type GuestMessage = { type: string; payload: { data?: string; text?: string; url
 type HostWindow = Window & { ReactNativeWebView: { postMessage: (value: string) => void }; guestMessages: GuestMessage[] };
 
 let browser: Browser;
-beforeAll(async () => { browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), chromiumSandbox: true }); });
+beforeAll(async () => { browser = await chromium.launch({ executablePath: resolveChromiumExecutable() }); });
 afterAll(async () => { await browser?.close(); });
 
 async function withGuest(output: string, run: (page: Page) => Promise<void>) {
