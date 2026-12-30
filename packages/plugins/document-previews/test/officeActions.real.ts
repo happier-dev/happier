@@ -147,6 +147,18 @@ test('PRICE edits workbook bytes once with cross-sheet consequences, then Undo a
     ]) });
 });
 
+test('PRICE reports evaluated workbook consequences when the edit fills missing formula caches', async ({ onTestFinished }) => {
+    const book = await fixture('workbook-review-before.xlsx', onTestFinished, 'Prices');
+    expect(await book.edit()).toMatchObject({ kind: 'edited', change: {
+        changes: [{ place: { sheet: 'Prices', range: 'B6' }, before: 24, after: 19 }],
+        consequences: [
+            { place: { sheet: 'Prices', range: 'D10' }, name: 'Total', before: 224, after: 214, beforeText: '€224', afterText: '€214' },
+            { place: { sheet: 'Delivery', range: 'B2' }, name: 'Order', before: 224, after: 214 },
+            { place: { sheet: 'Prices', range: 'D6' }, name: 'Porcelain', before: 48, after: 38 },
+        ],
+    } });
+});
+
 test('lost replies are resolved by hashes and stale Undo preserves another writer', async ({ onTestFinished }) => {
     const book = await fixture('sheet-plain.xlsx', onTestFinished);
     const id = randomUUID();

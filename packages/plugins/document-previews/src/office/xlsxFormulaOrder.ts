@@ -13,15 +13,18 @@ type Reference = { sheet: string; start: string; end: string };
 
 function formulaReferences(cell: FormulaCell): Reference[] | undefined {
     if (!cell.formula) return undefined;
+    const formula = cell.formula.trim().replace(/^=\s*/u, '');
     // Infer only ordinary A1 references. Unfamiliar Excel syntax stays in sheet order.
     const token = /(?:(?<sheet>'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?<start>\$?[A-Z]{1,3}\$?[1-9]\d*)(?::(?<end>\$?[A-Z]{1,3}\$?[1-9]\d*))?(?![\w.(])|(?<fn>[A-Z]+)\s*(?=\()|[\d.]+|[\s=+*/%^(),;<>-]/giu;
     const references: Reference[] = [];
     let offset = 0;
-    for (const match of cell.formula.matchAll(token)) {
+    for (const match of formula.matchAll(token)) {
         const { sheet, start, end, fn } = match.groups ?? {};
         if (match.index !== offset || fn && /^(INDIRECT|OFFSET)$/iu.test(fn)) return undefined;
         offset += match[0].length;
         if (start) {
+            // A direct link repeats the source value, so it leaves the source eligible as the lead consequence.
+            if (!end && match[0] === formula) return [];
             references.push({
                 sheet: (sheet?.replace(/^'|'$/gu, '').replaceAll("''", "'") ?? cell.sheet).toUpperCase(),
                 start: start.replaceAll('$', '').toUpperCase(),
@@ -29,7 +32,7 @@ function formulaReferences(cell: FormulaCell): Reference[] | undefined {
             });
         }
     }
-    return offset === cell.formula.length ? references : undefined;
+    return offset === formula.length ? references : undefined;
 }
 
 export function consequenceOrder(cells: readonly FormulaCell[]): readonly number[] {

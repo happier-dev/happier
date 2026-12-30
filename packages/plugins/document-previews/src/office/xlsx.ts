@@ -167,6 +167,13 @@ async function readCells(run: BetterOffice, file: string, sheet: string, range: 
     return records(readReply(await run(['read', file, `${sheet}!${range}`, '--json'])), 'cells');
 }
 
+function engineCellScalar(value: unknown): XlsxValue | undefined {
+    if (!value || typeof value !== 'object') return undefined;
+    const scalar = 'value' in value ? value.value : undefined;
+    if (typeof scalar === 'string' || typeof scalar === 'number' || typeof scalar === 'boolean') return scalar;
+    return 'kind' in value && value.kind === 'empty' ? null : undefined;
+}
+
 export async function inspectXlsx(
     run: BetterOffice, file: string, sheet: string, range: string, bytes: Uint8Array, signal: AbortSignal,
 ): Promise<Pick<Inspected, 'sheets' | 'cells'>> {
@@ -180,10 +187,9 @@ export async function inspectXlsx(
         if (typeof a1 !== 'string' || !value || typeof value !== 'object' || !('kind' in value)) {
             throw new PluginError({ code: 'office_engine_invalid_result' });
         }
-        const scalar = 'value' in value ? value.value : undefined;
+        const scalar = engineCellScalar(value);
         const name = rowName(labels, a1);
-        return { ref: a1, value: typeof scalar === 'string' || typeof scalar === 'number' || typeof scalar === 'boolean'
-            ? scalar : value.kind === 'empty' ? null : typeof displayText === 'string' ? displayText : null,
+        return { ref: a1, value: scalar !== undefined ? scalar : typeof displayText === 'string' ? displayText : null,
             ...(typeof formula === 'string' ? { formula } : {}),
             ...(name === undefined ? {} : { name }),
             ...(typeof displayText === 'string' ? { text: displayText } : {}) };
@@ -199,11 +205,11 @@ export async function editXlsx(run: BetterOffice, source: string, target: string
 }
 
 type Delta = OfficeChange['changes'][number];
-type ComparedCell = { ref: string; before: XlsxValue; after: XlsxValue; edited: boolean; formula?: string };
+type ComparedCell = { ref: string; before: XlsxValue; after: XlsxValue; edited: boolean; formula?: string; sameFormula: boolean };
 
-async function displayTexts(run: BetterOffice, file: string, sheet: string, cells: readonly ComparedCell[]) {
+async function evaluatedCells(run: BetterOffice, file: string, sheet: string, cells: readonly ComparedCell[]) {
     const escapedSheet = `'${sheet.replaceAll("'", "''")}'`;
-    const texts = new Map<string, string>();
+    const evaluated = new Map<string, { value: XlsxValue | undefined; text: string | undefined }>();
     const positions = cells.map(({ ref }) => ({ ref, ...cellPosition(ref) }))
         .sort((a, b) => a.row - b.row || a.column - b.column);
     for (let first = 0; first < positions.length;) {
@@ -212,12 +218,14 @@ async function displayTexts(run: BetterOffice, file: string, sheet: string, cell
         // Don't ask the engine to return the blank rectangle between sparse deltas.
         while (positions[last + 1]?.row === start.row && positions[last + 1]!.column === positions[last]!.column + 1) last++;
         const end = positions[last]!;
-        for (const { a1, displayText } of await readCells(run, file, escapedSheet, `${start.ref}:${end.ref}`)) {
-            if (typeof a1 === 'string' && typeof displayText === 'string') texts.set(a1, displayText);
+        for (const { a1, value, displayText } of await readCells(run, file, escapedSheet, `${start.ref}:${end.ref}`)) {
+            if (typeof a1 === 'string') evaluated.set(a1, {
+                value: engineCellScalar(value), text: typeof displayText === 'string' ? displayText : undefined,
+            });
         }
         first = last + 1;
     }
-    return texts;
+    return evaluated;
 }
 
 export async function compareXlsx(
@@ -246,22 +254,29 @@ export async function compareXlsx(
             const newValue = newCell?.value ?? null;
             if (oldValue === newValue && oldCell?.formula === newCell?.formula) continue;
             compared.push({ ref, before: oldValue, after: newValue, edited: requested.get(sheet)?.has(ref) ?? false,
-                formula: newCell?.formula });
+                formula: newCell?.formula, sameFormula: oldCell?.formula === newCell?.formula });
         }
         if (!compared.length) continue;
-        const [oldTexts, newTexts] = await Promise.all([
-            displayTexts(run, beforePath, sheet, compared),
-            displayTexts(run, afterPath, sheet, compared),
+        const [oldEvaluated, newEvaluated] = await Promise.all([
+            evaluatedCells(run, beforePath, sheet, compared),
+            evaluatedCells(run, afterPath, sheet, compared),
         ]);
         const oldLabels = labelsFor(oldSheet);
         const newLabels = labelsFor(newSheet);
         for (const cell of compared) {
             const { ref, formula } = cell;
+            const oldEvaluation = oldEvaluated.get(ref);
+            const newEvaluation = newEvaluated.get(ref);
+            // Some editors omit cached formula values. Reading the actual scalar distinguishes a cache fill from a change.
+            const before = cell.before === null && oldSheet.get(ref)?.formula !== undefined
+                ? oldEvaluation?.value ?? null : cell.before;
+            const after = cell.after === null && formula !== undefined ? newEvaluation?.value ?? null : cell.after;
+            if (!cell.edited && cell.sameFormula && before === after) continue;
             const name = rowName(newLabels, ref) ?? rowName(oldLabels, ref);
-            const beforeText = oldTexts.get(ref);
-            const afterText = newTexts.get(ref);
+            const beforeText = oldEvaluation?.text;
+            const afterText = newEvaluation?.text;
             const delta: Delta = {
-                place: { format: 'xlsx', sheet, range: ref }, label: `Sheet ${sheet}, ${ref}`, before: cell.before, after: cell.after,
+                place: { format: 'xlsx', sheet, range: ref }, label: `Sheet ${sheet}, ${ref}`, before, after,
                 ...(name === undefined ? {} : { name }),
                 ...(beforeText === undefined ? {} : { beforeText }),
                 ...(afterText === undefined ? {} : { afterText }),
