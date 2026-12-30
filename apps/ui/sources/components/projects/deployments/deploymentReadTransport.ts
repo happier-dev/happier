@@ -514,7 +514,7 @@ export async function prepareDeploymentVersionContent(lifetime: ServerAccountSco
 type DeploymentVersionContentReference = NonNullable<DeploymentVersionReadableItemV1['content']>;
 
 function readVersionDraftContent(ref: DeploymentVersionContentReference, document: OpenedDeploymentArtifactV1 | null) {
-    return readDeploymentArtifactContentV1({
+    return readDeploymentArtifactContentV1<DeploymentVersionDraftV1>({
         contentArtifactId: ref.artifactId, contentHeaderVersion: ref.headerVersion, contentBodyVersion: ref.bodyVersion,
     }, document, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
 }

@@ -40,7 +40,7 @@ transport.readEnvironment.mockResolvedValue({ ok: false, failure: { code: 'not_f
 const view = {
     browserSessionId: 'managed-browser', viewId: 'shop-view', navigationGeneration: 1,
     adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web',
-    target: { kind: 'externalUrl', url: request.address }, currentUrl: request.address, pendingUrl: null,
+    target: { kind: 'externalUrl', targetId: 'preview-target', url: request.address }, currentUrl: request.address, pendingUrl: null,
 } as const;
 const lifetime: ServerAccountScopeLifetime = {
     scope: { serverId: 'home', accountId: 'requester' }, isCurrent: () => true,
@@ -174,9 +174,10 @@ it('gives the unpublished changes back when the person returns to the page, and 
     } finally { await hook.unmount(); }
 });
 
-it('writes on the second press and carries the signed-in author only in the private draft', async () => {
+it.each([false, true])('writes on the second press and keeps the author private (legacy Promise: %s)', async (legacyPromise) => {
     await show({ ...request, event: undefined });
-    const { promise, resolve } = Promise.withResolvers<{ kind: 'written'; text: string }>();
+    let resolve!: (result: { kind: 'written'; text: string }) => void;
+    const promise = new Promise<{ kind: 'written'; text: string }>(complete => { resolve = complete; });
     const diagnostics = { picker: {
         pick: async () => ({ kind: 'picked' as const, part }),
         write: (_point: unknown, onStarted: () => void) => { onStarted(); return promise; },
@@ -188,7 +189,9 @@ it('writes on the second press and carries the signed-in author only in the priv
         }),
     });
     const hook = await renderHook(() => usePageEditorHost({ lifetime, view, diagnostics, record: binding }));
+    const withResolvers = Object.getOwnPropertyDescriptor(Promise, 'withResolvers');
     try {
+        if (legacyPromise) Reflect.deleteProperty(Promise, 'withResolvers');
         const point = { x: 3, y: 4 };
         await act(async () => { await hook.getCurrent().onPagePress?.(point); });
         expect(hook.getCurrent().active?.editor.selectedPart).toEqual(part);
@@ -215,7 +218,10 @@ it('writes on the second press and carries the signed-in author only in the priv
         expect(visitor?.pageFiles[0]?.draft.revision.edits).toEqual([
             { id: editor.draft.entries[0]!.id, kind: 'text', target, text: 'Buy now' },
         ]);
-    } finally { await hook.unmount(); }
+    } finally {
+        if (legacyPromise && withResolvers) Object.defineProperty(Promise, 'withResolvers', withResolvers);
+        await hook.unmount();
+    }
 });
 
 it('matches only shipped rules to the part and reports the measured week', () => {
@@ -262,7 +268,7 @@ it('shows a saved change as a visitor outside gets it first, and never takes a p
             } } }),
         }),
     });
-    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, record: binding, diagnostics: { picker: async () => ({ kind: 'noElement' }) } }));
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, record: binding, diagnostics: { picker: { pick: async () => ({ kind: 'noElement' }) } } }));
     try {
         await act(async () => { await show({ address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId,
             key: 'teapot', look: { versionId: 'b', us: true, names: [], share: 0 } }); });

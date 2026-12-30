@@ -7,7 +7,6 @@ import { chromium } from 'playwright';
 import { expect, it, vi } from 'vitest';
 
 import { buildPageEditPreviewBundle } from '../../../../../scripts/buildPageEditPreviewBundle.mjs';
-import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import { createPageEditorPreview } from './preview';
 import { createPageEditorVersions } from './versions';
@@ -44,7 +43,7 @@ it('reads the pressed part from Today, previews its edit, and keeps the original
             ` }));
             const cdp = await page.context().newCDPSession(page);
             let generation = 1;
-            const execute: FrontDoorActionExecute = async (id, raw) => {
+            const execute: Parameters<typeof createPageEditorPreview>[0]['execute'] = async (id, raw) => {
                 if (id !== 'browser.diagnostics.eval') return { ok: true, result: {} };
                 const { browserSessionId: _, ...input } = raw as { browserSessionId: string };
                 const request = BrowserDiagnosticsEvalRequestV1Schema.parse(input);
@@ -152,6 +151,7 @@ it('reads the pressed part from Today, previews its edit, and keeps the original
                 const { x, y, width, height } = (await buy.boundingBox())!;
                 return { x: (x + width / 2) * imageScale, y: (y + height / 2) * imageScale };
             };
+            await page.evaluate(() => { Reflect.deleteProperty(Promise, 'withResolvers'); });
             await press(preview, '#buy');
             const cancelled = preview.picker.write(await writePoint());
             await expect.poll(() => buy.getAttribute('contenteditable')).toBe('plaintext-only');

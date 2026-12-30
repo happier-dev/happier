@@ -20,7 +20,7 @@ export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'cod
 export type PageEditorSpecimenState = (typeof PAGE_EDITOR_STATES)[number];
 
 const PERSON: PageEditorAuthor = { kind: 'person', accountId: 'account-jule' };
-const AGENT: PageEditorAuthor = { kind: 'agent', sessionId: 'session-1', agentId: 'claude', turnId: 'turn-1' };
+const AGENT = { kind: 'agent', sessionId: 'session-1', agentId: 'claude', turnId: 'turn-1' } satisfies PageEditorAuthor;
 const COLOURS = ['rgb(58, 42, 30)', 'rgb(181, 70, 46)', 'rgb(88, 128, 80)', 'rgb(70, 104, 136)', 'rgb(209, 122, 50)', 'rgb(255, 255, 250)', 'rgb(240, 225, 203)'];
 const at = (selector: string) => ({ kind: 'selector', selector, matchCount: 1 }) as const;
 const part = (kind: PageEditorPart['kind'], selector: string, words: string | null, styles: PageEditorPart['styles'], more: Partial<PageEditorPart> = {}): Omit<PageEditorPart, 'rect'> => ({
@@ -86,7 +86,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
         selectedPart: selected, selectedRect: stores.selected, hoveredPart: stores.hover, clearSelection: () => select(null), deviceShown: phone ? 'phones' : 'computers',
         ...(counting ? { versions: [{ id: 'b', entries: [] }], activeVersionId: shown, selectVersion: (id: PageEditorSelection) => { select(null); setShown(id); } } : { versions: snapshot.versions, activeVersionId: snapshot.activeVersionId, selectVersion: source.selectVersion }), draft: snapshot.draft, addVersion: source.addVersion,
         change: (command) => source.change(command, PERSON), takeOutBlocked: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
-        preview: { ...PREVIEW, ...(state === 'publish-lost' ? { button: { kind: 'partNotFound' as const } } : {}), ...(eventId ? { [eventId]: { kind: 'eventCount' as const, count: tries } } : {}) }, blocked: null,
+        preview: { ...PREVIEW, ...(state === 'publish-lost' ? { button: { kind: 'partNotFound' as const, expected: 1, actual: 0 } } : {}), ...(eventId ? { [eventId]: { kind: 'eventCount' as const, count: tries } } : {}) }, blocked: null,
         where: 'thisPage', setWhere: () => {}, whereChoices: [{ where: 'thisPage', visitorsPerWeek: 1300 }, { where: { pattern: '/shop/*' }, visitorsPerWeek: 9240 }],
         publishState: state === 'live' || state === 'publish-again' || state === 'publish-named' ? { audience: state === 'live' ? 'everybody' : state === 'publish-again' ? 'share' : null, share: state === 'publish-again' ? 50 : null, named: state === 'publish-named' ? ['Jo Park', 'Testers'] : [], revision: 3, key: 'warm-teapot', changedSince: false } : 'never',
         save: async () => ({ kind: 'ok' }), reopen: async () => ({ kind: 'ok' }), publish: async () => ({ kind: 'ok' }), turnOff: async () => ({ kind: 'ok' }), tryEvent: async () => ({ kind: 'ok' }), say: async () => ({ sessionId: 'session-1' }),

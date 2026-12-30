@@ -191,7 +191,8 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
             return { kind: 'differentPart' };
         }
 
-        const { promise: started, resolve: finishStarting } = Promise.withResolvers<void>();
+        let finishStarting!: () => void;
+        const started = new Promise<void>(resolve => { finishStarting = resolve; });
         const active = { selection, started };
         activeWrite.current = active;
         try {

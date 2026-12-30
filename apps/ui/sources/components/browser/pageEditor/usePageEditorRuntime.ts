@@ -126,31 +126,33 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
                     }
                 },
             },
-            picker: async point => {
-                if (!scale || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return unavailable;
-                const pickerRequestId = randomUUID();
-                const response = await execute('browser.diagnostics.elementPicker.start', {
-                    ...requestScope, v: 1, pickerRequestId, tier: 'cdp', action: 'start',
-                    point: browserPickerPointInCss(point, scale), diagnosticsInteractionEnabled: true, includeSiblings: true,
-                });
-                if (!response.ok) return unavailable;
-                const parsed = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(response.result);
-                if (!parsed.success) return unavailable;
-                const result = parsed.data;
-                if (result.pickerRequestId !== pickerRequestId || result.viewId !== viewId
-                    || result.navigationGeneration !== navigationGeneration || result.tier !== 'cdp') return unavailable;
-                if (result.status !== 'selected' || !result.selectorPath || !result.rect) return unavailable;
-                const locator = parseLocator(result.selectorPath);
-                if (locator.strategy === 'read-only') return unavailable;
-                const tag = result.tag ?? '';
-                const role = result.role ?? (locator.strategy === 'role' ? locator.role : '');
-                return { kind: 'picked', part: {
-                    kind: partKind(role || tag), tag, partName: result.accessibleName ?? null, words: null,
-                    target: { kind: 'selector', selector: result.selectorPath, matchCount: 1 }, matchCount: 1,
-                    rect: browserPickerRectInImage(result.rect, scale), styles: {}, pageColors: [], parents: [],
-                    previous: siblingReference(result.previous), next: siblingReference(result.next),
-                    fallback: null, linkAddress: null, imageAddress: null, sameParts: 1,
-                } };
+            picker: {
+                async pick(point) {
+                    if (!scale || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return unavailable;
+                    const pickerRequestId = randomUUID();
+                    const response = await execute('browser.diagnostics.elementPicker.start', {
+                        ...requestScope, v: 1, pickerRequestId, tier: 'cdp', action: 'start',
+                        point: browserPickerPointInCss(point, scale), diagnosticsInteractionEnabled: true, includeSiblings: true,
+                    });
+                    if (!response.ok) return unavailable;
+                    const parsed = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(response.result);
+                    if (!parsed.success) return unavailable;
+                    const result = parsed.data;
+                    if (result.pickerRequestId !== pickerRequestId || result.viewId !== viewId
+                        || result.navigationGeneration !== navigationGeneration || result.tier !== 'cdp') return unavailable;
+                    if (result.status !== 'selected' || !result.selectorPath || !result.rect) return unavailable;
+                    const locator = parseLocator(result.selectorPath);
+                    if (locator.strategy === 'read-only') return unavailable;
+                    const tag = result.tag ?? '';
+                    const role = result.role ?? (locator.strategy === 'role' ? locator.role : '');
+                    return { kind: 'picked', part: {
+                        kind: partKind(role || tag), tag, partName: result.accessibleName ?? null, words: null,
+                        target: { kind: 'selector', selector: result.selectorPath, matchCount: 1 }, matchCount: 1,
+                        rect: browserPickerRectInImage(result.rect, scale), styles: {}, pageColors: [], parents: [],
+                        previous: siblingReference(result.previous), next: siblingReference(result.next),
+                        fallback: null, linkAddress: null, imageAddress: null, sameParts: 1,
+                    } };
+                },
             },
             ...(contextAllowed && contextCapabilities ? {
                 readBrowserContext: () => {

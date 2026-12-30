@@ -193,6 +193,7 @@ import { hasOpenedManagedMachinePresetCreationV1 } from '@/sync/ops/machines/mac
 import { managedOneOffEditContinuation, readScheduledPresetRule, reviseManagedMachinePresetSelection } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { normalizeWorkspaceRootPath, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useMachinePoolGroups } from '@/components/sessions/new/hooks/machines/useMachinePoolGroups';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { useServerScopedMachineOptions } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
@@ -646,7 +647,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
      * the intent is constant and the folder and checkout controls render nothing.
      */
     fixedDirectoryIntent?: SessionDirectoryIntentV1;
+    /** A contextual sender can use this composer only for the checkout it was opened against. */
+    submissionCheckout?: WorkspaceScopeBase;
 }>): NewSessionScreenModel {
+    const submissionCheckout = input?.submissionCheckout;
     const { theme, rt } = useUnistyles();
     // The route objects on `/new`; the embedding host's (Home) otherwise. See `newSessionHost`.
     const { router, navigation, embedded: embeddedInHost } = useNewSessionHostNavigation();
@@ -2410,7 +2414,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machinePlatform: selectedMachine?.metadata?.platform ?? null,
         repoScmSnapshot,
         // A continued or resumed conversation keeps its folder, and a new computer or a cloud brings its own.
-        savedChoices: checkoutUnread || launchDirectoryKind === 'managed' || cloudSelected || managedMachineSelection || managedPlacementPreset || managedWake
+        savedChoices: submissionCheckout || checkoutUnread || launchDirectoryKind === 'managed' || cloudSelected || managedMachineSelection || managedPlacementPreset || managedWake
             || !selectedMachineId || !rememberedPath || resumeSessionId.trim() || sourceContextState.sourceContext ? null
             : { preset: preset && 'checkout' in preset ? preset.checkout : undefined, row: eligibleRowPreset?.checkout,
                 project: projectCheckout, account: accountCheckout },
@@ -5333,7 +5337,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachine,
         setIsCreating,
         setIsResumeSupportChecking,
-        checkoutCreationDraft: cloudSelected ? null : checkoutUnread ? checkoutChoice : checkoutCreationDraft,
+        checkoutCreationDraft: submissionCheckout || cloudSelected ? null : checkoutUnread ? checkoutChoice : checkoutCreationDraft,
         transcriptStorage,
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
@@ -5544,6 +5548,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !modelSelectionRequired, reason: t('session.startFailure.modelSelectionRequired'), asksForModel: true },
     ]);
     const canCreate = createAdmission.canCreate;
+    const checkoutSubmission = submissionCheckout ? {
+        agent: awaitsDefaultAgent || !selectedUiAgentType ? null : { agentId: selectedUiAgentType, agentName: agentLabel },
+        submit: canCreate && !cloudSelected
+            && selectedMachineId === submissionCheckout.machineId
+            && targetServerId && areServerProfileIdentifiersEquivalent(targetServerId, submissionCheckout.serverId)
+            && normalizeWorkspaceRootPath(getRequestedPath(), displayedMachineHomeDir ?? undefined) === normalizeWorkspaceRootPath(submissionCheckout.rootPath)
+            ? handleCreateSession : null,
+    } : undefined;
     // With no computer on the Home, Send opens "Which Machine should join?"; the message stays in the composer.
     const requestMachineForSend = createAdmission.asksForMachine ? onOpenAddMachine : undefined;
     const awaitsAgent = createAdmission.awaitsAgent === true;
@@ -6574,7 +6586,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         wizardAgentProps,
         wizardMachineProps,
         wizardFooterProps: destinationWizardFooterProps,
-    }), managedDefaults: {
+    }), checkoutSubmission, managedDefaults: {
         context: creationDefaultsContext,
         unavailableDefaults: managedSessionDefaults.projectRead.data?.unavailableDefaults,
         agentTarget: resolveManagedSessionDefaults({ ...managedSessionDefaults.read.context,

@@ -14,7 +14,7 @@ it('retains the open draft across navigation and leaves it untouched on connecte
             adapterKind: 'chromiumSidecar',
             engineKind: 'streamedSurface',
             platform: 'web',
-            target: { kind: 'externalUrl', url: 'https://example.test/checkout' },
+            target: { kind: 'externalUrl', targetId: 'preview-target', url: 'https://example.test/checkout' },
             currentUrl: 'https://example.test/checkout',
             pendingUrl: null,
         },
@@ -74,7 +74,7 @@ it('keeps the picker owner’s part and clears it when the managed document chan
         browser: {
             adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web',
             currentUrl: 'https://example.test/checkout', pendingUrl: null,
-            target: { kind: 'externalUrl', url: 'https://example.test/checkout' },
+            target: { kind: 'externalUrl', targetId: 'preview-target', url: 'https://example.test/checkout' },
         },
         accountId: 'account', navigationKey: 'checkout:1',
         environmentId: 'environment',
@@ -122,7 +122,7 @@ it('reopens the published private draft and preserves its publication when the s
     const view = {
         browser: {
             adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web', currentUrl: pageAddress,
-            pendingUrl: null, target: { kind: 'externalUrl', url: pageAddress },
+            pendingUrl: null, target: { kind: 'externalUrl', targetId: 'preview-target', url: pageAddress },
         },
         accountId: 'account', navigationKey: 'checkout:1', environmentId: 'environment', openTarget: async () => {},
         draftSource: createPageEditorVersions(),
@@ -162,7 +162,7 @@ it('clears the managed visual preview when the editor closes', async () => {
     let view: PageEditorBinding | null = {
         browser: {
             adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web', currentUrl: pageAddress,
-            pendingUrl: null, target: { kind: 'externalUrl', url: pageAddress },
+            pendingUrl: null, target: { kind: 'externalUrl', targetId: 'preview-target', url: pageAddress },
         },
         accountId: 'account', navigationKey: 'checkout:1', environmentId: 'environment', openTarget: async () => {}, draftSource, previewDevice: 'phones',
         preview: {
@@ -197,7 +197,7 @@ it('takes every script in the active version out with one undo', async () => {
     const editor = await renderHook(() => usePageEditor({
         browser: {
             adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web', currentUrl: pageAddress,
-            pendingUrl: null, target: { kind: 'externalUrl', url: pageAddress },
+            pendingUrl: null, target: { kind: 'externalUrl', targetId: 'preview-target', url: pageAddress },
         },
         accountId: 'account', navigationKey: 'checkout:1', environmentId: 'environment', openTarget: async () => {}, draftSource,
         preview: { getSnapshot: () => keptOut, subscribe: () => () => {}, apply: async () => ({ kind: 'ok' }),
@@ -216,7 +216,8 @@ it('takes every script in the active version out with one undo', async () => {
         });
         await act(async () => { editor.getCurrent().takeOutBlocked(); });
         expect(editor.getCurrent().draft.entries.map(({ hidden }) => hidden)).toEqual([true, true, false]);
-        expect(editor.getCurrent().versions[0]?.entries.map(({ hidden }) => hidden)).toEqual([false, false, false]);
+        const original = editor.getCurrent().versions[0];
+        expect(original && 'entries' in original ? original.entries.map(({ hidden }) => hidden) : null).toEqual([false, false, false]);
         await act(async () => { editor.getCurrent().change({ kind: 'undoLast' }); });
         expect(editor.getCurrent().draft.entries.map(({ hidden }) => hidden)).toEqual([false, false, false]);
         await act(async () => { editor.getCurrent().change({ kind: 'redo' }); });
@@ -241,7 +242,7 @@ it('tries the event just written by the screen against the preview of that draft
     const binding = {
         browser: {
             adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web', currentUrl, pendingUrl: null,
-            target: { kind: 'externalUrl', url: currentUrl },
+            target: { kind: 'externalUrl', targetId: 'preview-target', url: currentUrl },
         },
         accountId: 'account', navigationKey: 'checkout:1', environmentId: 'environment', openTarget: async () => {}, draftSource,
         preview: {
@@ -276,9 +277,9 @@ it('captures Today as well as the version displayed for publishing', async () =>
     const binding = {
         browser: {
             adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web', currentUrl, pendingUrl: null,
-            target: { kind: 'externalUrl', url: currentUrl },
+            target: { kind: 'externalUrl', targetId: 'preview-target', url: currentUrl },
         },
-        navigationKey: 'checkout:1', environmentId: 'environment', openTarget: async () => {}, draftSource,
+        navigationKey: 'checkout:1', accountId: 'account', environmentId: 'environment', openTarget: async () => {}, draftSource,
         captureToday: async () => 'data:image/png;base64,dG9kYXk=',
         preview: {
             getSnapshot: () => snapshot,
@@ -287,7 +288,7 @@ it('captures Today as well as the version displayed for publishing', async () =>
             tryEvent: async () => ({ kind: 'unavailable' }),
             picture: async () => 'data:image/png;base64,Y2hhbmdl',
         },
-    } as const;
+    } satisfies PageEditorBinding;
     const hook = await renderHook(() => usePageEditor(binding));
     try {
         expect(await Promise.all([

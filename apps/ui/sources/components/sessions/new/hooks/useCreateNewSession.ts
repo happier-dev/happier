@@ -283,7 +283,7 @@ export type CreatedSessionFollowUpContext = Readonly<{
 
 export type NewSessionAfterCreatedSettlement = (
     | Readonly<{ status: 'accepted'; sessionId: string | null }>
-    | Readonly<{ status: 'rejected'; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
+    | Readonly<{ status: 'rejected'; sessionId?: string; errorCode?: string; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
 ) & Readonly<{
     /** A replay settles its original launch capture and only these original picture drafts. */
     settledReplayPictureDraftIds?: readonly string[];
@@ -2503,7 +2503,10 @@ export function useCreateNewSession(params: Readonly<{
                     const firstTurnRejected = deferredTaskInput ? hasInitialPictures && !deferredPicturesAccepted
                         : initialMessage !== null && !acceptedFirstTurn;
                     reportAfterCreatedSettlement(firstTurnRejected
-                        ? { ...replaySettlement, status: 'rejected', ...(transferredPictureDrafts ? { transferredPictureDrafts: true } : {}) }
+                        ? { ...replaySettlement, status: 'rejected', sessionId,
+                            ...(!deferredTaskInput && (initialInput.status === 'rejected' || initialInput.status === 'outcomeUnknown')
+                                ? { errorCode: initialInput.code } : {}),
+                            ...(transferredPictureDrafts ? { transferredPictureDrafts: true } : {}) }
                         : { ...replaySettlement, status: 'accepted', sessionId });
                 } finally {
                     if (submittedLaunch.isSubmittedDraftShown()) current.setIsCreating(false);
@@ -4101,9 +4104,13 @@ export function useCreateNewSession(params: Readonly<{
                     await clearCompletedDraft(launchAttempt.attemptId);
                     if (waitsForComposerFollowUp) handOffAdmittedLaunch();
                     if (opts?.onAfterCreatedSettled && isLaunchScopeStillActive()) {
-                        reportAfterCreatedSettlement(initialInputWasNotAccepted || reopensManagedSession && opts.deferAcceptedDraftClearToDocument
-                            ? { status: 'rejected' }
-                            : { status: 'accepted', sessionId: createdSessionId });
+                        reportAfterCreatedSettlement(initialInputWasNotAccepted
+                            ? { status: 'rejected', sessionId: createdSessionId,
+                                ...(initialInputResult?.status === 'rejected' || initialInputResult?.status === 'outcomeUnknown'
+                                    ? { errorCode: initialInputResult.code } : {}) }
+                            : reopensManagedSession && opts.deferAcceptedDraftClearToDocument
+                                ? { status: 'rejected' }
+                                : { status: 'accepted', sessionId: createdSessionId });
                     }
                 }
 

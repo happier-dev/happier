@@ -103,7 +103,7 @@ type OpenDraft = ActiveView & Readonly<{
 const noAddress = { projectSourceId: null, environmentId: null };
 const inactiveDemand = { mounted: false, visible: false, focused: false };
 const activeDemand = { mounted: true, visible: true, focused: true };
-const allEnvironments = { allPages: true };
+const allEnvironments = { allPages: true } as const;
 const noCountVersions: readonly PageEditorPublishedVersion[] = [];
 const unavailable = { kind: 'unavailable' } as const;
 

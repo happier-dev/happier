@@ -36,7 +36,7 @@ const view: BrowserControlViewState = {
     adapterCapabilities: buildBrowserAdapterCapabilities({
         adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
     }),
-    target: { kind: 'externalUrl', url: 'https://site.test/shop' }, currentUrl: 'https://site.test/shop',
+    target: { kind: 'externalUrl', targetId: 'preview-target', url: 'https://site.test/shop' }, currentUrl: 'https://site.test/shop',
     pendingUrl: null, currentUrlExpiresAt: null, title: null, faviconUrl: null, loadingState: 'ready',
     loadingProgress: null, canGoBack: false, canGoForward: false, securityOrigin: 'https://site.test',
     lastError: null, openerViewId: null, adapterRefreshStatus: 'idle', adapterRefreshError: null,
@@ -64,7 +64,7 @@ it('uses only the displayed Account and managed document to pick in CSS pixels o
     });
     const before = hook.getCurrent();
     expect(execute).not.toHaveBeenCalled();
-    expect(await before.diagnostics?.picker?.({ x: 40, y: 60 })).toMatchObject({
+    expect(await before.diagnostics?.picker?.pick({ x: 40, y: 60 })).toMatchObject({
         kind: 'picked', part: { kind: 'button', target: { selector: 'role=button[name="Buy"][context="Blue row"]' },
             rect: { x: 20, y: 40, width: 80, height: 60 } },
     });
@@ -75,7 +75,7 @@ it('uses only the displayed Account and managed document to pick in CSS pixels o
     expect(hook.getCurrent()).toBe(before);
     account = { ...lifetime, scope: { ...lifetime.scope, accountId: 'other' } };
     await hook.rerender();
-    expect(await hook.getCurrent().diagnostics?.picker?.({ x: 40, y: 60 })).toEqual({ kind: 'unavailable' });
+    expect(await hook.getCurrent().diagnostics?.picker?.pick({ x: 40, y: 60 })).toEqual({ kind: 'unavailable' });
     activeView = null;
     await hook.rerender();
     expect(hook.getCurrent().diagnostics).toBeUndefined();

@@ -4130,7 +4130,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       draftScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
       targetAccountScope: scope,
     })));
-    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    const settlement = vi.fn();
+    await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
+    expect(settlement).toHaveBeenCalledWith({ status: 'rejected', sessionId: 'session-created', errorCode: code });
     expect(sessionSpawnNewActionBoundarySpy.mock.calls, JSON.stringify({ alerts: modalAlertSpy.mock.calls, rpc: harness.machineRpcSpy.mock.calls })).toHaveLength(1);
     expect(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0].initialInput).toEqual({ text: 'Keep this first prompt' });
     expect(readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' }))).toBe('Keep this first prompt');

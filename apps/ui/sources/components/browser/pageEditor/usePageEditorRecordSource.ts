@@ -73,9 +73,8 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
             const result = ProjectSourcesReadOutputV1Schema.safeParse(response.result);
             if (!result.success) return failed('invalid_action_output');
             if (!result.data.ok) return { ...failed(result.data.error), details: result.data, effectAttempted: result.data.effectAttempted };
-            const { owner } = result.data.source;
             try {
-                return ok(await prepareDeploymentVersionContent(lifetime, owner, environmentId, draft));
+                return ok(await prepareDeploymentVersionContent(lifetime, result.data.source, environmentId, draft));
             } catch (error) {
                 return readActionFailureEnvelope(error) ?? failed('deployment_content_unavailable');
             }

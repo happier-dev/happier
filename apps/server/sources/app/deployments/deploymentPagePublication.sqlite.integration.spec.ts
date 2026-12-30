@@ -7,6 +7,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import nacl from 'tweetnacl';
+import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
@@ -25,7 +26,7 @@ import { sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from '@happier
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deploymentPageFileAddress, prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import { readDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { type DeploymentVersionDraftV1, DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { enablePublicFiles } from '@/app/api/utils/enablePublicFiles';
 import { redactHttpRequestUrlForLog } from '@/utils/logging/redactHttpRequestUrlForLog';
 import { redactSentryEvent } from '@/app/monitoring/sentryLogRedaction';
@@ -220,7 +221,7 @@ describe('Deployment page publication', () => {
                     openSessionDataKeyBundleV0(decodeBase64(stored.body), reopenedKey),
                 ]).finally(() => reopenedKey.fill(0));
                 if (header.status !== 'authenticated' || body.status !== 'authenticated') throw new Error('Expected authenticated draft content');
-                const reopened = readDeploymentArtifactContentV1({
+                const reopened = readDeploymentArtifactContentV1<DeploymentVersionDraftV1>({
                     contentArtifactId: artifactId, contentHeaderVersion: revision.headerVersion, contentBodyVersion: revision.bodyVersion,
                 }, {
                     artifactId: stored.id, revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
@@ -356,8 +357,7 @@ describe('Deployment page publication', () => {
                     let draftAnswers: ReturnType<typeof createPreparedBrowserRequests> | undefined;
                     await editedPage.route('**/versions/**', route => {
                         const decision = draftAnswers?.answerRequest({ address: route.request().url(), method: route.request().method() });
-                        if (!decision || decision.kind === 'pass') return route.continue();
-                        if (decision.kind === 'block') return route.abort();
+                        if (decision?.kind !== 'answer') return decision?.kind === 'block' ? route.abort() : route.continue();
                         const { body, status, headers } = decision.answer;
                         return route.fulfill({ status, headers, body: body && Buffer.from(body.data, body.encoding) });
                     });
@@ -430,12 +430,18 @@ describe('Deployment page publication', () => {
                             openDraft: async (_environmentId, ref) => openDraft(ref),
                             save: async input => {
                                 const response = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, input);
-                                if (response.statusCode !== 200) return { ok: false, error: response.json().error };
+                                if (response.statusCode !== 200) {
+                                    const { error } = z.object({ error: z.string() }).parse(response.json());
+                                    return { ok: false, error, errorCode: error };
+                                }
                                 return { ok: true, result: DeploymentVersionWriteResultV1Schema.parse(response.json()) };
                             },
                             turnOff: async input => {
                                 const response = await action(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, input);
-                                if (response.statusCode !== 200) return { ok: false, error: response.json().error };
+                                if (response.statusCode !== 200) {
+                                    const { error } = z.object({ error: z.string() }).parse(response.json());
+                                    return { ok: false, error, errorCode: error };
+                                }
                                 return { ok: true, result: DeploymentVersionWriteResultV1Schema.parse(response.json()) };
                             },
                         };
@@ -613,7 +619,7 @@ describe('Deployment page publication', () => {
             const preparation = {
                 pages: [comparisonDraft], versionId: 'a', domainId,
                 current: null, audience: 'share', share: 40, compareWithToday: true,
-            } as const;
+            } satisfies Parameters<typeof preparePageEditorServing>[0];
             const comparison = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
                 environmentId: environment.id, key: comparisonKey, expectedRevision: null,
                 content: await storeEncrypted(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, encoded),

@@ -32,6 +32,7 @@ import { prepareDeploymentTestStart, privateTestDraft } from './testStartCompari
 const { useDeploymentTestLinks } = await import('./useDeploymentTestLinks');
 const { createDeploymentReadTransport } = await import('../deploymentReadTransport');
 const { useDeploymentChanges, useDeploymentVersionActions } = await import('./useDeploymentVersions');
+const { usePageEditorRecordSource } = await import('@/components/browser/pageEditor/usePageEditorRecordSource');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 
 describe('the Deployment Changes Home read', () => {
@@ -60,7 +61,7 @@ describe('the Deployment Changes Home read', () => {
         } });
     });
 
-    it.each(['plain', 'e2ee'] as const)('keeps a refused %s Team draft private through the App Save', async mode => {
+    it.each(['plain', 'e2ee'] as const)('keeps a refused %s Team draft private through Page Editor Save', async mode => {
         const accountId = 'team-deployer';
         const projectSourceId = 'team-project';
         const environmentId = 'team-preview';
@@ -85,7 +86,8 @@ describe('the Deployment Changes Home read', () => {
             source: { id: projectSourceId, revision: 1, name: 'Team Project', createdByAccountId: 'other', owner, audience: [] },
         } });
         await homes.setActionPolicy(serverId, ['projects.sources.read', DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1], 'ui', 'allowed');
-        const draft = { title: 'Untitled candidate', sentence: 'Only after Save', choices: [{ id: 'offer', name: 'Offer', sentence: null }] };
+        const draft = { name: 'Only after Save', pageAddress: 'https://site.test/shop', where: 'thisPage' as const,
+            versions: [{ id: 'a' as const, entries: [] }] };
         const savePath = deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1).replace(':environmentId', environmentId);
         homes.answer(serverId, savePath, {
             select: input => {
@@ -98,12 +100,12 @@ describe('the Deployment Changes Home read', () => {
                 return { status: 409, body: { ok: false, error: 'deployment_conflict' } };
             },
         });
-        const page = await renderHook(() => useDeploymentVersionActions(lifetime, projectSourceId));
+        const page = await renderHook(() => usePageEditorRecordSource(lifetime, projectSourceId, environmentId));
         try {
             await act(async () => {
-                const result = await page.getCurrent().saveDraft({ environmentId, key: 'offer', expectedRevision: null, draft });
+                const result = await page.getCurrent()!.recordForKey('offer').save(null, draft);
                 expect(result, homes.requests.map(request => request.path).join(', ')).toMatchObject({
-                    status: 'changedMeanwhile', code: 'deployment_conflict',
+                    kind: 'changed', failure: { errorCode: 'deployment_conflict' },
                 });
             });
             expect(homes.requestsFor('/v1/artifacts').filter(request => request.method === 'POST')).toHaveLength(1);

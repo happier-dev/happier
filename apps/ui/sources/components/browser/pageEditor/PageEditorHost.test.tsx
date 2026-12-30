@@ -31,7 +31,7 @@ afterEach(standardCleanup);
 const lifetime: ServerAccountScopeLifetime = { scope: { serverId: 'home', accountId: 'requester' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 const view = {
     browserSessionId: 'managed', viewId: 'shop', navigationGeneration: 1, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web',
-    target: { kind: 'externalUrl', url: 'https://site.test/shop' }, currentUrl: 'https://site.test/shop', pendingUrl: null,
+    target: { kind: 'externalUrl', targetId: 'preview-target', url: 'https://site.test/shop' }, currentUrl: 'https://site.test/shop', pendingUrl: null,
 } as const;
 
 async function browser() {

@@ -108,7 +108,7 @@ export type DeploymentArtifactDocumentV1 = Pick<z.infer<typeof ArtifactDocumentV
 export type DeploymentArtifactHeaderV1 = Omit<DeploymentArtifactDocumentV1, 'body'>;
 export type DeploymentArtifactReadResultV1<T> = { ok: true; content: T; title: string } | DeploymentArtifactReadFailureV1;
 
-export function readDeploymentArtifactContentV1<T>(reference: RetainedDeploymentArtifactContentReferenceV1, artifact: DeploymentArtifactDocumentV1 | null,
+export function readDeploymentArtifactContentV1<T>(reference: RetainedDeploymentArtifactContentReferenceV1, artifact: OpenedDeploymentArtifactV1 | null,
     expectedKind: string, contentSchema: z.ZodMiniType<T>): DeploymentArtifactReadResultV1<T> {
     const opened = readDeploymentArtifactJsonBodyV1(reference, artifact, expectedKind);
     if (!opened.ok) return opened;

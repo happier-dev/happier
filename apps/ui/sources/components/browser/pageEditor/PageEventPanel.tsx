@@ -175,7 +175,7 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
                         {choices.map((choice) => (
                             <Pressable key={choice.id} testID={`page-event.what.${choice.id}`} accessibilityRole="radio" accessibilityState={{ checked: what === choice.id, disabled: choice.off }} disabled={choice.off} onPress={() => setWhat(choice.id)}
                                 accessibilityHint={choice.id === 'submitConfirmed' && choice.off ? t('pageEditor.onlyForm') : undefined}
-                                style={({ hovered }: { hovered?: boolean }) => [styles.choice, phone ? styles.choicePhone : styles.choiceWide, hovered && what !== choice.id ? styles.choiceHover : null, what === choice.id ? styles.choiceOn : null, choice.off ? styles.choiceOff : null]}>
+                                style={state => [styles.choice, phone ? styles.choicePhone : styles.choiceWide, 'hovered' in state && state.hovered && what !== choice.id ? styles.choiceHover : null, what === choice.id ? styles.choiceOn : null, choice.off ? styles.choiceOff : null]}>
                                 <Text variant="body" emphasis="medium" style={styles.title} numberOfLines={1}>{choice.title}</Text>
                             </Pressable>
                         ))}

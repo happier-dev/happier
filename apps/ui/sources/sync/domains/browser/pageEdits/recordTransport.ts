@@ -59,10 +59,10 @@ function preparePrivateDraft(
     existing: DeploymentVersionDraftV1 | undefined,
 ): StoredDraft {
     const choicesById = new Map(existing?.choices.map(choice => [choice.id, choice]));
-    const edited = new Map(versions.map(({ id, name }) => [id, {
+    const edited = new Map<string, DeploymentVersionDraftV1['choices'][number]>(versions.map(({ id, name }) => [id, {
         id, name: name ?? '', sentence: choicesById.get(id)?.sentence ?? null,
     }]));
-    const previouslyEdited = new Set(existing?.pageEditor?.versions.map(version => version.id));
+    const previouslyEdited = new Set<string>(existing?.pageEditor?.versions.map(version => version.id));
     const choices = (existing?.choices ?? []).flatMap(choice => {
         const updated = edited.get(choice.id);
         edited.delete(choice.id);

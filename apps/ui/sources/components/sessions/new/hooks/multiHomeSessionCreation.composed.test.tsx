@@ -717,6 +717,7 @@ describe('multi-Home Session creation composition', () => {
         dockedHost?: import('../navigation/newSessionHost').NewSessionEmbeddedHost;
         launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
         projectContext?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['projectContext'];
+        submissionCheckout?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['submissionCheckout'];
     }>) {
         await arrangeProductionCreateBoundary(params);
         const draftId = params.draftId ?? crypto.randomUUID();
@@ -730,6 +731,8 @@ describe('multi-Home Session creation composition', () => {
         function useModel() {
             const model = useNewSessionScreenModel({
                 draftId: params.draftId ?? draftId, projectContext: params.projectContext, launchHandOffRef: params.launchHandOffRef,
+                ...(params.submissionCheckout ? { submissionCheckout: params.submissionCheckout,
+                    fixedDirectoryIntent: { kind: 'path', path: params.submissionCheckout.rootPath } } : {}),
             });
             // Mount the same controller and imperative handoff as the launch
             // surface; this fixture omits presentation, not preparation logic.
@@ -6700,7 +6703,7 @@ describe('multi-Home Session creation composition', () => {
         const directory = '/workspace/project';
         const otherWorktree = '/workspace/project/.dev/worktree/other';
         async function openWorktreeComposer(options: Readonly<{ git: boolean | 'unknown' | 'no commit'; presetCheckout?: 'create_worktree' | 'reuse_workspace';
-            accountDefault?: boolean; checkoutCreationDraft?: null; listUnread?: true }>) {
+            accountDefault?: boolean; checkoutCreationDraft?: null; listUnread?: true; useProjectCheckout?: true }>) {
             const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
             const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
@@ -6740,7 +6743,10 @@ describe('multi-Home Session creation composition', () => {
                 ...(options.checkoutCreationDraft === null ? { checkoutCreationDraft: null } : {}),
                 acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
             } });
-            const open = () => renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId, draftId });
+            const open = () => renderProductionCreateCaller({
+                activeServerId: scope.serverId, targetServerId: scope.serverId, draftId,
+                ...(options.useProjectCheckout ? { submissionCheckout: { serverId: scope.serverId, machineId: 'machine-b', rootPath: directory } } : {}),
+            });
             const settings = { ...storage.getState().settings,
                 newSessionDefaultCheckoutModeV1: options.accountDefault ? 'git_worktree' : 'current_path' };
             storage.getState().applySettings(settings as never, 1);
@@ -6754,7 +6760,9 @@ describe('multi-Home Session creation composition', () => {
                 socketBoundary.result = { type: 'success', disposition: 'created', sessionId: 'created-in-worktree',
                     executionTarget: { serverId: scope.serverId, machineId: 'machine-b' }, organizationPlacement: { folderId: null, tagIds: [] },
                     initialInput: { status: 'accepted', localId: 'original-composer-input' } };
-                await act(async () => { await readProductionCreateAction(from.getCurrent())(); });
+                const submit = options.useProjectCheckout ? from.getCurrent().checkoutSubmission?.submit : readProductionCreateAction(from.getCurrent());
+                if (!submit) throw new Error('Expected the composer to admit Send in the Project checkout');
+                await act(async () => { await submit({}); });
                 await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
                 return SessionSpawnNewInputV2Schema.parse(sessionSpawnCalls()[0]?.input).checkoutCreationDraft ?? null;
             };
@@ -6765,6 +6773,7 @@ describe('multi-Home Session creation composition', () => {
             ['a Preset that says New worktree', { git: true, presetCheckout: 'create_worktree' }, 'new'],
             ['a Preset sent before the App has read it', { git: true, presetCheckout: 'create_worktree', listUnread: true }, 'automatic'],
             ['the Account default', { git: true, accountDefault: true }, 'new'],
+            ['the exact Project checkout over the Account default', { git: true, accountDefault: true, useProjectCheckout: true }, 'folder'],
             ['a Preset that keeps the folder, over the Account default', { git: true, accountDefault: true, presetCheckout: 'reuse_workspace' }, 'folder'],
             ['the same folder chosen for this start, over the Account default', { git: true, accountDefault: true, checkoutCreationDraft: null }, 'folder'],
             ['nothing saved', { git: true }, 'folder'],

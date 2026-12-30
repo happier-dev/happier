@@ -15,10 +15,11 @@ export function createPageWriting(document: Document, pauseObservation: () => ()
     };
     let active: Writing | null = null;
 
-    function start(selectionId: string, element: Element, point: PageEditorPoint): PageEditorPreviewReply {
+    function start(selectionId: string, candidate: Element, point: PageEditorPoint): PageEditorPreviewReply {
         if (active) return unavailable;
-        if (!isPageEditTextElement(document, element) || isSensitiveElement(element)
-            || element.childElementCount || !element.textContent?.trim()) return { kind: 'differentPart' };
+        if (!isPageEditTextElement(document, candidate) || isSensitiveElement(candidate)
+            || candidate.childElementCount || !candidate.textContent?.trim()) return { kind: 'differentPart' };
+        const element = candidate;
 
         const previous = Array.from(element.childNodes);
         const editable = element.getAttribute('contenteditable');
@@ -27,7 +28,8 @@ export function createPageWriting(document: Document, pauseObservation: () => ()
         const events = new window.AbortController();
         const { signal } = events;
         const resumeObservation = pauseObservation();
-        const { promise: result, resolve } = Promise.withResolvers<PageEditorPreviewReply>();
+        let resolve!: (reply: PageEditorPreviewReply) => void;
+        const result = new Promise<PageEditorPreviewReply>(settle => { resolve = settle; });
         function finish(save: boolean) {
             if (signal.aborted) return;
             events.abort();
