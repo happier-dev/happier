@@ -18,8 +18,8 @@ clear answer about whether a feature is available, it treats it as unavailable.
 That is why a feature can seem to vanish when a server is unreachable, and why
 a misconfigured self-hosted server hides features rather than half-enabling them.
 
-There are 167 features in the catalog. 30 of them have a switch you can
-reach; the other 137 are decided before you get there.
+There are 168 features in the catalog. 30 of them have a switch you can
+reach; the other 138 are decided before you get there.
 
 ## Features you can turn on yourself
 
@@ -217,6 +217,7 @@ behaviour but still needs the server to advertise the capability.
 | `usage.compactBatch` | Compact Usage batch delivery and grouped client-side pricing operands. | server | — | — |
 | `voice.happierVoice` | Happier-hosted voice backend availability (server-configured voice). | server | `voice` | — |
 | `workflows.hostedEscrow` | This Home can hold encrypted Workflows for an Account while its computers are offline (it has a storage sealing keyring). | server | `workflows` | — |
+| `workflows.reviewOriginRun` | This Home accepts and filters Review provenance by the Run that opened the comparison. | server | `workflows` | — |
 
 Where a feature depends on another, both must be enabled — enabling the
 dependant alone does nothing.
