@@ -1,26 +1,22 @@
-import { InternalTaskListOutputSchema, type InternalTaskListOutput } from '@happier-dev/protocol/actions/internalTaskActions';
-import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { readApprovalArtifactHeaderListFactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { matchesOwnApprovalRequestArtifactIdV1 } from '@happier-dev/protocol/approvals/creation';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions';
 import { isDiscussionPostActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { deriveDiscussionTaskReturnLocalIdV1 } from '@happier-dev/protocol/discussions/content';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { registerActivePluginAccountDataChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useSessionDisplayNameProjections, useStorage } from '@/sync/domains/state/storage';
 import { useSessionApprovalArtifactDiscovery } from '@/sync/store/hooks';
-import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { useAccountTaskInventory, type AccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import { useDiscussionManagedWorkflowRuns } from './useDiscussionManagedWorkflowRuns';
 
-type TaskInventory = Extract<InternalTaskListOutput, { status: 'ok' }>;
-type Task = TaskInventory['todos'][number];
+type Task = AccountTaskInventory['todos'][number];
 type WorkTarget = Readonly<{
     discussion: DiscussionAddressV1 | null;
     accountLifetime: ServerAccountScopeLifetime;
@@ -31,7 +27,6 @@ type LinkedTask = Readonly<{
     entry: TriageEntryRefV1;
     title: string;
     state: Task['state'];
-    readiness: Task['readiness'];
     mine: boolean;
     createdAt: number;
     /** How many messages its notes quote. */
@@ -42,11 +37,8 @@ type LinkedTask = Readonly<{
 }>;
 type TaskRead = { status: 'idle' | 'loading' | 'ready' | 'unavailable'; tasks: readonly LinkedTask[] };
 const EMPTY_TASKS: readonly LinkedTask[] = Object.freeze([]);
-const IDLE: TaskRead = { status: 'idle', tasks: EMPTY_TASKS };
-const LOADING: TaskRead = { status: 'loading', tasks: EMPTY_TASKS };
-const UNAVAILABLE: TaskRead = { status: 'unavailable', tasks: EMPTY_TASKS };
 
-function linkedSessionIds(task: Task, ownerAccountId: string, scope: TaskInventory['scope']): string[] {
+function linkedSessionIds(task: Task, ownerAccountId: string, scope: AccountTaskInventory['scope']): string[] {
     const ids = new Set<string>();
     for (const [id, link] of Object.entries(task.linkedSessions ?? {})) {
         if (link.session) {
@@ -66,7 +58,7 @@ export function countQuotedMessages(notes: string | undefined): number {
     return (notes ?? '').split(/\n{2,}/u).filter(block => /^> \*\*.+\*\*$/u.test(block.split('\n', 1)[0]!)).length;
 }
 
-function projectLinkedTasks(inventory: TaskInventory, discussionId: string, serverId: string): readonly LinkedTask[] {
+function projectLinkedTasks(inventory: AccountTaskInventory, discussionId: string, serverId: string): readonly LinkedTask[] {
     const { accountId } = inventory.scope;
     return inventory.todos.flatMap(task => {
         if (task.discussion?.discussionId !== discussionId
@@ -79,7 +71,6 @@ function projectLinkedTasks(inventory: TaskInventory, discussionId: string, serv
             entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.id, owner === accountId ? undefined : owner) },
             title: task.title,
             state: task.state,
-            readiness: task.readiness,
             mine,
             latestReturn: mine && returned && returned.version > 0 ? {
                 sessionId: returned.by.sessionId,
@@ -95,66 +86,15 @@ function projectLinkedTasks(inventory: TaskInventory, discussionId: string, serv
     });
 }
 
-/** Read the captured Account's admitted Task inventory once, then follow its content-free pushes. */
 export function useDiscussionLinkedTasks({ discussion, accountLifetime, enabled }: WorkTarget): TaskRead {
     const usable = enabled && discussion !== null && accountLifetime.isCurrent()
         && areServerProfileIdentifiersEquivalent(discussion.serverId, accountLifetime.scope.serverId);
     const discussionId = usable ? discussion.discussionId : null;
     const serverId = usable ? discussion.serverId : null;
-    const [snapshot, setSnapshot] = React.useState<{
-        lifetime: ServerAccountScopeLifetime;
-        discussionId: string;
-        read: TaskRead;
-    } | null>(null);
-    React.useEffect(() => {
-        if (discussionId === null || serverId === null || !accountLifetime.isCurrent()) return;
-        const controller = new AbortController();
-        const { signal } = controller;
-        const lifetime = accountLifetime;
-        const execute = scopedHomeActionExecutor(lifetime.scope);
-        let reading = false;
-        let pending = false;
-        const current = () => !signal.aborted && lifetime.isCurrent();
-        const commit = (read: TaskRead) => {
-            if (current()) setSnapshot({ lifetime, discussionId, read });
-        };
-        const refresh = async () => {
-            pending = true;
-            if (reading || !current()) return;
-            reading = true;
-            try {
-                while (pending && current()) {
-                    pending = false;
-                    try {
-                        const answer = await execute(INTERNAL_TASK_LIST_ACTION_ID_V1, {}, { surface: 'ui', authority: 'present_user', signal });
-                        if (pending) continue;
-                        const result = answer.ok ? InternalTaskListOutputSchema.safeParse(answer.result) : null;
-                        commit(result?.success && result.data.status === 'ok'
-                            ? { status: 'ready', tasks: projectLinkedTasks(result.data, discussionId, serverId) } : UNAVAILABLE);
-                    } catch {
-                        if (!pending) commit(UNAVAILABLE);
-                    }
-                }
-            } finally {
-                reading = false;
-            }
-        };
-        const watch = registerActivePluginAccountDataChangeWatch({ pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
-            selection: { kind: 'internalTasks' }, lifetime, onInvalidated: () => { void refresh(); } });
-        const retirement = lifetime.onRetire(() => {
-            controller.abort();
-            setSnapshot(null);
-        });
-        commit(LOADING);
-        void refresh();
-        return () => {
-            controller.abort();
-            retirement.dispose();
-            watch.dispose();
-        };
-    }, [accountLifetime, discussionId, serverId]);
-    if (discussionId === null) return IDLE;
-    return snapshot?.lifetime === accountLifetime && snapshot.discussionId === discussionId ? snapshot.read : LOADING;
+    const read = useAccountTaskInventory(usable ? accountLifetime : null);
+    return React.useMemo(() => read.status === 'ready' && discussionId !== null && serverId !== null
+        ? { status: 'ready', tasks: projectLinkedTasks(read.inventory, discussionId, serverId) }
+        : { status: read.status, tasks: EMPTY_TASKS }, [read, discussionId, serverId]);
 }
 
 /** The shared inventory discovers settled headers on reopen and follows approval pushes. */

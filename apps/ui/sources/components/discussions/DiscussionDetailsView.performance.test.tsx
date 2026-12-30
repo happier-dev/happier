@@ -4288,6 +4288,101 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
     },
 );
 
+it('shares Task reads across open and reopened Discussions with Details closed', async () => {
+    const { serverId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { buildTaskResourceChangeEntityIdV1, TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const { TaskResourceSelectionV1Schema } = await import('@happier-dev/protocol/todos/taskResourceV1');
+    const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { t } = await import('@/text');
+    const first = 'committed-thread';
+    const second = 'second-thread';
+    const create = (id: string) => client.create({ creationLocalId: id, messageLocalId: `${id}-root`, title: id,
+        content: { v: 1, parts: [{ t: 'text', text: 'Can we check the receipt?' }] } });
+    expect((await create(first)).kind).toBe('succeeded');
+    answerDiscussionThreadForTests(homes, serverId, { discussionId: second, loseCreate: false, loseFirstRejoin: false });
+    expect((await create(second)).kind).toBe('succeeded');
+
+    const makeTask = (taskId: string, title: string, version: number, discussionId = first) => {
+        const createdAt = fixture.messages[0]!.createdAt + 1;
+        return { ownerAccountId: 'alice', taskId, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version,
+            content: { t: 'plain', v: { id: taskId, title, notes: '> **Alice**\n> Can we check the receipt?',
+                done: version > 1, createdAt, updatedAt: createdAt + version, discussion: { serverId, discussionId } } } };
+    };
+    const tasks = [makeTask('receipt', 'Check the receipt', 1), makeTask('invoice', 'Check the invoice', 1, second)];
+    const reads: Array<unknown> = [];
+    homes.answer(serverId, 'GET /v1/tasks', { select: (_input, { url }) => {
+        const query = new URL(url).searchParams.get('selection');
+        const selection = query ? TaskResourceSelectionV1Schema.parse(JSON.parse(query)) : null;
+        reads.push(selection);
+        return { body: TaskResourcesListResponseV1Schema.parse(selection
+            ? { selectionApplied: true, tasks: tasks.filter(task => selection.tasks.some(address =>
+                address.taskId === task.taskId && address.ownerAccountId === task.ownerAccountId)) }
+            : { tasks }) };
+    } });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+    function PaneControls() { pane.current = useAppPaneScope(`discussion:${first}`); return null; }
+    const show = (...ids: string[]) => <>{ids.map(id => <AppPaneProvider key={id}>
+        {id === first && <PaneControls />}
+        <DiscussionPaneHost discussionId={id} scope={scope} main={
+            <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: id }} active standaloneSurface />
+        } />
+    </AppPaneProvider>)}</>;
+    const screen = await renderScreen(show(first));
+    const row = (taskId: string) => screen.findByTestId(`session-discussion-made-task-${internalTaskLocalRefV1(taskId).entryId}`);
+    const changed = (taskId: string, cursor: number) => publishActivePluginCollectionChanges([{
+        cursor, kind: 'kv', changedAt: cursor, entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: 'alice', taskId }),
+    }], undefined, scope);
+    const selected = (taskId: string) => ({ kind: 'ids', tasks: [{ ownerAccountId: 'alice', taskId }] });
+    try {
+        await vi.waitFor(() => {
+            expect(row('receipt')).not.toBeNull();
+            expect(screen.getTextContent(row('receipt')!)).toContain('Check the receipt');
+            expect(screen.getTextContent(row('receipt')!)).toContain(t('session.collaboration.discussion.work.youMadeFrom', { count: 1 }));
+        });
+        expect(reads).toEqual([null]);
+        expect(row('invoice')).toBeNull();
+        expect(screen.findByTestId('discussion-details-tab')).toBeNull();
+
+        await screen.update(show(first));
+        await act(async () => screen.root.findByType(AgentInput).props.onChangeText?.('Draft'));
+        expect(screen.root.findByType(AgentInput).props.value).toBe('Draft');
+        await act(async () => { pane.current!.openRight({ tabId: 'discussionDetails' }); });
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-details-tab')).not.toBeNull());
+        await act(async () => { pane.current!.closeRight(); });
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-details-tab')).toBeNull());
+        expect(reads).toEqual([null]);
+
+        await screen.update(show(first, second));
+        await vi.waitFor(() => expect(row('invoice')).not.toBeNull());
+        expect(reads).toEqual([null]);
+
+        await act(async () => {
+            tasks[0] = makeTask('receipt', 'Receipt checked', 2);
+            changed('receipt', 10);
+        });
+        await vi.waitFor(() => expect(screen.getTextContent(row('receipt')!)).toContain('Receipt checked'));
+        expect(reads).toEqual([null, selected('receipt')]);
+
+        await act(async () => {
+            tasks.push(makeTask('follow-up', 'File the receipt', 1));
+            changed('follow-up', 11);
+        });
+        await vi.waitFor(() => expect(row('follow-up')).not.toBeNull());
+        expect(reads).toEqual([null, selected('receipt'), selected('follow-up')]);
+
+        await screen.update(show());
+        await screen.update(show(second));
+        await vi.waitFor(() => expect(row('invoice')).not.toBeNull());
+        expect(reads).toEqual([null, selected('receipt'), selected('follow-up')]);
+        expect(row('receipt')).toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups in Discussion Details (%s)', async contents => {
     const { serverId, serverIdentityId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { t } = await import('@/text');
