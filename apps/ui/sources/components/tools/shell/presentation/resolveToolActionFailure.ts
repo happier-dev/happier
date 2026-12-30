@@ -31,7 +31,7 @@ const REFUSAL_CODES: ReadonlySet<string> = new Set([
     'unsupported_action', 'permission_denied', 'credential_scope_denied', 'action_disabled', 'feature_disabled', 'present_user_required',
     'subtree_denied', 'action_scope_restricted', 'policy_denied_field', 'target_declined', 'denied', 'workspace_write_denied',
     'run_access_denied', 'review_comment_permission_denied', 'review_comment_account_custody_denied',
-    'codex_tool_restriction_unsupported_auth',
+    'codex_tool_restriction_unsupported_auth', 'permission_exceeds_ceiling',
 ]);
 const REFUSAL_CAUSES: ReadonlySet<string> = new Set(['external_authorization_refused']);
 
@@ -92,7 +92,9 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
             ? t('actionConfirmations.turnedOffShortMessage') : failure.message,
         ...(failure.messageTrust ? { messageTrust: failure.messageTrust } : {}),
         summary: runGivesReason ? null : featureSummary ?? formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
-            ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth') : resolveCauseSummary(failure.cause))
+            ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth')
+            // The general sentence tells a person to choose a lower mode; here an Agent asked, for example while its plan waits.
+            : failure.code === 'permission_exceeds_ceiling' ? t('toolView.actionOutcome.cause.beyondAgentMode') : resolveCauseSummary(failure.cause))
             ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
     };
 }

@@ -12648,6 +12648,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       cause: {
         outsideAgentSessions: "To nie jest sesja tego agenta",
         unverifiedAgentAccess: "Nie można potwierdzić dostępu tego agenta",
+        beyondAgentMode: 'Ten agent nie może teraz tego zrobić',
         authorizationRefused: "Autoryzacja została odrzucona",
         machineManageRequired: 'Ta Akcja wymaga uprawnienia zarządzania tą Maszyną.',
         toolPolicyUnsupportedAuth: "Codex nie może zastosować uprawnień narzędzi tego uruchomienia przy wybranej metodzie logowania.",

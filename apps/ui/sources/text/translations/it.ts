@@ -13040,6 +13040,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       cause: {
         outsideAgentSessions: "Non è una sessione di questo Agent",
         unverifiedAgentAccess: "Impossibile confermare l’accesso di questo Agent",
+        beyondAgentMode: 'Questo Agent non può farlo in questo momento',
         authorizationRefused: "L’autorizzazione è stata rifiutata",
         machineManageRequired: 'Questa Azione richiede il permesso di gestione su questa Macchina.',
         toolPolicyUnsupportedAuth: "Codex non può applicare i permessi degli strumenti di questa esecuzione con il metodo di accesso selezionato.",

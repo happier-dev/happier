@@ -12669,6 +12669,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       cause: {
         outsideAgentSessions: "Не сессия этого агента",
         unverifiedAgentAccess: "Не удалось подтвердить доступ этого агента",
+        beyondAgentMode: 'Сейчас этому агенту это не разрешено',
         authorizationRefused: "Авторизация отклонена",
         machineManageRequired: 'Для этого действия нужен доступ «Управление» к этой машине.',
         toolPolicyUnsupportedAuth: "Codex не может применить разрешения инструментов этого запуска с выбранным способом входа.",

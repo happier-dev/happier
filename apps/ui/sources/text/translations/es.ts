@@ -12810,6 +12810,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       cause: {
         outsideAgentSessions: "No es una sesión de este Agent",
         unverifiedAgentAccess: "No se pudo confirmar el acceso de este Agent",
+        beyondAgentMode: 'Este Agent no puede hacer esto ahora mismo',
         authorizationRefused: "Se rechazó la autorización",
         machineManageRequired: 'Esta Acción necesita permiso de gestión en esta Máquina.',
         toolPolicyUnsupportedAuth: "Codex no puede aplicar los permisos de herramientas de esta ejecución con el método de inicio de sesión seleccionado.",

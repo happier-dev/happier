@@ -12815,6 +12815,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           cause: {
             outsideAgentSessions: "Keine Session dieses Agents",
             unverifiedAgentAccess: "Zugriff dieses Agents nicht bestätigt",
+            beyondAgentMode: 'Dieser Agent darf das im Moment nicht',
             authorizationRefused: "Die Autorisierung wurde abgelehnt",
             machineManageRequired: 'Diese Aktion benötigt Verwaltungszugriff auf diesen Rechner.',
             toolPolicyUnsupportedAuth: "Codex kann die Werkzeugberechtigungen dieses Laufs mit der gewählten Anmeldemethode nicht anwenden.",

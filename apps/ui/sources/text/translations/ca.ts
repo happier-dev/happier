@@ -12123,6 +12123,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           cause: {
             outsideAgentSessions: "No és una sessió d’aquest Agent",
             unverifiedAgentAccess: "No s’ha pogut confirmar l’accés d’aquest Agent",
+            beyondAgentMode: 'Aquest Agent no ho pot fer ara mateix',
             authorizationRefused: "S’ha rebutjat l’autorització",
             machineManageRequired: 'Aquesta Acció necessita permís de gestió en aquesta Màquina.',
             toolPolicyUnsupportedAuth: "Codex no pot aplicar els permisos d’eines d’aquesta execució amb el mètode d’inici de sessió seleccionat.",
