@@ -1472,28 +1472,26 @@ test('a worker whose disk gets short removes the contents that no run used for h
   write('gone.txt', 'something else');
   // Where the disk of these tests is short itself, the first run has already looked.
   rmSync(join(worker, '.happier-stack/run/trimmed-files'), { force: true });
-  // The time of the last use can't be set, so the look for it is turned around: what was used within 6 hours goes.
+  // The time of the last use can't be set, so the look for it is turned around: what was used within an hour goes.
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 50000000 0% /\n', { mode: 0o755 });
-  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nPATH="${PATH#*:}"\ncase "$*" in "files -type f -links 1 -cmin +360 -delete") exec find files -type f -links 1 -cmin -360 -delete ;; esac\nexec find "$@"\n', { mode: 0o755 });
+  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nPATH="${PATH#*:}"\ncase "$*" in "files -type f -links 1 -cmin +60 -delete") exec find files -type f -links 1 -cmin -60 -delete ;; esac\nexec find "$@"\n', { mode: 0o755 });
   const { status, stderr } = run('--target=w', '--', 'true'); assert.equal(status, 0, stderr);
   for (let tries = 0; tries < 50 && existsSync(kept); tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
   assert.ok(!existsSync(kept));
 });
 
-test('a worker with little disk left keeps only the newest of what runs translated, and contents for an hour', { skip }, async t => {
+test('a worker with little disk left keeps only the newest of what runs translated', { skip }, async t => {
   const { base, run, worker } = checkout(t);
   const state = join(worker, '.happier-stack/run'), kept = join(state, 'cache/kept');
   assert.equal(run('--target=w', '--', 'true').status, 0);
   mkdirSync(join(state, 'cache'), { recursive: true });
   writeFileSync(kept, ''); truncateSync(kept, 5e9);
-  writeFileSync(join(base, 'worker-bin/find'), `#!/bin/sh\nPATH="\${PATH#*:}"\ncase "$*" in *cmin*) echo "$*" >>${base}/looked ;; esac\nexec find "$@"\n`, { mode: 0o755 });
-  for (const [free, minutes, stays] of [[50, 360, true], [30, 60, false]]) {
+  for (const [free, stays] of [[50, true], [30, false]]) {
     writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh\necho head; echo disk 0 0 ${free}000000 0% /\n`, { mode: 0o755 });
-    for (const mark of ['trimmed-files', 'trimmed-cache']) rmSync(join(state, mark), { force: true });
+    rmSync(join(state, 'trimmed-cache'), { force: true });
     const { status, stderr } = run('--target=w', '--', 'sh', '-c', 'sleep 1'); assert.equal(status, 0, stderr);
     for (let tries = 0; tries < 50 && existsSync(kept) && !stays; tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(existsSync(kept), stays);
-    assert.match(readFileSync(join(base, 'looked'), 'utf8').trim().split('\n').at(-1), new RegExp(`-cmin \\+${minutes} `));
   }
 });
 

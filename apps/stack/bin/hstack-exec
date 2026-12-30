@@ -411,15 +411,16 @@ trim_cache() { # mark bytes folders...
 # Removes what runs kept and none used lately. Started with every run, and whenever a launcher asks this worker for room: one
 # that is full, or that is set to take no runs, would otherwise keep up to 24 GB and never get room again.
 # What a run uses it holds by links of its own, so a kept file can go at any time. Beside the run and every ten minutes:
-# on 28 December 2026 looking took 6 seconds on a full worker, and deleting the 16 GB that no run had used for 6 hours 90.
+# on 28 December 2026 looking took 6 seconds on a full worker, and deleting 16 GB 90. What no run used for an hour is sent
+# again when one needs it: two days later 8 such GB closed the places for large runs.
 trim_kept() {
   cd "$HOME/.happier-stack/run" 2>/dev/null || return 0
-  # Below 40 GB both keep less: on 30 December 2026 they held 24 GB of a disk with 10 free, and runs need 20 to start.
-  local left most=12e9 unused=360; left=$(free_disk_mb .); [ "$left" -ge 40000 ] || { most=4e9; unused=60; }
+  # Below 40 GB the cache keeps less: on 30 December 2026 a disk had 10 GB free, and runs need 20 to start.
+  local left most=12e9; left=$(free_disk_mb .); [ "$left" -ge 40000 ] || most=4e9
   if [ "$left" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
     # Those with more links are in the folder of a place, and deleting them would free nothing.
     touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null)
-    nice find files -type f -links 1 -cmin "+$unused" -delete </dev/null >/dev/null 2>&1 &
+    nice find files -type f -links 1 -cmin +60 -delete </dev/null >/dev/null 2>&1 &
   fi
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache "$most" cache
