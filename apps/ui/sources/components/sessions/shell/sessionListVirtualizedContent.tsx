@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewToken } from 'react-native';
+import { Platform, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewStyle, type ViewToken } from 'react-native';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
@@ -35,11 +35,10 @@ type SessionListLayoutEvent = Readonly<{
 }>;
 
 const WEB_LIST_SCROLL_EVENT_THROTTLE_MS = 32;
-/**
- * Rows grow and shrink with what they say (Lines 2 and 3, owner D3 11-19): a row changing height above the viewport
- * keeps what is on screen in place. Data changes are not anchored, so new work arriving at the top shows as before.
- */
+// Anchor row height changes above a scrolled viewport. The retention owner handles membership changes.
 const SESSION_LIST_MAINTAIN_VISIBLE_CONTENT_POSITION = Object.freeze({ size: true, data: false });
+// Keep browser anchoring off even at the top, where Legend's own compensation is disabled.
+const SESSION_LIST_WEB_SCROLL_STYLE: ViewStyle & { overflowAnchor: 'none' } = { overflowAnchor: 'none' };
 const NATIVE_LIST_SCROLL_EVENT_THROTTLE_MS = 16;
 // Row taps must work while the session-search keyboard is open ('handled'), and a
 // deliberate list drag dismisses it. Interactive dismissal is iOS-only behaviour.
@@ -259,10 +258,22 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
         overscan: false,
         readContentNode: () => leadingRef.current,
     }) : null, [hasLeading]);
+    const isWeb = Platform.OS === 'web';
+    // Legend can treat the first measured header as a resize above the viewport and hide it.
+    // Web readers at the top stay there. A remount with a retained offset already has a place to hold.
+    const [scrolledFromTop, setScrolledFromTop] = React.useState(() => (props.initialScrollOffset ?? 0) > 0);
+    const scrolledFromTopRef = React.useRef(scrolledFromTop);
     const onScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        if (isWeb) {
+            const nextScrolledFromTop = event.nativeEvent.contentOffset.y > 0;
+            if (nextScrolledFromTop !== scrolledFromTopRef.current) {
+                scrolledFromTopRef.current = nextScrolledFromTop;
+                setScrolledFromTop(nextScrolledFromTop);
+            }
+        }
         headerViewport?.onScroll(event);
         props.onScroll?.(event);
-    }, [headerViewport, props.onScroll]);
+    }, [headerViewport, isWeb, props.onScroll]);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         headerViewport?.onLayout(event);
         props.onLayout?.(event);
@@ -331,7 +342,6 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
         rowDensity, showDrafts: props.showDrafts, draftsEmptyBody, onlyItem,
         viewContext: props.viewContext, first: firstSupportingGroup,
     }), [draftsEmptyBody, firstSupportingGroup, onlyItem, props.showDrafts, props.viewContext, rowDensity]);
-    const isWeb = Platform.OS === 'web';
     // Plays the captured glide once the nodes of the chosen layout are committed and laid out.
     React.useLayoutEffect(() => {
         if (!isWeb || !props.layout || !hasPendingSessionListLayoutFlight()) return;
@@ -352,14 +362,15 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
             getItemType={getNodeType as any}
             getEstimatedItemSize={getEstimatedNodeSize as any}
             contentContainerStyle={contentContainerStyle as any}
-            onScroll={headerViewport ? onScroll : props.onScroll}
+            onScroll={isWeb || headerViewport ? onScroll : props.onScroll}
             onScrollBeginDrag={props.onScrollBeginDrag}
             onScrollEndDrag={props.onScrollEndDrag}
             onMomentumScrollBegin={props.onMomentumScrollBegin}
             onMomentumScrollEnd={props.onMomentumScrollEnd}
             onEndReached={props.onEndReached}
             onEndReachedThreshold={0.4}
-            maintainVisibleContentPosition={SESSION_LIST_MAINTAIN_VISIBLE_CONTENT_POSITION}
+            style={isWeb ? SESSION_LIST_WEB_SCROLL_STYLE : undefined}
+            maintainVisibleContentPosition={(!isWeb || scrolledFromTop) && SESSION_LIST_MAINTAIN_VISIBLE_CONTENT_POSITION}
             refreshControl={isWeb ? undefined : props.nativeRefreshControl}
             webScrollHandlers={isWeb
                 ? ({

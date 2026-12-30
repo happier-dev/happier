@@ -927,6 +927,22 @@ describe('session list web window while row and header heights change', () => {
     }
   });
 
+  it('anchors header growth only after scrolling away from the top', async () => {
+    await renderList({ phase: 'placeholders', leadingHeight: 0 });
+    const scroller = Array.from(container.querySelectorAll('div')).find(isScroller)!;
+
+    await renderList({ phase: 'placeholders', leadingHeight: 96 });
+    expect(scroller.scrollTop).toBe(0);
+
+    await scrollTo(300);
+    await renderList({ phase: 'placeholders', leadingHeight: 0 });
+    expect(scroller.scrollTop).toBe(204);
+
+    await scrollTo(0);
+    await renderList({ phase: 'placeholders', leadingHeight: 96 });
+    expect(scroller.scrollTop).toBe(0);
+  });
+
   it('keeps a row under every part of the viewport after the header grows and rows hydrate', async () => {
     await renderList({ phase: 'placeholders', leadingHeight: 0 });
     // The reader scrolls through the list, so every window is measured at its placeholder layout.
