@@ -13,7 +13,7 @@ export type TriageJobRead = TriageJobContext & Readonly<{
   failure: string | null;
   activity: ReadonlyMap<string, TriageJobPieceActivity>;
 }>;
-const EMPTY_JOB: TriageJobContext = { model: null, parent: null, job: null, path: [] };
+const EMPTY_JOB: TriageJobContext = { key: null, model: null, parent: null, job: null, path: [] };
 
 export function useTriageJob(input: Readonly<{
   entryRef: TriageEntryRefV1 | null;

@@ -11,6 +11,7 @@ import type { TriageDataActionContext } from '../../../actions/dataContext.js';
 import { TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
+import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
 import { TriageTaskStory } from '../taskStory.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,12 +29,13 @@ function task(id: string, title: string, fields: Partial<Task> = {}): Task {
   return { id, title, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, ...fields };
 }
 
-async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner') {
+async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>) {
   const scope = { serverId: 'home', accountId: viewer };
   let todos = [...inventory];
   let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
   let lists = 0;
   let refuseEdit = false;
+  const opens: unknown[] = [];
   const edits: Writes = [];
   const creates: Writes = [];
   const list = (items: Task[] = todos): TaskList => ({ status: 'ok', scope, todos: items, undoneOrder: [], completedOrder: [] });
@@ -53,7 +55,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   const { ref, source } = await observe(open);
   const relations = source.snapshot.relations;
   const surface = defineUiSurface(() => (
-    <TriageTaskStory entryRef={ref} sourceInstanceId={sourceInstanceId} hasParent={relations?.parent != null}
+    <TriageTaskStory entryRef={address ?? ref} sourceInstanceId={sourceInstanceId} hasParent={relations?.parent != null}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
@@ -75,7 +77,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       { dataClient: dataClient as PluginUiDataClient }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-    handlers: { async executeAction({ action, input }) {
+    handlers: { openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
       if (action === 'tasks.internal.list') {
         lists += 1;
         return list();
@@ -105,7 +107,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, edits, creates, refuseEdits: () => { refuseEdit = true; },
+  return { listReads: () => lists, opens, edits, creates, refuseEdits: () => { refuseEdit = true; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
 
@@ -135,6 +137,8 @@ it('opens a job’s picture and phases, while an ordinary Task keeps its source 
     expect(section('triage-job-picture').querySelector('svg path[d^="M"]')).not.toBeNull();
     expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
     expect(section('triage-job-sub-tasks').textContent).toContain(empty.title);
+    await act(async () => { section('triage-job-sub-tasks').querySelector<HTMLElement>(`[aria-label^="${build.title}"]`)!.click(); });
+    expect(ui.opens).toEqual([TRIAGE_TASK_DETAIL_DESTINATION_V1]);
   } finally { await ui.dispose(); }
   const ordinary = task('ordinary', 'Ordinary task');
   const leaf = await openStory(ordinary, [ordinary]);
@@ -151,6 +155,22 @@ it('keeps a phase open while its only child is ready for review', async () => {
     expect(section('triage-job-path').textContent).toContain(job.title);
     expect(section('triage-job-sub-tasks').textContent).toMatch(/ready for review/i);
     expect(section('triage-job-top').textContent).toMatch(/0 of 1 done/i);
+  } finally { await ui.dispose(); }
+});
+
+it('knows an empty phase by the address a shared link carries', async () => {
+  const ui = await openStory(empty, [job, build, review, empty], 'owner', internalTaskRef(empty.id, 'owner', 'recipient'));
+  try {
+    expect(section('triage-job-path').textContent).toContain(job.title);
+    expect(section('triage-job-sub-tasks').textContent).toMatch(/nothing in it yet/i);
+  } finally { await ui.dispose(); }
+});
+
+it('names what waits for a piece opened by such an address', async () => {
+  const later = task('later', 'Write the news', { parentId: build.id, blockedBy: [review.id] });
+  const ui = await openStory(review, [job, build, review, later], 'owner', internalTaskRef(review.id, 'owner', 'recipient'));
+  try {
+    expect(document.querySelector('[data-testid^="triage-job-then."]')?.textContent).toContain(later.title);
   } finally { await ui.dispose(); }
 });
 

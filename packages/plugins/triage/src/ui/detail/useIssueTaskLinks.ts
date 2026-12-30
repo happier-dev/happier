@@ -5,11 +5,10 @@ import type { TriageEntryRefV1, TriageSourceWorkflowSubjectV1 } from '@happier-d
 
 import { entryReferenceComponents } from '../../corpus/identity/components.js';
 import { isHostCancellation } from '../../hostCancellation.js';
-import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import {
   projectIssueTaskLinks, readPassInternalTaskList, type IssueLinkedTask, type IssueTaskChoice, type TaskLinkEntry, type TaskList,
 } from '../../internalTasks/source.js';
-import { TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../navigation/location.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 
 type ReadFailure = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'applied' }>;
@@ -20,10 +19,6 @@ export type IssueTaskLinkFailure =
   | Readonly<{ status: 'failed'; error: unknown }>;
 
 const EMPTY_LINKS = { tasks: [] as readonly IssueLinkedTask[], choices: [] as readonly IssueTaskChoice[] };
-const SHARED_TASK_LENS = {
-  ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
-  filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone' as const },
-};
 
 type IssueTaskLinkEntry = TaskLinkEntry & Readonly<{ workflowSubject: TriageSourceWorkflowSubjectV1 | null }>;
 
@@ -134,7 +129,7 @@ export function useIssueTaskLinks({ entry }: Readonly<{ entry: IssueTaskLinkEntr
     link: (address: TriageEntryRefV1) => write(address, true),
     unlink: (address: TriageEntryRefV1) => write(address, false),
     openTask: (address: TriageEntryRefV1, signal?: AbortSignal) =>
-      openTriageLinkedEntry(host, address, signal, isPersonalTaskReferenceV1(address) ? undefined : SHARED_TASK_LENS),
+      openTriageLinkedEntry(host, address, signal),
     busy: current?.busy ?? false,
     failure: current?.failure ?? null,
   };

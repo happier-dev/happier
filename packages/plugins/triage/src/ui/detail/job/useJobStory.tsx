@@ -4,8 +4,7 @@ import { PIECE_GROUP_ORDER, type PieceGroup } from '@happier-dev/plugin-ui/compo
 import { renderTriageAssigneeFace, useTriageSelfAssigneeLabel } from '@happier-dev/triage-sources/ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
-import { openTriageEntryDetails } from '../../../composer/openEntryDetails.js';
-import { triageEntryRowKey } from '../../../projection/listWindow.js';
+import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import { useTriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
@@ -48,14 +47,13 @@ type StoryProps = Readonly<{
  */
 export function TriageJobStory(props: StoryProps): React.ReactElement {
   const read = useTriageJob({ entryRef: props.entryRef, hasChildren: props.hasChildren, hasParent: props.hasParent });
-  const { parent, job, path } = read;
-  const key = triageEntryRowKey(props.entryRef);
+  const { key, parent, job, path } = read;
   const model = React.useMemo(() => {
     const phase = read.model !== null ? undefined : parent?.phases.find(candidate => candidate.key === key);
     return read.model ?? (phase === undefined || phase.task === null ? null : emptyPhaseModel(phase.task, parent!));
   }, [key, parent, read.model]);
   const shown = model ?? job;
-  return shown === null ? <>{props.children(null)}</>
+  return shown === null || key === null ? <>{props.children(null)}</>
     : <JobStory {...props} shown={shown} model={model} around={parent} path={path} activity={read.activity} entryKey={key} />;
 }
 
@@ -82,8 +80,8 @@ function JobStory(props: StoryProps & Readonly<{
   const [view, setView] = React.useState<TriageJobViewV1>('list');
   const [filter, setFilter] = React.useState<TriageJobFilterV1>('all');
   const open = React.useCallback((task: TriageJobTask) => {
-    void openTriageEntryDetails({ hostApi: host, entryRef: task.ref, sourceInstance: { source: task.ref.source, sourceInstanceId } });
-  }, [host, sourceInstanceId]);
+    void openTriageLinkedEntry(host, task.ref);
+  }, [host]);
   const renderWho = React.useCallback((piece: TriageJobPiece) => {
     const name = piece.assignee?.kind === 'person' ? self?.get(piece.assignee.accountId) : undefined;
     if (name != null) return renderTriageAssigneeFace(name);
