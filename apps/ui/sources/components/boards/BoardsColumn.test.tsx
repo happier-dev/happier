@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { buildWorkBoardItemKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -15,6 +16,7 @@ import { BoardsColumn } from './BoardsColumn';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { BoardScreen } from './BoardScreen';
 import { BoardsIndex } from './BoardsIndex';
+import { createFilteredBoardRoute } from './boardsRoutes';
 import { projectBoardMembership } from './model/boardMembership';
 import { useDispatchWorkBoardIntent } from './model/useWorkBoards';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
@@ -43,10 +45,10 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
-const route = vi.hoisted(() => ({ pathname: '/boards/alpha' }));
+const route = vi.hoisted((): { pathname: string; params: Record<string, string> } => ({ pathname: '/boards/alpha', params: {} }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: () => route.pathname }).module;
+    return createExpoRouterMock({ pathname: () => route.pathname, params: () => route.params }).module;
 });
 // The applied connection is a network/environment boundary. Keep Account lifetime and readers real,
 // as in workflowLibraryReads.test.tsx, while declaring this HTTP fixture's Home connected.
@@ -105,6 +107,7 @@ describe('BoardsColumn collection search', () => {
         noBoards = false;
         boardWrites = null;
         route.pathname = '/boards/alpha';
+        route.params = {};
         const artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
         boardRows = artifactBoundary;
         home = await serveActionHomes({
@@ -112,7 +115,7 @@ describe('BoardsColumn collection search', () => {
             route: async request => {
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (boardWrites) {
-                    if (boardWrites === 'refused' && request.method === 'POST' && request.path === '/v1/artifacts/alpha') {
+                    if (boardWrites === 'refused' && request.method === 'POST' && request.path.startsWith('/v1/artifacts/')) {
                         return Response.json({ error: 'unavailable' }, { status: 503 });
                     }
                     return (await artifactBoundary.handle(`${request.path}${request.url.search}`, {
@@ -351,6 +354,42 @@ describe('BoardsColumn collection search', () => {
         await act(async () => { await failureLine('board-save-failed')!.props.action!.onPress(); });
         await vi.waitFor(() => expect(savedPlace()).toEqual({ x: 48, y: 24 }));
         await vi.waitFor(() => expect(failureLine('board-save-failed')).toBeUndefined());
+        await screen.unmount();
+    });
+
+    it('selects no saved Board beside a filtered view, and says that its save failed', async () => {
+        vi.useRealTimers();
+        await home!.restoreActiveConnection();
+        for (const [index, board] of boards.entries()) boardRows.replaceStoredRow({ ...artifacts[index]!,
+            header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(board)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }) });
+        boardWrites = 'refused';
+        const { Item } = await import('@/components/ui/lists/Item');
+        let save: ReturnType<typeof useDispatchWorkBoardIntent> | undefined;
+        function Save() { save = useDispatchWorkBoardIntent(); return null; }
+        // The router boundary here does not announce a new address, so each address mounts its own page.
+        const page = (address: string) => <InjectedAuthProvider credentials={credentials}>
+            <AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+                <React.Fragment key={address}><BoardsColumn /><AppPaneProvider><BoardsIndex /></AppPaneProvider></React.Fragment><Save />
+            </AppShellColumnContext.Provider>
+        </InjectedAuthProvider>;
+        const failure = () => screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'boards-column:save-failed');
+        const selected = () => screen.findAllByType(Item)
+            .filter(row => row.props.testID?.startsWith('boards-column:board:') && row.props.selected === true)
+            .map(row => row.props.testID);
+        route.pathname = '/boards';
+        const screen = await renderScreen(page('saved'));
+        await vi.waitFor(() => expect(selected()).toHaveLength(1));
+        const shown = selected()[0]!.slice('boards-column:board:'.length);
+        await act(async () => { await save!({ kind: 'update', boardId: shown, patch: { name: 'Refused name' } }); });
+        // The Board on the page says its own failed save.
+        expect(failure()).toBeUndefined();
+
+        const filter = createFilteredBoardRoute(normalizeSessionListFilterV1({ scope: 'all_accessible', underSessionId: 'coordinator' }));
+        route.params = { filter: new URL(filter, 'https://app.test').searchParams.get('filter')! };
+        await screen.update(page('filtered'));
+        await vi.waitFor(() => expect(failure()).toBeDefined());
+        expect(selected()).toEqual([]);
         await screen.unmount();
     });
 

@@ -6,7 +6,7 @@ import { t } from '@/text';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 
 import { BoardScreen, FilteredBoardScreen } from './BoardScreen';
-import { readFilteredBoardRoute } from './boardsRoutes';
+import { isFilteredBoardRoute, readFilteredBoardRoute } from './boardsRoutes';
 import { BoardReadState } from './BoardReadState';
 import { BoardsColumn, BoardsEmptyState } from './BoardsColumn';
 import { useWorkBoardReadState, useWorkBoardSummaries } from './model/useWorkBoards';
@@ -18,7 +18,7 @@ import { useWorkBoardReadState, useWorkBoardSummaries } from './model/useWorkBoa
  */
 export const BoardsIndex = React.memo(function BoardsIndex() {
     const params = useLocalSearchParams<{ filter?: string | string[] }>();
-    if (params.filter !== undefined) {
+    if (isFilteredBoardRoute(params)) {
         const filter = readFilteredBoardRoute(params.filter);
         return filter ? <FilteredBoardScreen filter={filter} /> : <EmptyState layout="page"
             title={t('boards.card.unavailable')} subtitle={t('boards.card.unavailableBody')} />;

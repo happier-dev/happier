@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { WorkBoardArtifactSummaryV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 
+import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CollectionList, CollectionNavigationRow, CollectionRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
@@ -12,7 +13,7 @@ import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { BoardsInboxBoundary } from './BoardsInboxBoundary';
-import { BOARDS_ROUTE, createBoardRoute, readOpenBoardId } from './boardsRoutes';
+import { BOARDS_ROUTE, createBoardRoute, isFilteredBoardRoute, readOpenBoardId } from './boardsRoutes';
 import { describeBoardSummaryCounts, describeBoardSummaryLine, hasWorkBoardContent } from './model/boardCards';
 import { useBoardLiveSummary } from './model/useBoardContent';
 import { useDispatchWorkBoardIntent, useWorkBoardReadState, useWorkBoardSaveState, useWorkBoardSummaries, useWorkBoards } from './model/useWorkBoards';
@@ -128,8 +129,9 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
     );
     const createBoard = useCreateBoard();
     // Beside a page, /boards shows the first board, so its row is selected; as the page itself (a phone main
-    // screen) nothing is open yet, so nothing is selected.
-    const openId = readOpenBoardId(pathname) ?? (pathname === BOARDS_ROUTE && props.surface !== 'page' ? boards[0]?.id ?? null : null);
+    // screen) nothing is open yet, and a filtered view is no saved board, so nothing is selected.
+    const filtered = useDestinationGlobalParamsSelector(isFilteredBoardRoute);
+    const openId = readOpenBoardId(pathname) ?? (pathname === BOARDS_ROUTE && props.surface !== 'page' && !filtered ? boards[0]?.id ?? null : null);
     // A refused save for a board that is not open (a delete the person was sent back from) is said here;
     // the open board says its own.
     const failure = resolveCollectionSaveFailure(useWorkBoardSaveState(), openId);

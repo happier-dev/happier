@@ -13,6 +13,11 @@ export function createFilteredBoardRoute(filter: SessionListFilterV1): string {
     return `${BOARDS_ROUTE}?filter=${encodeURIComponent(JSON.stringify(normalizeSessionListFilterV1(SessionListFilterV1Schema.parse(filter))))}`;
 }
 
+/** `/boards` shows a filtered view, not a saved Board, even when its filter cannot be read. */
+export function isFilteredBoardRoute(params: Readonly<Record<string, string | string[] | undefined>>): boolean {
+    return params.filter !== undefined;
+}
+
 export function readFilteredBoardRoute(value: unknown): SessionListFilterV1 | null {
     if (typeof value !== 'string') return null;
     try {
