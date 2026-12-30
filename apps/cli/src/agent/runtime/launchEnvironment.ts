@@ -3,7 +3,7 @@ import type { AgentLaunchEnvironment } from '@happier-dev/plugin-sdk/agents/runt
 
 import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { buildScopedProcessEnv, normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
-import { stripInheritedConnectedServiceEnvironment } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { projectInheritedConnectedServiceEnvironment } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import { finalizeSessionChildEnvironment, isSessionStackEnvironmentKey } from '@/session/runtime/control/finalizeSessionChildEnvironment';
@@ -129,22 +129,25 @@ export function resolveNativeAgentLaunchEnvironment(input: Readonly<{
     const platform = input.platform ?? process.platform;
     const defined = Object.fromEntries(Object.entries(input.processEnv)
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const inherited = projectInheritedConnectedServiceEnvironment(defined, platform);
     const inheritedEnvironment = Object.fromEntries(Object.entries(finalizeSessionChildEnvironment({
-        environment: stripInheritedConnectedServiceEnvironment(defined), stackProcessKind: null,
+        environment: inherited.values, stackProcessKind: null,
     })).filter(([key]) => !isSessionStackEnvironmentKey(key)));
     // A Session started without its person's sign-in keeps saying so to the `happier` commands its Agent runs.
     for (const [key, value] of Object.entries(defined)) {
         const name = platform === 'win32' ? key.toUpperCase() : key;
         if (name === 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE' && value === WITHHELD_SESSION_ACCOUNT) inheritedEnvironment[key] = value;
     }
-    const unset = normalizeUnsetEnvKeys(input.unsetEnvironmentVariables, platform);
-    return AgentLaunchEnvironmentV1Schema.parse({
-        values: buildScopedProcessEnv({
-            baseEnv: inheritedEnvironment,
-            explicitEnv: input.environmentVariables,
-            unsetEnvKeys: unset,
-            platform,
-        }),
-        unset,
+    const selectedUnsets = normalizeUnsetEnvKeys(input.unsetEnvironmentVariables, platform);
+    const values = buildScopedProcessEnv({
+        baseEnv: inheritedEnvironment,
+        explicitEnv: input.environmentVariables,
+        unsetEnvKeys: selectedUnsets,
+        platform,
     });
+    const unset = normalizeUnsetEnvKeys([
+        ...selectedUnsets,
+        ...inherited.unset.filter(key => !Object.hasOwn(values, key)),
+    ], platform);
+    return AgentLaunchEnvironmentV1Schema.parse({ values, unset });
 }

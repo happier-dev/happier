@@ -30,7 +30,23 @@ describe('resolveNativeAgentLaunchEnvironment', () => {
                 HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["OPENAI_API_KEY"]', OPENAI_API_KEY: 'prepared-for-another-launch' },
             environmentVariables: { PROFILE_SECRET: 'admitted-secret' },
             platform: 'linux',
-        })).toEqual({ values: { ...exported, PROFILE_SECRET: 'admitted-secret' }, unset: [] });
+        })).toEqual({ values: { ...exported, PROFILE_SECRET: 'admitted-secret' },
+            unset: ['OPENAI_API_KEY', 'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON'] });
+    });
+
+    it.each(['linux', 'win32'] as const)('removes inherited spellings and keeps the selected launch value on %s', platform => {
+        expect(resolveNativeAgentLaunchEnvironment({
+            processEnv: {
+                parent_materialized_value: 'parent-value',
+                UNRELATED_PROCESS_ENV: 'native-value',
+                HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["PARENT_MATERIALIZED_VALUE"]',
+            },
+            environmentVariables: { PARENT_MATERIALIZED_VALUE: 'selected-value' },
+            platform,
+        })).toEqual({
+            values: { PARENT_MATERIALIZED_VALUE: 'selected-value', UNRELATED_PROCESS_ENV: 'native-value' },
+            unset: ['parent_materialized_value', 'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON'],
+        });
     });
 
     it('names everything an exported value could use to compete with a picked account or key', () => {

@@ -8,7 +8,7 @@ import {
   resolvePluginExecManagedDependencyForHost,
   resolvePluginExecSystemToolForHost,
 } from '@/plugins/runtime/invocation/services/exec';
-import { normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+import { mergeProcessEnv, normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 
 /**
  * One owner for turning a declared ACP transport into an executable launch.
@@ -164,6 +164,19 @@ function readLocalExecutableId(
   return executable.id.localId;
 }
 
+function composeAcpTransportEnvironment(
+  baseEnv: ProcessEnvInput,
+  launchEnvironment: AcpLaunchEnvironmentOverrides,
+  hostUnsets: readonly string[] = [],
+) {
+  const unsetEnv = normalizeUnsetEnvKeys([...hostUnsets, ...launchEnvironment.unset]);
+  const env = mergeProcessEnv({
+    baseEnv: stripUnsetEnvironmentVariables(baseEnv, unsetEnv),
+    explicitEnv: stripUnsetEnvironmentVariables(launchEnvironment.values, hostUnsets),
+  });
+  return { env: Object.freeze(env), unsetEnv };
+}
+
 /**
  * Resolves the declared transport into the launch the ACP client will use.
  *
@@ -196,18 +209,13 @@ export async function resolveAcpTransportLaunch(params: Readonly<{
       resolved.release?.();
       throw new Error('Host-resolved ACP launch requires a non-empty command');
     }
-    const unsetEnv = normalizeUnsetEnvKeys([...resolved.unsetEnv, ...launchEnvironment.unset]);
-    const environment = stripUnsetEnvironmentVariables({
-      ...resolved.env,
-      ...launchEnvironment.values,
-    }, unsetEnv);
+    const environment = composeAcpTransportEnvironment(resolved.env, launchEnvironment, resolved.unsetEnv);
     return Object.freeze({
       kind: 'stdio' as const,
       command,
       ...(resolved.systemToolExecutable ? { systemToolExecutable: resolved.systemToolExecutable } : {}),
       args: Object.freeze([...resolved.args]),
-      env: Object.freeze(environment),
-      unsetEnv,
+      ...environment,
       timeouts: resolved.timeouts,
       ...(resolved.release ? { release: resolved.release } : {}),
     });
@@ -266,18 +274,13 @@ export async function resolveAcpTransportLaunch(params: Readonly<{
     env = resolved.env;
     release = resolved.release;
   }
-  const environment = stripUnsetEnvironmentVariables({
-    ...(env ?? {}),
-    ...(transport.env ?? {}),
-    ...launchEnvironment.values,
-  }, launchEnvironment.unset);
+  const environment = composeAcpTransportEnvironment({ ...env, ...transport.env }, launchEnvironment);
   return Object.freeze({
     kind: 'stdio' as const,
     command,
     ...(systemToolExecutable ? { systemToolExecutable } : {}),
     args: Object.freeze([...(args ?? []), ...(transport.args ?? [])]),
-    env: Object.freeze(environment),
-    unsetEnv: launchEnvironment.unset,
+    ...environment,
     timeouts: transport.timeouts ?? Object.freeze({}),
     ...(release ? { release } : {}),
   });

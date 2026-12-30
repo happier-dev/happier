@@ -3227,13 +3227,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       sendRequest: AgentSessionSendRequest,
       sendOptions?: AgentExecutionRunConversationSendOptionsV1,
     ): Promise<AgentSessionSendResult> {
-      if (backend.isDrainingExitedHolder() || disposed || runtimeEnded || dependencies.signal.aborted || !dependencies.isCurrent()) {
-        return {
-          status: 'unavailable' as const,
-          diagnostic: publicationFailureDiagnostic ?? diagnostic('acp_runtime_unavailable'),
-          retryable: false,
-        };
-      }
+      const readUnavailableDelivery = () => {
+        if (backend.isDrainingExitedHolder() || disposed || runtimeEnded || dependencies.signal.aborted
+          || !dependencies.isCurrent() || sendOptions?.signal?.aborted) {
+          return {
+            status: 'unavailable' as const,
+            diagnostic: publicationFailureDiagnostic ?? diagnostic('acp_runtime_unavailable'),
+            retryable: false,
+          };
+        }
+        return null;
+      };
+      const unavailable = readUnavailableDelivery();
+      if (unavailable) return unavailable;
       const attachedRunPermissionMode = dependencies.attachedRunPermissionMode;
       let permissionIntent = executionRunRequest ? sendOptions?.permissionIntent : undefined;
       if (attachedRunPermissionMode !== undefined && sendRequest.causalPermissionAuthority !== undefined) {
@@ -3296,32 +3302,25 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         if (!inFlightSteerSupported) {
           return { status: 'unsupported' as const, diagnostic: diagnostic('acp_steer_unsupported'), retryable: false };
         }
+        const requiresOwnTurn = {
+          status: 'rejected' as const,
+          diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN),
+          retryable: true,
+        };
+        const readSteerRefusal = () => {
+          const unavailable = readUnavailableDelivery();
+          if (unavailable) return unavailable;
+          // A stopped turn or one unwinding from a denial cannot accept more input.
+          if (activeTurn !== turn || turn.cancelCause !== null || providerSessionId !== steerProviderSessionId
+            || (providerSteer && backend.getLastTurnOutcome() !== null)
+            || !backend.isInFlightSteerWindowOpen(Boolean(providerSteer))) return requiresOwnTurn;
+          return null;
+        };
         const prompt = await preparePrompt(sendRequest.input, sendOptions?.signal);
         if ('refusal' in prompt) return prompt.refusal;
         const promptContent = prompt.content;
-        if (disposed || runtimeEnded || dependencies.signal.aborted || !dependencies.isCurrent()) {
-          return {
-            status: 'unavailable' as const,
-            diagnostic: publicationFailureDiagnostic ?? diagnostic('acp_runtime_unavailable'),
-            retryable: false,
-          };
-        }
-        if (activeTurn !== turn || providerSessionId !== steerProviderSessionId
-          || (providerSteer && backend.getLastTurnOutcome() !== null)) {
-          return {
-            status: 'rejected' as const,
-            diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN),
-            retryable: true,
-          };
-        }
-        // A denied prompt can still be unwinding when the person submits their follow-up.
-        if (!backend.isInFlightSteerWindowOpen(Boolean(providerSteer))) {
-          return {
-            status: 'rejected' as const,
-            diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN),
-            retryable: true,
-          };
-        }
+        const refusal = readSteerRefusal();
+        if (refusal) return refusal;
         if (providerSteer) {
           let extensionParams: JsonValue;
           try {
@@ -3334,13 +3333,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           } catch (error) {
             return { status: 'rejected' as const, diagnostic: diagnostic('acp_steer_input_invalid', undefined, error), retryable: false };
           }
-          if (extensionParams === null) {
-            return { status: 'rejected' as const, diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN), retryable: true };
-          }
+          if (extensionParams === null) return requiresOwnTurn;
           const observed = observeAcpSteerReceipt(providerSteer, extensionParams);
           const rejectSteerAuthority = trackSteerAuthority(turn, sendRequest);
           // Give each vendor dialect its own evidence while retaining one public terminal barrier.
           const publication = Promise.resolve().then(async () => {
+            const refusal = readSteerRefusal();
+            if (refusal) {
+              rejectSteerAuthority();
+              observed?.finish();
+              return refusal;
+            }
             try {
               const signal = sendOptions?.signal
                 ? AbortSignal.any([dependencies.signal, sendOptions.signal])
@@ -3350,7 +3353,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
                 rejectSteerAuthority();
                 // The caller can still return this input to its queue. Publishing a rejection
                 // event would also settle that input, before the caller can offer it a turn.
-                return { status: 'rejected' as const, diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN), retryable: true };
+                return requiresOwnTurn;
               }
               publishAgentSessionInputCustody(sendRequest, { kind: 'accepted' }, publish);
             } catch (error) {
@@ -3428,6 +3431,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           };
         }
       }
+      const unavailableBeforeDispatch = readUnavailableDelivery();
+      if (unavailableBeforeDispatch) return unavailableBeforeDispatch;
       // Prompt preparation can yield while the native source admits a continuation.
       if (activeTurn) {
         return { status: 'rejected' as const, diagnostic: diagnostic('acp_turn_already_active'), retryable: true };

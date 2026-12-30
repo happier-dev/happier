@@ -35,6 +35,8 @@ import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTr
 import { createOhMyPiAgentRuntime } from '../../../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
 import { PLUGIN_MANIFEST as OH_MY_PI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/ohmypi/src/manifest';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { AgentAcpTerminalEvidence, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/gemini/src/agent/runtime/factory';
 import { findGeminiChatSessionFile } from '../../../../../../../packages/plugins/gemini/src/agent/connectedServices/chatSessionFiles';
@@ -307,6 +309,8 @@ function writePublicComposerAgent(dir: string): string {
           baseUrl: process.env.AGY_ACP_CCPA_BASE_URL ?? null,
           project: process.env.agy_acp_ccpa_project ?? null,
           toolValue: process.env.PUBLIC_ACP_USER_TOOL_VALUE ?? null,
+          inherited: process.env.parent_materialized_value ?? null,
+          selected: process.env.PARENT_MATERIALIZED_VALUE ?? null,
         }));
       }
       if (scenario === 'launch-argv') {
@@ -3486,10 +3490,52 @@ describe('createPublicAcpSession', () => {
             baseUrl: connected ? null : nativeValues.AGY_ACP_CCPA_BASE_URL,
             project: connected ? null : nativeValues.agy_acp_ccpa_project,
             toolValue: nativeValues.PUBLIC_ACP_USER_TOOL_VALUE,
+            inherited: null,
+            selected: null,
           });
         } finally {
           await session.dispose();
         }
+      }
+    });
+  });
+
+  it.each([false, true])('withholds inherited account environment in the ACP subprocess (host resolved=%s)', async (hostResolved) => {
+    await withTempDir('happier-public-acp-parent-account-', async (dir) => {
+      const fixture = createFixture(dir, 'completed');
+      const parent = {
+        ...process.env,
+        parent_materialized_value: 'parent-value',
+        PUBLIC_ACP_USER_TOOL_VALUE: 'ambient-value',
+        HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["PARENT_MATERIALIZED_VALUE"]',
+      };
+      for (const selected of [false, true]) {
+        const capturePath = path.join(dir, `environment-${selected}.json`);
+        const launchEnvironment = resolveNativeAgentLaunchEnvironment({
+          processEnv: parent,
+          environmentVariables: { PUBLIC_ACP_ENV_CAPTURE: capturePath,
+            ...(selected ? { PARENT_MATERIALIZED_VALUE: 'selected-value' } : {}) },
+        });
+        await runInHostedSessionScope({ environment: parent }, async () => {
+          const session = await createPublicAcpSession({
+            kind: 'create', sessionId: `parent-account-${selected}`, cwd: dir, launchEnvironment,
+          }, fixture.options, {
+            ...fixture.dependencies,
+            ...(hostResolved ? { resolveHostLaunch: async () => ({
+              command: process.execPath, args: [path.join(dir, 'public-composer-agent.mjs')],
+              env: {}, unsetEnv: [], timeouts: {},
+            }) } : {}),
+          });
+          try {
+            expect(JSON.parse(readFileSync(capturePath, 'utf8'))).toMatchObject({
+              inherited: process.platform === 'win32' && selected ? 'selected-value' : null,
+              selected: selected ? 'selected-value' : null,
+              toolValue: 'ambient-value',
+            });
+          } finally {
+            await session.dispose();
+          }
+        });
       }
     });
   });
@@ -7412,7 +7458,11 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('refuses provider steer dispatch when host currentness retires during prompt projection', async () => {
+  it.each([
+    { kind: 'newTurn', action: 'runtime retirement' },
+    { kind: 'steer', action: 'runtime retirement' },
+    { kind: 'steer', action: 'stop' },
+  ] as const)('refuses $kind dispatch after $action during prompt projection', async ({ kind, action }) => {
     await withTempDir('happier-public-acp-retired-extension-steer-', async (dir) => {
       const fixture = createFixture(dir, 'provider-steer');
       let current = true;
@@ -7424,18 +7474,34 @@ describe('createPublicAcpSession', () => {
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = session.watch((event) => { events.push(event); });
       try {
-        await session.send({ inputIds: ['primary'], input: { text: 'primary' },
-          delivery: { kind: 'newTurn', turnId: 'turn-primary' } });
-        await waitForCondition(
-          () => events.some((event) => event.kind === 'message-delta' && event.text === 'primary active'),
-          { timeoutMs: 5_000, intervalMs: 10, label: 'primary turn active' },
-        );
-        const steer = session.send({ inputIds: ['retired-steer'], input: { text: 'change direction' },
-          delivery: { kind: 'steer', turnId: 'turn-primary' } });
-        current = false;
-        await expect(steer).resolves.toMatchObject({
-          status: 'unavailable', diagnostic: { code: 'acp_runtime_unavailable' },
-        });
+        if (kind === 'steer') {
+          await session.send({ inputIds: ['primary'], input: { text: 'primary' },
+            delivery: { kind: 'newTurn', turnId: 'turn-primary' } });
+          await waitForCondition(
+            () => events.some((event) => event.kind === 'message-delta' && event.text === 'primary active'),
+            { timeoutMs: 5_000, intervalMs: 10, label: 'primary turn active' },
+          );
+        }
+        const sent = session.send({ inputIds: ['retired-input'], input: { text: 'change direction' },
+          delivery: { kind, turnId: 'turn-primary' } });
+        if (action === 'runtime retirement') {
+          current = false;
+          await expect(sent).resolves.toMatchObject({
+            status: 'unavailable', diagnostic: { code: 'acp_runtime_unavailable' },
+          });
+        } else {
+          if (!session.cancel) throw new Error('Expected the ACP runtime to support cancellation');
+          const stopping = session.cancel({ turnId: 'turn-primary', reason: 'user' });
+          try {
+            await expect(sent).resolves.toMatchObject({
+              status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' },
+            });
+          } finally {
+            await stopping;
+          }
+          await collectUntil(events, 'turn-cancelled');
+        }
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['retired-input'] }));
       } finally {
         current = true;
         subscription.dispose();

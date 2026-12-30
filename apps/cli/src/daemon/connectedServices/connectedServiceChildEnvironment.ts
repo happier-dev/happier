@@ -3,6 +3,9 @@ import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/c
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingSelectionV1, ConnectedServiceProfileId, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 
+import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+import { isValidProcessEnvKey } from '@/utils/processEnv/environmentKeys';
+
 import type { ConnectedServiceResolvedSelection } from './materialization/materializer';
 
 export const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
@@ -218,19 +221,29 @@ export function readConnectedServiceMaterializedEnvKeysFromEnv(
  * materialized environment later in the launch pipeline. Native children keep
  * every unrelated ambient value, including their genuine native credentials.
  */
-export function stripInheritedConnectedServiceEnvironment(
+export function projectInheritedConnectedServiceEnvironment(
   env: Readonly<Record<string, string>>,
-): Record<string, string> {
-  const inheritedKeys = new Set<string>([
-    ...readConnectedServiceMaterializedEnvKeysFromEnv(env),
+  platform: NodeJS.Platform = process.platform,
+): Readonly<{ values: Record<string, string>; unset: readonly string[] }> {
+  const materializedKeys = readConnectedServiceMaterializedEnvKeysFromEnv(env)
+    .filter(key => isValidProcessEnvKey(key, platform));
+  const values = stripUnsetEnvironmentVariables(env, [
+    ...materializedKeys,
     HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
     HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY,
     HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
     HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY,
-  ]);
-  return Object.fromEntries(
-    Object.entries(env).filter(([key]) => !inheritedKeys.has(key)),
-  );
+  ], platform);
+  // A later process launch can inherit the same base again. Carry its actual spellings
+  // as well as the declared keys so an explicit replacement can keep its own spelling.
+  const removed = Object.keys(env).filter(key => !Object.hasOwn(values, key) && isValidProcessEnvKey(key, platform));
+  return { values, unset: [...materializedKeys, ...removed] };
+}
+
+export function stripInheritedConnectedServiceEnvironment(
+  env: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return projectInheritedConnectedServiceEnvironment(env).values;
 }
 
 export function findConnectedServiceChildSelection(
