@@ -1,3 +1,4 @@
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
@@ -111,7 +112,7 @@ function normalizeMessageSeq(message: Readonly<{ seq?: number | null }>): number
         : undefined;
 }
 
-async function normalizePlainPublicShareMessages(messages: ReadonlyArray<ApiMessage>): Promise<NormalizedMessage[]> {
+async function normalizePlainPublicShareMessages(messages: ReadonlyArray<ApiMessage>, agentId: string | null): Promise<NormalizedMessage[]> {
     const normalized: NormalizedMessage[] = [];
     for (const message of messages) {
         if (!message) continue;
@@ -125,6 +126,7 @@ async function normalizePlainPublicShareMessages(messages: ReadonlyArray<ApiMess
             message.createdAt,
             content,
             {
+                agentId,
                 seq: normalizeMessageSeq(message),
                 messageRole: message.messageRole ?? undefined,
             },
@@ -247,7 +249,7 @@ export default memo(function PublicShareViewerScreen() {
                 : {};
 
             if (sessionEncryptionMode === 'plain') {
-                const normalized = await normalizePlainPublicShareMessages(shareMessages);
+                const normalized = await normalizePlainPublicShareMessages(shareMessages, resolveAgentIdFromSessionMetadata(plainMetadata));
                 if (!isCurrentLoad()) return;
                 sortNormalizedMessagesOldestFirst(normalized);
 
@@ -302,6 +304,7 @@ export default memo(function PublicShareViewerScreen() {
                 const decryptedMessages = await sessionEncryption.decryptMessages(shareMessages);
                 if (!isCurrentLoad()) return;
                 const normalized: NormalizedMessage[] = [];
+                const agentId = resolveAgentIdFromSessionMetadata(e2eeMetadata);
                 for (const m of decryptedMessages) {
                     if (!m || !m.content) {
                         setError(t('session.sharing.failedToDecrypt'));
@@ -314,6 +317,7 @@ export default memo(function PublicShareViewerScreen() {
                         m.createdAt,
                         m.content,
                         {
+                            agentId,
                             seq: normalizeMessageSeq(m),
                             messageRole: m.messageRole ?? undefined,
                         },

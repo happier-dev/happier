@@ -38,18 +38,31 @@ function decodeShellOutput(text: string): string {
     return text.replace(/&(?:lt|gt|amp);/gu, (entity) => ESCAPED_CHARACTERS[entity] ?? entity);
 }
 
-/**
- * Parses the user rows Claude Code writes for a `!` shell command. The CLI relays them verbatim, so
- * they are read here, where already stored transcripts are covered as well.
- *
- * Claude Code (checked on 2.1.334 to 2.1.358) XML-escapes the output streams but not the command.
- */
+/** Reads the structure without changing the recorded command or streams. */
 export function readClaudeShellRow(text: string): ClaudeShellRow | null {
     const trimmed = text.trim();
     if (!trimmed.startsWith('<bash-')) return null;
     const input = readTagBody(trimmed, 'bash-input');
     if (input !== null) return { kind: 'input', command: `!${input}` };
     const output = readOutputStreams(trimmed);
-    if (!output) return null;
+    return output ? { kind: 'output', ...output } : null;
+}
+
+type ClaudeShellOutput = Extract<ClaudeShellRow, { kind: 'output' }>;
+
+export function decodeClaudeShellOutput(output: ClaudeShellOutput): ClaudeShellOutput {
+    // Older Claude versions wrote literal streams. Either stream can prove that the row is literal.
+    const literalCharacter = /[<>]|&(?!lt;|gt;|amp;)/u;
+    if (literalCharacter.test(output.stdout) || literalCharacter.test(output.stderr)) return output;
     return { kind: 'output', stdout: decodeShellOutput(output.stdout), stderr: decodeShellOutput(output.stderr) };
+}
+
+export function readClaudeRelayedShellRow(params: Readonly<{
+    text: string;
+    agentId?: string | null;
+    sentFrom?: unknown;
+}>): ClaudeShellRow | null {
+    if (params.agentId !== 'claude' || (params.sentFrom !== undefined && params.sentFrom !== 'cli')) return null;
+    const row = readClaudeShellRow(params.text);
+    return row?.kind === 'output' ? decodeClaudeShellOutput(row) : row;
 }

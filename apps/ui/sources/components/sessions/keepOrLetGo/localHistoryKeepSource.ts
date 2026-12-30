@@ -109,7 +109,7 @@ export async function readLocalHistoryPreview(item: LocalHistoryKeepItem): Promi
         direction: 'older',
     }, { serverId });
     if (!response.ok) return null;
-    for (const message of normalizeDirectTranscriptMessages(response.items).reverse()) {
+    for (const message of normalizeDirectTranscriptMessages(response.items, providerId).reverse()) {
         if (message.role === 'user' && message.content.text.trim()) return message.content.text;
         if (message.role !== 'agent') continue;
         const text = message.content.slice().reverse().find((content) => content.type === 'text' && content.text.trim());

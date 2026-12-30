@@ -6518,7 +6518,7 @@ class Sync {
               this.deferredForwardLoadingSessions.add(sessionId);
               return;
           }
-          const normalizedMessages = normalizeDirectTranscriptMessages(page.items);
+          const normalizedMessages = normalizeDirectTranscriptMessages(page.items, directSessionLink.providerId);
           if (options?.mode === 'replace') this.resetSessionTranscriptState(sessionId);
           let changedMessageIds: readonly string[] = [];
           if (normalizedMessages.length > 0) {
@@ -6643,7 +6643,7 @@ class Sync {
                   return 0;
               }
 
-              const normalizedMessages = normalizeDirectTranscriptMessages(tail.items);
+              const normalizedMessages = normalizeDirectTranscriptMessages(tail.items, directSessionLink.providerId);
               if (normalizedMessages.length > 0) {
                   this.applyMessages(sessionId, normalizedMessages, { notifyVoice: false });
               }
@@ -6701,11 +6701,12 @@ class Sync {
           }>,
       ): Promise<void> {
           const session = storage.getState().sessions[sessionId] ?? null;
-          if (!readDirectSessionLink(session?.metadata)) {
+          const directSessionLink = readDirectSessionLink(session?.metadata);
+          if (!directSessionLink) {
               return;
           }
 
-          const normalizedMessages = normalizeDirectTranscriptMessages(items);
+          const normalizedMessages = normalizeDirectTranscriptMessages(items, directSessionLink.providerId);
           if (normalizedMessages.length > 0) {
               const applied = this.applyMessages(sessionId, normalizedMessages, { notifyVoice: false, notifyActivity: true });
               // Keep the legacy Direct text fallback for the native and desktop apps.
@@ -6934,7 +6935,7 @@ class Sync {
                           console.error('Failed to load older direct session messages: page cursor did not advance');
                           return { loaded: 0, hasMore: true, status: 'not_ready' };
                       }
-                      const normalizedMessages = normalizeDirectTranscriptMessages(page.items);
+                      const normalizedMessages = normalizeDirectTranscriptMessages(page.items, directSessionLink.providerId);
                       let changedMessageIds: readonly string[] = [];
                       if (normalizedMessages.length > 0) {
                           changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false }).changed;

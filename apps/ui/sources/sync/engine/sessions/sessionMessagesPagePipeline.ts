@@ -1,3 +1,4 @@
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import {
     isRecoveredHistoryTranscriptObservationProvenance,
     type SessionMessageRole,
@@ -9,6 +10,7 @@ import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTrans
 import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionContent';
 import { writeSyncDebugLog } from '@/sync/runtime/syncDebugLogging';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { normalizeRawMessage, type NormalizedMessage } from '@/sync/typesRaw';
 import { applyTranscriptObservationMetadata } from '@/sync/domains/messages/transcriptObservationProvenance';
 import { getTaskLifecycleEventFromRawContent, type TaskLifecycleEvent } from './taskLifecycle';
@@ -425,6 +427,7 @@ export async function runSessionMessagesPagePipeline(params: {
     const lifecycleEvents: TaskLifecycleEvent[] = [];
     let decryptedWithContent = 0;
     measureMessageNormalization(params.purpose, decryptedMessages.length, () => {
+        const agentId = resolveAgentIdFromSessionMetadata(readRegisteredStorageState()?.sessions[params.sessionId]?.metadata);
         for (let i = 0; i < decryptedMessages.length; i++) {
             const decrypted = decryptedMessages[i];
             if (!decrypted) continue;
@@ -450,6 +453,7 @@ export async function runSessionMessagesPagePipeline(params: {
                 }
             }
             const normalized = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content, {
+                agentId,
                 seq: decrypted.seq ?? undefined,
                 messageRole: decrypted.messageRole ?? undefined,
             });

@@ -1,3 +1,4 @@
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { NormalizedMessage } from '@/sync/typesRaw';
 import { normalizeRawMessage } from '@/sync/typesRaw';
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
@@ -523,6 +524,7 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                             : undefined
                     );
             const normalizeMessage = () => normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content, {
+                agentId: resolveAgentIdFromSessionMetadata(sessionForApply?.metadata),
                 seq: normalizedSeq,
                 messageRole: decrypted.messageRole ?? undefined,
             });

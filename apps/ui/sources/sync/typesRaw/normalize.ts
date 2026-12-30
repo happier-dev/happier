@@ -12,9 +12,8 @@ import {
 import { USER_SHELL_TOOL_INPUT } from '../domains/messages/userShellToolInput';
 import { markUnsupportedContentMeta } from '../domains/messages/unsupportedContentMeta';
 import { hasSessionMediaRenderItems } from '../domains/sessionMedia/sessionMediaMessageMeta';
-import { readClaudeShellRow } from './claudeShellRows';
 import { rawRecordSchema, type AgentEvent, type RawAgentContent, type RawRecord, type UsageData } from './schemas';
-import { isSessionToolAnswerDeliveryMeta, normalizeClaudeActivityStatusSignal, readClaudeAgentToolResultModelId, readClaudeAssistantModelId, readClaudePeerMessage } from '@happier-dev/protocol';
+import { isSessionToolAnswerDeliveryMeta, normalizeClaudeActivityStatusSignal, readClaudeAgentToolResultModelId, readClaudeAssistantModelId, readClaudePeerMessage, readClaudeRelayedShellRow } from '@happier-dev/protocol';
 import { buildUsageDataFromTokenCountMessage } from './tokenCountUsage';
 
 // Normalized types
@@ -292,7 +291,7 @@ export function normalizeRawMessage(
     localId: string | null,
     createdAt: number,
     rawInput: unknown,
-    opts?: Readonly<{ seq?: number; messageRole?: SessionMessageRole | null }>,
+    opts?: Readonly<{ seq?: number; messageRole?: SessionMessageRole | null; agentId?: string | null }>,
 ): NormalizedMessage | null {
     const seq = typeof opts?.seq === 'number' && Number.isFinite(opts.seq) ? Math.trunc(opts.seq) : undefined;
 
@@ -463,9 +462,11 @@ export function normalizeRawMessage(
         if (isClaudeLocalCommandTranscriptValue(raw.content)) {
             return null;
         }
-        // Text typed in the app can look like these rows, so only rows the CLI relayed are parsed.
-        const sentFrom = raw.meta?.sentFrom;
-        const shellRow = sentFrom === undefined || sentFrom === 'cli' ? readClaudeShellRow(raw.content.text) : null;
+        const shellRow = readClaudeRelayedShellRow({
+            text: raw.content.text,
+            agentId: opts?.agentId,
+            sentFrom: raw.meta?.sentFrom,
+        });
         if (shellRow?.kind === 'output') {
             // The row does not name its command, which can also be a prompt sent from the app, so the
             // output gets its own card below the user's command.

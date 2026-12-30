@@ -91,6 +91,8 @@ export const CommandView = React.memo<CommandViewProps>(({
     hideEmptyOutput,
 }) => {
     // Use legacy output if new props aren't provided
+    const hasStdout = Boolean(stdout?.trim());
+    const hasStderr = Boolean(stderr?.trim());
     const hasNewProps = stdout !== undefined || stderr !== undefined || error !== undefined;
 
     const styles = stylesheet;
@@ -112,12 +114,12 @@ export const CommandView = React.memo<CommandViewProps>(({
             {hasNewProps ? (
                 <>
                     {/* Standard Output */}
-                    {stdout && stdout.trim() && (
+                    {hasStdout && (
                         <Text selectable style={styles.stdout}>{stdout}</Text>
                     )}
 
                     {/* Standard Error */}
-                    {stderr && stderr.trim() && (
+                    {hasStderr && (
                         <Text selectable style={styles.stderr}>{stderr}</Text>
                     )}
 
@@ -127,7 +129,7 @@ export const CommandView = React.memo<CommandViewProps>(({
                     )}
 
                     {/* Empty output indicator */}
-                    {!stdout?.trim() && !stderr?.trim() && !error && !hideEmptyOutput && (
+                    {!hasStdout && !hasStderr && !error && !hideEmptyOutput && (
                         <Text selectable style={styles.emptyOutput}>{t('commandView.completedWithNoOutput')}</Text>
                     )}
                 </>

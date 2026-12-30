@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { normalizeRawMessage } from './normalize';
 import { createReducer, reducer } from '../reducer/reducer';
 
-function project(rows: ReadonlyArray<Readonly<{ id: string; text: string }>>, sentFrom = 'cli') {
+function project(rows: ReadonlyArray<Readonly<{ id: string; text: string }>>, sentFrom = 'cli', agentId = 'claude') {
     const normalized = rows.flatMap(({ id, text }, index) => {
         const message = normalizeRawMessage(id, id, index + 1, {
             role: 'user',
             content: { type: 'text', text },
             meta: { sentFrom, source: sentFrom === 'cli' ? 'cli' : 'ui' },
-        } as never, { seq: index + 1, messageRole: 'user' });
+        } as never, { seq: index + 1, messageRole: 'user', agentId });
         return message ? [message] : [];
     });
     return reducer(createReducer(), normalized).messages;
@@ -58,6 +58,15 @@ describe('typesRaw.normalizeRawMessage (Claude ! shell rows)', () => {
         '<bash-input>ls</bash-input> or <bash-input>pwd</bash-input>',
     ])('leaves prose that only mentions the markup untouched: %s', (text) => {
         expect(project([{ id: 'prose', text }])).toMatchObject([{ kind: 'user-text', text }]);
+    });
+
+    it.each(['<bash-input>ls</bash-input>', '<bash-stdout>hello</bash-stdout>'])('keeps %s as Codex prompt text even when the CLI relays it', (text) => {
+        expect(project([{ id: 'typed', text }], 'cli', 'codex')).toMatchObject([{ kind: 'user-text', text }]);
+    });
+
+    it('preserves both streams when raw markup proves that Claude recorded literal output', () => {
+        expect(project([{ id: 'out', text: '<bash-stdout><literal></bash-stdout><bash-stderr>&lt;</bash-stderr>' }]))
+            .toMatchObject([{ kind: 'tool-call', tool: { result: { stdout: '<literal>', stderr: '&lt;' } } }]);
     });
 
     it.each(['<bash-input>ls</bash-input>', '<bash-stdout>hi</bash-stdout>'])('keeps %s as typed when it was sent from the app', (text) => {

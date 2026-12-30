@@ -1,4 +1,6 @@
 import React from 'react';
+import { USER_SHELL_TOOL_INPUT } from '@/sync/domains/messages/userShellToolInput';
+
 import { describe, expect, it, vi } from 'vitest';
 import { collectHostText, makeToolCall, makeToolViewProps, renderScreen } from '@/dev/testkit';
 import { installSystemToolRendererCommonModuleMocks } from './systemToolRendererTestHelpers';
@@ -19,9 +21,9 @@ installSystemToolRendererCommonModuleMocks({
 
 const NOTICE = 'commandView.completedWithNoOutput';
 
-async function renderOutput(state: 'running' | 'completed', stdout: string) {
+async function renderOutput(state: 'running' | 'completed', stdout: string, input: object = USER_SHELL_TOOL_INPUT) {
     const { BashView } = await import('./BashView');
-    const tool = makeToolCall({ name: 'Bash', state, input: {}, result: { stdout, stderr: '' } });
+    const tool = makeToolCall({ name: 'Bash', state, input, result: { stdout, stderr: '' } });
     const screen = await renderScreen(React.createElement(BashView, makeToolViewProps(tool, { detailLevel: 'summary' })));
     return collectHostText(screen.tree).join('\n');
 }
@@ -39,6 +41,10 @@ describe('BashView empty output', () => {
 
     it('does not say so while the command is running', async () => {
         expect(await renderOutput('running', '')).not.toContain(NOTICE);
+    });
+
+    it('keeps the empty-output notice exclusive to user shell rows', async () => {
+        expect(await renderOutput('completed', '', {})).not.toContain(NOTICE);
     });
 
     it('keeps the ellipsis when cut output had visible text', async () => {

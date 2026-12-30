@@ -54,6 +54,5 @@ export function tailTextWithEllipsis(text: string, maxChars: number): string {
     if (maxChars <= 0) return '';
     if (text.length <= maxChars) return text;
     // An ellipsis alone would claim hidden output where there is none.
-    if (text.trim().length === 0) return '';
     return `…${text.slice(-maxChars)}`;
 }
