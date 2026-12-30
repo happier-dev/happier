@@ -19,6 +19,7 @@ describe('daemon browser sidecar runtime planning', () => {
                 expect(new Set(plan.privateLaunch?.args)).toEqual(new Set([
                     '--headless=new',
                     '--user-data-dir=/profiles/managed', '--remote-debugging-pipe',
+                    '--enable-features=CDPScreenshotNewSurface',
                     '--no-first-run', '--no-default-browser-check',
                     ...(platform === 'darwin' ? ['--use-mock-keychain'] : []),
                 ]));
@@ -43,6 +44,7 @@ describe('daemon browser sidecar runtime planning', () => {
                 expect(plan.publicResult.accepted).toBe(true);
                 expect(new Set(plan.privateLaunch?.args)).toEqual(new Set([
                     '--user-data-dir=/profiles/managed', '--remote-debugging-pipe',
+                    '--enable-features=CDPScreenshotNewSurface',
                     '--no-first-run', '--no-default-browser-check',
                     ...(platform === 'darwin' ? ['--use-mock-keychain'] : []),
                 ]));

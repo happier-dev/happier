@@ -245,6 +245,14 @@ describe('managed browser live Session execution', () => {
                 };
                 return targets.targetInfos.filter(target => target.type === 'page').map(target => target.targetId);
             }
+            function observeCaptureTabDestruction(targetId: string) {
+                const destroyed = Promise.withResolvers<void>();
+                const unsubscribe = capture.subscribeCdpEvents?.(event => {
+                    if (event.method === 'Target.targetDestroyed' && event.params?.targetId === targetId) destroyed.resolve();
+                });
+                if (!unsubscribe) throw new Error('No Browser target destruction observer.');
+                return { destroyed: destroyed.promise, unsubscribe };
+            }
             const baseline = await nativePageIds();
             const geometry = '({ width: innerWidth, height: innerHeight, x: scrollX, y: scrollY })';
             await evaluate(view.browserSessionId, 'document.body.style.minHeight = "10000px"; scrollTo(0, 55)');
@@ -263,6 +271,9 @@ describe('managed browser live Session execution', () => {
                     ...agentView, kind: 'openView', commandId: `open_${width}`, platform: 'web', focus: false, retireOnAbort: true,
                     target: { kind: 'externalUrl', targetId: 'capture', url: `${url}capture` },
                 } })).toMatchObject({ status: 'dispatched' });
+                const added = (await nativePageIds()).filter(targetId => !baseline.includes(targetId));
+                expect(added).toHaveLength(1);
+                const closed = observeCaptureTabDestruction(added[0]);
                 try {
                     const height = 300;
                     expect(await execute({ actionId: 'browser.view.setViewport', context, input: {
@@ -274,7 +285,8 @@ describe('managed browser live Session execution', () => {
                         actionKind: 'waitFor', requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture_agent' },
                         payload: { selector: '#sentinel' }, timeoutMs: 60_000,
                     } })).toMatchObject({ status: 'succeeded' });
-                    await evaluate(view.browserSessionId, 'scrollTo(0, 120)', agentView.viewId);
+                    expect(await evaluate(view.browserSessionId, 'scrollTo(0, 120); document.visibilityState', agentView.viewId))
+                        .toMatchObject({ result: { value: 'hidden' } });
                     await expect(captureImage()).resolves.toMatchObject({
                         kind: 'browserScreenshot', viewport: { width, height }, scroll: { x: 0, y: 120 },
                         seen: { x: 0, y: 120, width, height }, media: { width, height },
@@ -318,9 +330,15 @@ describe('managed browser live Session execution', () => {
                         inputControl.clearConfidentialityHold();
                     }
                 } finally {
-                    expect(await execute({ actionId: 'browser.view.close', context, input: {
-                        ...agentView, kind: 'closeView', commandId: `close_${width}`,
-                    } })).toMatchObject({ status: 'dispatched' });
+                    try {
+                        expect(await execute({ actionId: 'browser.view.close', context, input: {
+                            ...agentView, kind: 'closeView', commandId: `close_${width}`,
+                        } })).toMatchObject({ status: 'dispatched' });
+                        // Chrome may acknowledge Close before removing the target.
+                        await closed.destroyed;
+                    } finally {
+                        closed.unsubscribe();
+                    }
                 }
                 expect((await nativePageIds()).sort()).toEqual([...baseline].sort());
                 expect(await evaluate(view.browserSessionId, geometry)).toEqual(personGeometry);
@@ -335,16 +353,13 @@ describe('managed browser live Session execution', () => {
                 })).toMatchObject({ status: 'dispatched' });
                 const added = (await nativePageIds()).filter(targetId => !baseline.includes(targetId));
                 expect(added).toHaveLength(1);
-                const destroyed = Promise.withResolvers<void>();
-                const unsubscribeCdp = capture.subscribeCdpEvents?.(event => {
-                    if (event.method === 'Target.targetDestroyed' && event.params?.targetId === added[0]) destroyed.resolve();
-                });
+                const closed = observeCaptureTabDestruction(added[0]);
                 const retired = Promise.withResolvers<void>();
                 const unsubscribe = capture.subscribeViewLifecycle?.(event => {
                     if (event.type === 'unbound' && event.viewId === captureView.viewId) retired.resolve();
                 });
                 try {
-                    if (!unsubscribe || !unsubscribeCdp) throw new Error('No Browser lifecycle observer.');
+                    if (!unsubscribe) throw new Error('No Browser lifecycle observer.');
                     if (outcome === 'extracted') {
                         expect(await execute({ actionId: 'browser.context.captureScreenshot',
                             context: { defaultSessionId: view.browserSessionId, signal: operation.signal },
@@ -354,13 +369,13 @@ describe('managed browser live Session execution', () => {
                             designStyles: { 'font-family': 'serif', 'spacing-page': '24px' } });
                     }
                     operation.abort();
-                    await Promise.all([retired.promise, destroyed.promise]);
+                    await Promise.all([retired.promise, closed.destroyed]);
                     expect((await nativePageIds()).sort()).toEqual(baseline.sort());
                     expect(capture.resolvePageHandle(captureView)).toBeNull();
                 } finally {
                     operation.abort();
                     unsubscribe?.();
-                    unsubscribeCdp?.();
+                    closed.unsubscribe();
                 }
             }
             await evaluate('live_session_a', 'document.body.insertAdjacentHTML("beforeend", \'<input type="password" value="private">\')');

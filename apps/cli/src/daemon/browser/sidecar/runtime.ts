@@ -37,6 +37,9 @@ function buildSidecarLaunchArgs(profileDirectory: string, extensionDirectories: 
         ...(presentation === 'headless' ? ['--headless=new'] : []),
         `--user-data-dir=${profileDirectory}`,
         '--remote-debugging-pipe',
+        // Chrome can leave ForceRedraw pending for background screenshots (crbug.com/377715191).
+        // Copy from a fresh compositor surface instead.
+        '--enable-features=CDPScreenshotNewSurface',
         '--no-first-run',
         '--no-default-browser-check',
         // Managed cookie storage must not use the person's login Keychain.
