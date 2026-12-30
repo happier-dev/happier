@@ -80,7 +80,7 @@ export function projectPublicLinkCreationObservation(value: unknown): unknown {
 export const ARTIFACT_ACTION_COPY = {
   'artifact.create': ['Create document', 'Save a new document to your account.', { titleKey: 'workflows.actionTitles.artifactCreate' }],
   'artifact.get': ['Read document', 'Open one document and read what is in it.', { titleKey: 'workflows.actionTitles.artifactGet' }],
-  'artifact.export': ['Export document file', 'Save the latest or a selected retained version into the invoking session’s workspace or on the answering client. Client text downloads use Markdown, HTML, or the document’s source code extension. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.'],
+  'artifact.export': ['Export document file', 'Save this document into the Session’s folder or on your device. Existing files stay unless you allow replacing them.'],
   'artifact.list': ['List documents', 'See the documents saved in your account.', { titleKey: 'workflows.actionTitles.artifactList' }],
   'artifact.update': ['Update document', 'Save a new version of a document. Earlier versions are kept.', { titleKey: 'workflows.actionTitles.artifactUpdate' }],
   'artifact.delete': ['Delete document', 'Remove a document from your account. People it was shared with lose it too.', { titleKey: 'workflows.actionTitles.artifactDelete' }],
@@ -100,6 +100,9 @@ export const ARTIFACT_ACTION_COPY = {
   'artifact.public_link.audit': ['Read document public link activity', 'See when a document\'s public link was opened.', { titleKey: 'workflows.actionTitles.artifactAudit' }],
   'artifact.public_link.join': ['Open signed-in document link', 'Join a signed-in document link with Can copy access.'],
 } as const satisfies Record<ArtifactActionIdV1, readonly [title: string, summary: string, localization?: Readonly<{ titleKey: string }>]>;
+
+/** Where and in which format an Agent finds the file; a person reads the shorter sentence above. */
+const ARTIFACT_EXPORT_AGENT_DESCRIPTION = 'Save the latest or a selected retained version into the invoking session’s workspace or on the answering client. Client text downloads use Markdown, HTML, or the document’s source code extension. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.';
 
 const ARTIFACT_SORT_LABELS = {
   updated_desc: 'Recently updated', created_desc: 'Recently created', title_asc: 'Title', size_desc: 'Largest first',
@@ -176,7 +179,8 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.update' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(id === 'artifact.public_link.comments.reply' || id === 'artifact.public_link.comments.set_hidden'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
-    title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2], description: ARTIFACT_ACTION_COPY[id][1],
+    title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2],
+    description: id === 'artifact.export' ? ARTIFACT_EXPORT_AGENT_DESCRIPTION : ARTIFACT_ACTION_COPY[id][1],
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
     // Every document lies in the executing Account. A copy saved to the Session's files or to the App changes none; it is refused where `artifact.get` is.
     changesAccount: !read && id !== 'artifact.public_link.list' && id !== 'artifact.export',

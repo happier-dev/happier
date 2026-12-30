@@ -2113,7 +2113,7 @@ export const zhHantApprovalSummaries = {
     "Open an external link on the answering device. Its URL stays private to this live invocation.": "在回應裝置上開啟外部連結。連結網址僅在本次呼叫中可用。",
     "Save a file on the answering device. Its content stays private to this live invocation.": "在回應裝置上儲存檔案。檔案內容僅在本次呼叫中可用。",
     "Open one document and read what is in it.": "開啟文件並讀取其內容。",
-    "Save a document into the invoking session’s workspace, or download it on the answering client. Text documents are written as Markdown, other files as they are. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.": "將文件儲存到發起呼叫的工作階段工作區，或下載到回應裝置。文字文件會以 Markdown 格式儲存，其他檔案維持原樣。可攜式角色和設定檔文件會儲存在回應裝置上。除非核准覆寫，否則會保留工作區中的現有檔案。",
+    "Save this document into the Session’s folder or on your device. Existing files stay unless you allow replacing them.": "將此文件儲存到工作階段的資料夾或你的裝置上。除非你允許取代，否則現有檔案會保留。",
     "See the documents saved in your account.": "查看你帳戶中儲存的文件。",
     "Save a new version of a document. Earlier versions are kept.": "儲存文件的新版本。舊版本會保留。",
     "Remove a document from your account. People it was shared with lose it too.": zhHantDescriptions.artifact_delete,

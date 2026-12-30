@@ -2113,7 +2113,7 @@ export const jaApprovalSummaries = {
     "Open an external link on the answering device. Its URL stays private to this live invocation.": "応答するデバイスで外部リンクを開きます。URL はこの実行内だけで扱われます。",
     "Save a file on the answering device. Its content stays private to this live invocation.": "応答するデバイスにファイルを保存します。内容はこの実行内だけで扱われます。",
     "Open one document and read what is in it.": "ドキュメントを開き、内容を読み取ります。",
-    "Save a document into the invoking session’s workspace, or download it on the answering client. Text documents are written as Markdown, other files as they are. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.": "呼び出し元のセッションのワークスペースにドキュメントを保存するか、応答するデバイスにダウンロードします。テキスト文書は Markdown で、それ以外のファイルはそのまま保存します。ポータブルなロールとプロファイルのドキュメントは、応答するデバイスに保存します。上書きを承認しない限り、ワークスペースの既存ファイルは保持されます。",
+    "Save this document into the Session’s folder or on your device. Existing files stay unless you allow replacing them.": "このドキュメントをセッションのフォルダーまたはお使いのデバイスに保存します。置き換えを許可しない限り、既存のファイルは残ります。",
     "See the documents saved in your account.": "アカウントに保存したドキュメントを確認します。",
     "Save a new version of a document. Earlier versions are kept.": "ドキュメントの新しいバージョンを保存します。以前のバージョンは保持されます。",
     "Remove a document from your account. People it was shared with lose it too.": jaDescriptions.artifact_delete,

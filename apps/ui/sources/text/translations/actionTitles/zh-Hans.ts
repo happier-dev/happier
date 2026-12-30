@@ -2113,7 +2113,7 @@ export const zhHansApprovalSummaries = {
     "Open an external link on the answering device. Its URL stays private to this live invocation.": "在应答设备上打开外部链接。链接地址仅在本次调用中可用。",
     "Save a file on the answering device. Its content stays private to this live invocation.": "在应答设备上保存文件。文件内容仅在本次调用中可用。",
     "Open one document and read what is in it.": "打开文档并读取其内容。",
-    "Save a document into the invoking session’s workspace, or download it on the answering client. Text documents are written as Markdown, other files as they are. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.": "将文档保存到发起调用的会话工作区，或下载到应答设备。文本文档以 Markdown 格式保存，其他文件保持原样。可移植的角色和配置文件文档保存在应答设备上。除非批准覆盖，否则保留工作区中的现有文件。",
+    "Save this document into the Session’s folder or on your device. Existing files stay unless you allow replacing them.": "将此文档保存到会话的文件夹或你的设备上。除非你允许替换，否则现有文件会保留。",
     "See the documents saved in your account.": "查看你账户中保存的文档。",
     "Save a new version of a document. Earlier versions are kept.": "保存文档的新版本。旧版本会保留。",
     "Remove a document from your account. People it was shared with lose it too.": zhHansDescriptions.artifact_delete,
