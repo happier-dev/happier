@@ -90,7 +90,9 @@ import type {
   QualifiedConnectedAccountV4Support,
 } from '../qualifiedConnectedAccountV4Support';
 import {
+  hasPendingQualifiedConnectedAccountDeliveries,
   refreshQualifiedConnectedAccount,
+  retryPendingQualifiedConnectedAccountDeliveries,
   QualifiedConnectedAccountRefreshLeaseError,
   QualifiedConnectedAccountRefreshSettlementError,
   type QualifiedConnectedAccountRefreshSettlement,
@@ -671,6 +673,7 @@ export class ConnectedServiceRefreshCoordinator {
     refreshLeaseMs: number;
     /** Existing external status-acquisition policy, independent of inventory invalidation. */
     healthProbeIntervalMs?: number;
+    wakeRefreshLoop?: () => void;
     now: () => number;
     accountSettingsProvider?: () => AccountSettings | Readonly<Record<string, unknown>> | null | undefined;
     processEnv?: NodeJS.ProcessEnv;
@@ -1220,7 +1223,33 @@ export class ConnectedServiceRefreshCoordinator {
   }
 
   async tickOnce(options?: Readonly<{ skipQualified?: boolean; signal?: AbortSignal }>): Promise<SingleFlightLoopSchedule> {
-    return await runConnectedServiceRefreshTick({
+    const owner = {
+      token: this.params.credentials.token,
+      ownerId: this.params.ownerIdProvider?.()?.trim() || this.params.machineIdProvider().trim(),
+    };
+    const signal = options?.signal;
+    if (hasPendingQualifiedConnectedAccountDeliveries(owner)) {
+      if (this.params.isAccountRuntimeCurrent && !await this.params.isAccountRuntimeCurrent(signal)) {
+        return { nextAutomaticRunAfterMs: null };
+      }
+      await retryPendingQualifiedConnectedAccountDeliveries({
+        ...owner,
+        signal,
+        canDeliver: account => this.shouldRunQualifiedOperation(account, 'credential_read')
+          && this.shouldRunQualifiedOperation(account, 'refresh_lease')
+          && this.shouldRunQualifiedOperation(account, 'credential_write'),
+        onDelivered: async (account, settlement) => {
+          await this.settleScheduledQualifiedRenewal(account, settlement, signal);
+        },
+        onDeliveryFailed: (account, error) => {
+          logger.warn('[DAEMON RUN] Qualified Connected Account retained credential delivery did not settle', {
+            service: account.service,
+            error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [account.accountId] }),
+          });
+        },
+      });
+    }
+    const schedule = await runConnectedServiceRefreshTick({
       now: this.params.now,
       refreshWindowMs: this.params.refreshWindowMs,
       runtimeRegistry: this.runtimeRegistry,
@@ -1234,6 +1263,30 @@ export class ConnectedServiceRefreshCoordinator {
       maybeRefreshBinding: (binding, now, signal) => this.maybeRefreshBinding(binding, now, undefined, signal),
       prepareScheduledQualifiedHealth: (profile, now, signal) => this.prepareScheduledQualifiedHealth(profile, now, signal),
     }, options);
+    if (!hasPendingQualifiedConnectedAccountDeliveries(owner)) return schedule;
+    return {
+      nextAutomaticRunAfterMs: Math.min(schedule.nextAutomaticRunAfterMs ?? Infinity, this.healthProbeIntervalMs),
+    };
+  }
+
+  private async settleScheduledQualifiedRenewal(
+    account: QualifiedConnectedAccountRef,
+    settlement: Extract<QualifiedConnectedAccountRefreshSettlement, { status: 'refreshed' }>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    // The existing distribution transaction retains custody of a confirmed credential.
+    await this.settleQualifiedConnectedAccountHealth({
+      account,
+      basis: settlement.basis,
+      settledCredentialRevision: settlement.credentialRevision,
+      health: buildCredentialHealthFromPluginRefresh(settlement, this.params.now()),
+    });
+    this.resetQualifiedConnectedAccountHealthBackoff(account);
+    const handOut = this.notifyQualifiedConnectedAccountCredentialUpdated(account, { renewal: {
+      credentialRevision: settlement.credentialRevision,
+      configurationRevision: settlement.basis.credentialConfigurationRevision,
+    } });
+    if (signal?.aborted) await handOut;
   }
 
   private async maybeRefreshScheduledQualifiedAccount(
@@ -1366,20 +1419,7 @@ export class ConnectedServiceRefreshCoordinator {
       });
       settleDeferredHealth = undefined;
       if (settlement.status === 'refreshed') {
-        // The credential CAS committed. Its existing distribution transaction
-        // retains custody even if this loop stops before adoption completes.
-        await this.settleQualifiedConnectedAccountHealth({
-          account: profile.ref,
-          basis: settlement.basis,
-          settledCredentialRevision: settlement.credentialRevision,
-          health: buildCredentialHealthFromPluginRefresh(settlement, this.params.now()),
-        });
-        this.credentialHealthReprobeState.delete(key);
-        const handOut = this.notifyQualifiedConnectedAccountCredentialUpdated(profile.ref, { renewal: {
-          credentialRevision: settlement.credentialRevision,
-          configurationRevision: settlement.basis.credentialConfigurationRevision,
-        } });
-        if (signal?.aborted) await handOut;
+        await this.settleScheduledQualifiedRenewal(profile.ref, settlement, signal);
         return 'expiresAt' in settlement.result ? settlement.result.expiresAt : expiresAt;
       }
       if (settlement.status === 'unchanged') {
@@ -2310,6 +2350,7 @@ export class ConnectedServiceRefreshCoordinator {
     const readCredential = this.params.qualifiedConnectedAccountRuntime?.readCredential;
     const completion = refreshQualifiedConnectedAccount({
       ...input,
+      onCredentialDeliveryDeferred: this.params.wakeRefreshLoop,
       ...(readCredential ? { readCredential } : {}),
       ...(acquireRefreshLease ? {
         acquireRefreshLease: async (request: Parameters<typeof acquireRefreshLease>[0]) => {

@@ -55,6 +55,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   happyHomeDir?: string;
   runtimeRegistry?: ConnectedServiceRuntimeRegistry;
   processEnv?: NodeJS.ProcessEnv;
+  refreshLeaseMs?: number;
   readGroup?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['readGroup'];
   onQualifiedConnectedAccountCredentialUpdated?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['onCredentialUpdated'];
   onReauthRequired?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['onReauthRequired'];
@@ -278,7 +279,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     activeServerDir: join(happyHomeDir, 'active'),
     baseDir: join(happyHomeDir, 'materialized'),
     refreshWindowMs: 60_000,
-    refreshLeaseMs: 30_000,
+    refreshLeaseMs: input.refreshLeaseMs ?? 30_000,
     now: () => now,
     runtimeRegistry: input.runtimeRegistry,
     processEnv: input.processEnv,

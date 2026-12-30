@@ -614,6 +614,7 @@ export async function startDaemonConnectedServiceRuntime(
       refreshWindowMs,
       refreshLeaseMs,
       healthProbeIntervalMs: refreshTickMs,
+      wakeRefreshLoop: () => connectedServiceRefreshLoopHandle?.wake(),
       now: () => Date.now(),
       accountSettingsProvider: () => readAccountSettingsSnapshot()?.settings ?? null,
       processEnv: params.processEnv,

@@ -51,6 +51,7 @@ import {
 } from './ConnectedServiceRefreshCoordinator';
 import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
+import { settleQualifiedConnectedAccountRenewals } from './refreshQualifiedConnectedAccount';
 import { persistConnectedServiceCredentialHealthForMaterializationFailure } from './failureHealth';
 import { createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 
@@ -95,6 +96,40 @@ afterEach(async () => {
 });
 
 describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () => {
+  it('delivers a retained rotation from the refresh loop even when the previous credential needs reconnect', async () => {
+    const updated = vi.fn(async () => {});
+    const harness = await createBuiltInQualifiedRefreshHarness({
+      primaryAccountId: 'deferred',
+      refreshLeaseMs: 250,
+      onQualifiedConnectedAccountCredentialUpdated: updated,
+    });
+    createdRegistries.push(harness);
+    const exchange = vi.fn(async () => Response.json({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    }));
+    vi.stubGlobal('fetch', exchange);
+    const originalSave = harness.mutateCredential.getMockImplementation();
+    harness.mutateCredential.mockRejectedValue(Object.assign(new Error('Home unavailable'), { status: 503 }));
+    try {
+      await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForRequestAuth({
+        account: harness.account, expectedCredentialRevision: firstRevision,
+      })).resolves.toBe(false);
+      harness.storeHealth(harness.account.accountId, 'needs_reauth');
+      expect((await harness.readCredential()).credentialRevision).toBe(firstRevision);
+      harness.mutateCredential.mockReset().mockImplementation(originalSave!);
+
+      await harness.coordinator.tickOnce({ skipQualified: true });
+
+      expect(await harness.readCredential()).toMatchObject({ credentialRevision: secondRevision, health: { status: 'connected' } });
+      await vi.waitFor(() => expect(updated).toHaveBeenCalledWith(harness.account, {
+        renewal: { credentialRevision: secondRevision, configurationRevision: null },
+      }));
+      expect(exchange).toHaveBeenCalledOnce();
+    } finally {
+      await settleQualifiedConnectedAccountRenewals(harness.credentials.token);
+    }
+  });
+
   it('refuses Claude Direct export on a confirmed profile mismatch and tolerates an unreachable profile', async () => {
     const harness = await createBuiltInQualifiedRefreshHarness({ serviceId: 'claude-subscription' });
     createdRegistries.push(harness);

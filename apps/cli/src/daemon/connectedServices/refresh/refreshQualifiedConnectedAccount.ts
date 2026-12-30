@@ -9,8 +9,8 @@ import {
   QualifiedConnectedAccountCredentialConflictError,
   readQualifiedConnectedAccountCredentialV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
-import { REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, retryHomeOperation } from '@/api/client/retryHomeOperation';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { isRetryableHomeOperationError, REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, retryHomeOperation } from '@/api/client/retryHomeOperation';
+import { resolveServerHttpHomeIdentityBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
 import type {
@@ -19,7 +19,7 @@ import type {
 import { CONNECTED_SERVICE_OAUTH_REFRESH_TIMEOUT_MS } from './serviceRefreshers';
 import { qualifiedAccountKey } from './tick';
 import type { QualifiedConnectedAccountV4Support } from '../qualifiedConnectedAccountV4Support';
-import { refreshQualifiedConnectedAccountAtOwner } from '@happier-dev/cli-common/connectedAccounts';
+import { QualifiedConnectedAccountRefreshLeaseError, refreshQualifiedConnectedAccountAtOwner } from '@happier-dev/cli-common/connectedAccounts';
 export { QualifiedConnectedAccountRefreshLeaseError, QualifiedConnectedAccountRefreshSettlementError } from '@happier-dev/cli-common/connectedAccounts';
 export type { QualifiedConnectedAccountRefreshSettlement } from '@happier-dev/cli-common/connectedAccounts';
 
@@ -41,11 +41,32 @@ type RefreshInput = Readonly<{
   acquireRefreshLease?: RefreshLeaseClient;
   mutateCredential?: CredentialMutationClient;
   readCredential?: typeof readQualifiedConnectedAccountCredentialV4;
+  onCredentialDeliveryDeferred?(): void;
 }>;
 type RefreshSettlement = import('@happier-dev/cli-common/connectedAccounts').QualifiedConnectedAccountRefreshSettlement;
+type CredentialDelivery = NonNullable<Parameters<typeof refreshQualifiedConnectedAccountAtOwner>[0]['onCredentialDeliveryFailed']>;
+type RetryDelivery = Parameters<CredentialDelivery>[1];
+type RefreshedCredential = Awaited<ReturnType<RetryDelivery>>;
+type RenewalOwner = Pick<RefreshInput, 'token' | 'ownerId'>;
+type SharedRenewal = {
+  readonly scope: string;
+  readonly token: string;
+  readonly account: QualifiedConnectedAccountRef;
+  running?: Promise<RefreshSettlement>;
+  pendingDelivery?: RetryDelivery;
+};
 
 const renewalsInFlight = new Map<Promise<unknown>, string>();
-const sharedRenewals = new Map<string, Promise<RefreshSettlement>>();
+const sharedRenewals = new Map<string, SharedRenewal>();
+
+function renewalScope(owner: RenewalOwner): string {
+  return JSON.stringify([resolveServerHttpHomeIdentityBaseUrl(), readAccountIdFromToken(owner.token) ?? owner.token, owner.ownerId.trim()]);
+}
+
+function canRetryDelivery(error: unknown): boolean {
+  return isRetryableHomeOperationError(error)
+    || (error instanceof QualifiedConnectedAccountCredentialConflictError && error.reason === 'refresh_lease_lost');
+}
 
 /**
  * A renewal may already have used up the old token, so its save is waited for before the service stops, or before the
@@ -55,13 +76,69 @@ export async function settleQualifiedConnectedAccountRenewals(homeToken?: string
   const running = () => [...renewalsInFlight].flatMap(([renewal, token]) =>
     homeToken === undefined || token === homeToken ? [renewal] : []);
   for (let renewals = running(); renewals.length > 0; renewals = running()) await Promise.allSettled(renewals);
+  for (const [key, entry] of sharedRenewals) {
+    if (homeToken === undefined || entry.token === homeToken) sharedRenewals.delete(key);
+  }
+}
+
+async function trackRenewal<T>(token: string, renewal: Promise<T>): Promise<T> {
+  renewalsInFlight.set(renewal, token);
+  try { return await renewal; } finally { renewalsInFlight.delete(renewal); }
 }
 
 export async function refreshQualifiedConnectedAccount(input: RefreshInput): Promise<RefreshSettlement> {
   const renewal = performRefresh(input);
-  if (input.reason === 'provider_context') return await renewal;
-  renewalsInFlight.set(renewal, input.token);
-  try { return await renewal; } finally { renewalsInFlight.delete(renewal); }
+  return input.reason === 'provider_context' ? await renewal : await trackRenewal(input.token, renewal);
+}
+
+function runSharedRenewal<T extends RefreshSettlement>(key: string, entry: SharedRenewal, operation: () => Promise<T>): Promise<T> {
+  const running = operation().finally(() => {
+    entry.running = undefined;
+    if (!entry.pendingDelivery) sharedRenewals.delete(key);
+  });
+  entry.running = running;
+  return running;
+}
+
+function retryPendingDelivery(key: string, entry: SharedRenewal, deliver: RetryDelivery, signal?: AbortSignal): Promise<RefreshedCredential> {
+  return runSharedRenewal(key, entry, async () => {
+    try {
+      const settlement = await deliver(signal);
+      entry.pendingDelivery = undefined;
+      return settlement;
+    } catch (error) {
+      if (!signal?.aborted && !canRetryDelivery(error)) entry.pendingDelivery = undefined;
+      throw error;
+    }
+  });
+}
+
+export function hasPendingQualifiedConnectedAccountDeliveries(owner: RenewalOwner): boolean {
+  const scope = renewalScope(owner);
+  return [...sharedRenewals.values()].some(entry => entry.scope === scope && entry.pendingDelivery);
+}
+
+export async function retryPendingQualifiedConnectedAccountDeliveries(owner: RenewalOwner & Readonly<{
+  signal?: AbortSignal;
+  canDeliver(account: QualifiedConnectedAccountRef): boolean;
+  onDelivered(account: QualifiedConnectedAccountRef, settlement: RefreshedCredential): Promise<void>;
+  onDeliveryFailed(account: QualifiedConnectedAccountRef, error: unknown): void;
+}>): Promise<void> {
+  const scope = renewalScope(owner);
+  const signal = owner.signal;
+  await Promise.all([...sharedRenewals].map(async ([key, entry]) => {
+    if (entry.scope !== scope || entry.running || !entry.pendingDelivery || !owner.canDeliver(entry.account)) return;
+    signal?.throwIfAborted();
+    let settlement: RefreshedCredential;
+    try {
+      settlement = await trackRenewal(entry.token, retryPendingDelivery(key, entry, entry.pendingDelivery, signal));
+    } catch (error) {
+      signal?.throwIfAborted();
+      owner.onDeliveryFailed(entry.account, error);
+      return;
+    }
+    await owner.onDelivered(entry.account, settlement);
+  }));
 }
 
 async function performRefresh(input: RefreshInput): Promise<RefreshSettlement> {
@@ -74,35 +151,43 @@ async function performRefresh(input: RefreshInput): Promise<RefreshSettlement> {
         : 'connected_account_legacy_operation_unsupported',
     );
   }
-  // A computer that can't store the replacement must neither consume the token nor hold the lock a healthy one needs.
   const accountMode = input.expectedCredential.content.t === 'plain' ? 'plain' as const : 'e2ee' as const;
-  const admittedSeal = input.reason === 'provider_context' ? undefined
-    : await input.establishedRuntimeOwner.admitCredentialSeal(accountMode, input.signal);
-  // Requester coordinators arrive with their own Home-read snapshot. The Home lets the
-  // same daemon owner reacquire its lease, so share that exact renewal within this process.
-  const homeAccountId = admittedSeal && readAccountIdFromToken(input.token);
-  if (!homeAccountId) return await exchangeAndSave(input, accountMode, admittedSeal);
-  input.signal?.throwIfAborted();
+  const scope = renewalScope(input);
   const key = JSON.stringify([
-    resolveServerHttpBaseUrl(), homeAccountId, input.ownerId.trim(),
-    qualifiedAccountKey(input.account), input.expectedCredential.credentialRevision,
+    scope, qualifiedAccountKey(input.account), input.expectedCredential.credentialRevision, input.expectedCredential.configurationRevision,
   ]);
-  const existing = sharedRenewals.get(key);
-  if (existing) return await (input.signal ? waitForSharedOperation(existing, input.signal) : existing);
-  // Another Session may be waiting for it, so the caller that started it can't end it.
-  const renewal = exchangeAndSave({ ...input, signal: undefined }, accountMode, admittedSeal);
-  sharedRenewals.set(key, renewal);
-  try {
-    return await renewal;
-  } finally {
-    sharedRenewals.delete(key);
+  if (input.reason === 'provider_context') {
+    // A context-only write would advance the same revision and supersede the pending rotation.
+    if (sharedRenewals.get(key)) throw new QualifiedConnectedAccountRefreshLeaseError('connected_account_refresh_lease_not_acquired');
+    return await exchangeAndSave(input, accountMode, undefined);
   }
+  // A computer that can't store a replacement must neither consume the token nor hold the lease.
+  const admittedSeal = await input.establishedRuntimeOwner.admitCredentialSeal(accountMode, input.signal);
+  input.signal?.throwIfAborted();
+  const existing = sharedRenewals.get(key);
+  if (existing) {
+    if (existing.running) return await (input.signal ? waitForSharedOperation(existing.running, input.signal) : existing.running);
+    if (existing.pendingDelivery) {
+      return await trackRenewal(existing.token, retryPendingDelivery(key, existing, existing.pendingDelivery));
+    }
+  }
+  const entry: SharedRenewal = { scope, token: input.token, account: input.account };
+  sharedRenewals.set(key, entry);
+  // Home-identified Sessions share lease admission. An opaque caller can still cancel before exchange.
+  const initiatingSignal = readAccountIdFromToken(input.token) ? undefined : input.signal;
+  return await runSharedRenewal(key, entry, () => exchangeAndSave({ ...input, signal: initiatingSignal }, accountMode, admittedSeal, (error, deliver) => {
+    if (canRetryDelivery(error)) {
+      entry.pendingDelivery = deliver;
+      input.onCredentialDeliveryDeferred?.();
+    }
+  }));
 }
 
 async function exchangeAndSave(
   input: RefreshInput,
   accountMode: 'plain' | 'e2ee',
   admittedSeal: Awaited<ReturnType<RefreshInput['establishedRuntimeOwner']['admitCredentialSeal']>> | undefined,
+  onCredentialDeliveryFailed?: CredentialDelivery,
 ): Promise<RefreshSettlement> {
   let replacement: Readonly<{ payload: unknown }> | undefined;
   const sealCredential = admittedSeal && ((payload: unknown) => {
@@ -110,6 +195,10 @@ async function exchangeAndSave(
     return admittedSeal(payload);
   });
   const acquireRefreshLease = input.acquireRefreshLease ?? acquireQualifiedConnectedAccountRefreshLeaseV4;
+  let firstDelivery = true;
+  let sealedAgain = false;
+  let answerLost = false;
+  let resealedContent: QualifiedConnectedAccountCredentialSnapshotV4['content'] | undefined;
   return refreshQualifiedConnectedAccountAtOwner({
     account: input.account,
     ownerId: input.ownerId,
@@ -117,6 +206,7 @@ async function exchangeAndSave(
     operationId: input.operationId,
     ...(input.reason ? { reason: input.reason } : {}),
     expectedCredential: input.expectedCredential,
+    onCredentialDeliveryFailed,
     ...(input.signal ? { signal: input.signal } : {}),
     invokeRefreshWithReceipt: request => input.establishedRuntimeOwner.invokeWithReceipt({
       ...request,
@@ -127,13 +217,10 @@ async function exchangeAndSave(
       token: input.token, lease, ...(signal ? { signal } : {}),
     }),
     mutateCredential: async ({ mutation, signal }) => {
-      let content = mutation.content;
-      let sealedAgain = false;
-      let answerLost = false;
       const save = async () => {
         try {
           return await (input.mutateCredential ?? mutateQualifiedConnectedAccountCredentialV4)({
-            token: input.token, mutation: { ...mutation, content }, ...(signal ? { signal } : {}),
+            token: input.token, mutation: { ...mutation, content: resealedContent ?? mutation.content }, ...(signal ? { signal } : {}),
           });
         } catch (error) {
           answerLost ||= !(error instanceof QualifiedConnectedAccountCredentialConflictError);
@@ -141,35 +228,40 @@ async function exchangeAndSave(
         }
       };
       if (input.reason === 'provider_context') return await save();
-      // The provider already dropped the old token. Offer the Home this same renewed sign-in for as long as
-      // one lease; the credential revision lets a newer sign-in win. A definite refusal ends it at once.
-      return await retryHomeOperation({
-        deadlineMs: Date.now() + input.leaseMs, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS,
-      }, async () => {
+      const saveWithRecovery = async () => {
         try {
           return await save();
         } catch (error) {
           if (!(error instanceof QualifiedConnectedAccountCredentialConflictError)) throw error;
           if (error.code === 'account_scoped_write_policy_changed' && replacement && !sealedAgain) {
             // The Account changed its write form after this seal was admitted: seal the same sign-in in the new one.
-            content = (await input.establishedRuntimeOwner.admitCredentialSeal(accountMode))(replacement.payload);
+            resealedContent = (await input.establishedRuntimeOwner.admitCredentialSeal(accountMode, signal))(replacement.payload);
             sealedAgain = true;
             return await save();
           }
           if (error.reason === 'refresh_lease_lost') {
             const lease = await acquireRefreshLease({ token: input.token, lease: { ref: mutation.ref, ownerId: mutation.refreshLeaseOwnerId,
-              expectedCredentialRevision: mutation.expectedCredentialRevision, ttlMs: input.leaseMs } });
-            if (lease.acquired && lease.ownerId === mutation.refreshLeaseOwnerId) return await save();
+              expectedCredentialRevision: mutation.expectedCredentialRevision, ttlMs: input.leaseMs }, ...(signal ? { signal } : {}) });
+            if (lease.acquired && lease.ownerId === mutation.refreshLeaseOwnerId
+              && lease.credentialRevision === mutation.expectedCredentialRevision) return await save();
           }
           if (error.reason === 'credential_revision_mismatch' && answerLost) {
-            const current = await (input.readCredential ?? readQualifiedConnectedAccountCredentialV4)({ token: input.token, ref: mutation.ref });
-            if (current?.revisionSemantics === 'revisioned' && isDeepStrictEqual(current.content, content)) {
+            const current = await (input.readCredential ?? readQualifiedConnectedAccountCredentialV4)({
+              token: input.token, ref: mutation.ref, ...(signal ? { signal } : {}),
+            });
+            if (current?.revisionSemantics === 'revisioned' && isDeepStrictEqual(current.content, resealedContent ?? mutation.content)) {
               return { success: true as const, credentialRevision: current.credentialRevision, configurationRevision: current.configurationRevision };
             }
           }
           throw error;
         }
-      });
+      };
+      if (!firstDelivery) return await saveWithRecovery();
+      firstDelivery = false;
+      // Keep short outages transparent to the caller. Later attempts use the daemon's refresh loop.
+      return await retryHomeOperation({
+        deadlineMs: Date.now() + input.leaseMs, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS,
+      }, saveWithRecovery);
     },
   });
 }

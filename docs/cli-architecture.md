@@ -902,6 +902,13 @@ If an OAuth status check succeeds after the renewal window opens, the next
 scheduled tick can renew the credential immediately, subject to any existing
 recovery backoff.
 
+When a provider rotates a qualified OAuth credential and the Home cannot confirm
+storage, the daemon keeps the replacement in memory after the initial delivery
+window. The existing refresh loop retries the same fenced write, including for
+accounts without a bound Session. The Home's credential and configuration
+revisions still protect a newer sign-in. Pending delivery ends when the
+owning Account runtime retires or the daemon exits.
+
 Quota observations retain their source's `staleAfterMs` through Pool selection
 and lifecycle projection. The daemon polls a qualified account every freshness
 interval (`DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS`) and publishes each polled
