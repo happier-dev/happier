@@ -1486,6 +1486,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/discussions/actions': () => require('@happier-dev/protocol/discussions/actions'),
     '@happier-dev/protocol/discussions/api': () => require('@happier-dev/protocol/discussions/api'),
     '@happier-dev/protocol/discussions/artifactCommentRecipientsV1': () => require('@happier-dev/protocol/discussions/artifactCommentRecipientsV1'),
+    '@happier-dev/protocol/discussions/askedRequest': () => require('@happier-dev/protocol/discussions/askedRequest'),
+    '@happier-dev/protocol/discussions/askedRequests': () => require('@happier-dev/protocol/discussions/askedRequests'),
     '@happier-dev/protocol/discussions/attachments': () => require('@happier-dev/protocol/discussions/attachments'),
     '@happier-dev/protocol/discussions/attachmentsUpload': () => require('@happier-dev/protocol/discussions/attachmentsUpload'),
     '@happier-dev/protocol/discussions/candidates': () => require('@happier-dev/protocol/discussions/candidates'),

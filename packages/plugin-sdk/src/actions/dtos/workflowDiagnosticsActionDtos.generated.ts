@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_2e0424e48e70843c, ActionDtoShape_34627941eda9cda4, ActionDtoShape_3cb114fe51c31845, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_59bebf97bf11a101, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_87e689019fd2a664, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b38a353d062e8544, ActionDtoShape_bbd439680639339c, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_c5d2958fc47b97ec, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_ced0351403049665, ActionDtoShape_da684a12beaf534f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_2e0424e48e70843c, ActionDtoShape_34627941eda9cda4, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_59bebf97bf11a101, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a0129ab5c2831715, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b38a353d062e8544, ActionDtoShape_bbd439680639339c, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_c5d2958fc47b97ec, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_ced0351403049665, ActionDtoShape_da684a12beaf534f } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowDiagnosticsActionInputById = {
     readonly "workflow.anomaly.backtest": {
@@ -12,7 +12,7 @@ export type WorkflowDiagnosticsActionInputById = {
         minAbsoluteChange: number;
         minPercentChange: number;
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
-        source: ActionDtoShape_87e689019fd2a664;
+        source: ActionDtoShape_a0129ab5c2831715;
         previewTo: number;
         consecutiveReadings?: number | undefined;
         minimumSampleCount?: number | undefined;
@@ -35,7 +35,7 @@ export type WorkflowDiagnosticsActionInputById = {
         direction: 'above' | 'below';
         threshold: number;
         seasonality: 'none';
-        source: ActionDtoShape_87e689019fd2a664;
+        source: ActionDtoShape_a0129ab5c2831715;
         previewTo: number;
         severeThreshold?: number | undefined;
         consecutiveReadings?: number | undefined;
@@ -58,7 +58,7 @@ export type WorkflowDiagnosticsActionInputById = {
         minAbsoluteChange: number;
         minPercentChange: number;
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
-        source: ActionDtoShape_87e689019fd2a664;
+        source: ActionDtoShape_a0129ab5c2831715;
         previewTo: number;
         consecutiveReadings?: number | undefined;
         minimumSampleCount?: number | undefined;
@@ -128,7 +128,10 @@ export type WorkflowDiagnosticsActionResultById = {
             unit: string;
             subject: string;
         };
-    } | ActionDtoShape_3cb114fe51c31845;
+    } | {
+        kind: 'unavailable';
+        reason: 'command_failed' | 'comparison_unavailable' | 'counter_reset' | 'estimate' | 'malformed_report' | 'mapped_columns_missing' | 'measure_changed' | 'measure_not_numeric' | 'missing_report' | 'no_calls' | 'period_measure_mapping_required' | 'period_start_unaligned' | 'previous_sample_required' | 'range_out_of_bounds' | 'range_parameters_not_declared' | 'report_unreadable' | 'revision_unavailable' | 'series_unavailable' | 'subject_changed' | 'truncated_report' | 'unit_changed';
+    };
     readonly "workflow.trigger.test": {
         result: 'invalid' | 'matched' | 'noMatch' | 'sourceMismatch' | 'tooOld';
     };

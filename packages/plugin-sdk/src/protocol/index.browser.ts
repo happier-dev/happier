@@ -300,9 +300,11 @@ export type { TriageSourceInstanceIdV1 } from './triageEntryRef.js';
 export { TriageSourceInstanceIdV1Schema } from './triageEntryRef.js';
 export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './workflowMetricSeries.js';
 export { WorkerKeptArtifactAddressV1ProtocolSchema } from './taskClaims.js';
+export { WorkflowMetricPeriodV1ProtocolSchema } from './workflowReading.js';
 export { WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';
-export { WorkflowMetricPeriodV1ProtocolSchema, WorkflowReadingV1ProtocolSchema,
-  type WorkflowReadingV1, type WorkflowReadingBindingV1 } from './workflowReading.js';
+export type { WorkflowReadingBindingV1 } from './workflowReading.js';
+export type { WorkflowReadingV1 } from './workflowReading.js';
+export { WorkflowReadingV1ProtocolSchema } from './workflowReading.js';
 export { admitSelectedTaskStartsV1 } from './taskClaims.js';
 export { applyDeploymentPreviewHeadV1 } from './deployment.js';
 export { areDeploymentSourceLabelsEqualV1 } from './deployment.js';
