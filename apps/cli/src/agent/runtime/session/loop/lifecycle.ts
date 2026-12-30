@@ -511,8 +511,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   };
   const pendingInputSettlementsByLocalId = new Map<string, Promise<void>>();
 
-  const quietInterval = params.opts.tellLeadWhenQuietAfterMs === undefined
-    ? DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS : params.opts.tellLeadWhenQuietAfterMs;
+  const retainedQuietInterval = params.session.getMetadataSnapshot()?.tellLeadWhenQuietAfterMs;
+  const admittedQuietInterval = retainedQuietInterval === undefined ? params.opts.tellLeadWhenQuietAfterMs : retainedQuietInterval;
+  const quietInterval = admittedQuietInterval === undefined ? DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS : admittedQuietInterval;
   let helperQuiet: ReturnType<typeof createHelperQuietDeadline> | undefined;
   let unsubscribeHelperRequests: (() => void) | undefined;
   const retireHelperQuiet = () => {

@@ -38,6 +38,7 @@ import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
+import { readAdmittedHelperQuietInterval } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
@@ -1138,6 +1139,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           rawAccountSettings: defaultsCustody?.settingsWithheld ? undefined : defaultsSnapshot?.rawSettings,
           openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
+            preparedQuietReport: context.sessionCreationDefaults.quietReport,
             authoredChoices: context.sessionCreationDefaults.authoredChoices,
             unavailableDefaults: context.sessionCreationDefaults.unavailableDefaults } : {}),
           ...(birthContext?.sessionPlacement ? { admittedWorkflowPlacement: birthContext.sessionPlacement } : {}),
@@ -1752,7 +1754,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           } } : {}),
           ...(initialSessionRolesV1 !== undefined ? { initialSessionRolesV1 } : {}),
           ...(manager !== undefined ? { manager: isUnapprovedWorkForAnotherPersonV1(context)
-            ? { ...manager, setByAnotherPerson: true } : manager } : {}),
+            ? { ...manager, setByAnotherPerson: true } : manager,
+            readAdmittedHelperQuietInterval: () => readAdmittedHelperQuietInterval(defaults.quietReport) } : {}),
           ...(selectedPrimaryTeamId !== undefined ? { primaryTeamId: selectedPrimaryTeamId } : {}),
           ...(resolvedTeamCredentialBindings !== undefined
             ? { teamCredentialBindings: resolvedTeamCredentialBindings }

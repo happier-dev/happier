@@ -131,6 +131,27 @@ export type LeveledSettingDecisionV1<Value> = Readonly<{
 export const MANAGED_DEFAULT_SOURCES_V1 = [
   'policy', 'explicit', 'personal-project', 'project', 'member', 'machine', 'group', 'team', 'home', 'none', ...nearerSourcesV1,
 ] as const;
+const leveledSettingDecisionSourcesV1 = [
+  ...MANAGED_DEFAULT_SOURCES_V1.filter(source => source !== 'explicit' && source !== 'machine' && source !== 'none'),
+  'default',
+] as const;
+
+/** The prepared quiet choice crosses the existing private Session-start boundary. */
+export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() => {
+  const basis = {
+    source: z.enum(leveledSettingDecisionSourcesV1),
+    lock: z.nullable(z.strictObject({ organization: z.string(), supportUrl: z.optional(z.string()) })),
+    groupConflict: z.boolean(),
+  };
+  // JSON omits the decision's undefined value when the setting cannot be read.
+  const noValue = z.prefault(z.undefined(), undefined);
+  return z.discriminatedUnion('status', [
+    z.strictObject({ ...basis, status: z.literal('available'), value: LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema }),
+    z.strictObject({ ...basis, status: z.literal('repair_required'), value: noValue }),
+    z.strictObject({ ...basis, status: z.literal('unavailable'), value: noValue, failure: ActionExecuteFailureSchema }),
+  ]);
+});
+
 export type ManagedDefaultDecision<T> = Readonly<{
   value: T | undefined;
   source: typeof MANAGED_DEFAULT_SOURCES_V1[number];
@@ -461,6 +482,25 @@ export function resolveManagedSessionDefaultsTeamId(input: Pick<ManagedSessionDe
 }
 
 /** Assemble admitted projections without transport, resource acquisition or a second precedence order. */
+/** A helper that takes its lead's setup takes none of these places' start defaults, but their work settings count for it. */
+export function projectLeveledSettingsContextV1(context: ManagedSessionDefaultsContext): ManagedSessionDefaultsContext {
+  const pick = (defaults: Readonly<{ settings?: LeveledSettingChoicesV1 }> | null | undefined) =>
+    defaults?.settings ? { settings: defaults.settings } : null;
+  return {
+    primaryTeamId: null,
+    ...(context.readFailures ? { readFailures: context.readFailures } : {}),
+    memberDefaults: pick(context.memberDefaults),
+    personalProjectDefaults: pick(context.personalProjectDefaults),
+    projectDefaults: pick(context.projectDefaults),
+    teamDefaults: context.teamDefaults ? { team: pick(context.teamDefaults.team) ?? {},
+      groups: Object.fromEntries(Object.entries(context.teamDefaults.groups).map(([id, group]) => [id, pick(group) ?? {}])) } : null,
+    ...(context.teamDefaultsStatus ? { teamDefaultsStatus: context.teamDefaultsStatus } : {}),
+    groupIds: context.groupIds,
+    homeDefaults: pick(context.homeDefaults),
+    policyDefaults: context.policyDefaults ?? null,
+  };
+}
+
 export function buildManagedSessionDefaultsContext(input: ManagedSessionDefaultsContextInput): ManagedSessionDefaultsContext {
   const captured = input.context;
   const selectsTeam = input.primaryTeamId !== undefined || input.projectSourceDefaults !== undefined || input.sharedTeamIds !== undefined;

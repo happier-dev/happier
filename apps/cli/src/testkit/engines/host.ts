@@ -430,7 +430,7 @@ export async function openSession(
     onRunnerInputQueue?(queue: ReturnType<typeof createPermissionModeQueueState>['messageQueue']): void;
     onAgentState?(state: AgentState): void;
     beforeInputMetadataRefresh?(): Promise<void>;
-    managedQuietIntervalMs?: number | null;
+    managedSession?: boolean;
     hasSessionManager?(): boolean;
   },
   text: string | null,
@@ -507,7 +507,7 @@ export async function openSession(
         await engine.beforeInputMetadataRefresh!();
         return false;
       } } : {}),
-      ...(engine.managedQuietIntervalMs !== undefined ? {
+      ...(engine.managedSession ? {
         hasSessionManager: engine.hasSessionManager ?? (() => true),
         getServerIdentityId: () => 'home',
         getAgentStateRequestStore: () => null,
@@ -708,7 +708,6 @@ export async function openSession(
   });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
   const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials,
-    ...(engine.managedQuietIntervalMs === undefined ? {} : { tellLeadWhenQuietAfterMs: engine.managedQuietIntervalMs }),
     ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
     inputConsumer,

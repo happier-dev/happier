@@ -225,6 +225,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   initialTriggers: z.optional(z.array(asHostProtocolZod(SessionInitialTriggerAdmissionV1Schema))),
   preparedFinalSessionId: z.optional(asHostProtocolZod(SessionIdSchema)),
   manager: z.optional(SessionManagerV1Schema),
+  tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
   initialSessionRolesV1: z.optional(asHostProtocolZod(SessionRolesV1Schema)),
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
@@ -304,6 +305,11 @@ export const SpawnDaemonSessionRequestSchema = lazyZodSchema(() => z.pipe(SpawnD
   }
   if (request.manager !== undefined && (request.existingSessionId || request.type === 'resume-session')) {
     ctx.issues.push({ code: "custom", path: ['manager'], message: 'The lead relation requires fresh Session creation', input: ctx.value });
+    return z.NEVER;
+  }
+  if (request.tellLeadWhenQuietAfterMs !== undefined && (!freshCreation || !request.manager)) {
+    ctx.issues.push({ code: 'custom', path: ['tellLeadWhenQuietAfterMs'],
+      message: 'A quiet interval requires a managed Session birth', input: ctx.value });
     return z.NEVER;
   }
   if (request.authoringOrigin !== undefined && (request.existingSessionId || request.type === 'resume-session')) {
@@ -450,6 +456,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'initialTriggers',
   'preparedFinalSessionId',
   'manager',
+  'tellLeadWhenQuietAfterMs',
   'initialSessionRolesV1',
   'primaryTeamId',
   'teamCredentialBindings',

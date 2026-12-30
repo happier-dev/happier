@@ -194,6 +194,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   /** Birth-only preparation; an authenticated creation-key rejoin never re-admits drafts. */
   prepareInitialTriggers?: (preparedFinalSessionId: string) => Promise<readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[]>;
   manager?: import('@happier-dev/protocol').SessionManagerV1;
+  /** Projects the Action owner's choice only when the creation is fresh. */
+  readAdmittedHelperQuietInterval?: () => number | null;
   /** Canonical Action host's resolved snapshot; never accepted from raw public Action input. */
   initialSessionRolesV1?: import('@happier-dev/protocol').SessionRolesV1;
   primaryTeamId?: string | null;
@@ -681,6 +683,7 @@ async function dispatchCommittedSpawn(args: Readonly<{
     initialTriggers: _creationOwnedInitialTriggers,
     preparedFinalSessionId: _creationOwnedFinalSessionId,
     manager: _creationOwnedManager,
+    tellLeadWhenQuietAfterMs: _creationOwnedQuietInterval,
     initialSessionRolesV1: _creationOwnedRoles,
     identity: _creationOwnedIdentity,
     memoryEnabled: _creationOwnedMemoryEnabled,
@@ -1530,6 +1533,7 @@ async function createSpawnedSessionInTransportScope(
   }
   const existingCreation = await rejoinExistingCreation();
   if (existingCreation) return existingCreation;
+  const tellLeadWhenQuietAfterMs = params.resumeOnly === true ? undefined : params.readAdmittedHelperQuietInterval?.();
   if (params.resumeOnly !== true && params.prepareSessionIsolation) applyIsolation(await params.prepareSessionIsolation());
   // Rejoined and nonce-resumed Sessions retain their birth context. Only a
   // genuinely fresh worker captures its lead's current memory attachments.
@@ -1567,9 +1571,12 @@ async function createSpawnedSessionInTransportScope(
         ...(params.signal ? { signal: params.signal } : {}) });
     }
   }
-  const birthContext = inheritedMemory ? mergeSessionBirthMemoryV1(inheritedMemory, params)
-    : params.admittedCrewLeadMemoryEnabled === undefined ? {}
-    : { memoryEnabled: params.admittedCrewLeadMemoryEnabled };
+  const birthContext = {
+    ...(inheritedMemory ? mergeSessionBirthMemoryV1(inheritedMemory, params)
+      : params.admittedCrewLeadMemoryEnabled === undefined ? {}
+      : { memoryEnabled: params.admittedCrewLeadMemoryEnabled }),
+    ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
+  };
   const hasSessionToolPolicy = params.allowedTools !== undefined || params.unlistedTools !== undefined
     || params.workspaceWrites !== undefined;
   const prefetchedCapabilities = params.resumeOnly !== true

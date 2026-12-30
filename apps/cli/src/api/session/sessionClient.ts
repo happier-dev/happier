@@ -659,6 +659,7 @@ export type ApiSessionClientOptions = Readonly<{
     getServerFeaturesSnapshot?: (() => CliServerFeaturesSnapshot | undefined) | null;
     /** C3's captured-Account settings reader: undefined inherits; null is unavailable. */
     autonomousCheckInManagedDefaults?: ManagedSessionDefaultsContext | Promise<ManagedSessionDefaultsContext | null>;
+    readManagedDefaults?: () => Promise<ManagedSessionDefaultsContext | undefined>;
     readDiscussionAutonomousCheckIn?: (origin: DiscussionAddressV1) => Promise<Readonly<{ afterTurns: number | null }> | undefined | null>;
     createCapabilitiesApiClient?: NonNullable<
         Parameters<typeof registerSessionClientRuntimeHandlers>[0]
@@ -717,6 +718,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly runtimePrincipalAccountId: string | null;
     private readonly ownerCredentials: StoredCredentials | null;
     private readonly autonomousCheckInManagedDefaults: ApiSessionClientOptions['autonomousCheckInManagedDefaults'];
+    private readonly readManagedDefaults: ApiSessionClientOptions['readManagedDefaults'];
     private readonly readDiscussionAutonomousCheckIn: ApiSessionClientOptions['readDiscussionAutonomousCheckIn'];
     private readonly transport: SessionClientTransport;
     private readonly serverBinding: SessionClientServerBinding;
@@ -1567,6 +1569,7 @@ export class ApiSessionClient extends EventEmitter {
                 ? metadataAuthority.readCurrentCredentials ?? null
                 : null;
             this.autonomousCheckInManagedDefaults = options.autonomousCheckInManagedDefaults;
+            this.readManagedDefaults = options.readManagedDefaults;
             this.readDiscussionAutonomousCheckIn = options.readDiscussionAutonomousCheckIn;
             this.getAccountEncryptionCurrentness = options.getAccountEncryptionCurrentness
                 ?? (async () => await this.runSessionRequest(async () => fetchAccountEncryptionCurrentness({ token: this.token })));
@@ -5065,6 +5068,11 @@ export class ApiSessionClient extends EventEmitter {
     /** Accepted Home-local Project identity from this Session's server projection. */
     getProjectKey(): Session['projectKey'] {
         return this.projectKey;
+    }
+
+    /** What this Session's Project, Team and Home choose now; undefined where it can't read them itself. */
+    async readCurrentManagedDefaults(): Promise<ManagedSessionDefaultsContext | undefined> {
+        return await this.readManagedDefaults?.();
     }
 
     hasSessionManager(): boolean {

@@ -50,6 +50,7 @@ export type DeferredApiSessionTarget = Readonly<{
   keepAlive: (thinking: boolean, mode: 'local' | 'remote') => void;
   getMetadataSnapshot: () => Metadata | null;
   getProjectKey?: () => Session['projectKey'];
+  readCurrentManagedDefaults?: ApiSessionClient['readCurrentManagedDefaults'];
   isTranscriptKeptOutsideHome?: () => boolean;
   setOwnConversationAddress?: ApiSessionClient['setOwnConversationAddress'];
   getProtectedSessionSettings?: ApiSessionClient['getProtectedSessionSettings'];
@@ -525,6 +526,10 @@ export class DeferredApiSessionClient {
 
   getProjectKey(): Session['projectKey'] {
     return this.target?.getProjectKey?.();
+  }
+
+  async readCurrentManagedDefaults(): ReturnType<ApiSessionClient['readCurrentManagedDefaults']> {
+    return await this.target?.readCurrentManagedDefaults?.();
   }
 
   getFollowedApprovalProfile(): ReturnType<ApiSessionClient['getFollowedApprovalProfile']> {

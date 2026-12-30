@@ -214,6 +214,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[];
   preparedFinalSessionId?: string;
   manager?: SessionManagerV1;
+  /** Retained on the helper at birth. Null disables quiet reports. */
+  tellLeadWhenQuietAfterMs?: number | null;
   /** Host-resolved role selection and complete lead snapshot, seeded in fresh owner metadata only. */
   initialSessionRolesV1?: SessionRolesV1;
   /** Requester-admitted, secret-free definition written to protected owner metadata at birth. */

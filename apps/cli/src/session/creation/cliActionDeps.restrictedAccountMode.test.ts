@@ -34,7 +34,7 @@ import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artif
 const { httpGet, httpPost, admissionModes } = vi.hoisted(() => ({
   httpGet: vi.fn(), httpPost: vi.fn(), admissionModes: [] as string[],
 }));
-vi.mock('axios', () => ({ default: { defaults: {}, getUri: (config: { url: string }) => config.url, get: httpGet, post: httpPost,
+vi.mock('axios', () => ({ default: { defaults: {}, isCancel: () => false, getUri: (config: { url: string }) => config.url, get: httpGet, post: httpPost, request: async () => ({ status: 404 }),
   interceptors: { request: { use: vi.fn() } },
 } }));
 vi.mock('@/session/services/sessionInputAdmissionIdentity', async (importOriginal) => {

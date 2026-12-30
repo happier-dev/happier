@@ -21,6 +21,8 @@ import { readAgentPurposeDefaults } from '@/session/services/spawnConnectedServi
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveAgentStartBaselineSelectionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import type { ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedSessionDefaultsV1';
 import type { SessionStartDocumentsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
@@ -386,29 +388,62 @@ it('starts nothing for a revoked token that names nothing', async () => {
 
 /** An Agent starts a member of its crew as a Session of its own. Returns the accounts that member starts with. */
 async function leadStarts(documents: SessionStartDocumentsV1, options: Readonly<{
-  saved?: readonly object[]; holdsSettings?: boolean; homeAccount?: ManagedConnectedServiceDefaultV1}> = {}) {
+  saved?: readonly object[]; holdsSettings?: boolean; settings?: object; leadDefaults?: ManagedSessionDefaultsContext;
+  /** The lead's own Account asks, instead of another person. */
+  sameAccount?: boolean; homeAccount?: ManagedConnectedServiceDefaultV1}> = {}) {
   const channel = await createRequesterCurrentnessSocketHarness();
   try {
     let result: unknown;
+    let defaults: Awaited<ReturnType<ReturnType<typeof createPrepareSessionSpawnInput>>>['defaults'] | undefined;
     let bearers: readonly string[] = [];
     await withOwnersHome({ ...(options.saved ? { saved: options.saved } : {}) }, async () => {
       vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: options.homeAccount
         ? { connectedServicesByAgentTargetKey: { [musePlain]: [options.homeAccount] } } : null } });
-      const prepare = createPrepareSessionSpawnInput({ credentials: custodian, token: custodian.token,
+      const signIn = options.sameAccount ? { ...custodian,
+        token: `x.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.x` } : custodian;
+      const prepare = createPrepareSessionSpawnInput({ credentials: signIn, token: signIn.token,
         mode: 'plain', sessionId: 'lead', ctx: null, ...home, serverIdentityId: home.serverId,
+        readCurrentSessionManagedDefaults: async () => options.leadDefaults,
         externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
       }, home, { spawnConnectedServicesList: async () => { throw new Error('No separate account choice was made'); } });
-      const context = { ...await agentStart('carried', options.holdsSettings === false ? undefined : {}), defaultSessionId: 'lead' };
+      const context = { ...await agentStart('carried', options.holdsSettings === false ? undefined : options.settings ?? {}), defaultSessionId: 'lead' };
       const prepared = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => prepare({ ...(documents.row ? { crewRowId: 'member' } : {}),
         executionTarget: { serverId: home.serverId, machineId: machine.machineId }, directory: { kind: 'path', path: '/repo' } }, context, documents));
       result = prepared.input.connectedServices;
+      defaults = prepared.defaults;
       bearers = vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/connected-accounts/purposes'))
         .map(([, config]) => String(config?.headers?.Authorization));
     });
-    return { connectedServices: result, bearers };
+    return { connectedServices: result, defaults, bearers };
   } finally { await channel.close(); }
 }
 const museService = 'happier.agent.muse/muse-account';
+
+it.each([
+  { name: 'the lead Project\'s choice over its person\'s own', project: 5, own: null, source: 'personal-project', afterMinutes: 5 },
+  { name: 'its person\'s own choice', project: undefined, own: null, source: 'member', afterMinutes: null },
+  { name: 'the Team\'s where nobody nearer chose', project: undefined, own: undefined, source: 'team', afterMinutes: 15 },
+])('starts an Agent\'s helper with the quiet time that counts: $name', async ({ project, own, source, afterMinutes }) => {
+  const id = 'coordinationHelperQuietReport';
+  const { defaults } = await leadStarts({}, { sameAccount: true,
+    settings: { ...savedDefaults, ...(own === undefined ? {} : { [id]: { afterMinutes: own } }) },
+    leadDefaults: { primaryTeamId: 'team', groupIds: [],
+      personalProjectDefaults: { approvalProfileId: 'project-approvals', ...(project ? { settings: { [id]: { afterMinutes: project } } } : {}) },
+      teamDefaults: { team: { approvalProfileId: 'team-approvals', settings: { [id]: { afterMinutes: 15 } } }, groups: {} } } });
+  expect(resolveLeveledSettingV1({ ...defaults?.context, id })).toMatchObject({ status: 'available', source, value: { afterMinutes } });
+  // It keeps its lead's setup: no Team, permission or model comes in with the choice.
+  expect(defaults?.context.primaryTeamId).toBeNull();
+  expect(JSON.stringify(defaults?.context)).not.toMatch(/saved-model|yolo|approvals/);
+});
+
+it('leaves a lead\'s Team out when another person asked its Agent for the helper', async () => {
+  const id = 'coordinationHelperQuietReport';
+  const { defaults } = await leadStarts({}, { settings: { [id]: { afterMinutes: 20 } },
+    leadDefaults: { teamDefaults: { team: { settings: { [id]: { afterMinutes: 15 } } }, groups: {} } } });
+  expect(resolveLeveledSettingV1({ ...defaults?.context, id })).toMatchObject({ source: 'member', value: { afterMinutes: 20 } });
+  expect(defaults?.context.teamDefaults).toBeNull();
+});
+
 it('uses the admitted plain Workflow requester’s saved default when its Action starts a Session', async () => {
   const { purpose, service } = musePurpose();
   const homeRead = vi.spyOn(axios, 'get').mockRejectedValue(new Error('This Run has no private Account transport'));
@@ -449,7 +484,7 @@ it('leaves such a start to the sign-in of the computer when the person saved no 
 
 it('starts it without an account, as before, when the Session does not hold its person\'s Settings', async () => {
   await expect(leadStarts({ row: { preferredAgentTargetKey: musePlain } }, { holdsSettings: false }))
-    .resolves.toEqual({ connectedServices: undefined, bearers: [] });
+    .resolves.toMatchObject({ connectedServices: undefined, bearers: [] });
 });
 
 it('keeps a recorded choice', async () => {
@@ -462,14 +497,14 @@ it('keeps a recorded choice', async () => {
 });
 
 it('fills nothing for a row that runs on its lead\'s Agent', async () => {
-  await expect(leadStarts({ row: {}, parent: { agentTarget } })).resolves.toEqual({ connectedServices: undefined, bearers: [] });
-  await expect(leadStarts({ row: {}, role: museRole, parent: { agentTarget } })).resolves.toEqual({ connectedServices: undefined, bearers: [] });
+  await expect(leadStarts({ row: {}, parent: { agentTarget } })).resolves.toMatchObject({ connectedServices: undefined, bearers: [] });
+  await expect(leadStarts({ row: {}, role: museRole, parent: { agentTarget } })).resolves.toMatchObject({ connectedServices: undefined, bearers: [] });
 });
 
 it('leaves the start to an account the Home gives everybody', async () => {
   const { purpose, service } = musePurpose();
   await expect(leadStarts({ row: { preferredAgentTargetKey: musePlain } }, { homeAccount: { purpose, service, teamResource: null,
-    target: { kind: 'account', account: { service, accountId: 'home' } } } })).resolves.toEqual({ connectedServices: undefined, bearers: [] });
+    target: { kind: 'account', account: { service, accountId: 'home' } } } })).resolves.toMatchObject({ connectedServices: undefined, bearers: [] });
 });
 
 it('keeps the Team account of the lead for a Preset on the lead\'s own Agent, also when the person has a private default', async () => {

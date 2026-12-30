@@ -646,6 +646,7 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     approvalProfileTeamOrGroupDerived: _initialApprovalProfileTeamOrGroupDerived,
     promptStack: _initialPromptStack,
     manager: _manager,
+    tellLeadWhenQuietAfterMs: _tellLeadWhenQuietAfterMs,
     initialSessionRolesV1: _initialSessionRolesV1,
     multiProviderPoolLaunchAdmission: _multiProviderPoolLaunchAdmission,
     originKind: _originKind,

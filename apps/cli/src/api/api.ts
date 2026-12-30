@@ -2421,14 +2421,15 @@ export class ApiClient {
     const defaultsLoader = !restrictedRuntime && sessionOptions.metadataAuthority?.kind !== 'shared_editor'
       ? createCliManagedSessionDefaultsContextLoader({ credentials: this.credential, serverId, serverHttpBaseUrl })
       : undefined;
+    // The choices for this Session's own Project and Team, read with its own sign-in.
+    const readManagedDefaults = defaultsLoader?.readWorkspaceRefs ? () => loadWorkspaceManagedSessionDefaultsContextV1({
+      serverId, machineId: session.metadata.machineId ?? this.localMachineId ?? '',
+      checkoutRootPath: session.metadata.path, projectKey: session.projectKey,
+      workspaceRefId: session.metadata.workspaceId ?? undefined,
+      primaryTeamId: session.committedLaunchTuple?.rawSession.effectiveAccess?.primaryTeamId,
+    }, defaultsLoader) : undefined;
     // Start the requesting Account's Project read here so no Send starts a second defaults read.
-    const autonomousCheckInManagedDefaults = defaultsLoader?.readWorkspaceRefs
-      ? loadWorkspaceManagedSessionDefaultsContextV1({
-        serverId, machineId: session.metadata.machineId ?? this.localMachineId ?? '',
-        checkoutRootPath: session.metadata.path, projectKey: session.projectKey,
-        workspaceRefId: session.metadata.workspaceId ?? undefined,
-      }, defaultsLoader).catch(() => null)
-      : undefined;
+    const autonomousCheckInManagedDefaults = readManagedDefaults?.().catch(() => null);
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({
       credentials: this.credential,
       serverId,
@@ -2480,6 +2481,7 @@ export class ApiClient {
       localMachineId: this.localMachineId,
       onSessionFollowInvalidated: publishSessionFollowWakeInvalidation,
       autonomousCheckInManagedDefaults,
+      ...(readManagedDefaults ? { readManagedDefaults } : {}),
       readDiscussionAutonomousCheckIn,
       initialRegisteredSessionStateFieldMutations: sessionOptions.initialRegisteredSessionStateFieldMutations,
       durableMutationDeliveryInitiallyActive: sessionOptions.durableMutationDeliveryInitiallyActive,

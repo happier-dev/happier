@@ -1125,6 +1125,7 @@ const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
   nativeAgentEnvironmentV1: z.optional(SessionOwnerNativeAgentEnvironmentV1Schema),
   ...AgentSessionToolPolicyShapeV1,
   sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
+  tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
@@ -2171,6 +2172,7 @@ const RELEASED_NATIVE_SESSION_COMPATIBILITY_KEYS = [
 const RUNTIME_OWNER_KEYS = [
   'nativeAgentEnvironmentV1',
   'sideChatUiRouteV1',
+  'tellLeadWhenQuietAfterMs',
   'approvalProfileId',
   'approvalProfileTeamOrGroupDerived',
   'allowedTools',

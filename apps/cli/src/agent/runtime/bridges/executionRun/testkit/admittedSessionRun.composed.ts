@@ -1,3 +1,5 @@
+import { SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -193,6 +195,13 @@ type AdmittedSessionRunOptions = Readonly<{
   runtimePluginIds?: readonly string[];
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
+  parentProject?: Readonly<{
+    projectKey: string;
+    defaults: import('@happier-dev/protocol/projects/projectSessionDefaultsV1').ProjectSessionDefaultsV1;
+    unreadable?: boolean;
+    /** What the lead Session itself reads for its shared Project, Team and Home. */
+    readByLead?: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
+  }>;
   parentAgentState?: import('@/api/types').AgentState;
   /** The Session's own permission mode, which its Runs never go beyond. */
   parentPermissionMode?: import('@/api/types').PermissionMode;
@@ -203,6 +212,7 @@ type AdmittedSessionRunOptions = Readonly<{
   skillRules?: readonly import('@happier-dev/protocol/reach/reachRuleV1').SkillRuleV1[];
   /** Consume ordinary host startup's captured Account reader and runtime controls. */
   parentRuntime?: boolean;
+  nativeParentTurn?: boolean;
   /** What an earlier host of this Session left behind; runs before `parentRuntime` starts the next host. */
   beforeHostStart?(left: Readonly<{ directory: string; agentIdentity: Readonly<{ pluginId: string; localId: string }>;
     nativeOpen: typeof nativeOpen;
@@ -268,6 +278,8 @@ export type AdmittedSessionRunFixture = Readonly<{
   replaceSessionHost(): Promise<void>;
   restartRunHost(): Promise<ExecutionRunHostBridge>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
+  submitLeadPrompt(text: string): Promise<void>;
+  startAttachedFromLead(): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
 
@@ -544,6 +556,24 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         socketHome?.disconnectSockets(true);
         return;
       }
+      if (options?.nativeParentTurn && typeof callback === 'function') {
+        if (event === SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) {
+          callback({ ok: true, answer: null });
+          return;
+        }
+        if (event === SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) {
+          callback(SessionFollowObservePendingResponseV1Schema.parse({
+            ok: true, v: 1, sessionId: 'admitted-session', publisherGeneration: '1',
+            currentSourceSessionIds: [], observations: [],
+          }));
+          return;
+        }
+      }
+      if (event === SOCKET_RPC_EVENTS.CALL && options?.nativeParentTurn && typeof callback === 'function') {
+        // The Home returns a missing registration immediately instead of leaving a client pending.
+        callback({ ok: false, error: 'RPC method not available' });
+        return;
+      }
       if (event === 'session-turn-mutation') options?.busyParentTurn?.observeMutation(args[0]);
       const observations = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
         ? SessionTranscriptObservationBatchInputV1Schema.parse(args[0]).observations
@@ -636,12 +666,23 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     });
   }
   if (options?.parentRuntime) {
-    home.get(`/v1/machines/${attribution.machineId}`, async () => ({ machine: MachinePublishedRowV1Schema.parse({
+    const machine = { active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null, ...MachinePublishedRowV1Schema.parse({
       id: attribution.machineId, installationId: attribution.installationId,
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain',
       kind: 'persistent', keyBasis: { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 },
-      access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-    }) }));
+      access: { custodian: { accountId: options.computerOwnerAccountId ?? accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    }) };
+    home.get(`/v1/machines/${attribution.machineId}`, async () => ({ machine }));
+    if (options.nativeParentTurn) {
+      home.post('/v1/machines/read-batch', async request => {
+        const { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } =
+          await import('@happier-dev/protocol/machines/machineReadBatchV1');
+        const { machineIds } = MachineReadBatchRequestV1Schema.parse(request.body);
+        return MachineReadBatchResponseV1Schema.parse({ results: [...new Set(machineIds)].map(machineId =>
+          machineId === machine.id ? { machineId, status: 'found', machine } : { machineId, status: 'not_found' }) });
+      });
+      home.post('/v1/home/governance/get', async () => ({ homeDefaults: null }));
+    }
     home.get('/v1/auth/ping', async () => ({}));
     home.post<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request =>
       pendingHome.enqueue(request.params.runId, request.body));
@@ -742,9 +783,18 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   }));
   // Without checkouts this Account has no Project association. Skills must observe that
   // actual Home response rather than treating an unsupported Project route as empty.
-  for (const route of ['list', 'read']) home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${route}`, async request =>
-    projectAccountRowsReadHttpResponse((options?.projectWorkspaces?.({ serverId: attribution.serverId,
-      machineId: attribution.machineId, directory }) ?? []).map(ref => createPlainProjectAccountRefRow(ref)), request.url, request.body).data);
+  for (const route of ['list', 'read']) home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${route}`, async request => {
+    const rows: unknown[] = (options?.projectWorkspaces?.({ serverId: attribution.serverId,
+      machineId: attribution.machineId, directory }) ?? []).map(ref => createPlainProjectAccountRefRow(ref));
+    if (options?.parentProject && request.headers.authorization === `Bearer ${token}`) {
+      const key = { kind: 'project-session-defaults', serverId: attribution.serverId, projectKey: options.parentProject.projectKey };
+      const content = options.parentProject.unreadable
+        ? { t: 'encrypted', c: 'fixture-cannot-open' }
+        : { t: 'plain', v: { key, value: options.parentProject.defaults } };
+      rows.push({ key, revision: 1, content });
+    }
+    return projectAccountRowsReadHttpResponse(rows, request.url, request.body).data;
+  });
   {
     if (options?.registerArtifactHome) options.registerArtifactHome(home, { accountId, token });
     else {
@@ -1196,7 +1246,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     metadata: options?.parentCapabilitySelection
       ? writeSessionCapabilitySelectionToMetadataV1(parentMetadata, options.parentCapabilitySelection, { sessionActive: false })
       : parentMetadata,
-  }), ...parentTurn };
+  }), ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn };
   const parentTuple = options?.parentRuntime || options?.replayTranscript ? buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
     accountEncryptionMode: 'plain', metadata: initialParentSession.metadata,
     agentState: initialParentSession.agentState, storedContentMode: 'plain' }) : null;
@@ -1205,11 +1255,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     metadataLayoutVersion: 1, metadata: parentTuple.sharedMetadata.ciphertext,
     metadataVersion: initialParentSession.metadataVersion, ownerMetadata: parentTuple.ownerMetadata,
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
-    encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}), ...parentTurn });
+    encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}),
+    ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn });
   const createParentSessionClient = () => createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
-    { localMachineId: attribution.machineId,
+    { readManagedDefaults: async () => options?.parentProject?.readByLead, localMachineId: attribution.machineId,
     // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
     machineAdmissionTransport: async request => {
       if (request.v !== 2) return { status: 'rejected', code: 'session_input_target_unavailable' };
@@ -1258,6 +1309,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const inventory = createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
   let runId: string | undefined;
   let stopObservingRun: (() => void) | undefined;
+  let runningParent: Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>> | undefined;
   let stopParentRuntime: (() => Promise<void>) | undefined;
   let phase = 'admission';
   let completed = false;
@@ -1356,6 +1408,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     const parent = await startMcpRequesterParent({ credentials, session,
       api: await ApiClient.create(credentials), machineId: attribution.machineId,
       snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
+      ...(options.nativeParentTurn ? {
+        nativeParentSelection: true,
+        backendTarget: { kind: 'agent' as const, identity: agentIdentity },
+        agentConfig: { flavor: 'fixture-lead', policyAgentId: backendId,
+          backendDisplayName: 'Fixture lead', providerName: 'Fixture lead', uiLogPrefix: '[Fixture lead]',
+          waitingForCommandLabel: 'Fixture lead', agentMessageType: 'fixture-lead' },
+      } : {}),
       // A guest's Session process asks this computer's daemon which Home it belongs to.
       ...(options.computerOwnerAccountId ? { daemonTurnContributionsBridge: {
         readAdmittedFacts: async (demand, signal) => {
@@ -1377,7 +1436,24 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         transformSessionInput: async ({ payload }) => payload,
         transformAgentRequest: async ({ payload }) => payload,
       } } : {}) });
-    stopParentRuntime = parent.stop;
+    runningParent = parent;
+    if (options.nativeParentTurn) {
+      const { registerHappierSessionAgentToolRpc } = await import('@/mcp/sessionAgentToolRpc');
+      registerHappierSessionAgentToolRpc(parent.mcpSession, {
+        authorityScope: 'session', sessionCredentials: credentials, happierToolsEnabled: true,
+        pluginRuntimeRegistryLease: admittedFixture.lease, accountSettings: accountSettings.settings,
+      });
+    }
+    stopParentRuntime = async () => {
+      try {
+        if (options.nativeParentTurn && parent.mcpSession.getActiveTurnAdmissionWitness?.()) {
+          parent.completeCurrentTurn();
+          await vi.waitFor(() => expect(parent.mcpSession.getActiveTurnAdmissionWitness?.()).toBeFalsy());
+        }
+      } finally {
+        await parent.stop();
+      }
+    };
     // Bind the incumbent owner after startup has installed its request store
     // and response RPC; an earlier handler would publish into a retired store.
     parentPermissionHandler = parent.readControls()?.readPermissionHandler?.() ?? undefined;
@@ -1447,6 +1523,42 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           const previous = admittedRuntimeFixture;
           admittedRuntimeFixture = await admitAgent(createTestAgentPlugin(skillsScenario, { ...options, ...selection }), true);
           await previous?.dispose();
+        },
+        async submitLeadPrompt(text) {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          runningParent.submitUserPrompt(text);
+          await vi.waitFor(() => {
+            const witness = runningParent?.mcpSession.getActiveTurnAdmissionWitness?.();
+            expect(witness?.actionRequestAttributionV1?.requester?.accountId,
+              JSON.stringify({ home: session.getServerIdentityId(), providerInputs: runningParent?.readProviderInputs().length,
+                witness: witness?.agentStartCaller })).toBe(accountId);
+          }, { timeout: 15_000 });
+        },
+        async startAttachedFromLead() {
+          phase = 'lead_tool_start';
+          const previousOpens = nativeOpen.mock.calls.length + nativeConversationOpen.mock.calls.length;
+          const { EXECUTION_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+          const result = await rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, {
+            toolName: 'action_execute', toolCallId: crypto.randomUUID(),
+            args: { actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
+              sessionId: session.sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: backendId },
+              childSelection: 'agentDefault',
+              instructions: 'Inspect.', permissionMode: 'read_only',
+              retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            } },
+          });
+          if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) {
+            throw new Error(`Lead Session tool outcome: ${JSON.stringify({ result, home: [...homeBoundary] })}`);
+          }
+          const started = ExecutionRunStartResponseSchema.parse((result as { result: unknown }).result);
+          runId = started.runId;
+          await vi.waitFor(async () => {
+            const response = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+              { runId: started.runId }, { verifiedPeerAuthority: 'present_user' });
+            expect(nativeOpen.mock.calls.length + nativeConversationOpen.mock.calls.length,
+              JSON.stringify(response)).toBeGreaterThan(previousOpens);
+          }, { timeout: 10_000 });
+          return started;
         },
         async start(input = {}) {
           phase = 'registry_start';
@@ -1549,6 +1661,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       inventory.dispose();
       phase = 'cleanup_session';
       try { await stopParentRuntime?.(); }
+      catch (error) {
+        if (!options?.nativeParentTurn || !(error instanceof Error) || error.name !== 'AbortError') throw error;
+      }
       finally { await session?.close(); }
       completed = true;
     }

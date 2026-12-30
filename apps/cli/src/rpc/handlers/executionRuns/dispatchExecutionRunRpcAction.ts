@@ -925,6 +925,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         admittedAccountId: _callerAdmittedAccountId,
         reviewVerification: _callerReviewVerification,
         startedCrewRow: _callerStartedCrewRow,
+        tellLeadWhenQuietAfterMs: _callerTellLeadWhenQuietAfterMs,
         actionInvocation: _callerActionInvocation,
         approvalProfileTeamOrGroupDerived: _callerApprovalProfileTeamOrGroupDerived,
         workflowOwnsRunFailure,
@@ -1108,8 +1109,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }
       const roleRefusal = projectAccountRoleActionRefusalV1(error);
       if (roleRefusal) return classifyFailure({ ...roleRefusal, details: rawDetails }, runCreation, error);
-      if (actionRefusal?.errorCode === 'requester_account_material_unavailable') {
-        return classifyFailure({ ...actionRefusal, details: rawDetails }, runCreation, error);
+      if (actionRefusal) {
+        return classifyFailure({ ...actionRefusal, details: { ...readRecord(actionRefusal.details), ...rawDetails } }, runCreation, error);
       }
       const teamRefusal = readTeamCredentialRefusal(error);
       if (teamRefusal) {

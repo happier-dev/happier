@@ -151,10 +151,15 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     } : {}),
     ...(homeAvailable ? {
       readHome: async () => {
-        const readSigned = async (signal?: AbortSignal) => HomeSessionDefaultsProjectionV1Schema.parse(
-          governanceValue(await getHome().homeDomainAction!({
+        const readSigned = async (signal?: AbortSignal) => {
+          const raw = await getHome().homeDomainAction!({
             actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context,
-            ...(signal ? { signal } : {}) })));
+            ...(signal ? { signal } : {}) });
+          const failure = ActionExecuteFailureSchema.safeParse(raw);
+          // An older Home has no such page, so nobody chose anything there.
+          if (failure.success && failure.data.errorCode === 'unsupported_action') return { homeDefaults: null };
+          return HomeSessionDefaultsProjectionV1Schema.parse(governanceValue(raw));
+        };
         if (!requesterHome) return await readSigned(input.signal);
         if (!await requesterHome.isCurrent()) throw createRequesterAccountContextRetiredError();
         const value = await requesterHome.read(requesterHome.homeId, readSigned, input.signal);

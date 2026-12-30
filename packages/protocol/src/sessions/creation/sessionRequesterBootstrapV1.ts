@@ -96,7 +96,7 @@ import { SessionApprovalConsentRowV1Schema } from '../../actions/sessionApproval
 import { ActionsSettingsV1Schema, type ActionsSettingsV1 } from '../../actions/actionSettings.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { readHostReviewedParentV1, readHostReviewedChildPresentUserApprovalV1 } from '../../actions/executor/deploymentRoleChild.js';
-import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaults.js';
+import { HelperQuietReportDecisionV1Schema, ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaults.js';
 import { SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { WorkflowMaterializationLaunchFactsSchema } from '../../automations/automationArmedWorkflowMaterialV1.js';
@@ -207,6 +207,7 @@ type ExternalActionRequesterInvocationV1Shape = {
   admittedSessionRolesV1: z.ZodMiniOptional<typeof SessionRolesV1Schema>;
   sessionCreationDefaults: z.ZodMiniOptional<z.ZodMiniObject<{
     context: typeof ManagedSessionDefaultsContextV1Schema;
+    quietReport: z.ZodMiniOptional<typeof HelperQuietReportDecisionV1Schema>;
     defaultPermissionMode: typeof SessionSpawnNewInputV2Schema.shape.permissionMode;
     startProvenance: z.ZodMiniOptional<typeof SessionStartProvenanceV1Schema>;
     multiProviderPool: z.ZodMiniOptional<z.ZodMiniNullable<typeof MultiProviderPoolV1Schema>>;
@@ -279,6 +280,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   /** Creation-owner selection bound to this request by the existing private admission box. */
   sessionCreationDefaults: z.optional(z.strictObject({
     context: ManagedSessionDefaultsContextV1Schema,
+    quietReport: z.optional(HelperQuietReportDecisionV1Schema),
     defaultPermissionMode: SessionSpawnNewInputV2Schema.shape.permissionMode,
     startProvenance: z.optional(SessionStartProvenanceV1Schema),
     multiProviderPool: z.optional(z.nullable(MultiProviderPoolV1Schema)),

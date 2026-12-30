@@ -11,6 +11,9 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { withClaudeEngine } from './claude';
 import { createRunParentSession, openSession, startRun } from './host';
 
+const admittedQuietMetadata = (path: string, interval: number) => ({ ...createTestMetadata({ path, flavor: 'claude',
+  claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a' }), tellLeadWhenQuietAfterMs: interval });
+
 it('wakes a lead once per silent stretch and carries the helper’s requester after a colleague writes', async () => {
   const interval = 2_000;
   for (const behavior of ['command', 'no output', 'waiting for answer', 'never'] as const) {
@@ -118,10 +121,14 @@ it('wakes a lead once per silent stretch and carries the helper’s requester af
       }
     });
   }
+}, 30_000);
+
+it('reopens a managed Session with its admitted quiet interval', async () => {
+  const interval = 2_000;
   await withClaudeEngine(async engine => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
-      const session = await openSession({ ...engine, managedQuietIntervalMs: interval }, 'Draft the outline');
+      const session = await openSession({ ...engine, managedSession: true }, 'Draft the outline', admittedQuietMetadata(engine.cwd, interval));
       try {
         await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
         const countNotices = () => session.shown().match(/"type":"helper-quiet-v1"/gu)?.length ?? 0;
@@ -166,7 +173,8 @@ it('starts quiet reporting on the next turn after a lead takes on an existing Se
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
       let managed = false;
-      const session = await openSession({ ...engine, managedQuietIntervalMs: interval, hasSessionManager: () => managed }, 'Draft an outline');
+      const session = await openSession({ ...engine, managedSession: true, hasSessionManager: () => managed },
+        'Draft an outline', admittedQuietMetadata(engine.cwd, interval));
       try {
         await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
         await vi.advanceTimersByTimeAsync(interval);

@@ -1309,6 +1309,7 @@ export type ActionExecutorContext = Readonly<{
   /** One creation-owner context load, retained within this invocation only. */
   sessionCreationDefaults?: Readonly<{
     context: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext;
+    quietReport?: z.infer<typeof import('../../teams/managedDefaults.js').HelperQuietReportDecisionV1Schema>;
     defaultPermissionMode?: SessionSpawnNewInputV2['permissionMode'];
     startProvenance?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartProvenanceV1;
     multiProviderPool?: import('../../connect/multiProviderPoolV1.js').MultiProviderPoolV1 | null;

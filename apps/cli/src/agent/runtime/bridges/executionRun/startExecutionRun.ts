@@ -49,6 +49,7 @@ import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/ag
 import { isScopedDetachedRunAuthorization } from './requesterScope';
 import { readRequesterAccountActionContext, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { LeveledSettingNearerLayerV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { readExecutionRunPresets } from './runtime/presetEnvironment';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
@@ -231,6 +232,11 @@ function resolveRetainedLaunchOrigin({ launchOrigin, startedCrewRow, sessionId }
     : launchOrigin;
 }
 
+function receivesAttachedHelperQuietReport(params: ExecutionRunManagerStartParams, origin: ReturnType<typeof resolveRetainedLaunchOrigin>) {
+  return params.sessionId !== null && params.intent !== 'side_question'
+    && (params.workerUpdateParentRunId || (origin?.kind === 'session' && origin.sessionId === params.sessionId));
+}
+
 /** The start's own choice, or the default for a start that does not say. */
 export function resolveExecutionRunNotifyParent(params: ExecutionRunManagerStartParams): boolean {
   const origin = resolveRetainedLaunchOrigin(params);
@@ -322,6 +328,13 @@ async function retireProvisionedRuntimeWithoutDispatch(params: Readonly<{
 
 type StartExecutionRunArgs = Readonly<{
   params: ExecutionRunManagerStartParams;
+  resolveAttachedQuietInterval?: (
+    params: ExecutionRunManagerStartParams,
+    operation: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | undefined,
+    snapshot: Awaited<ReturnType<AccountSettingsSnapshotResolver>> | undefined,
+    nearer: readonly LeveledSettingNearerLayerV1[],
+    isLeadAccount: boolean,
+  ) => Promise<number | null>;
   broughtPreset?: RunStartEnvironmentV1['launchProfile'];
   broughtStartContent?: ExecutionRunState['broughtStartContent'];
   startContentOmissions?: ExecutionRunState['startContentOmissions'];
@@ -626,23 +639,43 @@ async function startAdmittedExecutionRunInWorkspace(
         omitUnavailableOptionalProfileEntries: true,
       })).blocks
       : [];
+    const { launchProfileId } = args.params;
+    const presetSource = launchProfileId && !args.broughtPreset && args.params.admittedRunPromptBehaviorOverrides === undefined
+      ? await readRequesterOperation()
+      : undefined;
+    const presets = presetSource && await readExecutionRunPresets(Object.assign(async () => presetSource.readSnapshot(),
+      { readOperationContext: () => presetSource }), args.params.signal);
+    const preset = args.broughtPreset ?? presets?.visibleProfiles.find(profile => profile.id === launchProfileId);
+    if (args.resolveAttachedQuietInterval && args.params.tellLeadWhenQuietAfterMs === undefined
+      && receivesAttachedHelperQuietReport(args.params, resolveRetainedLaunchOrigin(args.params))) {
+      const turn = args.params.actionRequestAttributionV1;
+      const isSessionAccount = !foreign && !isFromAnotherPersonV1(turn, args.runtimeAccountId);
+      const requesterMatchesTurn = turn === undefined || isSessionAccount
+        || (foreign && turn.requester?.accountId === requesterAccountId);
+      const quietRequesterOperation = requesterMatchesTurn ? requesterOperation : undefined;
+      const snapshot = quietRequesterOperation || !isSessionAccount ? undefined : await resolveSnapshot?.({ signal: args.params.signal });
+      const operation = quietRequesterOperation ?? (isSessionAccount ? resolveSnapshot?.readOperationContext?.() ?? undefined : undefined);
+      const crewSetup = startedCrewRow && readSessionRolesV1(args.params.roleSessionMetadata)
+        ?.crew?.rows.find(row => row.rowId === startedCrewRow.rowId)?.setup;
+      const nearer: LeveledSettingNearerLayerV1[] = [];
+      if (preset && 'settings' in preset && preset.settings) nearer.push({ source: 'preset', settings: preset.settings });
+      if (crewSetup?.kind === 'custom' && crewSetup.setup.settings) nearer.push({ source: 'crew-row', settings: crewSetup.setup.settings });
+      const tellLeadWhenQuietAfterMs = await args.resolveAttachedQuietInterval({
+        ...args.params, requesterExecutionAuthorization: executionAuthorization,
+      }, operation, snapshot, nearer, isSessionAccount);
+      args = { ...args, params: { ...args.params, tellLeadWhenQuietAfterMs } };
+    }
     if (args.params.launchProfileId || role || startedCrewRow || inheritedMemory?.promptStack.length) {
       const agentId = resolveExecutionRunRuntimeBackendId(args.params.runnerAgentTarget ?? args.params.backendTarget);
       const agentCatalog = args.contributions?.agentDefinitionsById
         ?? readAgentCatalogSnapshot({ agentId }).agentDefinitionsById;
-      const { launchProfileId } = args.params;
-      const presetSource = launchProfileId && !args.broughtPreset && args.params.admittedRunPromptBehaviorOverrides === undefined
-        ? await readRequesterOperation()
-        : undefined;
-      const presets = presetSource && await readExecutionRunPresets(Object.assign(async () => presetSource.readSnapshot(),
-        { readOperationContext: () => presetSource }), args.params.signal);
       const plan = await resolveEffectiveCodingPromptPlan({
         toolDelivery: resolveAgentToolsDelivery(agentId, agentCatalog.get(agentId)?.catalogEntry ?? null),
         credentials: args.params.promptCredentials,
         settings: args.params.accountSettings,
         profileId: launchProfileId,
-        ...(args.broughtPreset ? { currentProfile: args.broughtPreset }
-          : presets ? { currentProfile: presets.visibleProfiles.find(preset => preset.id === launchProfileId) ?? null }
+        ...(preset ? { currentProfile: preset }
+          : presets ? { currentProfile: null }
           // This computer can't read the person's Presets. Their Crew row still starts, without its Preset's instructions.
           : startedCrewRow ? { currentProfile: null } : {}),
         admittedPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides,
@@ -936,10 +969,10 @@ async function startAdmittedExecutionRunInWorkspace(
   const projectContext = args.params.retainedProjectContext ?? args.params.projectContext;
 
   const retainedLaunchOrigin = resolveRetainedLaunchOrigin(args.params);
-  const tellLeadWhenQuietAfterMs = args.params.sessionId && args.params.intent !== 'side_question'
-    && (args.params.workerUpdateParentRunId || (retainedLaunchOrigin?.kind === 'session' && retainedLaunchOrigin.sessionId === args.params.sessionId))
-    ? args.params.tellLeadWhenQuietAfterMs === undefined ? DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS : args.params.tellLeadWhenQuietAfterMs
-    : undefined;
+  const tellLeadWhenQuietAfterMs = args.params.sessionId === null ? args.params.tellLeadWhenQuietAfterMs
+    : receivesAttachedHelperQuietReport(args.params, retainedLaunchOrigin)
+      ? args.params.tellLeadWhenQuietAfterMs === undefined ? DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS : args.params.tellLeadWhenQuietAfterMs
+      : undefined;
   const launch = {
     ...(projectContext?.projectRef ? { projectRef: projectContext.projectRef } : {}),
     ...(projectContext?.sourceRef ? { projectSourceRef: projectContext.sourceRef } : {}),

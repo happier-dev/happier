@@ -1,5 +1,5 @@
 type StartLimits = Readonly<Partial<Record<'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox'
-  | 'permissionMode' | 'permissionModeUpdatedAt' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'replaySeedV1', unknown>>>;
+  | 'tellLeadWhenQuietAfterMs' | 'permissionMode' | 'permissionModeUpdatedAt' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'replaySeedV1', unknown>>>;
 
 /**
  * A runner that holds only the Session key reads the owner's settings once, at its start. Later refreshes carry the shared
@@ -16,6 +16,7 @@ export function keepSessionStartLimits<T extends object>(held: StartLimits | Rea
     ...(held?.unlistedTools === 'deny' ? { allowedTools: held.allowedTools, unlistedTools: held.unlistedTools } : {}),
     ...(held?.workspaceWrites === 'deny' ? { workspaceWrites: held.workspaceWrites } : {}),
     ...(held?.nativeSandbox === 'on' ? { nativeSandbox: held.nativeSandbox } : {}),
+    ...(held?.tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs: held.tellLeadWhenQuietAfterMs }),
     ...(held?.permissionMode ? { permissionMode: held.permissionMode, permissionModeUpdatedAt: held.permissionModeUpdatedAt } : {}),
     ...(held?.approvalProfileId !== undefined ? { approvalProfileId: held.approvalProfileId,
       approvalProfileTeamOrGroupDerived: held.approvalProfileTeamOrGroupDerived } : {}),

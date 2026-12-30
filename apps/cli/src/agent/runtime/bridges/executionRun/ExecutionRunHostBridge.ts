@@ -9,6 +9,7 @@ import { composeExecutionRunQuietWorkerUpdate } from './executionRunWorkerUpdate
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
+import { readAdmittedHelperQuietInterval, resolveAttachedRunQuietInterval } from './resolveHelperQuietInterval';
 import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/controls/nativeForkEligibility';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
@@ -4517,6 +4518,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             params = { ...params,
               childSelection: managedDefaults.childSelection,
               ...(detached ? {
+                // An attached Run reads its own in its lead's Project, when it starts.
+                tellLeadWhenQuietAfterMs: params.tellLeadWhenQuietAfterMs !== undefined ? params.tellLeadWhenQuietAfterMs
+                  : managedDefaults.quietReport.status === 'available' ? readAdmittedHelperQuietInterval(managedDefaults.quietReport) : undefined,
                 approvalProfileId: managedDefaults.approvalProfileId,
                 approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
                   ? managedDefaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
@@ -4694,6 +4698,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (runId !== recoveredRunId) await this.recoverRetainedRun(runId);
         },
         params: preparedParams,
+        resolveAttachedQuietInterval: this.sessionInteractionHost?.session.getProjectKey
+          ? (current, operation, snapshot, nearer, isLeadAccount) => resolveAttachedRunQuietInterval({
+              current, operation, snapshot, nearer, projectKey: isLeadAccount ? this.sessionInteractionHost?.session.getProjectKey?.() : undefined,
+              readLeadDefaults: isLeadAccount ? async () => await this.sessionInteractionHost?.session.readCurrentManagedDefaults?.() : undefined,
+            }) : undefined,
         broughtPreset,
         ...(broughtContent ? { broughtStartContent: broughtContent } : {}),
         ...(startContentOmissions ? { startContentOmissions } : {}),

@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { loadManagedSessionDefaultsContextV1, ProjectSessionDefaultsGetOutputV1Schema, type ManagedSessionDefaultsContextLoaderV1 } from './loadManagedSessionDefaultsContextV1.js';
+import { loadManagedSessionDefaultsContextV1, loadWorkspaceManagedSessionDefaultsContextV1, ProjectSessionDefaultsGetOutputV1Schema, type ManagedSessionDefaultsContextLoaderV1 } from './loadManagedSessionDefaultsContextV1.js';
 import { resolveManagedSessionDefaults } from '../teams/managedDefaults.js';
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 
 describe('demanded project Session defaults context', () => {
+  it('uses the lead’s admitted Primary Team when reading its workspace defaults', async () => {
+    const lead = { serverId: 'home', machineId: 'machine', checkoutRootPath: '/lead', primaryTeamId: 'selected-team' };
+    const settings = { coordinationHelperQuietReport: { afterMinutes: 5 } };
+    const context = await loadWorkspaceManagedSessionDefaultsContextV1(lead, {
+      readSource: async () => { throw new Error('No Project Source'); },
+      readTeam: async teamId => ({ id: teamId, policy: { managedDefaults: { team: { settings }, groups: {} } } }),
+      readHome: async () => ({ homeDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 7 } } } }),
+    });
+    expect(context).toMatchObject({ primaryTeamId: 'selected-team', teamDefaults: { team: { settings } } });
+  });
+
   it('omits an unavailable Home reader while retaining captured Machine defaults', async () => {
     const loaded = await loadManagedSessionDefaultsContextV1({ creationMachineApprovalProfileId: 'captured-machine' }, {
       readSource: async () => { throw new Error('no Source selected'); },

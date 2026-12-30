@@ -13,7 +13,13 @@ import {
   accountSettingsParse, type ActionExecutorDeps, type ApprovalRequest, type SessionInputAdmissionReceiptV1,
 } from '@happier-dev/protocol';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { createProfileActionExecuteV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
@@ -91,7 +97,7 @@ const accountAuthorization = {
 
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function installHomeBoundary(mode: 'e2ee' | 'plain') {
+function installHomeBoundary(mode: 'e2ee' | 'plain', plainSettings?: Record<string, unknown>) {
   const credentials = mode === 'plain' ? { token, encryption: null }
     : { token, encryption: { type: 'legacy' as const, secret } };
   const metadata = { machineId, permissionMode: 'default', permissionModeUpdatedAt: 1 };
@@ -105,7 +111,8 @@ function installHomeBoundary(mode: 'e2ee' | 'plain') {
     if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode }) };
     if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
-    if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+    if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: plainSettings
+      ? { content: { t: 'plain', v: plainSettings }, version: 1 } : { content: null, version: 0 } };
     if (String(url).endsWith(`/v2/sessions/${sessionId}/messages/reply-capability`)) {
       return { status: 200, data: { v: 1, protocolVersions: [1] } };
     }
@@ -137,10 +144,11 @@ function installHomeBoundary(mode: 'e2ee' | 'plain') {
       ?? { t: 'encrypted', c: Reflect.get(body, 'ciphertext') }), pendingLocalId, 'authenticatedAccount');
     return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
   });
-  return { credentials, reads, accept, accepted, acceptedLocalIds, acceptedIssuers, spawned: (options: Parameters<typeof buildCommittedLaunchMetadata>[0]['options']) => {
+  return { credentials, reads, accept, accepted, acceptedLocalIds, acceptedIssuers, spawned: (options: Parameters<typeof buildCommittedLaunchMetadata>[0]['options'] & { directory?: string }) => {
     const launched = buildCommittedLaunchMetadata({ options, directory: options.directory ?? '/workspace' });
     rawSession = { ...rawSession, active: true, metadata: mode === 'plain' ? JSON.stringify(launched)
       : encryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, payload: launched }) };
+    return launched;
   } };
 }
 
@@ -594,6 +602,143 @@ describe('CLI input requester through protected custody and danger approval', ()
     expect(cardCount).toBe(1);
   });
 
+  it.each([
+    { scenario: 'Me', afterMinutes: 3, intervalMs: 180_000 },
+    { scenario: 'Me Never', afterMinutes: null, intervalMs: null },
+    { scenario: 'Preset Never over Project', afterMinutes: 3, intervalMs: null, hasPreset: true },
+    { scenario: 'Crew row Never over Project', afterMinutes: 3, intervalMs: null, hasCrewRow: true },
+    { scenario: 'guest uses Home instead of the lead’s Project or Me', afterMinutes: 3, intervalMs: 420_000, guest: true },
+    { scenario: 'the lead’s typed Project read refusal', afterMinutes: 3, leadRefused: true },
+  ])('retains the quiet choice at managed Session birth ($scenario)', async ({ afterMinutes, intervalMs, hasPreset, hasCrewRow, guest, leadRefused }) => {
+      const projectRef = { serverId, projectKey: 'quiet-project' };
+      const projectSettings = { coordinationHelperQuietReport: { afterMinutes: 5 } };
+      const projectKey = { kind: 'project-session-defaults', ...projectRef };
+      const { credentials: accountCredentials, spawned } = installHomeBoundary('plain', {
+        coordinationHelperQuietReport: { afterMinutes },
+      });
+      // The local person's sign-in opens the private Account preference through the real settings reader.
+      const credentials = { ...accountCredentials, credentialProvenance: 'stored_session' as const };
+      installBirthMachine();
+      const leadId = 'cmv3guestledsessionaaaaaa';
+      const lead = createSessionRecordFixture({ id: leadId, active: true, encryptionMode: 'plain', machineId,
+        dataEncryptionKey: null, metadata: JSON.stringify({ machineId }) });
+      const readHome = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (url, options) => {
+        const path = new URL(String(url)).pathname;
+        if (path === `/v2/sessions/${leadId}`) return { status: 200, data: { session: lead } };
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
+          return { status: 200, data: { status: 'present', revision: 1,
+            content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+        }
+        return await readHome(url, options);
+      });
+      const postHome = vi.mocked(axios.post).getMockImplementation()!;
+      vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+        if ((hasPreset || hasCrewRow) && String(url).endsWith('/v1/account/project-rows/read')) {
+          expect(body).toEqual({ key: projectKey });
+          return { status: 200, data: { status: 'present', row: { revision: 1, key: projectKey,
+            content: { t: 'plain', v: { key: projectKey, value: { settings: projectSettings } } } } } };
+        }
+        return await postHome(url, body, options);
+      });
+      vi.spyOn(axios, 'request').mockImplementation(async ({ method, url }) => {
+        if (method === 'POST' && new URL(String(url)).pathname === '/v1/home/governance/get') {
+          return { status: 200, data: { homeDefaults: guest
+            ? { settings: { coordinationHelperQuietReport: { afterMinutes: 7 } } } : null } };
+        }
+        throw new Error(`Unexpected Home Action: ${method} ${url}`);
+      });
+      // Sign in with this case's Settings before starting the helper under this Account.
+      await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', allowCacheFallback: false });
+      const births: ReturnType<typeof spawned>[] = [];
+      const refusal = { ok: false as const, effectAttempted: false as const, errorCode: 'project_forbidden', error: 'Project access withdrawn' };
+      const readLeadDefaults = vi.fn(async () => leadRefused ? { readFailures: { 'personal-project': refusal } }
+        : { personalProjectDefaults: { settings: projectSettings } });
+      const deps = createCliActionDeps({ token, credentials, sessionId: leadId, mode: 'plain', ctx: null, serverId,
+        isCredentialCurrent: async () => true,
+        readCurrentSessionManagedDefaults: readLeadDefaults,
+        sessionSpawnDirectTargetTransport: { machineId, prepare: async () => preparedTarget,
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+          spawnedSession: {
+            spawn: async options => {
+              const request = SpawnDaemonSessionRequestSchema.parse(options);
+              births.push(spawned({ ...pickDefinedSpawnSessionOptions(request), directory: request.directory }));
+              return { type: 'success', sessionId,
+                sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+            },
+            resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }),
+          } },
+      });
+      const profileId = 'quiet-preset';
+      const profile = ProfileRecordV1Schema.parse({
+        v: 1, id: profileId, enabled: true, secretBindings: {},
+        definition: { kind: 'inline', profile: {
+          v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Quiet helper', createdAt: 1, updatedAt: 1,
+          settings: { coordinationHelperQuietReport: { afterMinutes: null } },
+        } },
+      });
+      const profileActionExecute = hasPreset ? createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active', control: null, controlRevision: 'absent',
+          referenceGuardRevision: 1, diagnostics: [], records: [{ record: profile, revision: 1 }] }),
+        writeRecord: async () => { throw new Error('Unexpected Profile write'); },
+        deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
+      }) }) : deps.profileActionExecute;
+      const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+      const guestStart = resolveCliAgentStartContextV1({ sessionId: leadId, machineId, directory: '/workspace', metadata: {},
+        backendTarget: agentTarget, starterDepth: 0, turnDepth: 0, callerPermissionMode: 'default', settings: accountSettingsParse({}), roles: {} });
+      if (!guestStart || 'ok' in guestStart) throw new Error('Missing Agent start context');
+      const prepare = deps.prepareSessionSpawnNewInput!;
+      const result = await createActionExecutor({
+        ...deps, profileActionExecute,
+        ...(hasCrewRow ? { readPersonSessionCrewStart: async (id: string) => id === leadId ? {
+          roles: { v: 1 as const, crew: { source: { kind: 'session_edit' as const, sessionId: leadId }, rows: [{
+            rowId: 'quiet-review', as: 'session' as const, label: 'Quiet review', job: 'Read the diff',
+            setup: { kind: 'custom' as const, setup: {
+              defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
+              settings: { coordinationHelperQuietReport: { afterMinutes: null } },
+            } },
+          }] } },
+          parent: { agentTarget, executionTarget: { serverId, machineId }, directory: { kind: 'path' as const, path: '/workspace' } },
+        } : undefined } : {}),
+        // The signed private invocation serializes these host-stamped facts between Machines.
+        ...(hasPreset || leadRefused ? { prepareSessionSpawnNewInput: async (...args: Parameters<typeof prepare>) => {
+          const prepared = await prepare(...args);
+          const defaults = ExternalActionRequesterInvocationV1Schema.shape.sessionCreationDefaults.parse(
+            JSON.parse(JSON.stringify(prepared.defaults)));
+          if (!defaults) throw new Error('Expected prepared Session defaults');
+          return { ...prepared, defaults };
+        } } : {}),
+      }).execute('session.spawn_new', {
+        creationKey: 'managed-quiet-start', executionTarget: { serverId, machineId },
+        directory: { kind: 'path', path: '/workspace' },
+        agentTarget,
+        ...(hasPreset ? { profileId } : {}),
+        ...(hasCrewRow ? { crewRowId: 'quiet-review' } : {}),
+        ...(hasPreset || hasCrewRow ? { projectContext: { projectRef } } : {}),
+        connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false, manager: { sessionId: leadId },
+      }, { serverId, runtimeAccountId: accountId, bypassApprovals: true,
+        ...(guest || leadRefused ? {
+          surface: 'agent', authority: 'account_automation', defaultSessionId: leadId, defaultSessionMachineId: machineId,
+          actionCaller: { kind: 'session', sessionId: leadId, starterDepth: 0, turnDepth: 0 }, agentStartContext: guestStart,
+          callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+          sessionInputSource: { sourceSessionId: leadId, sourceTurnId: 'guest-turn', via: 'action' },
+          ...(guest ? { actionRequestAttributionV1: { requestRef: 'guest-message', requester: { serverId, accountId: 'guest' },
+            persona: { serverId, sessionId: leadId }, origin: null } } : {}),
+        } : { surface: 'cli', authority: 'present_user' }),
+      });
+      if (leadRefused) {
+        expect(result).toMatchObject(refusal);
+        expect(births).toEqual([]);
+        return;
+      }
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+      if (guest) expect(readLeadDefaults).not.toHaveBeenCalled();
+      expect(births).toEqual([expect.objectContaining({ tellLeadWhenQuietAfterMs: intervalMs })]);
+      expect(createSessionOwnerMetadataV1({ metadata: births[0] })).toMatchObject({
+        ok: true, ownerMetadata: { runtime: { tellLeadWhenQuietAfterMs: intervalMs } },
+      });
+    });
 
   // A fork starts without a message: what the guest's Agent sends there next is its first input.
   it.each(['session.spawn_new', 'session.input.handoff', 'session.message.send'] as const)('keeps the guest\u2019s limits in a Session their Agent starts, until the owner types there (%s)', async actionId => {

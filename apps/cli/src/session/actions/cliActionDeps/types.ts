@@ -356,6 +356,8 @@ export type CliActionDepsParams = Readonly<{
   getCurrentSessionBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
   getCurrentSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
   getCurrentSessionProjectKey?: () => string | null | undefined;
+  /** The choices of the current Session's Project, Team and Home, read with its own sign-in. */
+  readCurrentSessionManagedDefaults?: () => Promise<import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext | undefined>;
   /** Current delivered plan of this runner; absent on a remote Account client. */
   getCurrentSessionSkillItems?: () => readonly SessionSkillReadItemV1[] | null;
   getCurrentAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;

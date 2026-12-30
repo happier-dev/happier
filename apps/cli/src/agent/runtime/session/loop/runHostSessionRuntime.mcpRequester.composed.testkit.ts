@@ -59,8 +59,7 @@ export async function startMcpRequesterParent(input: Readonly<{
     originalControls = session.setSessionRuntimeControls;
     session.setSessionRuntimeControls = installControls;
   };
-  if (!input.nativeParentSelection) {
-    if (!input.session) throw new Error('Parent requires its Session client');
+  if (input.session && (!input.nativeParentSelection || !input.sessionRow)) {
     openLiveSession(input.session);
   }
   const vendorModel = { currentModelId: 'default', models: [{ id: 'default', name: 'Default' }] };
@@ -76,10 +75,13 @@ export async function startMcpRequesterParent(input: Readonly<{
     const emit = (event: Record<string, unknown>) => eventListener?.(AgentSessionRuntimeEventV1Schema.parse({
       sequence: ++eventSequence, sessionId: liveSession.sessionId, emittedAtMs: Date.now(), ...event,
     }));
-    completeCurrentTurn = () => {
-      if (incarnationTurnId) emit({ kind: 'turn-complete', turnId: incarnationTurnId });
+    const completeTurn = () => {
+      const turnId = incarnationTurnId;
+      incarnationTurnId = null;
+      if (turnId) emit({ kind: 'turn-complete', turnId });
     };
-    void finish.promise.then(() => { if (incarnationTurnId) emit({ kind: 'turn-complete', turnId: incarnationTurnId }); });
+    completeCurrentTurn = completeTurn;
+    void finish.promise.then(completeTurn);
     return {
       async send(request) {
         providerInputs.push(request);
@@ -183,10 +185,10 @@ export async function startMcpRequesterParent(input: Readonly<{
     } } : {}),
     initializeBackendApiContextFn: async () => ({ api: input.api, machineId: input.machineId }),
     initializeBackendRunSessionFn: async params => {
-      if (input.nativeParentSelection) {
-        if (!input.sessionRow) throw new Error('Native parent requires its original Session row');
+      if (input.nativeParentSelection && input.sessionRow) {
         openLiveSession(await params.api.sessionSyncClient(input.sessionRow));
       }
+      if (!liveSession) throw new Error('Parent requires a Session client or row');
       return { session: liveSession, reconnectionHandle: null,
         reportedSessionId: liveSession.sessionId, attachedToExistingSession: false };
     },

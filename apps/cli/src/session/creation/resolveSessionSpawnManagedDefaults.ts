@@ -153,6 +153,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
+  preparedQuietReport?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport'];
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
   authoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
   readTeam?: (teamId: string) => Promise<unknown>;
@@ -370,7 +371,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   return {
     resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
     placement: resolved.placement,
-    quietReport: resolveLeveledSettingV1({ ...completedContext, id: 'coordinationHelperQuietReport' }),
+    quietReport: params.preparedQuietReport ?? resolveLeveledSettingV1({ ...completedContext, id: 'coordinationHelperQuietReport' }),
     ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
     ...(captured.unavailableDefaults ? { unavailableDefaults: captured.unavailableDefaults } : {}),
     primaryTeamId: capturedContext.primaryTeamId,

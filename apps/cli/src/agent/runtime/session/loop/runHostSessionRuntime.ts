@@ -5602,6 +5602,7 @@ function createCanonicalHostSessionRuntimeRunOptions(
     : null;
   return {
     credentials: opts.credentials,
+    ...(opts.tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs: opts.tellLeadWhenQuietAfterMs }),
     ...(opts.pendingBirthAdmission ? { pendingBirthAdmission: opts.pendingBirthAdmission } : {}),
     ...(opts.admittedMachineId !== undefined ? { admittedMachineId: opts.admittedMachineId } : {}),
     ...(opts.initialAccess !== undefined ? { initialAccess: opts.initialAccess } : {}),

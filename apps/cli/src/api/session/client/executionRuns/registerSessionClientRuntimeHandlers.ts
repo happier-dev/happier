@@ -1079,6 +1079,7 @@ export function registerSessionClientRuntimeHandlers(
         sessionId: params.sessionId,
         getCurrentSessionMetadata: params.getSessionMetadata,
         getCurrentSessionProjectKey: () => parentSessionForTools?.getProjectKey(),
+        readCurrentSessionManagedDefaults: async () => await parentSessionForTools?.readCurrentManagedDefaults?.(),
         ...(parentSessionForTools ? {
             postSessionUpdate: async (report: SessionWorkerReportV1, eventId?: string) => await parentSessionForTools.enqueueSessionEventCommitted({ type: 'worker-report', ...report }, eventId),
             sessionMessageReplyPublisher: parentSessionForTools,
