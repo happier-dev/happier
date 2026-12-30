@@ -31,6 +31,8 @@ import { SessionWorkflowStartDetails } from '@/components/sessions/agents/launch
 import { DiscussionWorkflowStartDetails, isDiscussionWorkflowStartResource } from '@/components/discussions/DiscussionWorkflowStartDetails';
 import { isSessionPeekDetailsResource } from '@/components/sessions/work/createSessionPeekDetailsTab';
 import { SessionPeekDetailsView } from '@/components/sessions/work/SessionPeekDetailsView';
+import { isSessionWorkHappenedResource } from '@/components/sessions/work/SessionWorkHappened';
+import { SessionWorkHappenedView } from '@/components/sessions/work/SessionWorkHappenedView';
 import { SessionWorkMapDetailsView, isSessionWorkMapDetailsResource } from '@/components/sessions/work/SessionWorkMapDetailsView';
 import { SessionBoardDetailsSurface } from '@/components/sessions/board/SessionBoardDetailsSurface';
 import { DiscussionDetailsView } from '@/components/discussions/DiscussionDetailsView';
@@ -637,6 +639,14 @@ export function createSessionDetailsSurfaceRenderers(
                     />
                 );
             },
+        },
+        {
+            id: 'session-work-happened',
+            owner: 'session',
+            order: 63,
+            canRender: (input) => isSessionWorkHappenedResource(input.tab.resource),
+            render: (input) => isSessionWorkHappenedResource(input.tab.resource)
+                ? <SessionWorkHappenedView sessionId={input.tab.resource.sessionId} serverId={options.serverId ?? null} scopeId={options.scopeId} /> : null,
         },
         ...createExecutionRunDetailsSurfaceRenderers({ owner: 'session', sessionId: options.sessionId,
             serverId: options.serverId, closeDetailsTab: options.closeDetailsTab }),

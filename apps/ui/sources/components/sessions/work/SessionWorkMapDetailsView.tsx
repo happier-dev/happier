@@ -43,7 +43,7 @@ export function isSessionWorkMapDetailsResource(value: unknown): value is Readon
 }
 
 /** Room for two of the Board's columns beside each other, with the start of a third. */
-const WIDE_WORK_MIN = 640;
+export const WIDE_WORK_MIN = 640;
 
 const stylesheet = StyleSheet.create(() => ({
     scroll: { flex: 1, minHeight: 0 },

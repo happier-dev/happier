@@ -8,6 +8,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { TranscriptSessionActivityLine } from './TranscriptSessionActivityLine';
 import { SessionReportsChip } from './SessionReportsChip';
+import { SessionWorkHappenedCard } from '@/components/sessions/work/SessionWorkHappened';
 import { ProjectSetupSessionReturn } from '@/components/projects/projectSetup/ProjectSetupReturn';
 import { ProjectSetupSessionReviews } from '@/components/projects/projectSetup/ProjectSetupSessionReview';
 
@@ -53,6 +54,8 @@ export const ChatListFooterWithKeyboardInset = React.memo((props: {
             {props.showToolCalls === false && props.serverId ? (
                 <TranscriptSessionActivityLine sessionId={props.sessionId} serverId={props.serverId} />
             ) : null}
+            {/* A finished job of several pieces: the way to how it went (lab agents-at-work, story 12). */}
+            <SessionWorkHappenedCard sessionId={props.sessionId} serverId={props.serverId} />
             {/* The Sessions this Session started: one chip into the Agents destination (lab `b-launch`). */}
             <SessionReportsChip sessionId={props.sessionId} serverId={props.serverId} />
             {/* A finite command this Session's agent started that is held on setup consent asks here (lab `s-setup` ASK). */}
