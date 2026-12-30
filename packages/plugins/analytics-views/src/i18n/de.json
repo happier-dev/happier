@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "Aktualisieren",
   "plugins.analyticsViews.page.askAgent": "Agent fragen",
   "plugins.analyticsViews.page.askPrompt": "Hilf mir, diese Datenansicht zu verstehen.",
+  "plugins.analyticsViews.page.check": "Sag mir, wenn…",
+  "plugins.analyticsViews.page.checkFailed": "Diese App kann noch keine Prüfungen öffnen. Aktualisiere sie und versuche es erneut.",
   "plugins.analyticsViews.page.schedule": "Planen",
   "plugins.analyticsViews.page.scheduleFailed": "Der Zeitplan ließ sich hier nicht öffnen. Wähle unter Workflows „Neuer Zeitplan“.",
   "plugins.analyticsViews.page.editChart": "Diagramm bearbeiten",

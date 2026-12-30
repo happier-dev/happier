@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "Aggiorna",
   "plugins.analyticsViews.page.askAgent": "Chiedi all’agente",
   "plugins.analyticsViews.page.askPrompt": "Aiutami a capire questa vista dati.",
+  "plugins.analyticsViews.page.check": "Avvisami quando…",
+  "plugins.analyticsViews.page.checkFailed": "Questa app non può ancora aprire i controlli. Aggiornala e riprova.",
   "plugins.analyticsViews.page.schedule": "Pianifica",
   "plugins.analyticsViews.page.scheduleFailed": "Impossibile aprire la pianificazione qui. In Flussi di lavoro, scegli «Nuova pianificazione».",
   "plugins.analyticsViews.page.editChart": "Modifica grafico",

@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "重新整理",
   "plugins.analyticsViews.page.askAgent": "詢問代理程式",
   "plugins.analyticsViews.page.askPrompt": "幫我看懂這個資料檢視。",
+  "plugins.analyticsViews.page.check": "何時告訴我…",
+  "plugins.analyticsViews.page.checkFailed": "此應用程式還無法開啟檢查。請更新後再試。",
   "plugins.analyticsViews.page.schedule": "安排排程",
   "plugins.analyticsViews.page.scheduleFailed": "無法在這裡開啟排程。請在「工作流程」中選擇「新增排程」。",
   "plugins.analyticsViews.page.editChart": "編輯圖表",

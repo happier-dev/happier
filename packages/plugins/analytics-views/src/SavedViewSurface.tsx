@@ -54,7 +54,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     usePublishCurrentUiContext(hostApi, enrichment);
     const [opening, setOpening] = useState(false);
     const [sideChatFailed, setSideChatFailed] = useState(false);
-    const [scheduleFailed, setScheduleFailed] = useState(false);
+    const [unopened, setUnopened] = useState<'schedule' | 'check' | null>(null);
     const [chartOpenFailure, setChartOpenFailure] = useState<PluginActionExecution>({ status: 'idle' });
     const name = result?.page.title;
     useHappierPageName(name);
@@ -109,13 +109,13 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             setOpening(false);
         }
     };
-    const openSchedule = async (view: string) => {
-        setScheduleFailed(false);
+    const openForm = async (presentation: 'schedule' | 'check', view: string) => {
+        setUnopened(null);
         try {
-            await hostApi.openResource({ kind: 'artifact', artifactId: input.artifactId, presentation: 'schedule', name: view });
+            await hostApi.openResource({ kind: 'artifact', artifactId: input.artifactId, presentation, name: view });
         } catch {
-            // An App from before this request refuses it unread; the same form is one press away in Workflows.
-            setScheduleFailed(true);
+            // An App from before this request refuses it unread. The schedule form is also one press away in Workflows.
+            setUnopened(presentation);
         }
     };
     return <Screen><ScrollArea><Stack gap="large">
@@ -128,14 +128,19 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             actions={<>
                 {error || queryFailed ? null : <Button title={t('plugins.analyticsViews.page.refresh', 'Refresh')} variant="secondary" onPress={refresh} />}
                 {queryFailed ? null : <Button title={t('plugins.analyticsViews.page.askAgent', 'Ask agent')} variant="secondary" disabled={opening} onPress={askAgent} />}
-                {queryFailed || name === undefined ? null : <Button title={t('plugins.analyticsViews.page.schedule', 'Schedule')} variant="secondary"
-                    onPress={() => openSchedule(name)} />}
+                {queryFailed || name === undefined ? null : <>
+                    <Button title={t('plugins.analyticsViews.page.check', 'Tell me when…')} variant="secondary"
+                        onPress={() => openForm('check', name)} />
+                    <Button title={t('plugins.analyticsViews.page.schedule', 'Schedule')} variant="secondary" onPress={() => openForm('schedule', name)} />
+                </>}
                 {canEditChart ? <Button title={t('plugins.analyticsViews.page.editChart', 'Edit chart')} variant="secondary" onPress={openChartEditor} /> : null}
             </>} />
         <Action.Failure execution={chartOpenFailure} />
         {!queryFailed && sideChatFailed ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.sideChatFailed', 'Couldn’t open Side Chat')} /> : null}
-        {!queryFailed && scheduleFailed ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.scheduleFailed',
+        {!queryFailed && unopened === 'schedule' ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.scheduleFailed',
             'Couldn’t open the schedule here. In Workflows, choose New schedule.')} /> : null}
+        {!queryFailed && unopened === 'check' ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.checkFailed',
+            'This App can’t open checks yet. Update it, then try again.')} /> : null}
         {error && !queryFailed ? <FreshnessLine tone="warning" reasonKey={databaseUnavailable === undefined ? 'happier.plugin-ui.state.stale' : undefined}
             reason={databaseUnavailable ?? 'Plugin content may be out of date'}
             action={{ label: t('happier.plugin-ui.state.retry', 'Retry'), onPress: () => { void refresh(); } }} /> : null}

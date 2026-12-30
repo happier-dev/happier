@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "Actualitza",
   "plugins.analyticsViews.page.askAgent": "Pregunta a l’agent",
   "plugins.analyticsViews.page.askPrompt": "Ajuda’m a entendre aquesta vista de dades.",
+  "plugins.analyticsViews.page.check": "Avisa’m quan…",
+  "plugins.analyticsViews.page.checkFailed": "Aquesta app encara no pot obrir comprovacions. Actualitza-la i torna-ho a provar.",
   "plugins.analyticsViews.page.schedule": "Programa",
   "plugins.analyticsViews.page.scheduleFailed": "No s’ha pogut obrir la programació aquí. A Fluxos de treball, tria «Programació nova».",
   "plugins.analyticsViews.page.editChart": "Edita el gràfic",

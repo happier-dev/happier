@@ -13,11 +13,13 @@ import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/h
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { showViewCheckSheet } from '@/components/workflows/checks/ViewCheckSheet';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { registerSessionPresentationOnlyTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 
 vi.mock('@/components/sharing/documents/showDocumentShareSheet', () => ({ showDocumentShareSheet: vi.fn() }));
+vi.mock('@/components/workflows/checks/ViewCheckSheet', () => ({ showViewCheckSheet: vi.fn() }));
 
 vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 
@@ -73,13 +75,13 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     }
 });
 
-it('opens New schedule on the named Data View, only for the Account Workflows shows', async () => {
-    const open = async (scope: { serverId: string; accountId: string }) => {
+it('opens New schedule or a check on the named Data View, only for the Account Workflows shows', async () => {
+    const open = async (scope: { serverId: string; accountId: string }, presentation = 'schedule') => {
         const host = createPluginSurfaceHostApi({ surfaceContext: workbench,
             handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: workbench, deviceScope: scope }) });
         try {
             return await host.handleRequest({ version: 1, requestId: 'schedule', surface: workbench, method: 'openResource',
-                payload: { kind: 'artifact', artifactId: 'view-orders', presentation: 'schedule', name: 'Orders per day' } });
+                payload: { kind: 'artifact', artifactId: 'view-orders', presentation, name: 'Orders per day' } });
         } finally { host.dispose?.(); }
     };
     const push = vi.mocked(router.push);
@@ -92,6 +94,10 @@ it('opens New schedule on the named Data View, only for the Account Workflows sh
     storage.setState({ profileScope: viewer, settingsScope: viewer });
     try {
         expect(await open({ ...viewer, accountId: 'another' })).toMatchObject({ code: 'unavailable' });
+        expect(await open({ ...viewer, accountId: 'another' }, 'check')).toMatchObject({ code: 'unavailable' });
+        expect(showViewCheckSheet).not.toHaveBeenCalled();
+        expect(await open(viewer, 'check')).toBeNull();
+        expect(showViewCheckSheet).toHaveBeenCalledWith({ artifactId: 'view-orders', name: 'Orders per day' });
         expect(push).not.toHaveBeenCalled();
         expect(await open(viewer)).toBeNull();
         expect(push).toHaveBeenCalledWith({ pathname: '/workflows', params: { scheduleView: 'view-orders', scheduleViewName: 'Orders per day' } });

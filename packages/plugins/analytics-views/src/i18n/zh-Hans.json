@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "刷新",
   "plugins.analyticsViews.page.askAgent": "询问智能体",
   "plugins.analyticsViews.page.askPrompt": "帮我看懂这个数据视图。",
+  "plugins.analyticsViews.page.check": "何时告诉我…",
+  "plugins.analyticsViews.page.checkFailed": "此应用还无法打开检查。请更新后重试。",
   "plugins.analyticsViews.page.schedule": "安排计划",
   "plugins.analyticsViews.page.scheduleFailed": "无法在这里打开计划。请在“工作流”中选择“新建计划”。",
   "plugins.analyticsViews.page.editChart": "编辑图表",

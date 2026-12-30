@@ -85,7 +85,8 @@ const hostOpenResourceIntentSchema = defineProtocolUnion([
   }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }),
-    presentation: defineProtocolLiteral('schedule'), name: defineProtocolString({ minLength: 1 }),
+    /** `schedule` prepares its result on a schedule; `check` tells the person when its number passes a limit. */
+    presentation: defineProtocolUnion([defineProtocolLiteral('schedule'), defineProtocolLiteral('check')]), name: defineProtocolString({ minLength: 1 }),
   }, { policy: 'closed' }),
 ]);
 export type PluginUiHostOpenResourceIntentV1 = ReturnType<typeof hostOpenResourceIntentSchema.parse>;

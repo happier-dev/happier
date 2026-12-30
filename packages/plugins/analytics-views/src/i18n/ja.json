@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "更新",
   "plugins.analyticsViews.page.askAgent": "エージェントに聞く",
   "plugins.analyticsViews.page.askPrompt": "このデータビューの内容を説明してください。",
+  "plugins.analyticsViews.page.check": "知らせてほしいとき…",
+  "plugins.analyticsViews.page.checkFailed": "このアプリはまだチェックを開けません。アップデートしてから、もう一度お試しください。",
   "plugins.analyticsViews.page.schedule": "スケジュール",
   "plugins.analyticsViews.page.scheduleFailed": "ここではスケジュールを開けませんでした。ワークフローで「新しいスケジュール」を選んでください。",
   "plugins.analyticsViews.page.editChart": "グラフを編集",

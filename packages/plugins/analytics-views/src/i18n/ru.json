@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "Обновить",
   "plugins.analyticsViews.page.askAgent": "Спросить агента",
   "plugins.analyticsViews.page.askPrompt": "Помоги мне разобраться в этом представлении данных.",
+  "plugins.analyticsViews.page.check": "Сообщить, когда…",
+  "plugins.analyticsViews.page.checkFailed": "Это приложение пока не умеет открывать проверки. Обновите его и повторите попытку.",
   "plugins.analyticsViews.page.schedule": "Запланировать",
   "plugins.analyticsViews.page.scheduleFailed": "Не удалось открыть расписание здесь. В разделе «Рабочие процессы» выберите «Новое расписание».",
   "plugins.analyticsViews.page.editChart": "Изменить график",

@@ -28,8 +28,8 @@ it('carries the opening control beside the intent, never inside a stored intent'
     expect(parsePluginUiOpenResourceRequestV1({ ...resource, anchor: { ...anchor, viewport: { width: 0, height: 760 } } })).toBeNull();
 });
 
-it('asks a live host for the schedule form of a named Artifact, never as a stored link', () => {
-    const resource = { kind: 'artifact', artifactId: 'view', presentation: 'schedule', name: 'Orders per day' } as const;
+it.each(['schedule', 'check'] as const)('asks a live host for the %s form of a named Artifact, never as a stored link', presentation => {
+    const resource = { kind: 'artifact', artifactId: 'view', presentation, name: 'Orders per day' } as const;
     expect(parsePluginUiOpenResourceRequestV1(resource)).toEqual({ resource });
     expect(parsePluginUiOpenResourceRequestV1({ ...resource, name: '' })).toBeNull();
     expect(PluginUiOpenResourceIntentV1Schema.safeParse(resource).success).toBe(false);

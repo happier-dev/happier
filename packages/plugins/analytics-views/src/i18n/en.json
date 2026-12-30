@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "Refresh",
   "plugins.analyticsViews.page.askAgent": "Ask agent",
   "plugins.analyticsViews.page.askPrompt": "Help me understand this Data View.",
+  "plugins.analyticsViews.page.check": "Tell me when…",
+  "plugins.analyticsViews.page.checkFailed": "This App can’t open checks yet. Update it, then try again.",
   "plugins.analyticsViews.page.schedule": "Schedule",
   "plugins.analyticsViews.page.scheduleFailed": "Couldn’t open the schedule here. In Workflows, choose New schedule.",
   "plugins.analyticsViews.page.editChart": "Edit chart",

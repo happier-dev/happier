@@ -153,12 +153,19 @@ export function createPluginSurfaceLocalHostHandlers(
                 showDesignRepoShareSheet(scope, resource, anchor);
                 return null;
             }
-            if (resource.kind === 'artifact' && 'presentation' in resource && resource.presentation === 'schedule') {
-                // Workflows shows the active Account; a View of another one would not be there to schedule.
+            if (resource.kind === 'artifact' && 'presentation' in resource && (resource.presentation === 'schedule' || resource.presentation === 'check')) {
+                // Workflows and checks belong to the active Account; a View of another one would not be there to read.
                 if (!input.deviceScope || !areServerAccountScopesEqual(input.deviceScope, getActiveServerAccountScope())) {
                     return unavailable('plugin_surface_resource_open_unavailable');
                 }
-                router.push(createDataViewScheduleRoute(resource));
+                if (resource.presentation === 'schedule') {
+                    router.push(createDataViewScheduleRoute(resource));
+                    return null;
+                }
+                const { showViewCheckSheet } = await import('@/components/workflows/checks/ViewCheckSheet');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                showViewCheckSheet({ artifactId: resource.artifactId, name: resource.name });
                 return null;
             }
             if (resource.kind === 'artifact' && 'presentation' in resource) {

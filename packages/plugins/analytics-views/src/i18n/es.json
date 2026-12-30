@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "Actualizar",
   "plugins.analyticsViews.page.askAgent": "Preguntar al agente",
   "plugins.analyticsViews.page.askPrompt": "Ayúdame a entender esta vista de datos.",
+  "plugins.analyticsViews.page.check": "Avísame cuando…",
+  "plugins.analyticsViews.page.checkFailed": "Esta app aún no puede abrir comprobaciones. Actualízala e inténtalo de nuevo.",
   "plugins.analyticsViews.page.schedule": "Programar",
   "plugins.analyticsViews.page.scheduleFailed": "No se pudo abrir la programación aquí. En Flujos de trabajo, elige «Nuevo horario».",
   "plugins.analyticsViews.page.editChart": "Editar gráfico",

@@ -201,4 +201,15 @@ describe('the page of a saved Data View', () => {
         await page.press(await page.getByRole('button', { name: 'Schedule' }));
         await vi.waitFor(() => expect(document.body.textContent).toContain('In Workflows, choose New schedule.'));
     });
+
+    it('opens the check of this View from its bell, and says why an older App can’t', async () => {
+        const openResource = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openResource']>>();
+        const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays), { openResource });
+        await page.press(await page.getByRole('button', { name: 'Tell me when…' }));
+        await vi.waitFor(() => expect(openResource).toHaveBeenCalledTimes(1));
+        expect(openResource.mock.calls[0]![0].resource).toEqual({ kind: 'artifact', artifactId: 'orders-view', presentation: 'check', name: 'Orders per day' });
+        openResource.mockRejectedValueOnce(new PluginError({ code: 'invalid_payload' }));
+        await page.press(await page.getByRole('button', { name: 'Tell me when…' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('This App can’t open checks yet'));
+    });
 });

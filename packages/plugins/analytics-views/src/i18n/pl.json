@@ -22,6 +22,8 @@
   "plugins.analyticsViews.page.refresh": "Odśwież",
   "plugins.analyticsViews.page.askAgent": "Zapytaj agenta",
   "plugins.analyticsViews.page.askPrompt": "Pomóż mi zrozumieć ten widok danych.",
+  "plugins.analyticsViews.page.check": "Powiadom mnie, gdy…",
+  "plugins.analyticsViews.page.checkFailed": "Ta aplikacja nie potrafi jeszcze otwierać kontroli. Zaktualizuj ją i spróbuj ponownie.",
   "plugins.analyticsViews.page.schedule": "Zaplanuj",
   "plugins.analyticsViews.page.scheduleFailed": "Nie udało się otworzyć harmonogramu tutaj. W Przepływach pracy wybierz „Nowy harmonogram”.",
   "plugins.analyticsViews.page.editChart": "Edytuj wykres",
