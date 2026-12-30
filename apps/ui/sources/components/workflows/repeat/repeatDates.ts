@@ -75,7 +75,8 @@ export function describeDays(period: Readonly<{ startDate: string; endDate: stri
  * complete ones. A month that is already here isn't offered again.
  */
 export function offeredMonths(input: Readonly<{ covered: string | null; made: readonly string[]; at: number; timeZone: string; count: number }>): string[] {
-    const newest = input.covered ? shiftMonth(input.covered, -1) : previousCalendarMonth(input.at, input.timeZone).startDate.slice(0, 7);
+    const newest = input.covered ? shiftMonth(input.covered, -1) : previousCalendarMonth(input.at, input.timeZone)?.startDate.slice(0, 7);
+    if (newest === undefined) return [];
     return Array.from({ length: input.count + input.made.length }, (_, index) => shiftMonth(newest, -index))
         .filter(month => !input.made.includes(month)).slice(0, input.count);
 }

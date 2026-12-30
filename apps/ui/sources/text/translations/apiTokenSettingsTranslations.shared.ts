@@ -227,7 +227,7 @@ export const english = {
         detail: {
             readOnlyActions: 'Read-only actions',
             where: 'Where',
-            computerCovers: ({ count }: { count: number }) => count === 1 ? 'Every session on it, now and later.' : 'Every session on them, now and later.',
+            computerCovers: ({ count }: { count: number }): string => count === 1 ? 'Every session on it, now and later.' : 'Every session on them, now and later.',
             unknownComputer: 'A machine that is no longer listed',
             unknownSession: 'A session that is no longer listed',
             noWebsites: 'Scripts and servers only',
