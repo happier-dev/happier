@@ -36,7 +36,7 @@ const defaults = {
 export const officeActions = {
     [OFFICE_ACTION_IDS.inspect]: {
         ...defaults,
-        title: { key: 'plugins.documentPreviews.office.inspect', fallback: 'Inspect Office document' },
+        title: { key: 'plugins.documentPreviews.office.inspect', fallback: 'Read Office file' },
         tool: { name: 'office_inspect' },
         cli: { path: ['office', 'inspect'] },
         dangerLevel: 'safe',
@@ -48,14 +48,14 @@ export const officeActions = {
     },
     [OFFICE_ACTION_IDS.edit]: {
         ...defaults,
-        title: { key: 'plugins.documentPreviews.office.edit', fallback: 'Edit Office document' },
+        title: { key: 'plugins.documentPreviews.office.edit', fallback: 'Change Office file' },
         tool: { name: 'office_edit' },
         cli: { path: ['office', 'edit'] },
         dangerLevel: 'writesLocal',
         // On the Office page the person picked the picture or typed the value, and Undo stands beside the result.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-            title: { key: 'plugins.documentPreviews.office.confirmEdit', fallback: 'Apply this workbook change?' },
+            title: { key: 'plugins.documentPreviews.office.confirmEdit', fallback: 'Make this change in the file?' },
             // What the person decides on: the file, the place and what will stand there. Ids and hashes stay in the details.
             inputFields: [
                 { path: 'address.source.path', title: { key: 'plugins.documentPreviews.office.approvalFile', fallback: 'File' } },
