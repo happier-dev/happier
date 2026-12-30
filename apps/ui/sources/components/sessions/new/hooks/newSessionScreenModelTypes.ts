@@ -1,7 +1,9 @@
+import type { BotDraftInstructions, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { NewSessionTemporaryComputerLaunch } from '../components/NewSessionLaunchSurface';
+import type { HandleCreateSessionOptions } from './useCreateNewSession';
 
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import type {
@@ -46,6 +48,10 @@ export type NewSessionBotCreationModel = Readonly<{
     face?: SessionBotFaceV1 | null;
     /** Keeps a face choice with the draft (no server write); absent where the draft cannot be written. */
     onFaceChange?: (face: SessionBotFaceV1 | null) => void;
+    /** The template this Bot is made from, and what it still needs here. */
+    template?: BotTemplateDraftModel;
+    /** The template's instructions for this one Bot; a Bot of the person's own keeps the Instructions chip. */
+    instructions?: BotDraftInstructions;
 }>;
 
 export type PrepareManagedMachinePresetForFirstStart = (
@@ -92,6 +98,10 @@ export type NewSessionSimpleScreenProps = NewSessionSimplePanelProps & Readonly<
 
 export type NewSessionScreenModel =
     Readonly<{
+        checkoutSubmission?: Readonly<{
+            agent: Readonly<{ agentId: string; agentName: string }> | null;
+            submit: ((options: HandleCreateSessionOptions) => Promise<void>) | null;
+        }>;
         managedDefaults?: Readonly<{
             context: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
             agentTarget: import('@happier-dev/protocol/teams/managedDefaults').ResolvedManagedSessionDefaults['agentTarget'];

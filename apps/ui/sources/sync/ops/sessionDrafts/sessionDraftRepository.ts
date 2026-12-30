@@ -25,6 +25,7 @@ import { createActionExecuteResultSchema, projectActionFailureCauseV1, type Acti
 import { SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { ReviewCommentDraftMessageV1Schema, type ReviewCommentDraftMessageV1 } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentDraftV1Schema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
@@ -197,6 +198,12 @@ const submittedComposerDraftSchema = z.strictObject({
 });
 type SubmittedComposerDraft = z.infer<typeof submittedComposerDraftSchema>;
 
+type UndeliveredFirstMessage = Readonly<{
+    localId: string;
+    currentness: SessionDraftCurrentness;
+    attachmentSourceIds: readonly string[];
+}>;
+
 export type SessionDraftLocalSupplement = Readonly<{
     /** Messages that left the box at Send and are still in this device's custody, oldest first. */
     submittedComposers?: readonly SubmittedComposerDraft[];
@@ -208,6 +215,8 @@ export type SessionDraftLocalSupplement = Readonly<{
     launchCurrentnessCapture?: SessionDraftLaunchCurrentnessCapture;
     /** Crash-stable Discussion retry identity. The synchronized draft owns content. */
     discussionMutationAttempt?: SessionDiscussionDraftMutationAttempt;
+    /** Recovery after Session birth is local to the same draft and attachment sources. */
+    undeliveredFirstMessage?: UndeliveredFirstMessage;
     /** Device-local retry custody; the synchronized draft owns target and content. */
     sessionMessagingMutationAttempt?: SessionMessagingDraftMutationAttempt;
     /** Device-local New Session state that must not become part of the synchronized document. */
@@ -444,7 +453,28 @@ export type DiscussionSessionDraftPatch = Readonly<{
     title?: string;
 }>;
 
+export const NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH = Object.freeze({
+    kind: 'extension' as const, pluginId: 'happier', fieldId: 'botTemplateV1',
+});
+
+const FIRST_TURN_REVIEW_COMMENTS_PATH = { kind: 'extension', pluginId: 'happier', fieldId: 'firstTurnReviewCommentsV1' } as const;
+const firstTurnReviewCommentsSchema = createStoredReadSchema(z.array(ReviewCommentDraftMessageV1Schema));
+const firstTurnReviewCommentsByValue = new WeakMap<object, readonly ReviewCommentDraftMessageV1[]>();
+const NO_FIRST_TURN_REVIEW_COMMENTS: readonly ReviewCommentDraftMessageV1[] = [];
+
+export function readFirstTurnReviewComments(document: unknown): readonly ReviewCommentDraftMessageV1[] {
+    const value = getSessionDraftDocumentFieldValue(document, FIRST_TURN_REVIEW_COMMENTS_PATH);
+    if (!Array.isArray(value)) return NO_FIRST_TURN_REVIEW_COMMENTS;
+    const cached = firstTurnReviewCommentsByValue.get(value);
+    if (cached) return cached;
+    const parsed = firstTurnReviewCommentsSchema.safeParse(value);
+    const comments = parsed.success ? parsed.data : NO_FIRST_TURN_REVIEW_COMMENTS;
+    firstTurnReviewCommentsByValue.set(value, comments);
+    return comments;
+}
+
 export type NewSessionDraftPatch = Readonly<{
+    botTemplate?: StrictJsonValue;
     text?: string;
     mentions?: readonly StrictJsonValue[];
     attachments?: readonly StrictJsonValue[];
@@ -998,7 +1028,7 @@ function hasMeaningfulContent(
 ): boolean {
     const raw = isRecord(document) ? document : null;
     const targetKind = isRecord(raw?.target) ? raw.target.kind : null;
-    if (options?.localSupplement?.submittedComposers) return true;
+    if (options?.localSupplement?.submittedComposers || options?.localSupplement?.undeliveredFirstMessage) return true;
     const value = (path: DraftFieldPathV1) => getSessionDraftDocumentFieldValue(document, path);
     if (targetKind === 'projectOpen') {
         return value({ kind: 'projectOpen', field: 'selection' }) !== null
@@ -1104,6 +1134,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         launchCurrentnessCapture?: SessionDraftLaunchCurrentnessCapture;
         discussionMutationAttempt?: SessionDiscussionDraftMutationAttempt;
         sessionMessagingMutationAttempt?: SessionMessagingDraftMutationAttempt;
+        undeliveredFirstMessage?: UndeliveredFirstMessage;
         newSessionLocalState?: NewSessionDraftLocalState;
         legacyNewSessionDraftV1?: true;
         legacyExistingSessionDraftV1?: true;
@@ -1193,6 +1224,15 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
                     currentness,
                 };
             }
+        }
+    }
+    const firstMessage = candidate.undeliveredFirstMessage;
+    if (expectedAddress.kind === 'session' && isRecord(firstMessage)) {
+        const localId = z.string().min(1).safeParse(firstMessage.localId);
+        const currentness = readCapturedDraftCurrentness(firstMessage.currentness, expectedAddress);
+        const attachmentSourceIds = z.array(z.string()).safeParse(firstMessage.attachmentSourceIds);
+        if (localId.success && currentness && attachmentSourceIds.success) {
+            normalized.undeliveredFirstMessage = { localId: localId.data, currentness, attachmentSourceIds: attachmentSourceIds.data };
         }
     }
     const messagingAttempt = candidate.sessionMessagingMutationAttempt;
@@ -2250,6 +2290,7 @@ export class SessionDraftRepository {
         if (params.patch.text !== undefined) writes.push({ path: { kind: 'composer', field: 'text' }, value: params.patch.text });
         if (params.patch.mentions !== undefined) writes.push({ path: { kind: 'composer', field: 'mentions' }, value: params.patch.mentions });
         if (params.patch.attachments !== undefined) writes.push({ path: { kind: 'composer', field: 'attachments' }, value: params.patch.attachments });
+        if (params.patch.botTemplate !== undefined) writes.push({ path: NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH, value: params.patch.botTemplate });
         for (const [fieldId, value] of Object.entries(params.patch.authoring ?? {})) {
             if (value !== undefined) writes.push({ path: { kind: 'authoring', fieldId: fieldId as keyof SyncedSessionAuthoringValueV2 }, value: value as StrictJsonValue });
         }
@@ -2478,6 +2519,93 @@ export class SessionDraftRepository {
         return this.clearCapturedDraftFields({ ...params, fieldIds, currentness }, { ...replica, localSupplement }, true);
     }
 
+    retainUndeliveredFirstMessage(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        text: string;
+        mentions?: ExistingSessionDraftPatch['mentions'];
+        attachments?: ExistingSessionDraftPatch['attachments'];
+        reviewComments?: readonly ReviewCommentDraftMessageV1[];
+        localId: string;
+        attachmentSourceIds: readonly string[];
+    }>): boolean {
+        const address = { kind: 'session' as const, sessionId: params.sessionId };
+        return this.withAtomicScopeMutation(params.scope, () => {
+            const previous = this.readReplica(params.scope, address);
+            if (previous?.localSupplement.undeliveredFirstMessage) {
+                return previous.localSupplement.undeliveredFirstMessage.localId === params.localId;
+            }
+            if (previous?.localSupplement.submittedComposers || (previous?.localRawDocument
+                && hasMeaningfulContent(previous.localRawDocument, address))) return false;
+            this.writeExistingSessionDraft({ scope: params.scope, sessionId: params.sessionId,
+                patch: { text: params.text, mentions: params.mentions, attachments: params.attachments }, materializationIntent: 'seeded' });
+            if (params.reviewComments?.length) {
+                this.applyWrites(params.scope, address, [{
+                    path: FIRST_TURN_REVIEW_COMMENTS_PATH, value: StrictJsonValueSchema.parse(params.reviewComments),
+                }], 'seeded');
+            }
+            const replica = this.readReplica(params.scope, address);
+            if (!replica) return false;
+            this.writeReplica(params.scope, { ...replica, localSupplement: { ...replica.localSupplement, undeliveredFirstMessage: {
+                localId: params.localId,
+                attachmentSourceIds: [...params.attachmentSourceIds],
+                currentness: this.captureSessionDraftCurrentness({ scope: params.scope, address }),
+            } } });
+            return true;
+        });
+    }
+
+    editFirstTurnReviewComment(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        id: string;
+        edit(comment: ReviewCommentDraftMessageV1): ReviewCommentDraftMessageV1 | null;
+    }>): boolean {
+        const address = { kind: 'session' as const, sessionId: params.sessionId };
+        const comments = readFirstTurnReviewComments(this.readReplica(params.scope, address)?.localRawDocument);
+        if (!comments.some(comment => comment.id === params.id)) return false;
+        const next = comments.flatMap(comment => comment.id === params.id ? params.edit(comment) ?? [] : comment);
+        this.applyWrites(params.scope, address, [{ path: FIRST_TURN_REVIEW_COMMENTS_PATH,
+            value: next.length ? StrictJsonValueSchema.parse(next) : undefined }], 'userEdit');
+        return true;
+    }
+
+    clearUndeliveredFirstMessage(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        acceptedLocalId?: string;
+        emptied?: Readonly<{ text: string; hasFiles: boolean }>;
+    }>): void {
+        const address = { kind: 'session' as const, sessionId: params.sessionId };
+        const replica = this.readReplica(params.scope, address);
+        if (!replica?.localSupplement.undeliveredFirstMessage) return;
+        if (params.acceptedLocalId) {
+            const retry = replica.localSupplement.sessionMessagingMutationAttempt;
+            if (params.acceptedLocalId !== replica.localSupplement.undeliveredFirstMessage.localId
+                && !(retry?.localId === params.acceptedLocalId && retry.intent.kind === 'send' && retry.intent.target === params.sessionId)) return;
+        } else {
+            const document = replica.localRawDocument;
+            const attachments = document && getField(document, { kind: 'composer', field: 'attachments' })?.value;
+            if (!params.emptied || params.emptied.text.trim() || params.emptied.hasFiles || replica.localSupplement.submittedComposers
+                || (Array.isArray(attachments) && attachments.length) || readFirstTurnReviewComments(document).length) return;
+        }
+        this.withAtomicScopeMutation(params.scope, () => {
+            const retry = replica.localSupplement.sessionMessagingMutationAttempt;
+            const captured = retry?.localId === params.acceptedLocalId ? retry?.currentness
+                : replica.localSupplement.undeliveredFirstMessage?.currentness;
+            const field = replica.localRawDocument && getField(replica.localRawDocument, FIRST_TURN_REVIEW_COMMENTS_PATH);
+            if (field && field.mutationId === captured?.mutationIds[pathKey(FIRST_TURN_REVIEW_COMMENTS_PATH)]) {
+                const remaining = readFirstTurnReviewComments(replica.localRawDocument).filter(comment => comment.includeInPrompt === false);
+                this.applyWrites(params.scope, address, [{ path: FIRST_TURN_REVIEW_COMMENTS_PATH,
+                    value: remaining.length ? StrictJsonValueSchema.parse(remaining) : undefined }], 'userEdit');
+            }
+            const current = this.readReplica(params.scope, address);
+            if (!current) return;
+            const { undeliveredFirstMessage: _cleared, ...localSupplement } = current.localSupplement;
+            this.writeReplica(params.scope, { ...current, localSupplement });
+        });
+    }
+
     readSessionMessagingDraftMutationAttempt(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         sessionId: string;
@@ -2492,6 +2620,7 @@ export class SessionDraftRepository {
         currentness: SessionDraftCurrentness;
         intent: SessionDraftSessionMessagingValueV1;
         hasLocalPictureDrafts?: boolean;
+        attachmentSourceIds?: readonly string[];
     }>): SessionMessagingDraftMutationAttempt | null {
         const address = { kind: 'session', sessionId: params.sessionId } as const;
         if (!addressesEqual(params.currentness.address, address)) return null;
@@ -2505,10 +2634,18 @@ export class SessionDraftRepository {
         }
         if (!replica?.localRawDocument) return null;
         const intent = SessionDraftSessionMessagingValueV1Schema.parse(params.intent);
+        const firstMessage = replica.localSupplement.undeliveredFirstMessage;
+        const sourceIds = params.attachmentSourceIds ?? [];
+        const isFirstMessage = firstMessage && intent.kind === 'send' && intent.target === params.sessionId
+            && firstMessage.attachmentSourceIds.length === sourceIds.length
+            && firstMessage.attachmentSourceIds.every((sourceId, index) => sourceId === sourceIds[index])
+            && ['composer.text', 'composer.mentions', 'composer.attachments', pathKey(FIRST_TURN_REVIEW_COMMENTS_PATH)].every(field =>
+                firstMessage.currentness.mutationIds[field] === currentness.mutationIds[field]);
         const retained = replica.localSupplement.sessionMessagingMutationAttempt;
-        if (retained && areSessionDraftCurrentnessCapturesEqual(retained.currentness, currentness)
+        if (retained && (!firstMessage || (isFirstMessage ? retained.localId === firstMessage.localId : retained.localId !== firstMessage.localId))
+            && areSessionDraftCurrentnessCapturesEqual(retained.currentness, currentness)
             && areJsonValuesEqual(StrictJsonValueSchema.parse(retained.intent), StrictJsonValueSchema.parse(intent))) return retained;
-        const attempt = { localId: this.randomUUID(), currentness: structuredClone(currentness), intent };
+        const attempt = { localId: isFirstMessage ? firstMessage.localId : this.randomUUID(), currentness: structuredClone(currentness), intent };
         this.writeReplica(params.scope, {
             ...replica, localSupplement: { ...replica.localSupplement, sessionMessagingMutationAttempt: attempt },
         });
@@ -4404,6 +4541,9 @@ export const writeSessionDraftLocalSupplement = singleton.writeSessionDraftLocal
 export const captureSessionDraftCurrentness = singleton.captureSessionDraftCurrentness.bind(singleton);
 export const readSessionMessagingDraftMutationAttempt = singleton.readSessionMessagingDraftMutationAttempt.bind(singleton);
 export const retainSessionMessagingDraftCustody = singleton.retainSessionMessagingDraftCustody.bind(singleton);
+export const retainUndeliveredFirstMessage = singleton.retainUndeliveredFirstMessage.bind(singleton);
+export const editFirstTurnReviewComment = singleton.editFirstTurnReviewComment.bind(singleton);
+export const clearUndeliveredFirstMessage = singleton.clearUndeliveredFirstMessage.bind(singleton);
 export const getOrCreateSessionMessagingDraftMutationAttempt = singleton.getOrCreateSessionMessagingDraftMutationAttempt.bind(singleton);
 export const retainSessionMessagingDraftHomePictures = singleton.retainSessionMessagingDraftHomePictures.bind(singleton);
 export const clearSessionMessagingDraftMutationAttempt = singleton.clearSessionMessagingDraftMutationAttempt.bind(singleton);

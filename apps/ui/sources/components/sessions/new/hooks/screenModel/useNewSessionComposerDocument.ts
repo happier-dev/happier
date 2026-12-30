@@ -11,6 +11,7 @@ import type {
 import type {
     SessionDirectoryIntentV1,
 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import type { SessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionDraftAgentIntent, NewSessionDraftModelIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PromptPickerOpenRequest } from '@/components/sessions/agentInput/commandMenu/promptPickerActionPort';
@@ -196,6 +197,7 @@ export type NewSessionComposerDocument = Readonly<{
     /** Reads the live target only while this exact projection scope remains current. */
     readCurrentExecutionTarget?: () => Readonly<{ serverId: string; machineId: string }> | null;
     captureSubmissionSnapshot: (inputTextOverride?: string) => ComposerSnapshotV1 | null;
+    readSubmissionRepositoryCurrentness?: (snapshot: ComposerSnapshotV1) => SessionDraftCurrentness | null;
     clearAcceptedSnapshot: (snapshot: ComposerSnapshotV1) => boolean;
     /**
      * What is on screen right now — exact text, placed references and attachment
@@ -356,7 +358,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
     const documentOwnerRef = React.useRef<Readonly<{
         key: string;
         lifetime: typeof composerAccountLifetime;
-        owner: ReturnType<typeof createNewSessionComposerDocumentOwner>;
+        owner: ReturnType<typeof createNewSessionComposerDocumentOwner> | ReturnType<typeof createEphemeralComposerDocumentOwner>;
     }> | null>(null);
     if (documentOwnerRef.current?.key !== documentOwnerKey || documentOwnerRef.current?.lifetime !== composerAccountLifetime) {
         documentOwnerRef.current = {
@@ -933,6 +935,13 @@ export function useNewSessionComposerDocument(params: Readonly<{
         mountedRef.current ? readSnapshot() : null
     ), [readSnapshot]);
 
+    const readSubmissionRepositoryCurrentness = React.useCallback((snapshot: ComposerSnapshotV1) => {
+        const currentness = submissionCurrentnessRef.current.get(snapshot);
+        return currentness && 'readAcceptedCurrentness' in documentOwner
+            ? documentOwner.readAcceptedCurrentness(currentness)
+            : null;
+    }, [documentOwner, submissionCurrentnessRef]);
+
     const clearAcceptedSnapshot = React.useCallback((snapshot: ComposerSnapshotV1): boolean => {
         if (!composerRefsV1Equal(refRef.current, snapshot.ref)) return false;
         const currentness = submissionCurrentnessRef.current.get(snapshot);
@@ -1090,6 +1099,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         statusRegions: composerPluginPresentation.statusRegions,
         readCurrentExecutionTarget,
         captureSubmissionSnapshot,
+        readSubmissionRepositoryCurrentness,
         clearAcceptedSnapshot,
         readCurrentDocumentSnapshot,
     }), [
@@ -1097,6 +1107,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         attachmentRowItems,
         attachmentViews,
         captureSubmissionSnapshot,
+        readSubmissionRepositoryCurrentness,
         clearAcceptedSnapshot,
         readCurrentDocumentSnapshot,
         composerInputEffects.composerDecorations,

@@ -1,3 +1,4 @@
+import { useBotTemplateDraft } from '@/components/sessions/bots/templates/useBotTemplateDraft';
 import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
 import { putWayRequest } from '@/components/sessions/new/starters/composerStarters';
 import { SelectedCrewMark } from '@/components/sessions/new/startAs/SelectedCrewMark';
@@ -507,6 +508,7 @@ function buildNewSessionScreenAuthoringDraftSignature(draft: NewSessionDraft | n
         const screenAuthoringDraft = Object.fromEntries(
             Object.entries(draft).filter(([field]) => (
                 field !== 'actionDefault'
+                && field !== 'botTemplate'
                 && field !== 'input'
                 && field !== 'sessionName'
                 && field !== 'instructionsDraft'
@@ -515,7 +517,9 @@ function buildNewSessionScreenAuthoringDraftSignature(draft: NewSessionDraft | n
                 && field !== 'updatedAt'
             )),
         );
-        return JSON.stringify({ ...screenAuthoringDraft, actionDefault: draft.actionDefault ? {
+        return JSON.stringify({ ...screenAuthoringDraft,
+            botTemplate: draft.botTemplate && { source: draft.botTemplate.source, version: draft.botTemplate.version, revision: draft.botTemplate.revision },
+            actionDefault: draft.actionDefault ? {
             pluginId: draft.actionDefault.pluginId, configuredActionId: draft.actionDefault.configuredActionId,
         } : undefined }) ?? 'null';
     } catch {
@@ -953,6 +957,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const windowsLaunchSettings = React.useMemo(() => ({ sessionWindowsRemoteSessionLaunchMode }), [sessionWindowsRemoteSessionLaunchMode]);
     const availabilitySettings = React.useMemo(() => ({ ...terminalSettings, backendEnabledByTargetKey }), [backendEnabledByTargetKey, terminalSettings]);
     const activeServerSource = useNewSessionActiveServerSource();
+    const templateSource = persistedDraft?.botTemplate?.source;
     const {
         serverProfiles,
         resolvedSettingsTarget,
@@ -963,7 +968,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         showServerPickerChip,
     } = useNewSessionServerTargetState({
         settings: homeViewSelectionSettings,
-        hostTargetServerId: hostSpawnExecutor ? creationProfile?.draftScope?.serverId : embeddedHost?.targetServerId,
+        hostTargetServerId: (hostSpawnExecutor ? creationProfile?.draftScope?.serverId : embeddedHost?.targetServerId)
+            ?? (templateSource?.kind === 'artifact' ? templateSource.serverId : undefined),
         activeServerId: activeServerSource.activeServerId,
         serverProfiles: activeServerSource.serverProfiles,
         request: {
@@ -5250,6 +5256,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return prepareRead(preset, error);
     });
 
+    const templateDraft = useBotTemplateDraft({
+        address: isBotDraft ? persistedDraft?.botTemplate : undefined,
+        draftId, scope: draftScope, serverId: targetServerId, machineId: selectedMachineId,
+        computer: {
+            state: selectedMachineReachability === 'unknown' ? 'checking' : selectedMachineOnline ? 'ready' : 'offline',
+            ...(selectedMachine?.metadata?.displayName ? { name: selectedMachine.metadata.displayName } : {}),
+        },
+    });
     const {
         handleCreateSession,
         launchPreparationFailure,
@@ -5270,6 +5284,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         releaseFailedCreationThen,
         cancelManagedMachineCreation,
     } = useNewSessionCreateSessionAction({
+        executeBotTemplateStart: templateDraft.execute,
         teamCredentialPresentation,
         sharedModelConnection,
         managedDefaultsContext: creationDefaultsContext,
@@ -5525,19 +5540,22 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (awaitsAgent) return setHeldSubmission({ options });
         if (asksForModel) openRequiredModelPicker();
         else if (requestMachineForSend) requestMachineForSend();
-        else return handleCreateSession(options);
+        else return templateDraft.requestSend(
+            leaveRequiredNeedsOpen => handleCreateSession(leaveRequiredNeedsOpen ? { ...options, botTemplateLeaveNeedsOpen: leaveRequiredNeedsOpen } : options),
+            () => options?.onAfterCreatedSettled?.({ status: 'rejected' }),
+        );
         options?.onAfterCreatedSettled?.({ status: 'rejected' });
-    }, [asksForModel, awaitsAgent, handleCreateSession, openRequiredModelPicker, requestMachineForSend]);
+    }, [asksForModel, awaitsAgent, handleCreateSession, openRequiredModelPicker, requestMachineForSend, templateDraft.requestSend]);
     React.useEffect(() => {
         // The Agent is known now: the existing creation owner consumes this press once, or the line above the card says why not.
         if (!heldSubmission || awaitsAgent || (!canCreate && createAdmission.disabledReason === null)) return;
         setHeldSubmission(null);
-        if (canCreate) void handleCreateSession(heldSubmission.options);
+        if (canCreate) void submitSession(heldSubmission.options);
         else {
             if (asksForModel) openRequiredModelPicker();
             heldSubmission.options?.onAfterCreatedSettled?.({ status: 'rejected' });
         }
-    }, [asksForModel, awaitsAgent, canCreate, createAdmission.disabledReason, handleCreateSession, heldSubmission, openRequiredModelPicker]);
+    }, [asksForModel, awaitsAgent, canCreate, createAdmission.disabledReason, heldSubmission, openRequiredModelPicker, submitSession]);
     React.useEffect(() => {
         // Selection commits before the existing creation owner consumes this press once.
         if (!managedMachineSubmission || managedMachineSubmission.draft !== managedMachineSelection) return;
@@ -6500,7 +6518,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requesterIsolation: ownIsolation,
         instructionsCreation,
         botCreation: isBotDraft
-            ? { nameStore: sessionNameStore, onSessionNameChange, face: botDraftFace, onFaceChange: onBotFaceChange }
+            ? { nameStore: sessionNameStore, onSessionNameChange, face: botDraftFace, onFaceChange: onBotFaceChange,
+                template: templateDraft.model,
+                instructions: templateDraft.instructions ?? {
+                    value: launchInstructionsDraft?.markdown ?? '',
+                    onChange: markdown => onInstructionsDraftChange({ title: getInstructionsDraft()?.title ?? '', markdown }),
+                } }
             : undefined,
         useEnhancedSessionWizard,
         popoverBoundaryRef,

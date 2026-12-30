@@ -148,6 +148,10 @@ export type NewSessionSimplePanelProps = Readonly<{
     intro?: React.ReactNode;
     /** What the empty composer asks for; defaults to the ordinary session prompt. */
     inputPlaceholder?: string;
+    /** What this draft still needs, along the top of its card (a Bot made from a template). */
+    composerCardNotice?: React.ReactNode;
+    /** The Session starts first and the message follows it, so a failed delivery keeps the words and files here. */
+    firstMessageRequiresSession?: boolean;
     /** Below the composer card (a seeded draft's provenance footnote). */
     composerBottomContent?: React.ReactNode;
     statusTrailingActions?: React.ComponentProps<typeof AgentInput>['statusTrailingActions'];

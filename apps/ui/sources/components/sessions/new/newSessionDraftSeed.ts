@@ -1,3 +1,6 @@
+import type { BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import type { BotTemplateReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import type { ComposerAttachmentAuthorValueV1, PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
@@ -93,8 +96,17 @@ export type NewSessionDraftIntroV1 = Readonly<{
 export type NewSessionDraftOpenedSetupV1 = Readonly<Pick<NewSessionDraft, 'agentTarget' | 'modelSelection' | 'permissionMode'
     | 'approvalProfileId' | 'acpSessionModeId' | 'sessionConfigOptionOverrides' | 'selectedMachineId' | 'selectedPath'>>;
 
+export type NewSessionDraftBotTemplateV1 = Readonly<{
+    source: BotTemplateReleaseSourceV2;
+    version: string;
+    revision?: ArtifactRevisionV1;
+    setup?: BotTemplateSetupSelectionsV1;
+    instructions?: string;
+}>;
+
 export type NewSessionDraftSeedV1 = Readonly<{
     intro?: NewSessionDraftIntroV1;
+    botTemplate?: NewSessionDraftBotTemplateV1;
     actionDefault?: NewSessionDraft['actionDefault'];
     creationReview?: NewSessionDraft['creationReview'];
     taskComposer?: NewSessionDraft['taskComposer'];
@@ -142,6 +154,7 @@ function joinDraftInput(existingInput: string, promptText: string): string {
  */
 export function newSessionDraftSeedDeclaresChangeV1(seed: NewSessionDraftSeedV1): boolean {
     return seed.intro !== undefined
+        || seed.botTemplate !== undefined
         || seed.actionDefault !== undefined
         || seed.creationReview !== undefined
         || seed.taskComposer !== undefined
@@ -216,6 +229,7 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
     return {
         ...base,
         ...(input.seed.intro === undefined ? {} : { intro: input.seed.intro }),
+        ...(input.seed.botTemplate === undefined ? {} : { botTemplate: input.seed.botTemplate }),
         ...(input.seed.actionDefault === undefined ? {} : { actionDefault: input.seed.actionDefault }),
         ...(input.seed.creationReview === undefined ? {} : { creationReview: input.seed.creationReview }),
         ...(input.seed.taskComposer === undefined ? {} : { taskComposer: input.seed.taskComposer }),

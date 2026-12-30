@@ -206,6 +206,7 @@ import {
     resolveSessionSpawnNewResultFailureMessage,
     resolveSessionSpawnNewInitialInputFailureMessage,
     type ManualSessionSpawnNewActionCustody,
+    type SessionSpawnNewActionExecutor,
     type SessionSpawnNewActionResult,
     type SessionSpawnNewCommittedReceipt,
 } from '@/sync/ops/actions/sessionSpawnNewAction';
@@ -213,6 +214,7 @@ import { isSessionSpawnGuestReconnectFailure, presentSessionCredentialReconnectF
     presentSessionSpawnNewAgentIsolationFailure, readSessionSpawnFailureTechnicalDetails, readSessionSpawnMultiProviderPoolFailure, readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import {
     captureNewSessionDraftLaunchCurrentness,
+    hasNewSessionComposerEditsSinceSubmission,
     captureNewSessionDraftWorkflowCurrentness,
     clearCapturedNewSessionDraftAfterLaunch,
     preserveCreatedSessionDraftAfterUnacceptedFirstTurn,
@@ -224,6 +226,7 @@ import {
     releaseNewSessionDraftLaunchAttempt,
 } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { readRecoverableAttachmentDrafts } from '@/components/sessions/attachments/recoverableAttachmentDrafts';
 import type { IssuedUploadedAttachment } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
@@ -278,7 +281,7 @@ export type CreatedSessionFollowUpContext = Readonly<{
 
 export type NewSessionAfterCreatedSettlement = (
     | Readonly<{ status: 'accepted'; sessionId: string | null }>
-    | Readonly<{ status: 'rejected'; transferredPictureDrafts?: true }>
+    | Readonly<{ status: 'rejected'; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
 ) & Readonly<{
     /** A replay settles its original launch capture and only these original picture drafts. */
     settledReplayPictureDraftIds?: readonly string[];
@@ -303,10 +306,14 @@ export type HandleCreateSessionOptions = Readonly<{
     afterSend?: NewSessionAfterSendMode;
     managedMachineSetupRecovery?: 'retry' | 'skip' | 'delete';
     initialMessage?: 'send' | 'skip';
+    botTemplateLeaveNeedsOpen?: true;
     inputTextOverride?: string;
     initialInputStructuredInput?: RawIngressStructuredInputV1;
     initialInputReviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
     homePictureDrafts?: HomeSessionPictureSubmission['drafts'];
+    submittedComposerCurrentness?: import('@/sync/ops/sessionDrafts/sessionDraftRepository').SessionDraftCurrentness;
+    deferredTemplateFirstMessage?: Pick<Parameters<typeof preserveCreatedSessionDraftAfterUnacceptedFirstTurn>[0],
+        'mentions' | 'attachments' | 'reviewComments'> & Readonly<{ text: string; drafts: readonly AttachmentDraft[] }>;
     /** A first-line TITLE directive the caller read before wrapping or deferring the first turn. */
     initialTitle?: string;
     afterCreated?: (context: CreatedSessionFollowUpContext) => void | Promise<void>;
@@ -526,6 +533,7 @@ export function useCreateNewSession(params: Readonly<{
     router: { push: (options: any) => void; replace: (path: any, options?: any) => void };
 
     selectedMachineId: string | null;
+    executeBotTemplateStart?: (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true) => SessionSpawnNewActionExecutor;
     /** The authored folder; with `directoryKind: 'managed'` it is only remembered, never launched in. */
     selectedPath: string;
     /** `managed`: no folder; the target machine keeps a private one for the session. */
@@ -1989,6 +1997,12 @@ export function useCreateNewSession(params: Readonly<{
         let submittedDraftCurrentness: ReturnType<typeof captureNewSessionDraftWorkflowCurrentness> | null = null;
         const clearCompletedDraft = async (launchUserAttemptId?: string): Promise<void> => {
             if (!current.draftScope || !current.draftId) return;
+            if (opts?.submittedComposerCurrentness && launchUserAttemptId && hasNewSessionComposerEditsSinceSubmission({
+                scope: current.draftScope, draftId: current.draftId, submitted: opts.submittedComposerCurrentness,
+            })) {
+                releaseNewSessionDraftLaunchAttempt({ scope: current.draftScope, draftId: current.draftId, launchUserAttemptId });
+                return;
+            }
             if (keepsEditedDraft && launchUserAttemptId) releaseNewSessionDraftLaunchAttempt({
                 scope: current.draftScope, draftId: current.draftId, launchUserAttemptId });
             await clearCapturedNewSessionDraftAfterLaunch({
@@ -2030,6 +2044,7 @@ export function useCreateNewSession(params: Readonly<{
                 ? captureNewSessionDraftWorkflowCurrentness({
                     scope: current.draftScope,
                     draftId: current.draftId,
+                    submittedComposerCurrentness: opts?.submittedComposerCurrentness,
                 })
                 : null;
             const resolvedTargetServerId = resolveNewSessionLaunchTargetServerId(current);
@@ -3079,6 +3094,10 @@ export function useCreateNewSession(params: Readonly<{
                             },
                             executeAction: async (input, context, observation) => {
                                 try {
+                                    const templateStart = current.executeBotTemplateStart?.(
+                                        opts?.botTemplateLeaveNeedsOpen, opts?.deferredTemplateFirstMessage ? true : undefined,
+                                    );
+                                    if (templateStart) return await templateStart(input, context, observation);
                                     const hostSpawnExecutor = hostSpawnExecutorRef.current;
                                     return hostSpawnExecutor
                                         ? await hostSpawnExecutor(input, context)
@@ -3649,6 +3668,7 @@ export function useCreateNewSession(params: Readonly<{
                     });
                 }
                 let postSpawnFollowUpError: unknown = null;
+                let deferredTemplateDeliveryFailed = false;
                 const postSpawnFollowUpRetryRef: { current: (() => Promise<void>) | null } = { current: null };
                 let suppressPostSpawnFollowUpAlert = false;
                 let postSpawnFailurePhase: 'created' | 'uploading_attachments' = 'created';
@@ -3756,13 +3776,18 @@ export function useCreateNewSession(params: Readonly<{
                             await settleSeededAction();
                             await runBuiltInPostSpawnFollowUp();
                         }
-                        await opts?.afterCreated?.({
-                            sessionId: createdSessionId,
-                            sessionTarget: { ...executionAccountScope, sessionId: createdSessionId },
-                            signal: cancellation.signal,
-                            effectiveSpawnServerId: resolvedTargetServerId,
-                            launchAttempt,
-                        });
+                        try {
+                            await opts?.afterCreated?.({
+                                sessionId: createdSessionId,
+                                sessionTarget: { ...executionAccountScope, sessionId: createdSessionId },
+                                signal: cancellation.signal,
+                                effectiveSpawnServerId: resolvedTargetServerId,
+                                launchAttempt,
+                            });
+                        } catch (error) {
+                            deferredTemplateDeliveryFailed = Boolean(opts?.deferredTemplateFirstMessage) && !cancellation.signal.aborted;
+                            throw error;
+                        }
                         if (beforeFirstMessage) {
                             await deliverDeferredFirstMessage({
                                 sessionId: createdSessionId, serverId: resolvedTargetServerId, localId: launchAttempt.firstTurnLocalId,
@@ -3865,6 +3890,7 @@ export function useCreateNewSession(params: Readonly<{
                 while (
                     postSpawnFollowUpError
                     && !launchOutlivesSurfaceRef.current
+                    && !deferredTemplateDeliveryFailed
                     && postSpawnFollowUpRetryRef.current
                 ) {
                     const retryFailureClassification = classifyCurrentPostSpawnFailure(postSpawnFollowUpError);
@@ -3909,7 +3935,34 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
 
-                if (postSpawnFollowUpError) {
+                const deferredFirstMessage = opts?.deferredTemplateFirstMessage;
+                const deferredFirstMessageDrafts = deferredTemplateDeliveryFailed
+                    ? readRecoverableAttachmentDrafts(postSpawnFollowUpError) ?? deferredFirstMessage?.drafts ?? []
+                    : [];
+                const deferredFirstMessageRetained = deferredTemplateDeliveryFailed && deferredFirstMessage && isLaunchScopeStillActive()
+                    && preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
+                        scope: executionAccountScope, sessionId: createdSessionId, draftText: deferredFirstMessage.text,
+                        messageLocalId: launchAttempt.firstTurnLocalId, attachmentDrafts: deferredFirstMessageDrafts,
+                        mentions: deferredFirstMessage.mentions, attachments: deferredFirstMessage.attachments,
+                        reviewComments: deferredFirstMessage.reviewComments,
+                    });
+                if (deferredFirstMessageRetained && deferredFirstMessage) {
+                    const address = { kind: 'session' as const, sessionId: createdSessionId };
+                    if (deferredFirstMessageDrafts.length > 0) {
+                        await preserveCreatedSessionPictureDrafts({ scope: executionAccountScope, sessionId: createdSessionId,
+                            drafts: deferredFirstMessageDrafts });
+                    }
+                    if (!isLaunchScopeStillActive()) return;
+                    await flushSessionDraftLocally({ scope: executionAccountScope, address });
+                    if (!isLaunchScopeStillActive()) return;
+                    if (!opts?.submittedComposerCurrentness && mountedRef.current && submittedLaunch.isSubmittedDraftShown()) {
+                        current.disableDraftPersistence?.();
+                    }
+                    launchedDraftCleared = isLaunchScopeStillCurrent();
+                    await clearCompletedDraft(launchAttempt.attemptId);
+                    reportAfterCreatedSettlement({ status: 'rejected', transferredFirstMessageDrafts: true });
+                    launchAttempt = markNewSessionLaunchAttemptComplete(launchAttempt);
+                } else if (postSpawnFollowUpError) {
                     const draftScope = current.draftScope;
                     if (draftScope) {
                         actionOperationStore.markFollowUpNeedsAttention({

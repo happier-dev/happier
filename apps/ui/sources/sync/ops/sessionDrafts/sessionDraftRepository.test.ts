@@ -95,6 +95,35 @@ describe('a sent message until its handover', () => {
     };
     const sent = { text: `ask ${token}`, mentions: [mention(4)], attachments: [attachment('sent')] };
 
+    it('keeps the first turn’s structured content on its retry draft', () => {
+        const repository = createSessionDraftRepository({
+            storage: createMemoryStorage(), cipher: plainCipher(), syncEnabled: false,
+        });
+        expect(repository.retainUndeliveredFirstMessage({
+            scope, sessionId: sessionAddress.sessionId, ...sent, localId: 'first-turn', attachmentSourceIds: [],
+        })).toBe(true);
+        expect(read(repository)).toEqual(sent);
+    });
+
+    it('clears the first-turn warning when an edited main message is accepted', () => {
+        const repository = createSessionDraftRepository({
+            storage: createMemoryStorage(), cipher: plainCipher(), syncEnabled: false,
+        });
+        const sessionId = sessionAddress.sessionId;
+        repository.retainUndeliveredFirstMessage({
+            scope, sessionId, text: 'First', localId: 'first-turn', attachmentSourceIds: [],
+        });
+        repository.writeExistingSessionDraft({ scope, sessionId, patch: { text: 'First edit' } });
+        const attempt = repository.getOrCreateSessionMessagingDraftMutationAttempt({
+            scope, sessionId, currentness: repository.captureSessionDraftCurrentness({ scope, address: sessionAddress }),
+            intent: { kind: 'send', target: sessionId },
+        });
+        if (!attempt) throw new Error('Expected the edited send to have a durable identity');
+        expect(attempt.localId).not.toBe('first-turn');
+        repository.clearUndeliveredFirstMessage({ scope, sessionId, acceptedLocalId: attempt.localId });
+        expect(repository.getSessionDraftSnapshot(scope, sessionAddress)?.localSupplement.undeliveredFirstMessage).toBeUndefined();
+    });
+
     it('leaves the box, and a page closed before the handover finds it again with its own identity', () => {
         const storage = createMemoryStorage();
         const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
@@ -1364,8 +1393,10 @@ describe('sessionDraftRepository', () => {
         expect(SessionDraftPrivatePayloadV1Schema.safeParse(content.v).success).toBe(false);
     });
 
-    it('upgrades a released V1 new-session draft when the current writer adds a V2-only field', async () => {
+    it('upgrades a V1 new-session draft without erasing opaque template choices', async () => {
         const address = { kind: 'newSession', draftId: uuid(316) } as const;
+        const template = { mutationId: uuid(326), value: { source: { kind: 'artifact', serverId: 'home-a', artifactId: 'template' },
+            version: '1.0.0', instructions: 'Draft a plan', setup: { pet: false } } };
         const released = SessionDraftDocumentV1Schema.parse({
             v: 1,
             composer: {
@@ -1381,7 +1412,7 @@ describe('sessionDraftRepository', () => {
                     directory: { mutationId: uuid(322), value: '/workspace' },
                 },
             },
-            extensions: {},
+            extensions: { happier: { botTemplateV1: template } },
         });
         const remote = createRemote({
             revision: 1,
@@ -1437,7 +1468,9 @@ describe('sessionDraftRepository', () => {
         if (snapshot?.document.target.kind !== 'newSession') throw new Error('expected new-session snapshot');
         expect(snapshot.document.target.authoring).not.toHaveProperty('machineId');
         expect(snapshot.document.target.authoring).not.toHaveProperty('serverId');
-        expect(remote.readCurrent()?.content).toMatchObject({ t: 'plain', v: { v: 2 } });
+        expect(remote.readCurrent()?.content).toMatchObject({
+            t: 'plain', v: { v: 2, document: { extensions: { happier: { botTemplateV1: template } } } },
+        });
     });
 
     it('does not record a mutation or revision when an authoring value is rejected by the canonical schema', async () => {

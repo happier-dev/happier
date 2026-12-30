@@ -193,6 +193,43 @@ async function prepareMainComposer() {
 }
 
 describe('Main Session composer send', () => {
+    it('retries the undelivered first message from the receiving Session and clears its draft after acceptance', async () => {
+        const { preserveCreatedSessionDraftAfterUnacceptedFirstTurn } = await import('../new/modules/newSessionDraftLifecycle');
+        const { UndeliveredFirstMessageNotice } = await import('../bots/draft/BotDraftNeedsStrip');
+        const { scope, openSession } = await prepareMainComposer();
+        submitted.length = 0;
+        modalMock.alert.mockClear();
+        const message = 'Continue the first Bot turn';
+        const localId = 'original-bot-first-send';
+        const address = { kind: 'session' as const, sessionId: 's1' };
+        expect(preserveCreatedSessionDraftAfterUnacceptedFirstTurn({ scope, sessionId: address.sessionId,
+            draftText: message, messageLocalId: localId })).toBe(true);
+        const screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        const text = () => typeof input().props.value === 'string' ? input().props.value : input().props.value.getPrompt();
+        const send = () => (input().props.onSend as () => void)();
+        try {
+            expect(text()).toBe(message);
+            expect(input().props.cardNotice).toMatchObject({ type: UndeliveredFirstMessageNotice });
+
+            refuseSend = true;
+            await act(async () => send());
+            await vi.waitFor(() => expect(modalMock.alert).toHaveBeenCalled());
+            expect(submitted).toMatchObject([{ sessionId: address.sessionId, message, localId }]);
+            expect(text()).toBe(message);
+            expect(input().props.cardNotice).toMatchObject({ type: UndeliveredFirstMessageNotice });
+
+            refuseSend = false;
+            await act(async () => send());
+            await vi.waitFor(() => expect(input().props.cardNotice).toBeUndefined());
+            expect(submitted).toMatchObject(Array.from({ length: 2 }, () => ({ sessionId: address.sessionId, message, localId })));
+            expect(text()).toBe('');
+        } finally {
+            refuseSend = false;
+            await screen.unmount();
+        }
+    });
+
     it('sends only the newest attached page after the composer reopens', async () => {
         const { appendHostComposerAttachment } = await import('../presentation/sessionComposerPresentationTargets');
         const { scope, openSession } = await prepareMainComposer();

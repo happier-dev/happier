@@ -100,7 +100,8 @@ function useStableContentPopoverConfig(
 
 /** The screen and its variant builder add these after this hook. Every other panel prop must be carried below. */
 type PropsAddedAfterThisHook = 'creationReviewSummary' | 'requesterIsolation'
-    | 'sessionIsolation' | 'managedMachineDraft' | 'managedRun' | 'intro' | 'inputPlaceholder' | 'renderComposerHeader';
+    | 'sessionIsolation' | 'managedMachineDraft' | 'managedRun' | 'intro' | 'inputPlaceholder' | 'renderComposerHeader' | 'composerCardNotice'
+    | 'firstMessageRequiresSession';
 
 export function useNewSessionSimplePanelProps(
     params: NewSessionSimplePanelProps,

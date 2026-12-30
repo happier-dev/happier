@@ -7087,6 +7087,88 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
+    it('opens the committed Session with its exact file draft when the first reply is lost while two launch requests overlap', async () => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        await arrangeHomeB();
+        await selectHomeView({ version: 1, activeTargetKind: 'server', activeTargetId: homeBScopeId, groups: [] });
+        const draftId = crypto.randomUUID();
+        routeBoundary.params = { draftId, draftServerId: homeBScopeId, draftAccountId: 'account-b' };
+        const createHook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeBScopeId, draftId });
+        const { getSessionDraftSnapshot, getSessionComposerDraftSnapshot, captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, writeNewSessionDraft } =
+            await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
+            await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+        const { readAttachmentDraftSourceId } = await import('@/components/sessions/attachments/attachmentDraftModel');
+        const { loadAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        const { attachRecoverableAttachmentDrafts } = await import('@/components/sessions/attachments/recoverableAttachmentDrafts');
+        const draftText = 'Read the original note';
+        const scope = { serverId: homeBScopeId, accountId: 'account-b' };
+        const sessionId = 'created-with-lost-first-reply';
+        const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const record = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId,
+            metadata: { path: '/workspace/project', machineId: 'machine-b', host: 'home-b-machine' } });
+        sessionHttpBoundary = url => new URL(url).pathname === `/v2/sessions/${sessionId}`
+            ? Response.json({ session: record }) : null;
+        const address = { kind: 'session' as const, sessionId };
+        const newSessionDraft = { kind: 'newSession' as const, draftId };
+        writeNewSessionDraft({ scope, draftId, patch: { text: draftText }, materializationIntent: 'userEdit' });
+        const submittedComposerCurrentness = captureSessionDraftCurrentness({ scope, address: newSessionDraft,
+            fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments'] });
+        const nextText = 'This was typed while setup held Send';
+        writeNewSessionDraft({ scope, draftId, patch: { text: nextText }, materializationIntent: 'userEdit' });
+        const attachment = { id: 'notes', source: { kind: 'memory' as const, bytes: new Uint8Array([110, 111, 116, 101]),
+            name: 'notes.txt', mimeType: 'text/plain' }, status: 'pending' as const };
+        const attachmentHandle = { v: 1 as const, sessionId, id: 'issued-note' };
+        let startedLocalId: string | undefined;
+        const lostReply = createDeferred<void>();
+        try {
+            socketBoundary.result = {
+                type: 'success', disposition: 'created', sessionId,
+                executionTarget: { serverId: scope.serverId, machineId: 'machine-b' },
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+            };
+            const afterCreated: NonNullable<import('./useCreateNewSession').HandleCreateSessionOptions['afterCreated']> =
+                async ({ launchAttempt }) => {
+                    startedLocalId = launchAttempt.firstTurnLocalId;
+                    await lostReply.promise;
+                    throw attachRecoverableAttachmentDrafts(new Error('First message reply was lost'), {
+                        draftText, attachmentDrafts: [{ ...attachment, status: 'uploaded', attachmentHandle,
+                            uploadedPath: 'notes.txt', uploadedSizeBytes: attachment.source.bytes.length }],
+                    });
+                };
+            const send = () => readProductionCreateAction(createHook.getCurrent())({
+                initialMessage: 'skip', afterCreated, submittedComposerCurrentness, deferredTemplateFirstMessage: { text: draftText, drafts: [attachment] },
+            });
+            let first!: Promise<void>;
+            await act(async () => { first = send(); });
+            await vi.waitFor(() => expect(startedLocalId).toBeTruthy());
+            let duplicate!: Promise<void>;
+            await act(async () => { duplicate = send(); });
+            await act(async () => { lostReply.resolve(); await Promise.all([first, duplicate]); });
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(getSessionComposerDraftSnapshot(scope, newSessionDraft)?.composer.text.value).toBe(nextText);
+            expect(getSessionDraftSnapshot(scope, address)?.localSupplement.undeliveredFirstMessage)
+                .toMatchObject({ localId: startedLocalId, attachmentSourceIds: ['notes'] });
+            expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe(draftText);
+            const attachmentScope = resolveSessionAttachmentDraftScope({ ...scope, sessionId });
+            await loadAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope));
+            const retainedFiles = readSessionAttachmentDrafts(attachmentScope);
+            expect(retainedFiles).toMatchObject([{ id: attachment.id, source: attachment.source, attachmentHandle }]);
+            const href = routeBoundary.replace.mock.calls.find(([value]) => typeof value === 'string'
+                && new URL(value, 'https://happier.invalid').pathname === `/session/${sessionId}`)?.[0];
+            expect(href).toBeDefined();
+            expect(new URL(String(href), 'https://happier.invalid').searchParams.get('serverId')).toBe(scope.serverId);
+            expect(getOrCreateSessionMessagingDraftMutationAttempt({
+                scope, sessionId, currentness: captureSessionDraftCurrentness({ scope, address }),
+                intent: { kind: 'send', target: sessionId }, hasLocalPictureDrafts: false,
+                attachmentSourceIds: retainedFiles.map(readAttachmentDraftSourceId),
+            })?.localId).toBe(startedLocalId);
+        } finally {
+            lostReply.resolve();
+            await createHook.unmount();
+        }
+    });
+
     it('preserves the creator after an accepted spawn when attachment follow-up fails', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();
@@ -7899,7 +7981,8 @@ describe('multi-Home Session creation composition', () => {
     it.each([
         { otherLabel: 'selectable', otherActiveAt: Date.now() },
         { otherLabel: 'offline', otherActiveAt: 1 },
-    ])('does not auto-select one Home Machine while another Home has a rendered $otherLabel Machine', async ({ otherActiveAt }) => {
+        { otherLabel: 'available to other drafts only (shared template)', otherActiveAt: Date.now(), template: true },
+    ])('does not auto-select one Home Machine while another Home has a rendered $otherLabel Machine', async ({ otherActiveAt, template }) => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();
         await primeMachinePoolsFeature([homeAScopeId, homeBScopeId], false);
@@ -7924,14 +8007,24 @@ describe('multi-Home Session creation composition', () => {
             },
             machineListStatusByServerId: { [homeAScopeId]: 'idle', [homeBScopeId]: 'idle' },
         });
-        routeBoundary.params = { draftId: crypto.randomUUID() };
+        const draftId = crypto.randomUUID();
+        routeBoundary.params = { draftId, draftServerId: homeAScopeId, draftAccountId: 'account-a' };
+        if (template) {
+            const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            const { applyNewSessionDraftSeedV1 } = await import('@/components/sessions/new/newSessionDraftSeed');
+            const { NEW_BOT_SEED } = await import('@/components/sessions/bots/newBotDraft');
+            const draft = applyNewSessionDraftSeedV1({ seed: NEW_BOT_SEED, existingDraft: null, updatedAt: Date.now() });
+            writeNewSessionDraftToRepository({ scope: { serverId: homeAScopeId, accountId: 'account-a' }, draftId,
+                draft: { ...draft, botTemplate: { source: { kind: 'artifact', serverId: homeAScopeId, artifactId: 'shared-template' }, version: '1.0.0' } },
+                materializationIntent: 'seededContext' });
+        }
         routeBoundary.replace.mockClear();
 
         const { useMachinePickerScreenModel } = await import('./machines/useMachinePickerScreenModel');
         const picker = await renderHook(() => useMachinePickerScreenModel());
         try {
             await vi.waitFor(() => {
-                expect(picker.getCurrent().content.props.groups).toHaveLength(2);
+                expect(picker.getCurrent().content.props.groups).toHaveLength(template ? 1 : 2);
                 expect(
                     picker.getCurrent().content.props.poolGroups.every((group: { projectionReady: boolean }) => group.projectionReady),
                     JSON.stringify({
@@ -7940,7 +8033,7 @@ describe('multi-Home Session creation composition', () => {
                     }),
                 ).toBe(true);
             });
-            expect(routeBoundary.replace).not.toHaveBeenCalled();
+            if (!template) expect(routeBoundary.replace).not.toHaveBeenCalled();
         } finally {
             await picker.unmount();
         }

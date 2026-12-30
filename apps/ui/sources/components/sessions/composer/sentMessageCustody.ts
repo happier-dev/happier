@@ -21,7 +21,7 @@ import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
-import { clearSessionDraftCurrentnessLocal, clearSessionMessagingDraftMutationAttempt, flushSessionDraft, flushSessionDraftLocally, readSessionMessagingDraftMutationAttempt, restoreSubmittedComposerDraft, subscribeSessionDraft, takeAbandonedSubmittedComposerDrafts } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { clearSessionDraftCurrentnessLocal, clearSessionMessagingDraftMutationAttempt, clearUndeliveredFirstMessage, flushSessionDraft, flushSessionDraftLocally, readSessionMessagingDraftMutationAttempt, restoreSubmittedComposerDraft, subscribeSessionDraft, takeAbandonedSubmittedComposerDrafts } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -77,6 +77,7 @@ export function selectCanonicalOutboundHandoffForLocalId(
 export async function clearAcceptedSessionMessageDraftAttempt({ lifetime, sessionId, localId, recipient }: SentMessageAddress): Promise<void> {
     if (recipient || !lifetime.isCurrent()) return;
     const { scope } = lifetime;
+    clearUndeliveredFirstMessage({ scope, sessionId, acceptedLocalId: localId });
     const attempt = readSessionMessagingDraftMutationAttempt({ scope, sessionId });
     if (attempt?.localId !== localId) return;
     if (!attempt.homePictures) {

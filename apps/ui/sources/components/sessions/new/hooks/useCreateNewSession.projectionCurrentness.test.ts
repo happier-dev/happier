@@ -630,6 +630,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { mode: 'Task before caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'caption' },
         { mode: 'Task with unsupported structured input and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'structured' },
         { mode: 'Task text after reopening a lost Send reply', prompt: 'Describe the picture', retry: false, taskScenario: 'text-reopen' },
+        { mode: 'Task before a first message sent once through overlapping retries', prompt: 'Start on this Task', retry: false, taskScenario: 'text-reopen-overlap' },
         { mode: 'Task before picture only', prompt: '', retry: false, taskScenario: 'picture-only' },
         { mode: 'Task refusal keeps caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'refused' },
         { mode: 'Task stays taken after upload failure', prompt: 'Describe the picture', retry: false, taskScenario: 'upload-retry' },
@@ -685,7 +686,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const pendingText = new Map<string, unknown>();
         const sendRequests: string[] = [];
         const lostSend = createDeferred<void>();
-        const textOnly = taskScenario === 'text-reopen';
+        const overlappingTextRetries = taskScenario === 'text-reopen-overlap';
+        const textOnly = taskScenario === 'text-reopen' || overlappingTextRetries;
         const retryUploads: unknown[] = [];
         const retiredUploads: string[] = [];
         let created = false;
@@ -705,7 +707,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 const { localId, content, requestedAction } = JSON.parse(String(init.body));
                 sendRequests.push(localId);
                 const didWrite = !pendingText.has(localId);
-                if (didWrite) pendingText.set(localId, content);
+                if (didWrite) {
+                    if (overlappingTextRetries) expect(taskEvents).toEqual(['create', 'take']);
+                    pendingText.set(localId, content);
+                }
                 if (sendRequests.length === 1) {
                     await lostSend.promise;
                     return new Response(null, { status: 502 });
@@ -957,7 +962,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     launchUserAttemptId: saved.launchUserAttemptId,
                 });
                 try {
-                    await act(async () => { reopened.getCurrent().handleCreateSession(); });
+                    await act(async () => {
+                        reopened.getCurrent().handleCreateSession();
+                        if (overlappingTextRetries) reopened.getCurrent().handleCreateSession();
+                    });
                     await vi.waitFor(() => expect(reopened.params.router.replace).toHaveBeenCalled());
                     expect(sendRequests.length).toBeGreaterThanOrEqual(2);
                     const [firstStart, secondStart] = received.map(value => SessionSpawnNewHomeActionInputV2Schema.parse(value));
@@ -968,6 +976,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                         callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: firstStart.creationKey!,
                     }) });
                     expect([...pendingText.keys()]).toEqual([localId]);
+                    if (overlappingTextRetries) {
+                        expect(sendRequests).toEqual([localId, localId]);
+                        expect(taskEvents).toEqual(['create', 'take', 'create']);
+                    }
                 } finally {
                     await reopened.unmount();
                 }

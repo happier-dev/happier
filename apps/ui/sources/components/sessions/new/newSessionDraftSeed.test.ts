@@ -24,6 +24,16 @@ function existingDraft(overrides: Partial<NewSessionDraft> = {}): NewSessionDraf
 }
 
 describe('applyNewSessionDraftSeedV1', () => {
+    it('aaw-ao-retains a template address when a later seed only updates the message', () => {
+        const botTemplate = { source: { kind: 'artifact' as const, serverId: 'home',
+            artifactId: '84a6bc9c-0418-44f6-a593-8a751bde13e0' }, version: '1.0.0' };
+        const seeded = applyNewSessionDraftSeedV1({ seed: { botTemplate }, existingDraft: null, updatedAt: 1 });
+        const edited = applyNewSessionDraftSeedV1({
+            seed: { prompt: { text: 'Check the first change', mode: 'replace' } },
+            existingDraft: seeded, updatedAt: 2,
+        });
+        expect(edited).toMatchObject({ botTemplate, input: 'Check the first change' });
+    });
     it('seeds the accepted guest Project as an in-place launch through its controller', () => {
         const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'guest-ref',
             managedId: 'guest', rootPath: '/repo', controller: { machineId: 'controller', installationId: 'install' } };

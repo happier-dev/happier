@@ -5,6 +5,9 @@ import { ScopedTheme, StyleSheet } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
+import { AllBotsAction } from '@/components/sessions/bots/draft/AllBotsAction';
+import { BotDraftFootLine } from '@/components/sessions/bots/draft/BotDraftFootLine';
+import { BotDraftNeedsStrip, botDraftNeedsSpeak, UndeliveredFirstMessageNotice } from '@/components/sessions/bots/draft/BotDraftNeedsStrip';
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import { projectAgentInputAttachmentRowItem } from '@/components/sessions/agentInput/agentInputContracts';
 import { createComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
@@ -25,6 +28,7 @@ import { SessionTranscriptSourceProvider } from '@/components/sessions/transcrip
 import { useDemoMessages } from '@/hooks/session/useDemoMessages';
 import { OverlayCapsuleButton } from '@/components/ui/overlays/OverlayCapsuleButton';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -33,18 +37,21 @@ import { Text } from '@/components/ui/text/Text';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { t } from '@/text';
 
+import { BOT_DRAFT_STATES } from './botDraftStates';
+
 /**
  * Dev-only: the docked new-session composer (a plain draft and a Bot draft) over a busy page, through its real owners:
  * the dock's band and card seat (`DockedBackdrop`, `useDockedCardTop`), the draft and dock actions, the Bot header and
  * `AgentInput` with an attachment chip. The dock moves, and folds to its pill as the retained real one does. No Account
  * reads or writes; every other action is inert.
- * `?kind=bot|session&page=home|transcript&theme=light|dark`.
+ * `?kind=bot|session&page=home|transcript&theme=light|dark`; a Bot made from a template takes `&state=` (`BOT_DRAFT_STATES`).
  */
 export function DockedComposerSpecimen(
   props: Readonly<{
     kind: 'bot' | 'session';
     page: 'home' | 'transcript';
     theme: 'light' | 'dark';
+    state?: string;
   }>,
 ) {
   return (
@@ -53,7 +60,7 @@ export function DockedComposerSpecimen(
         <ScrollView contentContainerStyle={styles.page}>
           {props.page === 'home' ? <HomePage /> : <TranscriptPage />}
         </ScrollView>
-        <Dock kind={props.kind} />
+        <Dock kind={props.kind} state={props.state} />
       </View>
     </ScopedTheme>
   );
@@ -73,7 +80,7 @@ const ATTACHMENTS = [
   }),
 ];
 
-function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
+function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
   const { width, height } = useWindowDimensions();
   const [move, setMove] = React.useState<NewSessionDockMove | null>(null);
   const [lifted, setLifted] = React.useState(false);
@@ -87,10 +94,13 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
   const sideRoom = Math.max(0, (width - dockWidth) / 2);
   const progress = useSharedValue(1);
   const { dockRef, panelRef, cardTop, measureCardTop } = useDockedCardTop();
-  const [prompt, setPrompt] = React.useState('');
+  const [state, setState] = React.useState(props.state);
+  const template = props.kind === 'bot' && state ? BOT_DRAFT_STATES[state] : undefined;
+  const [prompt, setPrompt] = React.useState(template ? 'Read the last failed checks on my branches and tell me why they failed.' : '');
+  const [instructions, setInstructions] = React.useState('Find why a check failed before changing anything. Say it in one sentence, then propose the smallest fix.');
   const nameStore = React.useMemo(
-    () => createComposerTextStore('Release captain'),
-    [],
+    () => createComposerTextStore(template?.name ?? 'Release captain'),
+    [template?.name],
   );
   const botCreation = React.useMemo(
     () => ({
@@ -148,7 +158,7 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
                   />
                 )}
                 {bot ? (
-                  <NewBotDraftHeader botCreation={botCreation} actions={actions} />
+                  <NewBotDraftHeader botCreation={botCreation} actions={<><AllBotsAction />{actions}</>} />
                 ) : null}
                 <AgentInput
                   value={prompt}
@@ -158,7 +168,8 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
                   placeholder={
                     bot ? t('bots.create.placeholder') : t('session.inputPlaceholder')
                   }
-                  attachmentRowItems={ATTACHMENTS}
+                  attachmentRowItems={template ? [] : ATTACHMENTS}
+                  cardNotice={state === 'undelivered' ? <UndeliveredFirstMessageNotice /> : template && botDraftNeedsSpeak(template) ? <BotDraftNeedsStrip template={template} /> : undefined}
                   statusTrailingActions={bot ? undefined : actions}
                   collapseEmptyStatusRow={bot}
                   autocompleteKinds={[]}
@@ -167,11 +178,20 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
                   messageHistory="none"
                   contentPaddingHorizontal={0}
                 />
+                {template ? <BotDraftFootLine template={template} instructions={{ value: instructions, onChange: setInstructions }} /> : null}
               </View>
             </NewSessionDockMoveFrame>
           </View>
         </RetainedPanelSurface>
       </View>
+      {props.kind === 'bot' && props.state ? (
+        <View testID="docked-specimen-states" style={styles.states}>
+          {[...Object.keys(BOT_DRAFT_STATES), 'undelivered'].map((key) => (
+            <TextLinkButton key={key} testID={`docked-specimen-state-${key}`} size="meta" label={key} tone={key === state ? 'strong' : 'quiet'}
+              onPress={() => setState(key)} />
+          ))}
+        </View>
+      ) : null}
       {folded ? (
         <View pointerEvents="box-none" style={styles.seat}>
           <OverlayCapsuleButton testID="docked-specimen-pill" icon="caret-up" label="Release captain"
@@ -339,6 +359,7 @@ const styles = StyleSheet.create((theme) => ({
     bottom: DOCK_BOTTOM_GAP,
     alignItems: 'center',
   },
+  states: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', flexWrap: 'wrap', gap: 12, padding: 12 },
   seatRow: { width: '100%', alignItems: 'center' },
   folded: { display: 'none' },
   phoneDock: { paddingHorizontal: COMPOSER_CONTENT_HORIZONTAL_INSET },

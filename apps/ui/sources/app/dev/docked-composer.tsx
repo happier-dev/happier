@@ -14,6 +14,7 @@ export default function DockedComposerDevScreen() {
     kind?: string;
     page?: string;
     theme?: string;
+    state?: string;
   }>();
   if (!isDevRouteEnabled()) return null;
   return (
@@ -22,6 +23,7 @@ export default function DockedComposerDevScreen() {
         kind={params.kind === 'session' ? 'session' : 'bot'}
         page={params.page === 'transcript' ? 'transcript' : 'home'}
         theme={params.theme === 'light' ? 'light' : 'dark'}
+        state={params.state}
       />
     </React.Suspense>
   );

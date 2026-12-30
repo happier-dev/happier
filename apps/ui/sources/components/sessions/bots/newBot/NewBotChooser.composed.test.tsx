@@ -289,26 +289,18 @@ async function renderChooserWithDrafts(
   return screen;
 }
 
-it('owns Back from a nested phone route and returns to the preview on Cancel in the copy form', async () => {
+it('owns Back from a nested phone route', async () => {
   const screen = await renderChooserWithDrafts(390);
   const template = listBundledBotTemplates()[0]!;
   await screen.pressByTestIdAsync(`new-bot.template.bundled.${template.source.contributionId}`);
   await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
   expect(screen.findByTestId('bot-template:back')?.props.testID).toBeUndefined();
-  expect(screen.findByTestId('new-bot.back')).not.toBeNull();
-  await act(async () => {
-    await import('../templates/BotTemplateCopyForm');
-    await screen.pressByTestIdAsync('bot-template-make-own');
-  });
-  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-copy-name')?.props.value).toBe(template.identity.name));
-  await screen.pressByTestIdAsync('bot-template-cancel');
-  expect(screen.findByTestId('bot-template-make-own')).not.toBeNull();
   expect(shownTemplate(screen)).toEqual(template.source);
   await screen.pressByTestIdAsync('new-bot.back');
   expect(shownTemplate(screen)).toBeUndefined();
 });
 
-it('switches the split chooser preview from both a preview and an open setup form', async () => {
+it('switches the split chooser preview', async () => {
   const screen = await renderChooserWithDrafts(1000);
   const templates = listBundledBotTemplates();
   const template = (id: string) => templates.find(({ source }) => source.contributionId === id)!;
@@ -321,7 +313,6 @@ it('switches the split chooser preview from both a preview and an open setup for
       expect(header?.findAll(node => node.props.accessibilityRole === 'header'
         && React.Children.toArray(node.props.children).includes(selected.identity.name)).length).toBeGreaterThan(0);
       expect(screen.findByTestId('bot-template-make-own')).not.toBeNull();
-      expect(screen.findByTestId('bot-template-copy')).toBeNull();
     });
   };
   const select = (selected: typeof release) => screen.pressByTestIdAsync(`new-bot.template.bundled.${selected.source.contributionId}`);
@@ -332,26 +323,24 @@ it('switches the split chooser preview from both a preview and an open setup for
   await expectPreview(spec);
   await select(release);
   await expectPreview(release);
-  await act(async () => {
-    await import('../templates/BotTemplateCopyForm');
-    await screen.pressByTestIdAsync('bot-template-make-own');
-  });
-  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-copy-name')?.props.value).toBe(release.identity.name));
   await select(spec);
   await expectPreview(spec);
   await select(reviewer);
   await expectPreview(reviewer);
 });
 
-it('updates the automatic preview as the bundled search results change', async () => {
+it('previews a named template, and the Bot the person describes for any other words', async () => {
   const screen = await renderChooserWithDrafts(1000);
   const spec = listBundledBotTemplates().find(({ source }) => source.contributionId === 'spec-drafter')!;
   expect(shownTemplate(screen)).toEqual(listBundledBotTemplates()[0]!.source);
   await act(async () => { screen.changeTextByTestId('new-bot.search', spec.identity.name); });
   expect(shownTemplate(screen)).toEqual(spec.source);
-  await act(async () => { screen.changeTextByTestId('new-bot.search', 'no matching template xyz'); });
+  await act(async () => { screen.changeTextByTestId('new-bot.search', 'Read the relay errors every morning'); });
   expect(shownTemplate(screen)).toBeUndefined();
-  expect(screen.findByTestId('new-bot.idle')).not.toBeNull();
+  expect(screen.findByTestId('new-bot.own-words.page')).not.toBeNull();
+  await act(async () => { screen.changeTextByTestId('new-bot.search', ''); });
+  expect(screen.findByTestId('new-bot.own-words')).toBeNull();
+  expect(shownTemplate(screen)).toEqual(listBundledBotTemplates()[0]!.source);
 });
 
 it('offers Retry for an initial Shared with you failure, then opens the recovered template', async () => {

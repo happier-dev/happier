@@ -12,11 +12,16 @@ export const NEW_BOT_SEED = {
 export async function openNewBotDraft(
   lifetime: ServerAccountScopeLifetime,
   executeAction?: MountedAuthoringActionExecute,
-  /** A face the new Bot starts with (a pet from "Use as a Bot's face…", R12 §10); its seed is still the draft's. */
+  /** A face the new Bot starts with (a pet from "Use as a Bot's face…", R12 §10; its seed is still the draft's unless it names one). */
   face?: SessionBotFaceV1,
+  /** What the person already said it should do: the draft opens with it as the Bot's first message. */
+  firstMessage?: string,
 ): Promise<SessionAuthoringOpenOutcome> {
   // Bot authoring needs its mounted approval custodian; the authoring owner shows a refusal or a waiting approval.
   if (!executeAction) return { kind: 'unavailable', reason: 'client_unavailable' };
-  const seed = face ? { initialSessionFacts: { ...NEW_BOT_SEED.initialSessionFacts, botFace: face } } : NEW_BOT_SEED;
+  const seed = {
+    ...(face ? { initialSessionFacts: { ...NEW_BOT_SEED.initialSessionFacts, botFace: face } } : NEW_BOT_SEED),
+    ...(firstMessage ? { prompt: firstMessage } : {}),
+  };
   return openSessionAuthoringAction({ seed }, lifetime, { executeAction });
 }

@@ -91,6 +91,15 @@ describe('Ask Happier ordinary authoring', () => {
         expect(unavailableNotice).not.toHaveBeenCalled();
         expect(navigation.push).not.toHaveBeenCalled();
     });
+    it('aaw-ao- opens the Bot a person described with their words as its first message and the face it was shown with', async () => {
+        const { lifetime, executeAction } = await prepare();
+        const opened = await openNewBotDraft(lifetime, executeAction, { seed: 'shown-face' }, 'Read the relay errors every morning');
+        if (opened.kind !== 'opened') throw new Error(`Expected a draft, got ${opened.kind}`);
+        expect(readNewSessionDraftFromRepository({ scope: lifetime.scope, draftId: opened.draftId })).toMatchObject({
+            input: 'Read the relay errors every morning',
+            initialSessionFacts: { bot: { kind: 'bot' }, botFace: { seed: 'shown-face' } },
+        });
+    });
     it('captures the mounted screen for an Ask opener reparented outside its React provider', async () => {
         const { home: fixture, lifetime } = await prepare();
         const credentials = await TokenStorage.getCredentialsForServerUrl(fixture.home.serverUrl);

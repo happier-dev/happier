@@ -9,6 +9,7 @@ import { WorkSectionPlacementProvider, WorkSectionSetupDisclosureProvider } from
 import { BotTemplateSourceWorkflowNeeds, SessionTemplateSection } from './SessionTemplateSection';
 import { BotTemplateFinishSetup } from './BotTemplateFinishSetup';
 import { setSessionCapabilitySelectionItemV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { MachineSetupObservationV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -25,7 +26,7 @@ import { createPlainPromptLibraryCatalogHomeFixture, createPromptLibraryCatalogB
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { BotTemplateReleaseV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -92,8 +93,98 @@ describe('Template Info slot', () => {
             await screen.unmount();
         } finally { await home.dispose(); }
     });
-    it('defers optional setup, keeps required setup visible, and follows applied Account and MCP bindings', async () => {
-        const home = await createPlainArtifactHomeFixture('https://template-finish-setup.test', { currentAccount: true });
+    it.each(['observation', 'plan'] as const)('lists missing software reported by the computer via %s', async via => {
+        const serverUrl = `https://template-missing-software-${via}.test`;
+        const identity = `srv_template_software_${via}`;
+        await adoptHomeProfile({ descriptor: { serverUrl, homeServerIdentityId: identity, displayName: 'Garden' },
+            source: 'manual', suggestedName: 'Garden' });
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: identity } } });
+        const { MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const git = { pluginId: 'com.example.tools', recipeId: 'git', revision: '1' };
+        const jq = { pluginId: 'com.example.tools', recipeId: 'jq', revision: '1' };
+        const need = (key: string, recipe: typeof git) => ({ key, name: key, recipe, requirement: 'required' as const, purpose: `Use ${key}`, skipConsequence: `No ${key}` });
+        const step = (manager: string, name: string, present: boolean) => ({ stepId: name, status: present ? 'satisfied' as const : 'drifted' as const,
+            packages: [{ manager, name, present, ...(present ? { version: '2.47.1' } : {}) }] });
+        const machine = createAnsweredMachineFixture({ id: 'garden-machine', activeAt: Date.now(),
+            ...(via === 'plan' ? {} : { daemonState: { setup: MachineSetupObservationV1Schema.parse({
+                version: 1, desiredRevision: 0, status: 'drifted', recipes: [
+                    { ref: git, status: 'satisfied', steps: [step('apt', 'git', true)] },
+                    { ref: jq, status: 'drifted', steps: [step('apt', 'jq', false)] },
+                ],
+            }) } }),
+        });
+        const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'artifact-account', machine });
+        const home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true, serverFeatures: features,
+            handleRequest: async (path, init) => {
+                if (path === '/v1/machines/garden-machine') return Response.json({ machine: machineRow });
+                if (path === '/v1/machines') return Response.json([machineRow]);
+                if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machineRow : null);
+                if (path !== '/v1/actions/machines.setup.plan') return null;
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+                const input = MachineSetupPlanInputV1Schema.parse(envelope.input);
+                expect(input.machineId).toBe(machine.id);
+                expect(input.homeId).toBe(identity);
+                const sources = input.sources ?? [];
+                const recipePlans = sources.flatMap((source, sourceIndex) => {
+                    if (source.kind !== 'direct') return [];
+                    return (source.setup.items ?? []).flatMap((item, itemIndex) => {
+                        if (item.kind !== 'softwareRecipe') return [];
+                        const { recipeId } = item.selection.ref;
+                        return [{ sourceIndex, itemIndex, plan: { v: 1,
+                            basis: { kind: 'setup', machineId: machine.id, desiredRevision: 0, selection: item.selection },
+                            steps: [{ id: recipeId, kind: 'package', manager: 'apt', packages: [{ name: recipeId }] }],
+                            planDigest: 'a'.repeat(64),
+                            nativeFacts: [{ stepId: recipeId, status: recipeId === 'jq' ? 'drifted' : 'satisfied', facts: {} }],
+                        } }];
+                    });
+                });
+                const result = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0, exclusions: [], support: [],
+                    sources, recipePlans });
+                return Response.json({ v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId,
+                    execution: { ok: true, result } });
+            },
+        });
+        const account = await captureLazyActionAccountContext(home.home.id);
+        try {
+            const scope = { serverId: account.serverId, accountId: account.accountId };
+            await storage.getState().activateSettingsScope(scope);
+            storage.getState().applySettingsForScope(scope, storage.getState().settings, 1);
+            storage.setState({ profileScope: scope });
+            storage.getState().applyMachines([Object.assign(machine, { access: machineRow.access })], true,
+                { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+            expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: identity, machineId: machine.id },
+                { accountScope: scope })).not.toBeNull();
+            const acceptedBase = { serverId: home.home.id, artifactId: 'accepted-software' };
+            const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: {
+                v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION,
+                    id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+                role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for herbs'), runsAs: { kind: 'session' as const },
+                    workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [need('git', git), need('jq', jq)], mcpServers: [], connectedAccounts: [] },
+            } });
+            home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: acceptedBase.artifactId, isDecrypted: true,
+                title: 'Garden', header: { v: 1, kind: BOT_TEMPLATE_ARTIFACT_KIND_V1, state: 'released', title: 'Garden',
+                    description: '', version: '1.0.0', changelog: '' }, headerVersion: 1, bodyVersion: 1,
+                body: JSON.stringify({ v: 1, state: 'released', release }), seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
+            const original = createSessionFixture();
+            const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, machineId: 'garden-machine', bot: { kind: 'bot' },
+                work: { templateInstance: { v: 1, source: { kind: 'artifact', ...acceptedBase }, acceptedVersion: '1.0.0', acceptedBase,
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 },
+                    skillIds: {}, mcpServerIds: {}, follow: true } } } });
+            const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+                <BotTemplateFinishSetup session={session} serverId={scope.serverId} />
+            </InjectedAuthProvider>);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-setup-software:jq'),
+                JSON.stringify({ text: screen.getTextContent(), paths: home.requests.map(request => request.path) })).not.toBeNull());
+            expect(screen.findByTestId('bot-template-setup-software:git')).toBeNull();
+            expect(home.requests.filter(request => request.path === '/v1/actions/machines.setup.plan'))
+                .toHaveLength(via === 'plan' ? 1 : 0);
+            await screen.unmount();
+        } finally { account.dispose(); await home.dispose(); }
+    });
+    it.each([true, false])('tracks applied MCP from Connections with a template binding: %s', async boundByTemplate => {
+        const home = await createPlainArtifactHomeFixture(`https://template-finish-setup-${boundByTemplate}.test`, { currentAccount: true });
         try {
             const acceptedBase = { serverId: home.home.id, artifactId: 'accepted' };
             const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: {
@@ -116,7 +207,7 @@ describe('Template Info slot', () => {
             const original = createSessionFixture();
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source: { kind: 'artifact', ...acceptedBase }, acceptedVersion: '1.0.0',
-                    acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: { tools: 'session-tools' }, follow: false } } } });
+                    acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: boundByTemplate ? { tools: 'session-tools' } : {}, follow: false } } } });
             const openConnections = vi.fn();
             const view = (value: typeof session) => <BotTemplateFinishSetup session={value} serverId={home.home.id}
                 onOpenConnections={openConnections} />;
@@ -136,9 +227,22 @@ describe('Template Info slot', () => {
             } } } };
             await screen.update(view(connected));
             expect(screen.findByTestId('bot-template-setup-account:github')).toBeNull();
-            const unrelated = setSessionCapabilitySelectionItemV1({}, 'mcp_server', 'other-tools', 'on').mcp!;
+            const { applyAcknowledgedMcpServerCatalog } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
+            const { bindBotTemplateMcpDefinitionV1 } = await import('@happier-dev/protocol/mcp/servers/portableMcpDefinitionV1');
+            const { emptyMcpServerCatalogV1 } = await import('@happier-dev/protocol/mcp/servers/serverCatalogV1');
+            const entry = bindBotTemplateMcpDefinitionV1({ definition: release.content.needs.mcpServers[0]!.definition,
+                inputs: {}, id: 'session-tools', nowMs: 1 });
+            if (!entry.stdio) throw new Error('Expected the stdio fixture');
+            const other = { ...entry, id: 'other-tools',
+                stdio: boundByTemplate ? entry.stdio : { ...entry.stdio, args: ['--different-index'] } };
+            const catalogScope = { serverId: home.home.id, accountId: 'artifact-account' };
+            await act(async () => applyAcknowledgedMcpServerCatalog(catalogScope, { ...emptyMcpServerCatalogV1(), servers: [other] }, 1, true));
+            const unrelated = setSessionCapabilitySelectionItemV1({}, 'mcp_server', other.id, 'on').mcp!;
             await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: unrelated } }));
             expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
+            if (!boundByTemplate) {
+                await act(async () => applyAcknowledgedMcpServerCatalog(catalogScope, { ...emptyMcpServerCatalogV1(), servers: [entry] }, 2, true));
+            }
             const desired = setSessionCapabilitySelectionItemV1({}, 'mcp_server', 'session-tools', 'on').mcp!;
             await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: desired,
                 mcpSelectionRestartRequiredV1: { v: 1, appliedSelection: SessionMcpSelectionV1Schema.parse({}) } } }));

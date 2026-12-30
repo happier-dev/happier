@@ -683,8 +683,11 @@ it('greets with the Session\'s own key where an encrypted Account gives the comp
     } finally { account.dispose(); }
 });
 
-async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
-    refused?: true; /** Whose computer runs this start without the person's sign-in. */ scopedCustodian?: 'recipient' | 'somebody-else' }>) {
+it('aaw-ao-starts a template without a greeting on another Account’s computer', () =>
+    runTemplateCopy({ mode: 'plain', requireApproval: true, scopedCustodian: 'somebody-else', personWillSendFirstInput: true }));
+
+async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian, personWillSendFirstInput }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
+    personWillSendFirstInput?: true; refused?: true; /** Whose computer runs this start without the person's sign-in. */ scopedCustodian?: 'recipient' | 'somebody-else' }>) {
     const serverId = await homes.addHome({ name: 'Template Home', serverUrl: 'https://browser-template.test',
         serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true,
         ...(scopedCustodian ? { hostedEscrowEnabled: false } : {}) });
@@ -921,6 +924,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     } });
     const copy = () => executor.execute('template.instantiate', {
         source: { kind: 'artifact', serverId, artifactId: sourceId }, expectedVersion: '1.0.0', expectedRevision: source.revision,
+        ...(personWillSendFirstInput ? { personWillSendFirstInput } : {}),
         setup: { software: [], accounts: [], mcpServers: [{ key: 'docs', selection: { action: 'bind',
             inputs: { topic: { t: 'literal', v: 'guide' } } } }] },
         creation: { creationKey: 'full-browser-template', executionTarget: { serverId, machineId: 'offline-template-machine' },
@@ -938,7 +942,8 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         expect(JSON.stringify(roles.result)).not.toContain('Help carefully.');
         return;
     }
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId, initialInput: { status: 'accepted' } } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId,
+        initialInput: { status: personWillSendFirstInput ? 'notRequested' : 'accepted' } } });
     const response = boundary.handle(`https://browser-template.test/v2/sessions/${sessionId}`, {});
     const stored = await response!.json();
     const owner = readOwnerMetadata(stored.session.ownerMetadata);
@@ -969,6 +974,11 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     expect(owner.work?.templateInstance).toMatchObject({ skillIds: { guide: selections.skills.forceIncludeSkillIds[0] },
         mcpServerIds: { docs: server.id } });
     expect(events[0]).toBe('birth');
+    if (personWillSendFirstInput) {
+        expect(startRequests).toHaveLength(1);
+        expect(events).toEqual(['birth', 'content', 'content', 'automation']);
+        return;
+    }
     if (scopedCustodian) {
         // Its own steps come after the ordinary start, which knows nothing of the template.
         expect(JSON.stringify(startRequests)).not.toMatch(/template\.instantiate|initialTriggers/);

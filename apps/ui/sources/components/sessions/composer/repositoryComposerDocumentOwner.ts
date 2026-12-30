@@ -124,7 +124,9 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
     isCurrent?: () => boolean;
     /** Accepted input can settle after its view closes, within the captured Account. */
     scopeLifetime?: ServerAccountScopeLifetime;
-}>): MutableComposerDocumentOwner {
+}>): MutableComposerDocumentOwner & Readonly<{
+    readAcceptedCurrentness(currentness: ComposerDraftFieldCurrentness): SessionDraftCurrentness | null;
+}> {
     const acceptedLifetime = input.scopeLifetime ? readServerAccountScopeOwnerLifetime(input.scopeLifetime) : null;
     const address = input.address ?? (input.ref.kind === 'session'
         ? { kind: 'session' as const, sessionId: input.ref.sessionId }
@@ -365,5 +367,5 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
             return result.status === 'applied' ? result.revision : current.revision;
         },
     };
-    return Object.freeze(owner);
+    return Object.freeze({ ...owner, readAcceptedCurrentness });
 }

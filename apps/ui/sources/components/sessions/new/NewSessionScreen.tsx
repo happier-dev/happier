@@ -15,6 +15,9 @@ import { NewSessionComposerCard } from '@/components/sessions/new/components/New
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { NewSessionWebDismissal } from '@/components/sessions/new/components/NewSessionWebDismissal';
 import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
+import { AllBotsAction } from '@/components/sessions/bots/draft/AllBotsAction';
+import { BotDraftFootLine } from '@/components/sessions/bots/draft/BotDraftFootLine';
+import { BotDraftNeedsStrip, botDraftNeedsSpeak } from '@/components/sessions/bots/draft/BotDraftNeedsStrip';
 import type { NewSessionBotCreationModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
 import { NewSessionLaunchSurface } from '@/components/sessions/new/components/NewSessionLaunchSurface';
 import { useNewSessionScreenModel, type NewSessionStatusTrailingActions, type NewSessionPageOwnedDelete } from '@/components/sessions/new/hooks/useNewSessionScreenModel';
@@ -189,7 +192,15 @@ function withBotDraftPresentation(
     return {
         ...panelProps,
         inputPlaceholder: t('bots.create.placeholder'),
-        renderComposerHeader: (actions) => <NewBotDraftHeader botCreation={botCreation} actions={actions} />,
+        renderComposerHeader: (actions) => <NewBotDraftHeader botCreation={botCreation} actions={<><AllBotsAction />{actions}</>} />,
+        ...(botCreation.template ? { firstMessageRequiresSession: true } : {}),
+        ...(botCreation.template && botDraftNeedsSpeak(botCreation.template) ? { composerCardNotice: <BotDraftNeedsStrip template={botCreation.template} /> } : {}),
+        ...(botCreation.template || botCreation.instructions ? {
+            composerBottomContent: <>
+                <BotDraftFootLine instructions={botCreation.instructions} template={botCreation.template} />
+                {panelProps.composerBottomContent}
+            </>,
+        } : {}),
     };
 }
 

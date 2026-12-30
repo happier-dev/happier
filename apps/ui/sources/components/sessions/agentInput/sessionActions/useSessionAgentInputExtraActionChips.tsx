@@ -56,6 +56,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
     reviewCommentsEnabled: boolean;
     reviewScope: WorkspaceScopeBase | null;
     reviewCommentDrafts: readonly ReviewCommentDraft[];
+    editRetainedReviewComment?: (id: string, edit: (comment: ReviewCommentDraft) => ReviewCommentDraft | null) => boolean;
     defaultBackendTarget?: BackendTargetRefV2Input | null;
     defaultBackendId: string | null;
     /** The composer text, read when an action chip is pressed. */
@@ -107,6 +108,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
             reviewScope: params.reviewScope,
             reviewCommentDrafts: params.reviewCommentDrafts,
             onSetDraftIncluded: (draftId, included) => {
+                if (params.editRetainedReviewComment?.(draftId, comment => ({ ...comment, includeInPrompt: included }))) return;
                 if (reviewWorkspaceCacheKey) {
                     storage.getState().setWorkspaceReviewCommentDraftIncluded(reviewWorkspaceCacheKey, draftId, included);
                 } else {
@@ -114,6 +116,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
                 }
             },
             onUpdateDraft: (draft) => {
+                if (params.editRetainedReviewComment?.(draft.id, () => draft)) return;
                 if (reviewWorkspaceCacheKey) {
                     storage.getState().upsertWorkspaceReviewCommentDraft(reviewWorkspaceCacheKey, draft);
                 } else {
@@ -121,6 +124,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
                 }
             },
             onDeleteDraft: (draftId) => {
+                if (params.editRetainedReviewComment?.(draftId, () => null)) return;
                 if (reviewWorkspaceCacheKey) {
                     storage.getState().deleteWorkspaceReviewCommentDraft(reviewWorkspaceCacheKey, draftId);
                 } else {
@@ -129,7 +133,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
             },
         });
     }, [canOpenFile, openFile, params.reviewCommentsEnabled, params.reviewScope,
-        params.reviewCommentDrafts, params.sessionId, reviewWorkspaceCacheKey]);
+        params.reviewCommentDrafts, params.editRetainedReviewComment, params.sessionId, reviewWorkspaceCacheKey]);
     const attachmentRowItems = React.useMemo(() => {
         const items: AgentInputAttachmentsRowItem[] = [];
         if (browserContextPresentation?.attachmentRowItem) items.push(browserContextPresentation.attachmentRowItem);

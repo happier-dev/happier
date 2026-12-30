@@ -7,7 +7,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { NEW_BOT_SEED } from '@/components/sessions/bots/newBotDraft';
@@ -15,8 +14,7 @@ import { roleEngineToSessionSelectionV1 } from '@happier-dev/protocol/prompts/ro
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveAgentExecutionTargetForPersistedSelection } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import type { NewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
-import type { BotTemplateCopyContentProps } from './BotTemplateCopyForm';
+import { navigateToSavedNewSessionDraft } from '@/components/sessions/drafts/newSessionDraftNavigation';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { isBundledBotTemplateSource } from '@happier-dev/plugins-bot-templates/catalog';
 import { BotTemplatePreview } from './BotTemplatePreview';
@@ -29,14 +27,14 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-// Machine/Agent selection mounts only after the person asks to make a copy.
-const CopyForm = React.lazy(() => import('./BotTemplateCopyForm'));
 const UpdateReview = React.lazy(() => import('./BotTemplateUpdateReview').then(module => ({ default: module.BotTemplateUpdateReview })));
 
 type BotTemplateRecipientProps = Readonly<{
     source: BotTemplateReleaseSourceV2;
     serverId: string;
     sessionRef?: BotTemplateSourceSessionRefV1;
+    /** The Bot's own draft is open: the window that showed the template can close. */
+    onDraftOpened?: () => void;
 }>;
 
 export function BotTemplateRecipientScreen(props: BotTemplateRecipientProps) {
@@ -55,36 +53,27 @@ export function BotTemplateRecipientContent(props: BotTemplateRecipientProps) {
         <UpdateReview key={JSON.stringify(props.sessionRef)} sessionRef={props.sessionRef} />
     </React.Suspense>;
     const home = props.source.kind === 'artifact' ? props.source.serverId : props.serverId;
-    return <Recipient key={JSON.stringify([home, props.source])} source={props.source} serverId={home} />;
+    return <Recipient key={JSON.stringify([home, props.source])} source={props.source} serverId={home} onDraftOpened={props.onDraftOpened} />;
 }
 
-function Recipient({ source, serverId }: Readonly<{ source: BotTemplateReleaseSourceV2; serverId: string }>) {
+function Recipient({ source, serverId, onDraftOpened }: Pick<BotTemplateRecipientProps, 'source' | 'serverId' | 'onDraftOpened'>) {
     const reader = useBotTemplateRecipient(source, serverId);
     return <BotTemplateRecipientBody key={JSON.stringify([reader.execution.binding?.scope, reader.execution.binding?.revision])}
-        reader={reader} source={source} serverId={serverId} />;
+        reader={reader} source={source} serverId={serverId} onDraftOpened={onDraftOpened} />;
 }
 
 /** The previewed release; the dev specimen renders it with seed data. */
-export function BotTemplateRecipientBody({ reader, source, serverId, renderCopyForm }: Readonly<{
+export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpened, onMakeOwn }: Readonly<{
     reader: ReturnType<typeof useBotTemplateRecipient>;
     source: BotTemplateReleaseSourceV2;
     serverId: string;
-    renderCopyForm?: (props: BotTemplateCopyContentProps) => React.ReactNode;
+    onDraftOpened?: () => void;
+    /** The dev specimen's own press, in place of opening a draft. */
+    onMakeOwn?: () => void;
 }>) {
     const { preview, execution } = reader;
-    const rendersSpecimenCopy = renderCopyForm !== undefined;
-    const canCreateBot = useBotNewWorkEnabled(!rendersSpecimenCopy);
+    const canCreateBot = useBotNewWorkEnabled(!onMakeOwn);
     const phone = useDeviceType() === 'phone';
-    const [draftParams, setDraftParams] = React.useState<NewSessionHostParams | null>(null);
-    const [editing, setEditing] = React.useState(false);
-    const [changed, setChanged] = React.useState(false);
-    const [refreshing, setRefreshing] = React.useState(false);
-    const reloadChanged = React.useCallback(async () => {
-        setEditing(false);
-        setChanged(true);
-        setRefreshing(true);
-        try { await reader.reload(); } finally { if (execution.isCurrent()) setRefreshing(false); }
-    }, [reader.reload, execution.isCurrent]);
     const download = React.useCallback(async (skillKey: string, path: string) => {
         try {
             const file = BotTemplateExportFileResultV1Schema.parse(await execution.executeValue('template.export_file', { source, skillKey, path }));
@@ -98,18 +87,13 @@ export function BotTemplateRecipientBody({ reader, source, serverId, renderCopyF
     }, [source, execution.executeValue, execution.isCurrent]);
     const makeOwn = React.useCallback(async () => {
         if (!preview) return;
-        if (renderCopyForm) { setEditing(true); return; }
-        if (!execution.binding) return;
-        if (draftParams) { setEditing(true); return; }
-        const draftId = uuidv5(JSON.stringify(['happier.bot-template-copy-draft.v1', source]), uuidv5.URL);
-        const openDraft = (entry: Readonly<{ draftId: string }>) => {
-            setDraftParams({ draftId: entry.draftId, draftServerId: execution.binding!.scope.serverId,
-                draftAccountId: execution.binding!.scope.accountId, spawnServerId: serverId });
-            setEditing(true);
-        };
-        // The repository keeps edits and launch custody; successful creation clears this draft.
-        if (getSessionDraftSnapshot(execution.binding.scope, { kind: 'newSession', draftId })?.materialized) {
-            openDraft({ draftId });
+        if (onMakeOwn) { onMakeOwn(); return; }
+        const { binding } = execution;
+        if (!binding) return;
+        const draftId = uuidv5(JSON.stringify(['happier.bot-template-draft.v1', source]), uuidv5.URL);
+        // Making it again returns to the Bot already begun, with the person's own edits; a sent draft is gone and starts fresh.
+        if (getSessionDraftSnapshot(binding.scope, { kind: 'newSession', draftId })?.materialized) {
+            if (await navigateToSavedNewSessionDraft(draftId, binding.scope, execution.isCurrent)) onDraftOpened?.();
             return;
         }
         const { role, preset } = preview.release.content.startsAs;
@@ -117,34 +101,25 @@ export function BotTemplateRecipientBody({ reader, source, serverId, renderCopyF
             ?? (preset.preferredAgentTargetKey ? resolveAgentExecutionTargetForPersistedSelection({
                 backendTarget: readBackendTargetRefV2(preset.preferredAgentTargetKey),
             }) : null);
-        await openSessionAuthoringSeed({
-            seed: { ...NEW_BOT_SEED, sessionName: preview.release.content.identity.name, ...(agentTarget ? { agentTarget } : {}),
+        const { content, version } = preview.release;
+        const outcome = await openSessionAuthoringSeed({
+            seed: { ...NEW_BOT_SEED, sessionName: content.identity.name, ...(agentTarget ? { agentTarget } : {}),
+                ...(content.firstTask?.trim() ? { prompt: content.firstTask } : {}),
                 initialSessionFacts: { ...NEW_BOT_SEED.initialSessionFacts,
-                    ...(preview.release.content.identity.face ? { botFace: preview.release.content.identity.face } : {}) } },
-            scope: execution.binding.scope, signal: execution.getSignal(), isCurrent: execution.isCurrent,
-            accountLifetime: execution.binding,
+                    ...(content.identity.face ? { botFace: content.identity.face } : {}) } },
+            botTemplate: { source: preview.source, version, ...(preview.revision ? { revision: preview.revision } : {}) },
+            scope: binding.scope, signal: execution.getSignal(), isCurrent: execution.isCurrent,
+            accountLifetime: binding,
             createDraftId: () => draftId,
-            navigateToNewSession: openDraft,
         });
-    }, [preview, source, renderCopyForm, draftParams, execution.binding, execution.getSignal, execution.isCurrent, serverId]);
+        if (outcome.kind === 'opened') onDraftOpened?.();
+    }, [preview, source, onMakeOwn, onDraftOpened, execution.binding, execution.getSignal, execution.isCurrent]);
     const failure = reader.failed ? <BotTemplateOpenFailure testID="bot-template-recipient-load" refusal={reader.refusal} retry={reader.reload} /> : null;
     if (!preview) return failure ?? <SurfaceStateCard testID="bot-template-recipient-load" kind="loading" title={t('common.loading')} />;
-    const notice = <>
-        {changed ? <AttentionBanner testID="bot-template-release-changed" tone="warning" title={t('botTemplateRecipient.releaseChanged')} /> : null}
-    </>;
-    if (editing) {
-        const content = { preview, onCancel: () => setEditing(false), notice,
-            onDownloadFile: (skillKey: string, path: string) => { void download(skillKey, path); } };
-        if (renderCopyForm) return renderCopyForm(content);
-        if (draftParams && execution.binding) return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
-            <CopyForm {...content} execution={execution} params={draftParams} setParams={setDraftParams}
-                onVersionChanged={reloadChanged} onHandedOff={() => { setDraftParams(null); setEditing(false); }} />
-        </React.Suspense>;
-    }
     // One primary: beside the identity on wide layouts, pinned full width under the scroll on a phone.
-    const makeOwnButton = rendersSpecimenCopy || canCreateBot
+    const makeOwnButton = onMakeOwn || canCreateBot
         ? <RoundButton testID="bot-template-make-own" title={t('botTemplates.makeOwnEllipsis')}
-            disabled={!execution.ready || refreshing || reader.failed} onPress={makeOwn} />
+            disabled={!execution.ready || reader.failed} onPress={makeOwn} />
         : undefined;
     const bundled = preview.source.kind === 'plugin' && isBundledBotTemplateSource(preview.source);
     return <BotTemplatePageLayout testID="bot-template-recipient" content={preview.release.content}
@@ -154,11 +129,11 @@ export function BotTemplateRecipientBody({ reader, source, serverId, renderCopyF
             fromHappier={bundled}
             presentation={preview.presentation} descriptionPlacement="body"
             actions={phone ? undefined : makeOwnButton} />}
-        notice={<>
-            {notice}
-            {failure}
-        </>}>
-        <BotTemplateWhatItDoes description={preview.release.content.identity.description} />
-        <BotTemplatePreview content={preview.release.content} onDownloadFile={(skillKey, path) => { void download(skillKey, path); }} />
+        notice={failure}>
+        {({ sideBySide }) => <>
+            <BotTemplateWhatItDoes description={preview.release.content.identity.description} />
+            <BotTemplatePreview content={preview.release.content} summaryBeside={sideBySide}
+                onDownloadFile={(skillKey, path) => { void download(skillKey, path); }} />
+        </>}
     </BotTemplatePageLayout>;
 }

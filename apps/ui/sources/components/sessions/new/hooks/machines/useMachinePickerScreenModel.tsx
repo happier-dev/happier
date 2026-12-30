@@ -131,6 +131,7 @@ export function useMachinePickerScreenModel() {
     const project = React.useMemo(() => ({ selection: projectContext }), [projectContext]);
     const requestedServerId = typeof params.spawnServerId === 'string' ? params.spawnServerId.trim() : null;
     const activeServerId = activeServerSource.activeServerId;
+    const templateSource = savedDraft?.botTemplate?.source;
     const {
         allowedTargetServerIds,
         resolvedSettingsTarget,
@@ -139,6 +140,7 @@ export function useMachinePickerScreenModel() {
         rejectedRequestedServerId,
     } = useNewSessionServerTargetState({
         settings,
+        hostTargetServerId: templateSource?.kind === 'artifact' ? templateSource.serverId : undefined,
         activeServerId: activeServerSource.activeServerId,
         serverProfiles: activeServerSource.serverProfiles,
         request: {

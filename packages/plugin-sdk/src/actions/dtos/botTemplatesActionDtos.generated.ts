@@ -127,6 +127,9 @@ export type BotTemplatesActionInputById = {
             roleId: string;
             presetId: string;
         };
+        personWillSendFirstInput?: boolean | undefined;
+        leaveRequiredNeedsOpen?: boolean | undefined;
+        instructions?: string | undefined;
     };
     readonly "template.updates.diff": ActionDtoShape_b9a393a53f78bc64;
     readonly "template.updates.apply": {

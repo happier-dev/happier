@@ -245,15 +245,15 @@ async function submitHostOnboarding(
 }
 
 /**
- * A template's Session on a computer that gets no sign-in: the ordinary start, then what only this App can add with the
+ * A template's ordinary Session start, followed by content only this App can add with the
  * person's own keys. A repeated start finds the same Session and adds only what is still missing.
  */
-async function startScopedTemplateSession<TStarted>(
+async function startOrdinaryTemplateSession<TStarted>(
     account: LazyActionAccountContext,
     args: SpawnArgs,
     input: SpawnInput,
     continuation: SessionCreationHostContinuationV1,
-    hostOnboarding: NonNullable<SessionCreationHostContinuationV1['hostOnboarding']>,
+    hostOnboarding: SessionCreationHostContinuationV1['hostOnboarding'],
     ordinary: UiOrdinarySessionStartV1<TStarted>,
 ): Promise<SessionSpawnNewResultV1 | TStarted> {
     const { initialTriggers = [], ...startInput } = input;
@@ -279,8 +279,10 @@ async function startScopedTemplateSession<TStarted>(
             await continuation.beforeLaunch(birth);
             await attachPreparedSessionTriggers(birth, initialTriggers, ordinary.workflowAction);
         },
-        submitInitialInput: async birth => submitHostOnboarding(account, args, hostOnboarding, await account.resolveAccountEncryption(args.signal),
-            { sessionId, dataEncryptionKey: birth.value }, input.executionTarget.machineId),
+        submitInitialInput: async birth => hostOnboarding
+            ? submitHostOnboarding(account, args, hostOnboarding, await account.resolveAccountEncryption(args.signal),
+                { sessionId, dataEncryptionKey: birth.value }, input.executionTarget.machineId)
+            : started.initialInput,
     });
     return { ...started, initialInput };
 }
@@ -377,12 +379,14 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
 ): Promise<SessionSpawnNewResultV1 | TStarted> {
     const input = args.admittedInput;
     const { hostOnboarding } = continuation;
-    if (!input || !hostOnboarding) {
-        return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
+    if (!input) {
+        return { type: 'error', code: 'permission_denied', retryable: false };
     }
     const target = await readUiPreparedBirthTarget(account, input.executionTarget.machineId, args.signal);
-    if (target === 'scoped' && ordinary) return startScopedTemplateSession(account, args, input, continuation, hostOnboarding, ordinary);
-    if (!target || target === 'scoped') return { type: 'error', code: 'target_unavailable', retryable: true };
+    if (target && ordinary && (target === 'scoped' || !hostOnboarding)) {
+        return startOrdinaryTemplateSession(account, args, input, continuation, hostOnboarding, ordinary);
+    }
+    if (!target || target === 'scoped' || !hostOnboarding) return { type: 'error', code: 'target_unavailable', retryable: true };
     const { machine, recipient, accountEncryption, ownContentRootTarget, writesSessionSelf } = target;
     const { installationId } = recipient;
     const { accountMode, encryption } = accountEncryption;

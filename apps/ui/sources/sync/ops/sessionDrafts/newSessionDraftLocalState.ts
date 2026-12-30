@@ -16,6 +16,7 @@ import { ManagedMachineAcquisitionDraftSchema, ManagedMachineSelectionDraftSchem
  */
 export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'intro'
+    | 'botTemplate'
     | 'openedSetup'
     | 'instructionsDraft'
     | 'isolationOverride'

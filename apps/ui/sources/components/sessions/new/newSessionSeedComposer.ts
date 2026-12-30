@@ -14,7 +14,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { seedNewSessionDraftV1, type NewSessionTeamModelSeed } from './newSessionDraftSeed';
+import { seedNewSessionDraftV1, type NewSessionDraftBotTemplateV1, type NewSessionTeamModelSeed } from './newSessionDraftSeed';
 import type { NewSessionComposerAttachmentSeedV1, NewSessionDraft } from '@/sync/domains/state/persistence';
 import { admitComposerDraftItems, type AdmittedComposerDraftItems, type ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
@@ -107,6 +107,8 @@ export function seedAndOpenNewSession(params: Readonly<{
     prefillPromptAsContext?: true;
     /** Host-resolved source intent. The mounted draft owns entitlement. */
     teamModelSeed?: NewSessionTeamModelSeed;
+    /** The template release a first-party surface makes this Bot draft from; never part of the public seed. */
+    botTemplate?: NewSessionDraftBotTemplateV1;
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
     /** A Machine-initiated tab handoff. Keep the executable reference local to the draft. */
@@ -225,6 +227,7 @@ export function seedAndOpenNewSession(params: Readonly<{
                 attachmentInstanceId: params.browserTabAttachment.chip.instanceId,
                 authoringScope: params.scope,
             } } : {}),
+            ...(params.botTemplate ? { botTemplate: params.botTemplate } : {}),
             ...(seed.sessionName === undefined ? {} : { sessionName: seed.sessionName }),
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),

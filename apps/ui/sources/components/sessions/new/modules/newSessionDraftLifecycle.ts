@@ -1,7 +1,8 @@
+import type { ReviewCommentDraftMessageV1 } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
-import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { readAttachmentDraftSourceId, type AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import { moveAttachmentDraftsForKey, preserveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 import { newSessionAttachmentDraftKey, readNewSessionAttachmentDrafts } from '../attachments/newSessionAttachmentDraftStore';
@@ -9,6 +10,7 @@ import { resolveNewSessionDraftAttachmentFlowId } from '../attachments/newSessio
 import { clearOrdinaryNewSessionDraftIdExact } from '@/sync/domains/state/newSessionTargetUiState';
 import {
     captureSessionDraftCurrentness,
+    areSessionDraftCurrentnessCapturesEqual,
     captureSessionDraftLaunchCurrentness,
     clearSessionDraftCurrentness,
     clearSessionDraftLaunchCurrentness,
@@ -16,6 +18,7 @@ import {
     getSessionDraftSnapshot,
     readSessionDraftLaunchCapture,
     readSessionDraftLaunchCurrentness,
+    retainUndeliveredFirstMessage,
     writeExistingSessionDraft,
     writeSessionDraftLocalSupplement,
     type ExistingSessionDraftPatch,
@@ -64,20 +67,34 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     sessionId: string;
     draftText: string;
     composer?: SessionComposerDraftSnapshot['composer'];
-}>): void {
+    messageLocalId?: string;
+    attachmentDrafts?: readonly AttachmentDraft[];
+    mentions?: ExistingSessionDraftPatch['mentions'];
+    attachments?: ExistingSessionDraftPatch['attachments'];
+    reviewComments?: readonly ReviewCommentDraftMessageV1[];
+}>): boolean {
     const composer = params.composer;
     const composerText = composer?.text.value;
     const authoredText = params.draftText.trim();
-    const draftText = typeof composerText === 'string' && composerText.trim() === authoredText ? composerText : authoredText;
-    const mentions = draftText === composerText && Array.isArray(composer?.mentions.value) ? composer.mentions.value : undefined;
-    const attachments = Array.isArray(composer?.attachments.value) ? composer.attachments.value : undefined;
-    if ((!draftText && !attachments?.length) || !params.scope) return;
+    // References are ranges into the text, so text that carries them is kept to the letter.
+    const draftText = params.mentions?.length ? params.draftText
+        : typeof composerText === 'string' && composerText.trim() === authoredText ? composerText : authoredText;
+    const mentions = params.mentions
+        ?? (draftText === composerText && Array.isArray(composer?.mentions.value) ? composer.mentions.value : undefined);
+    const attachments = params.attachments ?? (Array.isArray(composer?.attachments.value) ? composer.attachments.value : undefined);
+    if (!params.scope || (!draftText && !params.attachmentDrafts?.length && !attachments?.length && !params.reviewComments?.length)) return false;
+    if (params.messageLocalId) {
+        return retainUndeliveredFirstMessage({ scope: params.scope, sessionId: params.sessionId, text: draftText,
+            mentions, attachments, reviewComments: params.reviewComments,
+            localId: params.messageLocalId, attachmentSourceIds: (params.attachmentDrafts ?? []).map(readAttachmentDraftSourceId) });
+    }
     writeExistingSessionDraft({
         scope: params.scope,
         sessionId: params.sessionId,
         patch: { text: draftText, mentions, attachments },
         materializationIntent: 'seeded',
     });
+    return true;
 }
 
 export function preserveCreatedSessionPictureDrafts(params: Readonly<{
@@ -189,14 +206,34 @@ export function releaseNewSessionDraftLaunchAttempt(params: Readonly<{
     });
 }
 
+const composerFieldIds = ['composer.text', 'composer.mentions', 'composer.attachments'] as const;
+
+export function hasNewSessionComposerEditsSinceSubmission(params: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    submitted: SessionDraftCurrentness;
+}>): boolean {
+    const current = captureSessionDraftCurrentness({
+        scope: params.scope, address: addressFor(params.draftId), fieldIds: composerFieldIds,
+    });
+    return !areSessionDraftCurrentnessCapturesEqual(current, params.submitted);
+}
+
 export function captureNewSessionDraftWorkflowCurrentness(params: Readonly<{
     scope: ServerAccountScope;
     draftId: string;
+    submittedComposerCurrentness?: SessionDraftCurrentness;
 }>): SessionDraftCurrentness {
-    return captureSessionDraftCurrentness({
-        scope: params.scope,
-        address: addressFor(params.draftId),
-    });
+    const current = captureSessionDraftCurrentness({ scope: params.scope, address: addressFor(params.draftId) });
+    const submitted = params.submittedComposerCurrentness;
+    if (submitted?.address.kind !== 'newSession' || submitted.address.draftId !== params.draftId) return current;
+    const mutationIds = { ...current.mutationIds };
+    for (const field of composerFieldIds) {
+        const submittedMutationId = submitted.mutationIds[field];
+        if (submittedMutationId === undefined) delete mutationIds[field];
+        else mutationIds[field] = submittedMutationId;
+    }
+    return { address: current.address, mutationIds };
 }
 
 /**

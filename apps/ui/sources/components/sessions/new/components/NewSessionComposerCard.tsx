@@ -104,6 +104,7 @@ export function NewSessionComposerCard(input: Readonly<{
         handleSend,
     } = useNewSessionAttachmentsController({
         attachmentsAllowed: input.attachments !== false,
+        firstMessageRequiresSession: props.firstMessageRequiresSession,
         textOnlyReason: props.sessionIsolation?.agentEnvironment?.textOnlyReason,
         hostedByHome: props.sessionIsolation?.hostedByHome,
         homePictureLimits: props.sessionIsolation?.homePictureLimits,
@@ -363,6 +364,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         statusTrailingActions={props.statusTrailingActions}
                         collapseEmptyStatusRow={composerHeader !== null}
                         statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} onSend={() => handleSend()} /> : undefined}
+                        cardNotice={props.composerCardNotice}
                         showStatusPermissionMode={false}
                         machineName={selectedMachineJoining ? joiningMachineLabel : props.machineName ?? joiningMachineLabel ?? props.machineName}
                         machinePopover={props.machinePopover}

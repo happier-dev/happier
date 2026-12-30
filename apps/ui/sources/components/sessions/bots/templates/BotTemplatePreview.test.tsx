@@ -38,20 +38,29 @@ const release: BotTemplateReleaseV1 = {
     },
 };
 
+/** The documents a person has open to read, in the page's order. */
+function openDocuments(screen: Awaited<ReturnType<typeof renderScreen>>): string[] {
+    return [...new Set(screen.findAll((node) => typeof node.props.markdown === 'string').map((node) => String(node.props.markdown).trim()))];
+}
+
 describe('BotTemplatePreview', () => {
     it('opens complete instructions on demand while keeping memory, carried files and MCP literals reviewable before creation (lab R2 / SF1)', async () => {
         const screen = await renderScreen(<BotTemplatePreview content={release.content} />);
-        expect(screen.getTextContent()).not.toContain('Last instruction');
-        expect(screen.getTextContent()).not.toContain('Complete skill instructions');
+        // A closed row shows only a small picture of its first page; the words to read come with opening it.
+        expect(openDocuments(screen)).toEqual([]);
         await screen.pressByTestIdAsync('bot-template-instructions-disclosure');
         await screen.pressByTestIdAsync('bot-template-skill:review');
         await screen.pressByTestIdAsync('bot-template:file:review:run.sh');
+        // What happens without a need is one press away, beside the section's title.
+        expect(screen.getTextContent()).not.toContain('Remote review unavailable');
+        await screen.pressByTestIdAsync('bot-template-needs-without');
         const text = screen.getTextContent();
         for (const value of ['Last instruction', 'Remember reusable rules', 'Complete skill instructions', 'echo full-script', '755', '/opt/review', '--unsafe-mode=false', 'Review API token', 'Remote review unavailable', 'https://review.example/mcp']) {
             expect(text).toContain(value);
         }
+        expect(openDocuments(screen)).toEqual(['Full instructions\nLast instruction', 'Complete skill instructions']);
         await screen.pressByTestIdAsync('bot-template-instructions-disclosure');
-        expect(screen.getTextContent()).not.toContain('Last instruction');
+        expect(openDocuments(screen)).toEqual(['Complete skill instructions']);
     });
 
     it('opens the template instructions without a Fragment prop warning', async () => {
@@ -66,12 +75,26 @@ describe('BotTemplatePreview', () => {
         }
     });
 
+    it('says when a suggested Automation runs, and opens to the words it is given', async () => {
+        const content: BotTemplateReleaseV1['content'] = { ...release.content, pausedWorkflows: [{ kind: 'inline', key: 'readiness', title: 'Release readiness',
+            definition: { version: 1, defaults: { conversation: { kind: 'origin_session' } }, inputs: [], blocks: [{ kind: 'step', id: 'read', name: 'Read',
+                document: { text: 'Say what still blocks the release.', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+                finalOutput: { kind: 'result', producer: { blockId: 'read', scope: { kind: 'current' } }, path: [] } },
+            trigger: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 16 * * 5', everyMs: null, timezone: null } } }] };
+        const screen = await renderScreen(<BotTemplatePreview content={content} />);
+        expect(screen.getTextContent()).toContain('Friday');
+        expect(screen.findByTestId('bot-template-automation:readiness:state')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('Say what still blocks the release.');
+        await screen.pressByTestIdAsync('bot-template-automation:readiness');
+        expect(screen.getTextContent()).toContain('Say what still blocks the release.');
+    });
+
     it('leaves needs to the setup controls while keeping carried content openable', async () => {
         const screen = await renderScreen(<BotTemplatePreview content={release.content} showNeeds={false} />);
         expect(screen.findByTestId('bot-template-need:mcpServers:mcp')).toBeNull();
-        expect(screen.getTextContent()).not.toContain('Complete skill instructions');
+        expect(openDocuments(screen)).toEqual([]);
         await screen.pressByTestIdAsync('bot-template-skill:review');
-        expect(screen.getTextContent()).toContain('Complete skill instructions');
+        expect(openDocuments(screen)).toEqual(['Complete skill instructions']);
     });
 
     it('reads instructions and skills as documents, never as raw Markdown or front matter (F4)', async () => {

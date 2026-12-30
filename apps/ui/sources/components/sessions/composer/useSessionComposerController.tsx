@@ -231,7 +231,8 @@ import { expandPromptTemplateInvocation } from "@/sync/domains/input/slashComman
 import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
-import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftHomePictures, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
+import { UndeliveredFirstMessageNotice } from '@/components/sessions/bots/draft/BotDraftNeedsStrip';
+import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, clearUndeliveredFirstMessage, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftHomePictures, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, flushSessionDraftLocally, getSessionDraftSnapshot, editFirstTurnReviewComment, readFirstTurnReviewComments, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
 import { applyOrderedComposerSelection, applyPermissionModeSelection, waitForPendingComposerSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
@@ -3203,7 +3204,32 @@ export function useSessionComposerController({
             : providerUsageQuotaReadFailed ? { readFailed: true, onRetry: providerUsageRetryQuotaRead } : null
     ), [providerUsageGauge, providerUsageQuotaReadFailed, providerUsageRetryQuotaRead, providerUsageRecoveryCreditAction, providerUsageRecoveryCreditActionPending, sessionDeliveryFailure, usageLimitRecoveryPresentation]);
     const reviewScope = useWorkspaceScopeForSession(sessionId, sessionRouteServerId);
-    const reviewCommentDrafts = useWorkspaceReviewCommentsDrafts(reviewScope);
+    const workspaceReviewComments = useWorkspaceReviewCommentsDrafts(reviewScope);
+    const sessionDraftAddress = React.useMemo(() => ({
+        kind: 'session' as const,
+        sessionId,
+    }), [sessionId]);
+    const subscribeCurrentSessionDraft = React.useCallback((listener: () => void) => (
+        sessionAccountScope && sessionAccountLifetime?.isCurrent()
+            ? subscribeSessionDraft(sessionAccountScope, sessionDraftAddress, listener)
+            : () => undefined
+    ), [sessionAccountLifetime, sessionAccountScope, sessionDraftAddress]);
+    const getCurrentSessionDraftSnapshot = React.useCallback(() => (
+        sessionAccountScope && sessionAccountLifetime?.isCurrent()
+            ? getSessionDraftSnapshot(sessionAccountScope, sessionDraftAddress)
+            : null
+    ), [sessionAccountLifetime, sessionAccountScope, sessionDraftAddress]);
+    const readReviewDraft = React.useCallback(() => readFirstTurnReviewComments(getCurrentSessionDraftSnapshot()?.document),
+        [getCurrentSessionDraftSnapshot]);
+    const retainedReviewComments = React.useSyncExternalStore(subscribeCurrentSessionDraft, readReviewDraft, readReviewDraft);
+    const editRetainedReviewComment = React.useCallback((id: string, edit: Parameters<typeof editFirstTurnReviewComment>[0]['edit']) =>
+        Boolean(sessionAccountScope && sessionAccountLifetime?.isCurrent()
+            && editFirstTurnReviewComment({ scope: sessionAccountScope, sessionId, id, edit })), [sessionAccountScope, sessionAccountLifetime, sessionId]);
+    const reviewCommentDrafts = React.useMemo(() => {
+        if (!retainedReviewComments.length) return workspaceReviewComments;
+        const retainedIds = new Set(retainedReviewComments.map(comment => comment.id));
+        return [...retainedReviewComments, ...workspaceReviewComments.filter(comment => !retainedIds.has(comment.id))];
+    }, [retainedReviewComments, workspaceReviewComments]);
     const includedReviewCommentDrafts = React.useMemo(
         () => filterReviewCommentDraftsIncludedInPrompt(reviewCommentDrafts),
         [reviewCommentDrafts],
@@ -3277,8 +3303,13 @@ export function useSessionComposerController({
         },
         onRemoveDraft: (attachmentId) => {
             if (!sessionAccountLifetime?.isCurrent()) return;
-            removeMountedComposerAttachmentReferences({ ref: activeComposerRefRef.current,
-                scope: sessionAccountLifetime.scope, attachmentId });
+            const ref = activeComposerRefRef.current;
+            removeMountedComposerAttachmentReferences({ ref, scope: sessionAccountLifetime.scope, attachmentId });
+            if (ref.kind === 'session') {
+                clearUndeliveredFirstMessage({ scope: sessionAccountLifetime.scope, sessionId, emptied: {
+                    text: readLatestDraftValue(), hasFiles: readMainAttachmentDrafts().some(draft => draft.id !== attachmentId),
+                } });
+            }
         },
     });
     const filePickerRef = attachmentDraftManager.filePickerRef;
@@ -3552,22 +3583,15 @@ export function useSessionComposerController({
         active: draftsAdmitted,
         presented: surfacePresentationSignal,
     });
-    const sessionDraftAddress = React.useMemo(() => ({
-        kind: 'session' as const,
-        sessionId,
-    }), [sessionId]);
-    const subscribeCurrentSessionDraft = React.useCallback((listener: () => void) => (
-        sessionAccountScope && sessionAccountLifetime?.isCurrent()
-            ? subscribeSessionDraft(sessionAccountScope, sessionDraftAddress, listener)
-            : () => undefined
-    ), [sessionAccountLifetime, sessionAccountScope, sessionDraftAddress]);
-    const getCurrentSessionDraftSnapshot = React.useCallback(() => (
-        sessionAccountScope && sessionAccountLifetime?.isCurrent()
-            ? getSessionDraftSnapshot(sessionAccountScope, sessionDraftAddress)
-            : null
-    ), [sessionAccountLifetime, sessionAccountScope, sessionDraftAddress]);
     // The view shows the draft's sync status and conflict, not its text: select those, so the
     // repository write behind every keystroke does not re-render the whole view.
+    const readUndeliveredFirstMessage = React.useCallback(
+        () => Boolean(getCurrentSessionDraftSnapshot()?.localSupplement.undeliveredFirstMessage),
+        [getCurrentSessionDraftSnapshot],
+    );
+    const hasUndeliveredFirstMessage = React.useSyncExternalStore(
+        subscribeCurrentSessionDraft, readUndeliveredFirstMessage, readUndeliveredFirstMessage,
+    );
     const readCurrentSessionDraftConflict = React.useCallback(
         () => getCurrentSessionDraftSnapshot()?.conflict ?? null,
         [getCurrentSessionDraftSnapshot],
@@ -6092,6 +6116,7 @@ export function useSessionComposerController({
             reviewCommentsEnabled,
             reviewScope,
             reviewCommentDrafts,
+            editRetainedReviewComment,
             defaultBackendTarget: resolveSessionActionDefaultTarget(sessionActionDefaultBackend),
             defaultBackendId: sessionActionDefaultBackend?.defaultBackendId ?? null,
             readInstructionsText: readVisibleComposerText,
@@ -6826,7 +6851,13 @@ export function useSessionComposerController({
         const onUserTextEdit = React.useCallback((text: string) => {
             stoppedStartIntentEdit.current?.(text);
             keepGuardOnUserTextEdit();
-        }, [keepGuardOnUserTextEdit]);
+            if (activeComposerRefRef.current.kind === 'session' && sessionAccountLifetime?.isCurrent()
+                && !attachmentDraftManager.draftsLoading && !text.trim()) {
+                clearUndeliveredFirstMessage({ scope: sessionAccountLifetime.scope, sessionId, emptied: {
+                    text, hasFiles: getAttachmentDraftsSnapshot().length > 0,
+                } });
+            }
+        }, [attachmentDraftManager.draftsLoading, getAttachmentDraftsSnapshot, keepGuardOnUserTextEdit, sessionAccountLifetime, sessionId]);
         // The approval cards' own source: an open ask there is said by its card, never as "Ready".
         const approvalAskWaiting = approvalRequests.some(request => request.approval.status === 'open');
         const startFailureCandidate = React.useMemo(() => {
@@ -8219,7 +8250,8 @@ export function useSessionComposerController({
                 composerRef={activeComposerRef}
                 composerReferenceHost={composerDropReferenceHost}
                 composerFileScope={companionAddress ? reviewScope : null}
-                cardNotice={embedded ? undefined : standstillNote}
+                cardNotice={activeComposerRef.kind === 'session' && hasUndeliveredFirstMessage ? <UndeliveredFirstMessageNotice />
+                    : embedded ? undefined : standstillNote}
                 value={pendingComposerTextSource ?? composerTextStore}
                 structuredInputPersistence={inputComposerPersistence.structuredInputPersistence}
                 mentionedSessionScope={isReadOnly || pendingComposerDocument || recipientState.sessionMessage || isEmbedWindowContext() ? null : sessionAccountScope}
@@ -9412,7 +9444,11 @@ export function useSessionComposerController({
                         let outboundHandoffLocalId: string | null = null;
                         let didRecordOutboundAccepted = false;
                         const recordOutboundAccepted = (localId = outboundHandoffLocalId, includesBrowserContext = true) => {
-                            if (localId) submissionResult = { ok: true, result: { status: 'accepted', localId } };
+                            if (localId) {
+                                submissionResult = { ok: true, result: { status: 'accepted', localId } };
+                                if (hasUndeliveredFirstMessage) clearUndeliveredFirstMessage({ scope: outboundAccountLifetime.scope,
+                                    sessionId, acceptedLocalId: localId });
+                            }
                             if (didRecordOutboundAccepted) return;
                             didRecordOutboundAccepted = true;
                             if (embedded === null && composerPresentationMountedRef.current && phoneAskSheet) {
@@ -9426,11 +9462,13 @@ export function useSessionComposerController({
                         };
                         // The draft's retained Send identity (the one `submitSessionDraft` already uses): a resend of the
                         // same draft rejoins its input instead of creating a second one when an acknowledgement was lost.
-                        const directSendAttempt = sendIntent?.preserveDraft || executionRunRecipient || (hasAttachments && !homePicturesAvailable)
+                        const directSendAttempt = sendIntent?.preserveDraft || executionRunRecipient
+                            || (hasAttachments && !homePicturesAvailable && !hasUndeliveredFirstMessage)
                             || resetStart || outboundDestination.kind === 'armedAgentContinuation' ? null : getOrCreateSessionMessagingDraftMutationAttempt({
                                 scope: outboundAccountLifetime.scope, sessionId,
                                 currentness: semanticDraftSnapshot.repositoryCurrentness, intent: { kind: 'send', target: sessionId },
                                 hasLocalPictureDrafts: hasHomePictureDrafts,
+                                ...(hasUndeliveredFirstMessage ? { attachmentSourceIds: submittedAttachmentDrafts.map(readAttachmentDraftSourceId) } : {}),
                             });
                         const sentMessage: SentMessageAddress = {
                             lifetime: acceptedOutboundAccountLifetime, sessionId,
