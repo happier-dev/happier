@@ -48,12 +48,21 @@ function authorSelection(
     return best;
 }
 
+type HostAnswer<Method extends keyof PluginUiHostApi> = Awaited<ReturnType<Extract<PluginUiHostApi[Method], (...args: never) => unknown>>>;
+type Applied = Extract<HostAnswer<'applyComposer'>, { status: 'applied' }>;
+export type AddOfficeSelectionResult =
+    | Exclude<HostAnswer<'readComposer'>, { status: 'ready' }>
+    | Exclude<HostAnswer<'applyComposer'>, Applied>
+    | (Applied & Readonly<{ focus: HostAnswer<'focusComposer'> | null }>)
+    | NonNullable<HostAnswer<'updateEntityDragDrop'>['outcome']>
+    | Readonly<{ status: 'cancelled' | 'composerUnavailable' }>;
+
 export async function addOfficeSelectionToMessage(
     host: Pick<PluginUiHostApi, 'activeComposer' | 'readComposer' | 'applyComposer' | 'focusComposer'>
         & Partial<Pick<PluginUiHostApi, 'updateEntityDragDrop'>>,
     selection: Omit<OfficeSelectionAttachmentValue, 'omittedCellCount'>,
     target?: SurfaceContext['target'] | Extract<ComposerRefV1, { kind: 'session' }>,
-) {
+): Promise<AddOfficeSelectionResult> {
     const composer = target === undefined
         ? await host.activeComposer()
         : target.kind === 'session'
