@@ -30,7 +30,7 @@ vi.mock('@/utils/platform/useViewportClass', async (importOriginal) => {
 });
 
 const { WorkflowFieldPair } = await import('../editor/WorkflowStepDataEditor');
-const { WorkflowSentenceRowsContext } = await import('../sentence/WorkflowSentenceChip');
+const { WorkflowSentenceRowsContext, WorkflowSentenceWhenHeadingContext } = await import('../sentence/WorkflowSentenceChip');
 const { WorkflowTriggerSentenceLines } = await import('./WorkflowTriggerSentenceLines');
 const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
 const { TriggerPluginEventRows } = await import('./TriggerPluginEventRows');
@@ -130,6 +130,23 @@ it('finds the triggers a webhook delivers by “webhook” and “address”', a
       expect(screen.getTextContent()).not.toContain('Report ready');
     }
   } finally { await screen.unmount(); }
+});
+
+it('starts without "When" under a heading that says it', async () => {
+  const lines = (headed: boolean, schedule: boolean) => <WorkflowSentenceWhenHeadingContext.Provider value={headed}>
+    <WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]} onAdd={() => {}} onStartsOpenChange={() => {}} editable
+      lines={schedule ? [{ key: 'nightly', startId: 'schedule', startTitle: 'On a schedule', detail: null, enabled: true, incomplete: false,
+        onSelectStart: () => {}, onRemove: () => {}, renderRows: () => null }] : []} />
+  </WorkflowSentenceWhenHeadingContext.Provider>;
+  for (const schedule of [true, false]) {
+    const plain = await renderScreen(lines(false, schedule));
+    expect(plain.getTextContent().toLowerCase()).toContain('when');
+    await plain.unmount();
+    const headed = await renderScreen(lines(true, schedule));
+    expect(headed.getTextContent().toLowerCase()).toContain(schedule ? 'on a schedule' : 'run now');
+    expect(headed.getTextContent().toLowerCase()).not.toContain('when');
+    await headed.unmount();
+  }
 });
 
 it('collapses the Input tab for a schedule and retains that trigger’s Settings and Output', async () => {

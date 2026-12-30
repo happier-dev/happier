@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => count === 1 ? '1 ja no és al conjunt' : `${count} ja no són al conjunt`,
     },
     settings: {
-        pullRequest: 'A la pull request', pullRequestNote: 'Publica el resultat a la pull request que ha iniciat l’execució. Els noms de les proves hi queden visibles.',
+        pullRequest: 'Publica el resultat a les pull requests', pullRequestNote: 'Publica el resultat a la pull request que ha iniciat l’execució. Els noms de les proves hi queden visibles.',
         repair: 'Cerca reparacions', repairNote: 'Quan una prova no troba un control de la pàgina, cerca el que l’ha substituït. Tu decideixes si es fa servir. Les execucions d’una pull request d’un fork o iniciades amb un token d’API no ho fan soles.',
         result: 'Resultat', posted: 'Es publica a la pull request.', postedWithNames: 'Es publica a la pull request, amb els noms de les proves fallides.', change: 'Canvia',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: 'L’aplicació tal com és',
         runsOn: 'S’executa a',
         when: 'Quan',
-        afterwards: 'Després de les proves',
+        afterwards: 'Després d’una execució',
         editSteps: 'Edita els passos',
         suitePage: 'Pàgina de la suite',
         name: 'Posa nom a aquesta suite',

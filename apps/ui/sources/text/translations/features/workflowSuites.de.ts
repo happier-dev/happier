@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => count === 1 ? '1 gehört nicht mehr zur Suite' : `${count} gehören nicht mehr zur Suite`,
     },
     settings: {
-        pullRequest: 'Pull Requests', pullRequestNote: 'Zeigt das Ergebnis am Pull Request, der den Lauf gestartet hat. Die Testnamen werden dort sichtbar.',
+        pullRequest: 'Ergebnis in Pull Requests posten', pullRequestNote: 'Zeigt das Ergebnis am Pull Request, der den Lauf gestartet hat. Die Testnamen werden dort sichtbar.',
         repair: 'Reparatur suchen', repairNote: 'Findet ein Test ein Bedienelement nicht mehr, wird das neue dafür gesucht. Ob es übernommen wird, entscheidest du. Bei Läufen für einen Pull Request aus einem Fork oder mit API-Token geschieht das nicht von selbst.',
         result: 'Ergebnis', posted: 'Erscheint am Pull Request.', postedWithNames: 'Erscheint am Pull Request, mit den Namen fehlgeschlagener Tests.', change: 'Ändern',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: 'Die App, wie sie ist',
         runsOn: 'Läuft auf',
         when: 'Wann',
-        afterwards: 'Nach den Tests',
+        afterwards: 'Nach einem Lauf',
         editSteps: 'Schritte bearbeiten',
         suitePage: 'Seite der Suite',
         name: 'Name der Suite',

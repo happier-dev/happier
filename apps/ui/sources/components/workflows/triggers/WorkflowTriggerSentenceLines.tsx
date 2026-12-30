@@ -22,6 +22,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import {
   WorkflowSentenceChip,
   WorkflowSentenceRowsContext,
+  WorkflowSentenceWhenHeadingContext,
   WorkflowSentenceUnit,
   WorkflowSentenceWord,
 } from '../sentence/WorkflowSentenceChip';
@@ -104,6 +105,7 @@ export function WorkflowTriggerSentenceLines(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const rows = React.useContext(WorkflowSentenceRowsContext);
+  const headed = React.useContext(WorkflowSentenceWhenHeadingContext);
   // The canvas keeps the clause as a sentence on a phone, but the trigger it opens still reads label over value there.
   const phone = useViewportClass() === 'compact';
   const [openLineKey, setOpenLineKey] = React.useState<string | null>(null);
@@ -150,11 +152,11 @@ export function WorkflowTriggerSentenceLines(
           <WorkflowSentenceUnit rowLabel={t('workflows.sentence.rows.when')}>
             <View style={[workflowSentenceStyles.line, workflowSentenceStyles.lineInUnit]}>
               <WorkflowSentenceWord>
-                {rows
+                {rows || headed
                   ? t('workflows.editor.runNow')
                   : t('workflows.triggers.card.manualSentence')}
               </WorkflowSentenceWord>
-              {props.editable ? addTrigger(t('workflows.sentence.orWhen')) : null}
+              {props.editable ? addTrigger(t(headed ? 'workflows.sentence.orMore' : 'workflows.sentence.orWhen')) : null}
             </View>
           </WorkflowSentenceUnit>
         </View>
@@ -169,7 +171,7 @@ export function WorkflowTriggerSentenceLines(
               word={
                 index > 0
                   ? t('workflows.sentence.or')
-                  : line.startIsClause ? undefined : t('workflows.sentence.when')
+                  : line.startIsClause || headed ? undefined : t('workflows.sentence.when')
               }
               rowLabel={
                 index === 0

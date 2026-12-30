@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => count === 1 ? '1 non fa più parte della suite' : `${count} non fanno più parte della suite`,
     },
     settings: {
-        pullRequest: 'Pull request', pullRequestNote: 'Pubblica il risultato sulla pull request che ha avviato l’esecuzione. Lì i nomi dei test diventano visibili.',
+        pullRequest: 'Pubblica il risultato sulle pull request', pullRequestNote: 'Pubblica il risultato sulla pull request che ha avviato l’esecuzione. Lì i nomi dei test diventano visibili.',
         repair: 'Cerca riparazioni', repairNote: 'Quando un test non trova più un controllo della pagina, cerca quello che lo ha sostituito. Decidi tu se usarlo. Le esecuzioni per una pull request da un fork o avviate con un token API non lo fanno da sole.',
         result: 'Risultato', posted: 'Pubblicato sulla pull request.', postedWithNames: 'Pubblicato sulla pull request, con i nomi dei test non superati.', change: 'Modifica',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: 'L’app così com’è',
         runsOn: 'Eseguita su',
         when: 'Quando',
-        afterwards: 'Dopo i test',
+        afterwards: 'Dopo un’esecuzione',
         editSteps: 'Modifica i passaggi',
         suitePage: 'Pagina della suite',
         name: 'Dai un nome a questa suite',

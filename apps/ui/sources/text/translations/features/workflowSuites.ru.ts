@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `Больше нет в наборе: ${count}`,
     },
     settings: {
-        pullRequest: 'Pull request', pullRequestNote: 'Публикует результат в pull request, который начал запуск. Там станут видны названия тестов.',
+        pullRequest: 'Публиковать результат в pull request', pullRequestNote: 'Публикует результат в pull request, который начал запуск. Там станут видны названия тестов.',
         repair: 'Искать исправления', repairNote: 'Если тест не находит элемент на странице, ищет тот, что его заменил. Использовать ли его, решаете вы. Запуски для pull request из форка или начатые с токеном API не делают этого сами.',
         result: 'Результат', posted: 'Публикуется в pull request.', postedWithNames: 'Публикуется в pull request, с названиями непройденных тестов.', change: 'Изменить',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: 'Приложение как есть',
         runsOn: 'Где выполняется',
         when: 'Когда',
-        afterwards: 'После тестов',
+        afterwards: 'После запуска',
         editSteps: 'Изменить шаги',
         suitePage: 'Страница набора',
         name: 'Назовите этот набор',

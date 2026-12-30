@@ -364,6 +364,8 @@ export function WorkflowFieldPair(props: Readonly<{
     trackKey: string;
     marker?: React.ReactNode;
     valueRef?: React.Ref<View>;
+    /** More than one only where the value is taller than the label, so no control moves. */
+    labelLines?: number;
     /**
      * `control`: the value is a field box with lines beneath it (a Machine's outcome), so the label reads level with the
      * box's first line rather than centred on the whole value (WF-ACCEPT-1118 item 9). `bindingLine`: that box stands on a
@@ -396,7 +398,7 @@ export function WorkflowFieldPair(props: Readonly<{
             >
                 {/* One line (lab BRIEF: one-line labels): a label longer than the column ends in an ellipsis rather than
                     pushing its control down a line. */}
-                <Text numberOfLines={1} style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
+                <Text numberOfLines={props.labelLines ?? 1} style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
                 {props.marker ?? null}
             </View>
             <View ref={props.valueRef} style={[workflowEditorStyles.actionFieldValue, stacked ? workflowEditorStyles.actionFieldValueStacked : null]}>

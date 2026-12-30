@@ -45,7 +45,7 @@ export function WorkflowSuiteSettingsFields(props: Readonly<{
                 <Switch testID={`${props.testIDPrefix}-${key}`} accessibilityLabel={label} accessibilityHint={note} value={on}
                     disabled={!props.editable} onValueChange={(next) => props.onChange(set(next, props.draftStore.get()))} />
                 <Text style={styles.note}>{note}</Text>
-            </View>);
+            </View>, 2);
     return (
         <>
             <View ref={anchor} collapsable={false}>

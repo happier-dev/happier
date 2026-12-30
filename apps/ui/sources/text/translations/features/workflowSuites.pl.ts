@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `Nie ma już w zestawie: ${count}`,
     },
     settings: {
-        pullRequest: 'Pull requesty', pullRequestNote: 'Publikuje wynik w pull requeście, który rozpoczął uruchomienie. Nazwy testów będą tam widoczne.',
+        pullRequest: 'Publikuj wynik w pull requestach', pullRequestNote: 'Publikuje wynik w pull requeście, który rozpoczął uruchomienie. Nazwy testów będą tam widoczne.',
         repair: 'Szukaj napraw', repairNote: 'Gdy test nie może znaleźć elementu strony, szuka tego, który go zastąpił. Ty decydujesz, czy go użyć. Uruchomienia dla pull requesta z forka lub rozpoczęte tokenem API nie robią tego same.',
         result: 'Wynik', posted: 'Publikowany w pull requeście.', postedWithNames: 'Publikowany w pull requeście, z nazwami niezaliczonych testów.', change: 'Zmień',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: 'Aplikacja bez zmian',
         runsOn: 'Działa na',
         when: 'Kiedy',
-        afterwards: 'Po testach',
+        afterwards: 'Po uruchomieniu',
         editSteps: 'Edytuj kroki',
         suitePage: 'Strona zestawu',
         name: 'Nazwij ten zestaw',

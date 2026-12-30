@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `${count} 个已不在测试集中`,
     },
     settings: {
-        pullRequest: '拉取请求', pullRequestNote: '将结果发布到启动本次运行的拉取请求。测试名称会在那里可见。',
+        pullRequest: '将结果发布到拉取请求', pullRequestNote: '将结果发布到启动本次运行的拉取请求。测试名称会在那里可见。',
         repair: '查找修复', repairNote: '当测试在页面上找不到某个控件时，会查找替代它的控件。是否采用由你决定。来自复刻的拉取请求或用 API 令牌启动的运行不会自动这样做。',
         result: '结果', posted: '发布到拉取请求。', postedWithNames: '发布到拉取请求，并附上未通过测试的名称。', change: '更改',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: '应用保持原样',
         runsOn: '运行位置',
         when: '何时运行',
-        afterwards: '测试之后',
+        afterwards: '运行之后',
         editSteps: '编辑步骤',
         suitePage: '套件页面',
         name: '为此套件命名',

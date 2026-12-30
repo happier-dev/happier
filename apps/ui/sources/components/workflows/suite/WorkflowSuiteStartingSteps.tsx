@@ -18,7 +18,7 @@ const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
 
 const WHEN = {
     before: 'workflowSuites.setup',
-    after: 'workflowSuites.page.afterwards',
+    after: 'workflowSuites.start.moment.afterAll',
     failed: 'workflows.map.whenRunFails',
     end: 'workflows.map.alwaysAtEnd',
 } as const satisfies Record<Exclude<SuiteStartingStep['when'], WorkflowBlock>, string>;

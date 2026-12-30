@@ -311,6 +311,15 @@ describe('workflow Add Action picker', () => {
         });
         expect(rows()).not.toContain(`selection-list:${step}:option:add-action:machines.command.run`);
     });
+    it('offers a suite every workflow but itself', async () => {
+        onTestFinished(await serveDefinitions('http://workflow-add-tests.test', ['checkout', 'nightly'].map(definitionId => ({ ...unavailableDefinition, definitionId }))));
+        const { Pressable } = await import('react-native');
+        const screen = await renderScreen(<WorkflowAddBlockMenu purpose="test" currentWorkflowRef="nightly" scopeLabel="Tests" testID="add" onAdd={vi.fn()}
+            renderTrigger={({ toggle }) => <Pressable testID="open" onPress={toggle} />} />);
+        await screen.pressByTestIdAsync('open');
+        await vi.waitFor(() => expect(screen.findByTestId('selection-list:test-root:option:add-workflow:checkout')).not.toBeNull());
+        expect(screen.findByTestId('selection-list:test-root:option:add-workflow:nightly')).toBeNull();
+    });
     it('finds a built-in workflow by name from the top-level search and inserts it (DESIGN-9 N45)', async () => {
         const onAdd = vi.fn();
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);

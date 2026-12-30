@@ -835,7 +835,7 @@ function WorkflowEditorIdentity(props: Readonly<{
     // The trigger owner's sentence leads the line, "When you press Run now" included (lab round 1116).
     const trigger = props.summaryTrigger;
     const summary = useWorkflowEditorSelector(props.draftStore, (draft) => props.band ? null
-        : props.suite ? joinWorkflowMeta([t('workflowSuites.page.testCount', { count: countSuiteTests(draft) }), trigger ?? undefined])
+        : props.suite ? countSuiteTests(draft) === 0 ? null : joinWorkflowMeta([t('workflowSuites.page.testCount', { count: countSuiteTests(draft) }), trigger ?? undefined])
             : formatWorkflowSummaryLine(draft, { trigger }));
     const description = joinWorkflowMeta([summary ?? undefined, ...(props.readOnlyFacts ?? [])]);
     const title = name.trim().length > 0 ? name : t('workflows.page.untitled');
@@ -2122,7 +2122,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 // recomposes (DESIGN.md "Phones recompose", owner 11-15 H2): the name and its summary keep the full
                 // width and the controls the page still draws (a built-in's Duplicate and session chooser) wrap
                 // beneath them, as the run page does.
-                ...(phoneNavigation ? {} : { actionsLayout: 'hang' as const }),
+                // A suite's one short line stands right under its name, beside the controls.
+                ...(phoneNavigation ? {} : { actionsLayout: suitePage ? 'inline' as const : 'hang' as const }),
                 // The save line is the header's status slot: wide, it sits under the actions at their width, its
                 // two lines reserved, so "Saved" against "Unsaved changes · Save" or a conflict sentence never
                 // changes the title's wrap or drops the controls off the title's line (FIN-DESIGN-ACCEPT-2 F5).

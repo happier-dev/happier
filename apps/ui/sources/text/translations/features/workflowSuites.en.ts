@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => count === 1 ? '1 is no longer in the suite' : `${count} are no longer in the suite`,
     },
     settings: {
-        pullRequest: 'Pull requests', pullRequestNote: 'Posts the result on the pull request that started the run. Test names become visible on the pull request.',
+        pullRequest: 'Post result on pull requests', pullRequestNote: 'Posts the result on the pull request that started the run. Test names become visible on the pull request.',
         repair: 'Look for repairs', repairNote: 'When a test can’t find a control on the page, looks for the one that replaced it. You decide whether to use it. Runs for a pull request from a fork or started with an API token don’t do this by themselves.',
         result: 'Result', posted: 'Posted on the pull request.', postedWithNames: 'Posted on the pull request, with the names of failed tests.', change: 'Change',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: 'The app as it is',
         runsOn: 'Runs on',
         when: 'When',
-        afterwards: 'After the tests',
+        afterwards: 'After a run',
         editSteps: 'Edit steps',
         suitePage: 'Suite page',
         name: 'Name this suite',

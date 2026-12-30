@@ -304,8 +304,10 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             ],
         };
         if (props.purpose === 'test') {
-            const tests = libraryOptions.filter((option) => option.purpose === 'test');
-            const others = libraryOptions.filter((option) => option.purpose !== 'test');
+            // A suite is no test of its own.
+            const offered = libraryOptions.filter((option) => option.ref !== props.currentWorkflowRef);
+            const tests = offered.filter((option) => option.purpose === 'test');
+            const others = offered.filter((option) => option.purpose !== 'test');
             const reading = library.status === 'loading' || library.loadingMore;
             const last = {
                 ...(libraryAction === undefined ? {} : { action: libraryAction }),
@@ -493,7 +495,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             optionPresentation="menu"
             // The editor's Add keeps one steady viewport across its submenus; the sentence's short verb list sizes
             // to its rows (lab builder:v:verbs) instead of hanging an empty box under four choices.
-            heightBehavior={props.purpose === 'verb' ? 'stabilizedContentHeight' : 'fixedToMaxHeight'}
+            heightBehavior={props.purpose === 'verb' || props.purpose === 'test' ? 'stabilizedContentHeight' : 'fixedToMaxHeight'}
             onSelect={() => {
                 // Each option's own `onSelect` is the action source and closes the menu.
             }}

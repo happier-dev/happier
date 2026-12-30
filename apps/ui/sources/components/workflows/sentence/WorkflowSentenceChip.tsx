@@ -218,6 +218,8 @@ export function WorkflowSentenceWord(
  * and Folder down the label track instead of wrapping prose. Wide hosts keep the prose.
  */
 export const WorkflowSentenceRowsContext = React.createContext(false);
+/** The clause stands under a heading that already says "When", so it starts without the word. */
+export const WorkflowSentenceWhenHeadingContext = React.createContext(false);
 /** Inside a labelled row's control column: its chips stay on that column. */
 const WorkflowSentenceRowControlContext = React.createContext(false);
 

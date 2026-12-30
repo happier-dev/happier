@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `${count}件はもうスイートにありません`,
     },
     settings: {
-        pullRequest: 'プルリクエスト', pullRequestNote: '実行を開始したプルリクエストに結果を投稿します。テスト名がそこに表示されます。',
+        pullRequest: '結果をプルリクエストに投稿', pullRequestNote: '実行を開始したプルリクエストに結果を投稿します。テスト名がそこに表示されます。',
         repair: '修復を探す', repairNote: 'テストがページの操作部品を見つけられないとき、代わりのものを探します。使うかどうかはあなたが決めます。フォークからのプルリクエストやAPIトークンで開始した実行では、自動では行いません。',
         result: '結果', posted: 'プルリクエストに投稿されます。', postedWithNames: '不合格のテスト名とともに、プルリクエストに投稿されます。', change: '変更',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: 'アプリをそのまま使用',
         runsOn: '実行場所',
         when: '実行タイミング',
-        afterwards: 'テストの後',
+        afterwards: '実行の後',
         editSteps: 'ステップを編集',
         suitePage: 'スイートのページ',
         name: 'スイートに名前を付ける',

@@ -152,8 +152,9 @@ export function WorkflowSuiteTests(props: Readonly<{
                 subtitleLines={0}
                 subtitleStyle={issue !== undefined && !lost ? { color: theme.colors.state.danger.textForeground } : undefined}
                 {...(depth === 0 ? {} : { treeIndentPx: depth * INDENT_PX })}
+                // A test nobody ran yet keeps the empty ring its result will fill.
                 icon={mark !== null && !lost ? <WorkflowRunStateMark presentation={mark} size={ICON_SIZE.sm} />
-                    : <Icon name={lost ? 'warning-circle' : WORKFLOW_BLOCK_KIND_GLYPH[block.kind]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />}
+                    : <Icon name={lost ? 'warning-circle' : test ? 'circle' : WORKFLOW_BLOCK_KIND_GLYPH[block.kind]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />}
                 detail={result?.words}
                 detailStyle={result?.failed ? { color: theme.colors.state.danger.textForeground } : undefined}
                 accessibilityLabel={[name, subtitle, mark?.label ?? null].filter(Boolean).join(' · ')}

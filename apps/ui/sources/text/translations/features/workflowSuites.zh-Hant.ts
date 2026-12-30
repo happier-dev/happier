@@ -67,7 +67,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `${count} 個已不在測試組中`,
     },
     settings: {
-        pullRequest: '拉取請求', pullRequestNote: '將結果發佈到啟動本次執行的拉取請求。測試名稱會在那裡可見。',
+        pullRequest: '將結果發佈到拉取請求', pullRequestNote: '將結果發佈到啟動本次執行的拉取請求。測試名稱會在那裡可見。',
         repair: '尋找修復', repairNote: '當測試在頁面上找不到某個控制項時，會尋找取代它的控制項。是否採用由你決定。來自分支複本的拉取請求或以 API 權杖啟動的執行不會自動這樣做。',
         result: '結果', posted: '發佈到拉取請求。', postedWithNames: '發佈到拉取請求，並附上未通過測試的名稱。', change: '變更',
     },
@@ -95,7 +95,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         asItIs: '應用程式保持原樣',
         runsOn: '執行位置',
         when: '何時執行',
-        afterwards: '測試之後',
+        afterwards: '執行之後',
         editSteps: '編輯步驟',
         suitePage: '套件頁面',
         name: '為此套件命名',

@@ -17,6 +17,7 @@ import type { WorkflowBlockEditActionContext } from '../editor/workflowBlockEdit
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { useWorkflowRunWindow, type WorkflowRunWindow } from '../library/workflowLibraryReads';
 import { isTerminalWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
+import { WorkflowSentenceWhenHeadingContext } from '../sentence/WorkflowSentenceChip';
 import { useWorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
 import { SHOWN_SUITE_RUNS, WorkflowSuiteLastRuns } from './WorkflowSuiteLastRuns';
 import { WorkflowSuiteStartingSteps } from './WorkflowSuiteStartingSteps';
@@ -93,7 +94,9 @@ export function WorkflowSuitePage(props: Readonly<{
                 <WorkflowSuiteStartingSteps draftStore={draftStore} issues={issues} onOpenStep={props.onOpenStep} testIDPrefix={`${prefix}-starting`} />
                 <ItemGroup title={t('workflowSuites.page.runsOn')} surface="none" constrainToContentWidth={false}>{props.place}</ItemGroup>
                 {props.triggers === undefined || props.triggers === null ? null : (
-                    <ItemGroup title={t('workflowSuites.page.when')} surface="none" constrainToContentWidth={false}>{props.triggers}</ItemGroup>
+                    <ItemGroup title={t('workflowSuites.page.when')} surface="none" constrainToContentWidth={false}>
+                        <WorkflowSentenceWhenHeadingContext.Provider value>{props.triggers}</WorkflowSentenceWhenHeadingContext.Provider>
+                    </ItemGroup>
                 )}
                 <ItemGroup title={t('workflowSuites.page.afterwards')} constrainToContentWidth={false}>
                     <Item testID={`${prefix}-pull-requests`} title={t('workflowSuites.settings.pullRequest')}

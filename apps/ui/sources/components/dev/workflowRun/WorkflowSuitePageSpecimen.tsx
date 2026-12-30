@@ -10,6 +10,7 @@ import type { WorkflowRunWindow } from '@/components/workflows/library/workflowL
 import { WorkflowEditorBody, type WorkflowEditorView } from '@/components/workflows/screens/WorkflowEditorBody';
 import { WorkflowSuiteLastRuns } from '@/components/workflows/suite/WorkflowSuiteLastRuns';
 import { WorkflowSuiteTests } from '@/components/workflows/suite/WorkflowSuiteTests';
+import { formatTriggerSetSentence } from '@/components/workflows/triggers/formatTriggerSummary';
 import { WorkflowTriggerSection } from '@/components/workflows/triggers/WorkflowTriggerSection';
 import { EMPTY_WORKFLOW_TRIGGER_DRAFT, type WorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -99,7 +100,7 @@ function EditorScene({ scene }: Readonly<{ scene: Scene }>) {
             projectMachines={[MACHINE]} onChangeProjectTarget={() => {}} composerScope={{ kind: 'machine', machineId: MACHINE.id }}
             selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}} view={view} onChangeView={setView}
             {...(editable ? { onSave: () => {} } : { documentPresentation: { editable: false } })} onRunNow={() => {}}
-            onEditWithAgent={editable ? () => {} : undefined} triggersSummary={scene === 'new' ? 'When you press Run now' : 'Every day at 02:00'}
+            onEditWithAgent={editable ? () => {} : undefined} triggersSummary={formatTriggerSetSentence(scene === 'new' ? [] : NIGHTLY.triggers)}
             triggersSection={<WorkflowTriggerSection {...section} />}
             triggersSentence={<WorkflowTriggerSection {...section} presentation="sentence" />} />
     );
