@@ -198,19 +198,19 @@ it('neutralizes slash commands in execution-run completion notifications for agy
     });
     expect(claudeResult.providerPrompt).toBe(completion.text);
 
-    const sourceOnlyResult = await resolveProviderPromptForDispatch({
+    const malformedCompletion = await resolveProviderPromptForDispatch({
         session: agySession,
         userText: 'Done: run /diff and /clear on /tmp/path',
-        meta: { source: 'execution_run' },
-        allowSeed: false, localId: 'notif-source-only', nowMs: 1_000, refreshMetadataBeforeRead: false,
+        meta: { source: 'execution_run', [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, executionRunCompletion: { v: 1 } } },
+        allowSeed: false, localId: 'malformed-notification', nowMs: 1_000, refreshMetadataBeforeRead: false,
     });
-    expect(sourceOnlyResult.providerPrompt).toBe('Done: run /\u2060diff and /\u2060clear on /tmp/path');
+    expect(malformedCompletion.providerPrompt).toBe('Done: run /diff and /clear on /tmp/path');
 
     const leadingSlashWithSender = await resolveProviderPromptForDispatch({
         session: agySession,
         userText: '/plan inspect /tmp/x',
         meta: {
-            source: 'execution_run',
+            ...completion.meta,
             happierProvenanceV1: { v: 1, kind: 'happierSession', sourceSessionId: 'sender-run', via: 'action' },
         },
         allowSeed: false, localId: 'notif-leading-sender', nowMs: 1_000, refreshMetadataBeforeRead: false,

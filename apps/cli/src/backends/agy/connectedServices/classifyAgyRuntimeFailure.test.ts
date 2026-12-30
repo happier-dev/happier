@@ -85,48 +85,51 @@ describe('Antigravity native turn-failure classification', () => {
   });
 
   it('fails the turn on a native failure chunk and reports the selected account to daemon recovery', async () => {
-    const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-runtime-recovery-'));
-    daemonBoundary.outboxRoot = outboxRoot;
-    const reports: unknown[] = [];
-    const sent: unknown[] = [];
-    const failedIssues: SessionRuntimeIssueV1[] = [];
-    const lifecycle = createSessionTurnLifecycle({ sessionId: 'agy-selected-recovery', enqueueSessionTurn: async (mutation) => {
-      if (mutation.action === 'fail' && mutation.issue) failedIssues.push(mutation.issue);
-    } });
-    daemonBoundary.notify.mockImplementation(async (body: unknown) => {
-      reports.push(body);
-      return { ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: 'antigravity' } };
-    });
-    const backend = createFakeAcpRuntimeBackend();
-    const runtime = createTestAcpRuntime({ provider: 'agy', directory: '/tmp', happierSessionId: 'agy-selected-recovery',
-      processEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'group', serviceId: 'antigravity', groupId: 'selected-pool', activeProfileId: 'selected-profile', fallbackProfileId: 'fallback', generation: 7, credentialRevision: 'csr_abcdefghijklmnopqrstuv' }]) },
-      session: createBasicSessionClientWithOverrides({ sessionTurnLifecycle: lifecycle, sendAgentMessage: (provider, body) => { sent.push(body); void lifecycle.observeAcpLifecycleMarker({ provider, body }).pendingWrite; } }),
-      messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {}, ensureBackend: async () => backend,
-      hooks: await agent.getAcpRuntimeTurnHooks?.() });
-    try {
-      await runtime.startOrLoad({ resumeId: null });
-      runtime.beginTurn();
-      backend.emit({ type: 'model-output', textDelta: 'I will inspect the repository.' });
-      backend.emit({ type: 'model-output', textDelta: QUOTA_FAILURE });
-      const error = await runtime.sendPrompt('continue').then(() => null, (failure: unknown) => failure);
-      expect(error).toBeInstanceOf(Error);
-      await runtime.failTurn(error);
-      await runtime.flushTurn();
-      await expect.poll(() => reports.length).toBe(1);
-      expect(reports[0]).toMatchObject({ sessionId: 'agy-selected-recovery', classification: {
-        kind: 'usage_limit', serviceId: 'antigravity', profileId: 'selected-profile', groupId: 'selected-pool', groupGeneration: 7,
-        credentialRevision: 'csr_abcdefghijklmnopqrstuv',
-        runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(failedIssues[0]!),
+    await withConversationStore([[14, 'user input'], [15, 'partial answer'], [ERROR_STEP, RECORDED_QUOTA_ERROR]], async (geminiHome) => {
+      const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-runtime-recovery-'));
+      daemonBoundary.outboxRoot = outboxRoot;
+      const reports: unknown[] = [];
+      const sent: unknown[] = [];
+      const failedIssues: SessionRuntimeIssueV1[] = [];
+      const lifecycle = createSessionTurnLifecycle({ sessionId: 'agy-selected-recovery', enqueueSessionTurn: async (mutation) => {
+        if (mutation.action === 'fail' && mutation.issue) failedIssues.push(mutation.issue);
       } });
-      expect(sent).toContainEqual(expect.objectContaining({ type: 'turn_failed', issue: expect.objectContaining({ source: 'usage_limit' }) }));
-    } finally {
-      await runtime.reset();
-      await rm(outboxRoot, { recursive: true, force: true });
-    }
+      daemonBoundary.notify.mockImplementation(async (body: unknown) => {
+        reports.push(body);
+        return { ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: 'antigravity' } };
+      });
+      const backend = createFakeAcpRuntimeBackend();
+      const runtime = createTestAcpRuntime({ provider: 'agy', directory: '/tmp', happierSessionId: 'agy-selected-recovery',
+        processEnv: { GEMINI_HOME: geminiHome, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'group', serviceId: 'antigravity', groupId: 'selected-pool', activeProfileId: 'selected-profile', fallbackProfileId: 'fallback', generation: 7, credentialRevision: 'csr_abcdefghijklmnopqrstuv' }]) },
+        session: createBasicSessionClientWithOverrides({ sessionTurnLifecycle: lifecycle, sendAgentMessage: (provider, body) => { sent.push(body); void lifecycle.observeAcpLifecycleMarker({ provider, body }).pendingWrite; } }),
+        messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {}, ensureBackend: async () => backend,
+        hooks: await agent.getAcpRuntimeTurnHooks?.() });
+      try {
+        await runtime.startOrLoad({ resumeId: null });
+        runtime.beginTurn();
+        backend.emit({ type: 'model-output', textDelta: 'I will inspect the repository.' });
+        backend.emit({ type: 'model-output', textDelta: QUOTA_FAILURE });
+        const error = await runtime.sendPrompt('continue').then(() => null, (failure: unknown) => failure);
+        expect(error).toBeInstanceOf(Error);
+        await runtime.failTurn(error);
+        await runtime.flushTurn();
+        await expect.poll(() => reports.length).toBe(1);
+        expect(reports[0]).toMatchObject({ sessionId: 'agy-selected-recovery', classification: {
+          kind: 'usage_limit', serviceId: 'antigravity', profileId: 'selected-profile', groupId: 'selected-pool', groupGeneration: 7,
+          credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+          runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(failedIssues[0]!),
+        } });
+        expect(sent).toContainEqual(expect.objectContaining({ type: 'turn_failed', issue: expect.objectContaining({ source: 'usage_limit' }) }));
+      } finally {
+        await runtime.reset();
+        await rm(outboxRoot, { recursive: true, force: true });
+      }
+    });
   });
 
   it.each([
     ['a quoted quota message', 'The CLI says: You have exhausted your quota on this model.'],
+    ['a quoted terminal quota line', 'The warning I was asked to explain is:\n⚠ You have exhausted your quota on this model.\n'],
     ['a warning sign followed by more answer text', '⚠ You have exhausted your quota on this model.\nHere is how to fix the code.'],
     // CLI notice line (changelog), not a failure: the turn itself finished.
     ['the plugin sign-in notice', 'Done.\n⚠ The Linear plugin needs you to sign in. Open /plugin to sign in.\n'],

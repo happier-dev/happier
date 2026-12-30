@@ -42,7 +42,7 @@ export function readAgyTurnErrorRecord(processEnv: NodeJS.ProcessEnv, conversati
       database.close();
     }
   } catch (error) {
-    // The failure chunk alone still fails the turn; only the detail it lacks is lost.
+    // The failure classifier can still recognize a standalone warning without the store.
     logger.warn('[agy] Could not read the failed turn from the conversation store', error);
     return null;
   }

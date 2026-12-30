@@ -149,37 +149,27 @@ describe('agyRestrictedSettingsOverlay', () => {
     });
   });
 
-  it.each([
-    { label: 'missing settings.json', contents: null },
-    { label: 'corrupt JSON', contents: '{broken' },
-    { label: 'JSON null', contents: 'null' },
-    { label: 'JSON array', contents: '["not-an-object"]' },
-  ])('falls back to a strict empty base when user settings is $label', async ({ contents }) => {
-    await withTempDir('agy-overlay-fallback-', async (profileDir) => {
-      const appDataDir = join(profileDir, 'antigravity-cli');
-      if (contents !== null) {
-        await mkdir(appDataDir, { recursive: true });
-        await writeFile(join(appDataDir, 'settings.json'), contents);
-      }
-
-      const overlay = await createAgyRestrictedSettingsOverlay({
-        profileDir,
-        restriction: 'no_tools',
-      });
+  it('uses the restricted defaults when settings.json does not exist', async () => {
+    await withTempDir('agy-overlay-missing-', async (profileDir) => {
+      const overlay = await createAgyRestrictedSettingsOverlay({ profileDir, restriction: 'no_tools' });
       try {
-        const overlaid = JSON.parse(await readFile(join(overlay.overlayDir, 'settings.json'), 'utf8'));
-        expect(overlaid).toEqual({
-          agentMode: '',
+        expect(JSON.parse(await readFile(join(overlay.overlayDir, 'settings.json'), 'utf8'))).toMatchObject({
           toolPermission: 'strict',
-          permissions: {
-            allow: [],
-            ask: ['mcp(*)'],
-            deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)'],
-          },
+          permissions: { allow: [], deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)'] },
         });
       } finally {
         await overlay.cleanup();
       }
+    });
+  });
+
+  it.each(['{broken', 'null', '["not-an-object"]'])('refuses to create an overlay for invalid settings %s', async (contents) => {
+    await withTempDir('agy-overlay-invalid-', async (profileDir) => {
+      const appDataDir = join(profileDir, 'antigravity-cli');
+      await mkdir(appDataDir, { recursive: true });
+      await writeFile(join(appDataDir, 'settings.json'), contents);
+
+      await expect(createAgyRestrictedSettingsOverlay({ profileDir, restriction: 'no_tools' })).rejects.toThrow();
     });
   });
 });

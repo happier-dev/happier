@@ -1,4 +1,5 @@
 import {
+    ExecutionRunCompletionV1Schema,
     HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
     MENTION_BOUNDS,
     sanitizeMentionRefsV1,
@@ -84,10 +85,9 @@ function countInboundReferences(meta: unknown): number {
 function isExecutionRunCompletionMeta(meta: unknown): boolean {
     if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
     const record = meta as Record<string, unknown>;
-    if (record.source === 'execution_run') return true;
     const envelope = record[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1];
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return false;
-    return (envelope as Record<string, unknown>).executionRunCompletion != null;
+    return ExecutionRunCompletionV1Schema.safeParse((envelope as Record<string, unknown>).executionRunCompletion).success;
 }
 
 export type ResolvedProviderPromptForDispatch = Readonly<{

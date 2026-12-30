@@ -21,13 +21,13 @@ describe('effectiveProcessEnv', () => {
     expect(normalizeEnvVarKeyForPlatform('  GEMINI_HOME  ', 'win32')).toBe('gemini_home');
   });
 
-  it('deletes unsetEnv keys case-insensitively and trims whitespace to match AcpBackend.buildSpawnEnv', () => {
+  it('deletes exactly the named keys on POSIX and all matching spellings on Windows', () => {
     const env: NodeJS.ProcessEnv = { GEMINI_HOME: '/a', gemini_home: '/b', KEEP: '1' };
-    deleteEnvVarKeys(env, ['  GEMINI_HOME  ', '']);
-    expect(env).toEqual({ KEEP: '1' });
+    deleteEnvVarKeys(env, ['  GEMINI_HOME  ', ''], 'linux');
+    expect(env).toEqual({ gemini_home: '/b', KEEP: '1' });
 
     const mixedEnv: NodeJS.ProcessEnv = { GEMINI_HOME: '/a', Gemini_Home: '/b', KEEP: '1' };
-    deleteEnvVarKeys(mixedEnv, [' gemini_home ']);
+    deleteEnvVarKeys(mixedEnv, [' gemini_home '], 'win32');
     expect(mixedEnv).toEqual({ KEEP: '1' });
   });
 

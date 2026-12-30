@@ -10,19 +10,20 @@ export function normalizeEnvVarKeyForPlatform(
   return platform === 'win32' ? trimmed.toLowerCase() : trimmed;
 }
 
-/** Delete any key in `env` matching `keys` (trimmed, case-insensitive, matching `AcpBackend.buildSpawnEnv`). */
+/** Remove inherited variables using the same key identity as explicit overrides. */
 export function deleteEnvVarKeys(
   env: NodeJS.ProcessEnv,
   keys: readonly string[] | undefined,
+  platform: NodeJS.Platform = process.platform,
 ): void {
   const normalizedKeys = new Set(
     (keys ?? [])
-      .map((key) => key.trim().toLowerCase())
+      .map((key) => normalizeEnvVarKeyForPlatform(key, platform))
       .filter((key) => key.length > 0),
   );
   if (normalizedKeys.size === 0) return;
   for (const key of Object.keys(env)) {
-    if (normalizedKeys.has(key.trim().toLowerCase())) {
+    if (normalizedKeys.has(normalizeEnvVarKeyForPlatform(key, platform))) {
       delete env[key];
     }
   }
@@ -59,7 +60,7 @@ export function applyEnvVarOverrides(
 
 /**
  * Resolve the effective child-process environment matching `AcpBackend.buildSpawnEnv`:
- * clone `baseEnv`, strip any key listed in `unsetEnv` (trimmed, case-insensitive), and then
+ * clone `baseEnv`, strip keys listed in `unsetEnv` using platform key identity, and then
  * apply explicit `overrides` (deleting keys mapped to `undefined`).
  */
 export function buildEffectiveProcessEnv(
@@ -69,6 +70,6 @@ export function buildEffectiveProcessEnv(
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const effective: NodeJS.ProcessEnv = { ...baseEnv };
-  deleteEnvVarKeys(effective, unsetEnv);
+  deleteEnvVarKeys(effective, unsetEnv, platform);
   return applyEnvVarOverrides(effective, overrides, platform);
 }

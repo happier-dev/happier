@@ -79,18 +79,15 @@ export function buildAgyRestrictedSettings(
   };
 }
 
-async function readUserSettingsBestEffort(settingsPath: string): Promise<Record<string, unknown>> {
+async function readUserSettings(settingsPath: string): Promise<Record<string, unknown>> {
   try {
     const raw = (await readFile(settingsPath, 'utf8')).replace(/^\uFEFF/, '');
-    return asPlainObject(JSON.parse(raw)) ?? {};
+    const settings = asPlainObject(JSON.parse(raw));
+    if (!settings) throw new Error('Expected a settings object');
+    return settings;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      logger.debug('[agy] Could not read user settings.json for restricted overlay; using empty base', {
-        settingsPath,
-        error,
-      });
-    }
-    return {};
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return {};
+    throw new Error(`Could not read Antigravity settings for a restricted execution run: ${settingsPath}`, { cause: error });
   }
 }
 
@@ -108,7 +105,7 @@ export async function createAgyRestrictedSettingsOverlay(params: Readonly<{
   cleanup: () => Promise<void>;
 }>> {
   const appDataDir = join(params.profileDir, AGY_APP_DATA_DIR);
-  const baseSettings = await readUserSettingsBestEffort(join(appDataDir, 'settings.json'));
+  const baseSettings = await readUserSettings(join(appDataDir, 'settings.json'));
   const overlaid = buildAgyRestrictedSettings(baseSettings, params.restriction);
   const cliDirName = `.happier-run-${randomUUID()}`;
   const overlayDir = join(appDataDir, cliDirName);

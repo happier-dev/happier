@@ -90,7 +90,7 @@ import {
 import { createAcpRequestFailureLogRecord, withRetry } from './withRetry';
 import { nodeToWebStreams } from './nodeToWebStreams';
 import { buildAcpSpawnSpec } from './acpSpawn';
-import { applyEnvVarOverrides, deleteEnvVarKeys } from '@/runtime/isolation/effectiveProcessEnv';
+import { applyEnvVarOverrides, buildEffectiveProcessEnv, deleteEnvVarKeys } from '@/runtime/isolation/effectiveProcessEnv';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import {
   pickPermissionOutcome,
@@ -1657,9 +1657,7 @@ export class AcpBackend implements AgentBackend {
   }
 
   private buildSpawnEnv(launchUnsetEnv: readonly string[] = []): NodeJS.ProcessEnv {
-    const inheritedEnv: NodeJS.ProcessEnv = { ...process.env };
-    deleteEnvVarKeys(inheritedEnv, this.options.unsetEnv);
-    const env = applyEnvVarOverrides(inheritedEnv, this.options.env);
+    const env = buildEffectiveProcessEnv(process.env, this.options.env, this.options.unsetEnv);
     deleteEnvVarKeys(env, launchUnsetEnv);
     return env;
   }

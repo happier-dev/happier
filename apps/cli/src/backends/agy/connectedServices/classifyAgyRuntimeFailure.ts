@@ -175,8 +175,8 @@ function modelAnsweredBeforeFailure(turnText: string | undefined, failureLine: s
 }
 
 /**
- * Fail the turn on the CLI's terminal failure chunk or a `refusal`; quoted or discussed text never
- * fails a turn. A failure no known message describes fails as a generic provider error.
+ * Fail on a refusal or the CLI's terminal failure chunk. A warning after assistant text also
+ * needs a native error record for this turn, since an ordinary reply can end in a warning quote.
  */
 export function classifyAgyAssistantTurnFailure(params: Readonly<{
   text: string; lastMessageText?: string; turnText?: string; processEnv?: NodeJS.ProcessEnv; stopReason?: StopReason | null; providerSessionId?: string | null;
@@ -189,10 +189,13 @@ export function classifyAgyAssistantTurnFailure(params: Readonly<{
   const selection = findConnectedServiceChildSelection(processEnv, 'antigravity');
   const message = chunk ?? 'Antigravity refused the turn (exhausted quota).';
   const record = readAgyTurnErrorRecord(processEnv, params.providerSessionId ?? null);
+  const answeredBeforeWarning = chunk !== undefined
+    && modelAnsweredBeforeFailure(params.turnText ?? params.text, chunk);
+  if (answeredBeforeWarning && !record && !refusal) return null;
   const classification = classifyAgyFailureEvidence({ message, record, refusal, selection });
   const transient = !classification && !refusal && chunk !== undefined
     && NOT_FOUND_FAILURE.test(record ? `${chunk}\n${record}` : chunk)
-    && modelAnsweredBeforeFailure(params.turnText, chunk);
+    && answeredBeforeWarning;
   return new AgyTurnFailure(message, classification ?? undefined, transient ? TRANSIENT_NOT_FOUND_CONTINUATION : undefined);
 }
 
