@@ -1954,13 +1954,15 @@ describe('Work selected controls', () => {
         const { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
         const { useWorkStops, readWorkStopView } = await import('./workStops');
         const { readSelectedWorkStopTarget } = await import('./selectedWorkStop');
+        const { WorkGoOnLine } = await import('./WorkGoOnLine');
         let controls!: ReturnType<typeof useWorkStops>;
         let rows!: NonNullable<ReturnType<typeof useSessionWorkSources>>['projection']['sessions'];
         function ControlsProbe() {
             controls = useWorkStops();
             rows = useSessionWorkSources()!.projection.sessions;
-            return null;
+            return <WorkGoOnLine groups={{ needsYou: [], working: [], recent: rows, archived: [] }} />;
         }
+        const runnerInUse = 'This conversation already has another session runner.';
         const stopRelease = createDeferred<void>();
         const stops: string[] = [];
         const opens: string[] = [];
@@ -1976,6 +1978,7 @@ describe('Work selected controls', () => {
         let beta = helper('beta');
         let gamma = helper('gamma');
         let delta = { ...helper('delta'), latestTurnStatus: undefined };
+        let epsilon = helper('epsilon');
         const accountId = 'work-owner';
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-stop-observations.test', serverIdentityId: serverId, accountId,
@@ -1984,7 +1987,7 @@ describe('Work selected controls', () => {
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-                const session = [alpha, beta, gamma, delta].find(row => path === `/v2/sessions/${row.id}`);
+                const session = [alpha, beta, gamma, delta, epsilon].find(row => path === `/v2/sessions/${row.id}`);
                 if (session) {
                     const fixture = createPlainSessionByIdResponseFixture(session);
                     return Response.json({ session: { ...fixture.session, runtimePlacement: session.runtimePlacement, latestTurnId: session.latestTurnId } });
@@ -2002,9 +2005,17 @@ describe('Work selected controls', () => {
                     const original = admittedMessages.get(input.localId);
                     if (original) {
                         expect(message).toEqual(original);
+                        // A message the Home closed can't be sent again under the same identity.
+                        if (input.sessionId === 'epsilon') return reply({ ok: true, result: { status: 'rejected', code: 'session_input_invalid' } });
                         return reply({ ok: true, result: { status: 'alreadyAccepted', localId: input.localId } });
                     }
+                    const firstForEpsilon = input.sessionId === 'epsilon' && ![...admittedMessages.values()].some(sent => sent.sessionId === 'epsilon');
                     admittedMessages.set(input.localId, message);
+                    if (firstForEpsilon) return reply({ ok: true, result: {
+                        status: 'failed', localId: input.localId, code: 'resume_failed', admissionResult: { status: 'accepted', localId: input.localId },
+                        errorDetail: { kind: 'launch_error', code: 'INVALID_REQUEST', message: runnerInUse },
+                    } });
+                    if (input.sessionId === 'epsilon') return reply({ ok: true, result: { status: 'accepted', localId: input.localId } });
                     return reply({ ok: false, errorCode: 'outcome_unknown', error: 'The send reply did not arrive', effectAttempted: true });
                 }
                 const { sessionId } = getActionSpec(actionId).inputSchema.parse(envelope.input);
@@ -2025,7 +2036,7 @@ describe('Work selected controls', () => {
             }),
         });
         serverId = connection.serverId;
-        const apply = () => storage.setState({ sessions: { lead: { ...lead, serverId }, alpha: { ...alpha, serverId }, beta: { ...beta, serverId }, gamma: { ...gamma, serverId }, delta: { ...delta, serverId } },
+        const apply = () => storage.setState({ sessions: { lead: { ...lead, serverId }, alpha: { ...alpha, serverId }, beta: { ...beta, serverId }, gamma: { ...gamma, serverId }, delta: { ...delta, serverId }, epsilon: { ...epsilon, serverId } },
             sessionListRowsByServerId: {}, sessionMessages: { lead: createSessionMessagesFixture({ isLoaded: true }) } });
         apply();
         const screen = await renderScreen(<WorkHost serverId={serverId} showWork={false}><ControlsProbe /></WorkHost>, {
@@ -2034,14 +2045,15 @@ describe('Work selected controls', () => {
         try {
             await waitForHomeGovernance(() => {
                 expect(controls.lead).not.toBeNull();
-                expect(rows).toHaveLength(4);
+                expect(rows).toHaveLength(5);
             });
-            const keys = ['session:alpha', 'session:beta', 'session:gamma', 'session:delta'];
+            const keys = ['session:alpha', 'session:beta', 'session:gamma', 'session:delta', 'session:epsilon'];
             const stopTarget = (key: string) => readSelectedWorkStopTarget(rows.find(row => row.key === key)!, controls.lead!);
             await act(async () => controls.stop(keys.flatMap(key => stopTarget(key) ?? [])));
             await waitForHomeGovernance(() => expect(controls.records.get(keys[0])).toMatchObject({ status: 'done' }));
             await waitForHomeGovernance(() => expect(controls.records.get(keys[2])).toMatchObject({ status: 'done' }));
             await waitForHomeGovernance(() => expect(controls.records.get(keys[3])).toMatchObject({ status: 'done' }));
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[4])).toMatchObject({ status: 'done' }));
             expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('stopping');
             expect(controls.stoppedHelpers).toEqual([]);
             await act(async () => {
@@ -2063,23 +2075,31 @@ describe('Work selected controls', () => {
                 alpha = { ...alpha, metadata: { ...alpha.metadata!, lifecycleState: 'stopped' } };
                 beta = { ...beta, manager: { sessionId: 'another-lead' } };
                 delta = { ...delta, active: false, presence: 1, metadata: { ...delta.metadata!, lifecycleState: 'stopped' } };
+                epsilon = { ...epsilon, active: false, presence: 1, latestTurnStatus: undefined, metadata: { ...epsilon.metadata!, lifecycleState: 'stopped' } };
                 gamma = { ...gamma, active: false, presence: 1, latestTurnStatus: undefined, latestTurnId: 'gamma-B', latestTurnStatusObservedAt: Date.now(),
                     metadata: { ...gamma.metadata!, lifecycleState: 'stopped' } };
                 apply();
             });
             expect(controls.retryable(keys)).toEqual([]);
-            await waitForHomeGovernance(() => expect(controls.stoppedHelpers.map(row => row.key)).toEqual([keys[0], keys[3]]));
+            await waitForHomeGovernance(() => expect(controls.stoppedHelpers.map(row => row.key)).toEqual([keys[0], keys[3], keys[4]]));
             await act(async () => expect(await controls.goOn(keys)).toMatchObject([
                 { target: { sessionId: 'alpha' }, status: 'unconfirmed' },
                 { target: { sessionId: 'delta' }, status: 'done' },
+                { target: { sessionId: 'epsilon' }, status: 'refused' },
             ]));
+            expect(screen.getTextContent()).toContain(runnerInUse);
             expect(opens).toEqual(['delta']);
             expect([...admittedMessages.values()]).toEqual([
                 { sessionId: 'alpha', message: expect.any(String), requestId: expect.any(String) },
+                { sessionId: 'epsilon', message: expect.any(String), requestId: expect.any(String) },
             ]);
-            await act(async () => expect(await controls.goOn(keys)).toMatchObject([{ target: { sessionId: 'alpha' }, status: 'done' }]));
+            await act(async () => expect(await controls.goOn(keys)).toMatchObject([
+                { target: { sessionId: 'alpha' }, status: 'done' },
+                { target: { sessionId: 'epsilon' }, status: 'done' },
+            ]));
             await act(async () => expect(await controls.goOn(keys)).toEqual([]));
-            expect(admittedMessages.size).toBe(1);
+            // The uncertain send kept its identity; the closed one went on as a new message.
+            expect([...admittedMessages.values()].map(message => message.sessionId)).toEqual(['alpha', 'epsilon', 'epsilon']);
         } finally {
             stopRelease.resolve();
             await screen.unmount();

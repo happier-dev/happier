@@ -25,7 +25,8 @@ export function WorkGoOnLine(props: Readonly<{ groups: WorkStateGroups }>) {
         const outcome = goOnOutcomes.get(key);
         if (outcome?.status === 'unconfirmed') return [t('stepIn.noAnswer')];
         return outcome?.status === 'refused' ? [resolveActionExecutionErrorMessage(
-            { code: outcome.code, message: outcome.reason, failureCause: outcome.failureCause }, t('common.requestFailed'),
+            { code: outcome.code, message: outcome.reason, failureCause: outcome.failureCause },
+            outcome.reason && outcome.reason !== outcome.code ? outcome.reason : t('session.resumeFailed'),
         )] : [];
     }));
     const only = keys.length === 1

@@ -17,12 +17,12 @@ import { useSessionReachableMachineTarget } from '@/components/sessions/model/us
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { hasProjectedActiveTurn } from '@/sync/domains/session/attention/runtimePresentation';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationControl } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { getStorage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { resolveSessionSpawnErrorDetailFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
@@ -73,25 +73,33 @@ export function readWorkStopView(item: WorkItem, record: WorkStopRecord | undefi
 
 type WorkGoOnTarget = SelectedWorkStopTarget & Readonly<{ kind: 'session' }>;
 export type WorkGoOnOutcome = SelectedTargetOutcome<WorkGoOnTarget>;
+/** Why the helper's agent did not start, in the words every Resume control uses. */
+function describeStartFailure(errorDetail: unknown): string {
+    const failure = resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail }, t('session.resumeFailed'));
+    return 'message' in failure ? failure.message : t('session.resumeFailed');
+}
+
 function readGoOnSendOutcome(target: WorkGoOnTarget, result: unknown): WorkGoOnOutcome {
     const receipt = SessionMessageSendResultV1Schema.safeParse(result);
     if (!receipt.success) return { target, status: 'unconfirmed', code: 'invalid_action_output' };
     const sent = receipt.data;
     if (sent.status === 'accepted' || sent.status === 'alreadyAccepted') {
         if (!('startFailure' in sent)) return { target, status: 'done' };
-        return {
-            target, status: 'refused', code: 'resume_failed',
-            reason: resolveSessionSpawnErrorDetailFailureMessage(sent.startFailure) ?? t('common.requestFailed'),
-        };
+        return { target, status: 'refused', code: 'resume_failed', reason: describeStartFailure(sent.startFailure) };
     }
     if (sent.status === 'replied') return { target, status: 'done' };
     if (sent.status === 'outcomeUnknown') return { target, status: 'unconfirmed', code: sent.code };
-    const reason = sent.status === 'failed' && 'errorDetail' in sent
-        ? resolveSessionSpawnErrorDetailFailureMessage(sent.errorDetail) : null;
     return {
-        target, status: 'refused', code: sent.code, reason: reason ?? sent.code,
+        target, status: 'refused', code: sent.code,
+        ...(sent.code === 'resume_failed' ? { reason: describeStartFailure(sent.errorDetail) } : {}),
         ...('failureCause' in sent ? { failureCause: sent.failureCause } : {}),
     };
+}
+
+/** The Home settled this message without a start, so its identity can't be sent again: the next press is a new message. */
+function isClosedMessage(result: unknown): boolean {
+    const sent = SessionMessageSendResultV1Schema.safeParse(result);
+    return sent.success && (sent.data.status === 'failed' || sent.data.status === 'cancelled');
 }
 
 export type StoppedWorkHelper = Readonly<{ key: string; stoppedAtMs: number }>;
@@ -241,6 +249,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             publish(record, { target, status: 'pending' });
             return [(async (): Promise<WorkGoOnOutcome> => {
                 let outcome: WorkGoOnOutcome = { target, status: 'unconfirmed', code: 'invalid_action_output' };
+                let closed = false;
                 try {
                     await executeSessionAction({ actionId: SESSION_ACTION_RESUME_ID, target: session, context: { operations: {
                         resumeSession: async sessionId => {
@@ -265,6 +274,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                             if (receipt.kind !== 'completed') return false;
                             if (continuation) {
                                 outcome = readGoOnSendOutcome(target, receipt.result);
+                                closed = isClosedMessage(receipt.result);
                                 return outcome.status === 'done';
                             }
                             if (receipt.result && typeof receipt.result === 'object'
@@ -279,6 +289,12 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                     outcome = selectedTargetActionFailure(target, parseActionExecuteFailure(error) ?? projectUnexpectedActionFailureV1(null));
                 }
                 publish(record, outcome);
+                if (closed && record.continuation && latest.current.get(key) === record) {
+                    latest.current = new Map(latest.current).set(key, {
+                        ...record, continuation: { ...record.continuation, localId: randomUUID() },
+                    });
+                    setRecords(latest.current);
+                }
                 return outcome;
             })()];
         }));
