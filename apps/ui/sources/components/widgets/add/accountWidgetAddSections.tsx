@@ -39,7 +39,7 @@ import { t } from '@/text';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { BUILTIN_WIDGET_FAMILIES, builtinWidgetFamilyOf, type BuiltinWidgetFamily } from './builtinWidgetFamilies';
-import type { WidgetAddEntry, WidgetAddSection } from './widgetAddModel';
+import type { WidgetAddEntry, WidgetAddSection, WidgetAddWriter } from './widgetAddModel';
 import type { WidgetSetupAdmissionResult, WidgetSetupDraft } from './widgetSetupModel';
 
 /**
@@ -62,7 +62,7 @@ export type AccountWidgetAddInput = Readonly<{
     /** The surface's current copies; the gallery counts them by definition. */
     instances: readonly WidgetInstanceV1[];
     /** The surface's one add intent: rejects on refusal or returns its explicit acknowledged step result. */
-    addInstance: (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
+    addInstance: WidgetAddWriter;
     scope: WidgetSurfaceRefV1 | null;
     labels: AccountWidgetSurfaceLabels;
     groupWidth?: WidgetGroupWidthV1;
@@ -92,28 +92,31 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
         const definition = widgetDefinitionOfCandidate(candidate);
         const copies = countWidgetInstances(input.instances, definition);
         const configurable = isConfigurableWidgetCandidate(candidate);
-        let instanceId: string | null = null;
-        let pending: Promise<WidgetSetupCommandResult> | null = null;
-        const add = (bindings: WidgetInputBindingsV1, size?: WidgetSizeV1) => {
-            if (pending) return pending;
-            instanceId ??= randomUUID();
-            const instance: WidgetInstanceV1 = { v: 1, id: instanceId, definition, bindings };
-            pending = Promise.resolve().then(() => input.addInstance(instance, input.scope ? size : undefined))
-                .then(result => {
-                    // Approval has custody too. Only a resolved successful invocation
-                    // permits an intentional Add another to allocate a different copy.
-                    if (!result || result.ok) instanceId = null;
-                    return result;
-                }).finally(() => { pending = null; });
-            return pending;
+        const buildSetup = (addInstance: WidgetAddWriter) => {
+            let instanceId: string | null = null;
+            let pending: Promise<WidgetSetupCommandResult> | null = null;
+            const add = (bindings: WidgetInputBindingsV1, size?: WidgetSizeV1) => {
+                if (pending) return pending;
+                instanceId ??= randomUUID();
+                const instance: WidgetInstanceV1 = { v: 1, id: instanceId, definition, bindings };
+                pending = Promise.resolve().then(() => addInstance(instance, input.scope ? size : undefined))
+                    .then(result => {
+                        // Approval has custody too. Only a resolved successful invocation
+                        // permits an intentional Add another to allocate a different copy.
+                        if (!result || result.ok) instanceId = null;
+                        return result;
+                    }).finally(() => { pending = null; });
+                return pending;
+            };
+            const renderSetupPreview = input.renderSetupPreview;
+            return buildWidgetCandidateSetup({
+                candidate, context, audience: input.audience ?? 'personal', mode: { kind: 'add', submitLabel: input.labels.submit },
+                submit: (draft) => runWidgetSetupCommand(() => add(draft.bindings, draft.size), t('widgetAdd.addFailed')),
+                scope: input.scope,
+                ...(renderSetupPreview ? { renderPreview: (preview) => renderSetupPreview(candidate, preview) } : {}),
+            });
         };
-        const renderSetupPreview = input.renderSetupPreview;
-        const setup = buildWidgetCandidateSetup({
-            candidate, context, audience: input.audience ?? 'personal', mode: { kind: 'add', submitLabel: input.labels.submit },
-            submit: (draft) => runWidgetSetupCommand(() => add(draft.bindings, draft.size), t('widgetAdd.addFailed')),
-            scope: input.scope,
-            ...(renderSetupPreview ? { renderPreview: (preview) => renderSetupPreview(candidate, preview) } : {}),
-        });
+        const setup = buildSetup(input.addInstance);
         return {
             id: `plugin-${candidate.key}`,
             title: candidate.title,
@@ -124,7 +127,7 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
             ...(configurable
                 ? (copies > 0 ? { count: input.labels.count(copies) } : {})
                 : { added: copies > 0 }),
-            setup: () => setup,
+            setup: (addInstance) => addInstance ? buildSetup(addInstance) : setup,
         };
     };
     const surfaceKind = input.scope?.owner.kind;
@@ -207,7 +210,7 @@ export function useSessionPluginPendingSections(runtime: SessionPluginRuntimeSta
 export function useAccountWidgetAddSections(input: Readonly<{
     scope: WidgetSurfaceRefV1 | null;
     instances: readonly WidgetInstanceV1[];
-    addInstance: (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
+    addInstance: WidgetAddWriter;
     labels: AccountWidgetSurfaceLabels;
     audience?: 'personal' | 'shared';
     context?: WidgetSurfaceContext;

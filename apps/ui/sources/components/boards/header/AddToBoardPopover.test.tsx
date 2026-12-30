@@ -398,6 +398,69 @@ describe('AddToBoardPopover library recovery', () => {
         if (screen.findByTestId('board-add.gallery.detail.back')) await act(async () => { screen.pressByTestId('board-add.gallery.detail.back'); });
         expect(screen.findAllHostsByTestId('board-add.gallery.entry.plugin-acme.widgets/filtered.pending').length).toBeGreaterThan(0);
     });
+    it.each(['ready', 'needs-input'] as const)('keeps Canvas placement with the chosen %s Add after refusal and another widget', async kind => {
+        harness.answerDefinitions(serverId, { body: [] });
+        harness.home.answer(serverId, RUN_STORAGE_PATH, { body: await boardRunStoragePage([]) });
+        const projection = widgetProjectionOf([
+            { pluginId: 'acme.widgets', localId: 'chosen', target: 'app', title: 'Chosen widget',
+                ...(kind === 'needs-input' ? {
+                    inputs: { fields: [{ path: 'filter', title: 'Filter', widget: 'text', required: true }] },
+                    inputSchema: { type: 'object', properties: { filter: { type: 'string', minLength: 1 } },
+                        required: ['filter'], additionalProperties: false },
+                } : {}) },
+            { pluginId: 'acme.widgets', localId: 'other', target: 'app', title: 'Other widget' },
+        ], { 'acme.widgets': widgetInstalledPackage('acme.widgets', 'Widgets') });
+        type AddInstance = React.ComponentProps<typeof AddToBoardPopover>['widgets']['addInstance'];
+        const addInstance = vi.fn<AddInstance>()
+            .mockRejectedValueOnce(new Error('permission_denied'))
+            .mockResolvedValue({ ok: true });
+        function PlacementPicker() {
+            const [open, setOpen] = React.useState(true);
+            return React.cloneElement(picker(open), {
+                widgets: { scope: null, instances: [], addInstance }, onOpenChange: setOpen,
+            });
+        }
+        const screen = await renderScreen(
+            <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current',
+                interactionEnabled: true, machineId: 'machine', serverId, platform: 'web',
+                accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} }}>
+                <PlacementPicker />
+            </AppShellPluginUiProjectionValueProvider>,
+        );
+        try {
+            const selectGalleryEntry = async (id: string) => {
+                if (screen.findByTestId('board-add.gallery.detail.back')) {
+                    await screen.pressByTestIdAsync('board-add.gallery.detail.back');
+                }
+                await screen.pressByTestIdAsync(`board-add.gallery.entry.plugin-acme.widgets/${id}`);
+            };
+            const submitChosen = async () => {
+                if (kind === 'needs-input') {
+                    await act(async () => { screen.changeTextByTestId('board-add.gallery.detail.field.filter.input', 'open'); });
+                }
+                await screen.pressByTestIdAsync('board-add.gallery.detail.submit');
+            };
+            await act(async () => { screen.findByType(SelectionList).props.onCommandSelect('widget:plugin-acme.widgets/chosen'); });
+            if (kind === 'needs-input') await submitChosen();
+            await flushHookEffects({ cycles: 4 });
+            expect(screen.findByTestId('board-add.gallery.detail.why')).not.toBeNull();
+
+            await selectGalleryEntry('other');
+            await screen.pressByTestIdAsync('board-add.gallery.detail.submit');
+            await selectGalleryEntry('chosen');
+            await submitChosen();
+
+            expect(addInstance.mock.calls.map(([instance, options]) => [
+                instance.definition.kind === 'installed' ? instance.definition.surface.localId : instance.definition,
+                options.place,
+            ])).toEqual([
+                ['chosen', true],
+                ['other', false],
+                ['chosen', true],
+            ]);
+            expect(addInstance.mock.calls[2]![0].id).toBe(addInstance.mock.calls[0]![0].id);
+        } finally { await screen.unmount(); }
+    });
     it('does not read while closed and offers independent Retry actions after initial failures', async () => {
         harness.answerDefinitions(serverId, { dispatchThenFail: true });
         harness.home.answer(serverId, RUN_STORAGE_PATH, { dispatchThenFail: true });

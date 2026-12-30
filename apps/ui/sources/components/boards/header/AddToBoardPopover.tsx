@@ -12,8 +12,8 @@ import { Popover } from '@/components/ui/popover';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { useAccountWidgetAddSections, type AccountWidgetSurfaceLabels } from '@/components/widgets/add/accountWidgetAddSections';
 import { WidgetAddSurface } from '@/components/widgets/add/WidgetAddSurface';
-import type { WidgetAddEntry } from '@/components/widgets/add/widgetAddModel';
-import { isWidgetSetupReady, type WidgetSetupOpenOutcome } from '@/components/widgets/add/widgetSetupModel';
+import type { WidgetAddEntry, WidgetAddWriter } from '@/components/widgets/add/widgetAddModel';
+import { isWidgetSetupReady, type WidgetSetupOpenOutcome, type WidgetSetupStepModel } from '@/components/widgets/add/widgetSetupModel';
 import type { WidgetSetupCommandResult } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { SelectionList, type SelectionListOption, type SelectionListStep } from '@/components/ui/selectionList';
 import { SelectionListPaginationFooter } from '@/components/ui/selectionList/SelectionListPaginationFooter';
@@ -54,6 +54,12 @@ const POPOVER_WIDTH_PX = 480;
 const POPOVER_MAX_HEIGHT_PX = 560;
 const GALLERY_OPTION_ID = 'widgets:gallery';
 const widgetOptionId = (entry: WidgetAddEntry) => `widget:${entry.id}`;
+
+type BoardWidgetGalleryOpening = Readonly<{
+    entryId?: string;
+    submit?: WidgetSetupStepModel['submit'];
+    outcome?: WidgetSetupOpenOutcome;
+}>;
 
 const BOARD_WIDGET_LABELS: AccountWidgetSurfaceLabels = {
     count: (count) => t('widgetAdd.countOnBoard', { count }),
@@ -104,27 +110,29 @@ export const AddToBoardPopover = React.memo(function AddToBoardPopover(props: Ad
     const { onOpenChange } = props;
     const close = React.useCallback(() => onOpenChange(false), [onOpenChange]);
     // The shared Add surface: open on everything, or on the widget picked in the list.
-    const [gallery, setGallery] = React.useState<Readonly<{ entryId?: string; outcome?: WidgetSetupOpenOutcome }> | null>(null);
-    // ⌘↵ on a widget's row: its Add, there or in the surface it opens, also places it.
-    const place = React.useRef(false);
+    const [gallery, setGallery] = React.useState<BoardWidgetGalleryOpening | null>(null);
     const { addInstance } = props.widgets;
-    const addWidget = React.useCallback((instance: WidgetInstanceV1, size?: WidgetSizeV1) => {
-        const options = { place: place.current, ...(size ? { size } : {}) };
-        place.current = false;
-        return addInstance(instance, options);
-    }, [addInstance]);
+    const addWidget = React.useCallback<WidgetAddWriter>((instance, size) =>
+        addInstance(instance, { place: false, ...(size ? { size } : {}) }), [addInstance]);
     const pickWidget = React.useCallback((entry: WidgetAddEntry, options: Readonly<{ place: boolean }>) => {
-        place.current = options.place;
         close();
-        const setup = entry.setup?.();
-        if (!setup || !isWidgetSetupReady(setup)) { setGallery({ entryId: entry.id }); return; }
+        // This setup owns its placement and its write through refusal and Retry.
+        let place = options.place;
+        const setup = entry.setup?.(async (instance, size) => {
+            const result = await addInstance(instance, { place, ...(size ? { size } : {}) });
+            if (!result || (result.ok && !result.approvalPending)) place = false;
+            return result;
+        });
+        if (!setup) { setGallery({ entryId: entry.id }); return; }
+        const opening = { entryId: entry.id, submit: setup.submit };
+        if (!isWidgetSetupReady(setup)) { setGallery(opening); return; }
         // Added is done. Anything else is told where that widget can be seen and tried again.
         void setup.submit(setup.initial).then((result) => {
-            if (!result.ok || result.approvalPending) setGallery({ entryId: entry.id, outcome: { result, submit: setup.submit } });
+            if (!result.ok || result.approvalPending) setGallery({ ...opening, outcome: { result, submit: setup.submit } });
         });
-    }, [close]);
-    const openGallery = React.useCallback(() => { close(); place.current = false; setGallery({}); }, [close]);
-    const closeGallery = React.useCallback(() => { place.current = false; setGallery(null); }, []);
+    }, [addInstance, close]);
+    const openGallery = React.useCallback(() => { close(); setGallery({}); }, [close]);
+    const closeGallery = React.useCallback(() => setGallery(null), []);
     return (
         <>
             {props.open ? (
@@ -168,8 +176,7 @@ export const AddToBoardPopover = React.memo(function AddToBoardPopover(props: Ad
             ) : null}
             {gallery ? (
                 <BoardWidgetGallery widgets={props.widgets} addWidget={addWidget} anchorRef={anchorRef}
-                    {...(gallery.entryId ? { initialEntryId: gallery.entryId } : {})}
-                    {...(gallery.outcome ? { initialOutcome: gallery.outcome } : {})} onRequestClose={closeGallery} />
+                    opening={gallery} onRequestClose={closeGallery} />
             ) : null}
         </>
     );
@@ -178,14 +185,24 @@ export const AddToBoardPopover = React.memo(function AddToBoardPopover(props: Ad
 /** The shared Add surface for this Board, mounted only while open. */
 function BoardWidgetGallery(props: Readonly<{
     widgets: AddToBoardWidgets;
-    addWidget: (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
+    addWidget: WidgetAddWriter;
     anchorRef: React.RefObject<View | null>;
-    initialEntryId?: string;
-    initialOutcome?: WidgetSetupOpenOutcome;
+    opening: BoardWidgetGalleryOpening;
     onRequestClose: () => void;
 }>): React.ReactElement {
     const { sections, pendingSections } = useAccountWidgetAddSections({ scope: props.widgets.scope, instances: props.widgets.instances,
         addInstance: props.addWidget, labels: BOARD_WIDGET_LABELS, audience: props.widgets.audience, testID: 'board-add.gallery' });
+    const { entryId, submit, outcome } = props.opening;
+    const gallerySections = React.useMemo(() => {
+        if (!submit) return sections;
+        return sections.map(section => {
+            const chosen = section.entries.find(entry => entry.id === entryId);
+            if (!chosen?.setup) return section;
+            const { setup } = chosen;
+            const bound: WidgetAddEntry = { ...chosen, setup: () => ({ ...setup(), submit }) };
+            return { ...section, entries: section.entries.map(entry => entry === chosen ? bound : entry) };
+        });
+    }, [entryId, sections, submit]);
     return (
         <WidgetAddSurface
             open
@@ -195,10 +212,10 @@ function BoardWidgetGallery(props: Readonly<{
             hint={t('boards.widgets.addHint')}
             searchPlaceholder={t('widgetAdd.searchWidgets')}
             addLabel={t('boards.header.add')}
-            sections={sections}
+            sections={gallerySections}
             pendingSections={pendingSections}
-            {...(props.initialEntryId ? { initialEntryId: props.initialEntryId } : {})}
-            {...(props.initialOutcome ? { initialOutcome: props.initialOutcome } : {})}
+            {...(entryId ? { initialEntryId: entryId } : {})}
+            {...(outcome ? { initialOutcome: outcome } : {})}
             {...(props.widgets.scope ? { serverId: props.widgets.scope.serverId } : {})}
             testID="board-add.gallery"
         />
@@ -210,7 +227,7 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
     homes: BoardHomes;
     onBoardKeys: ReadonlySet<string>;
     widgets: AddToBoardWidgets;
-    addWidget: (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
+    addWidget: WidgetAddWriter;
     onPickWidget: (entry: WidgetAddEntry, options: Readonly<{ place: boolean }>) => void;
     onOpenGallery: () => void;
     maxHeight: number;
