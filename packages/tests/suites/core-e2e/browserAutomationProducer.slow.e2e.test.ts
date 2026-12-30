@@ -634,7 +634,7 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
       expect(afterReferences).toContain(DESIGN_BUILD_FOLLOWUP_INSTRUCTION);
       expect(afterReferences).toContain('A new answer from the person begins a new job.');
       expect(afterReferences).toContain('automaticFixRounds: 1');
-      expect(afterReferences).toContain(`please align the saved phone button. Answer ${answerLabel}`);
+      expect(afterReferences).toContain(answer);
       const followupContext = data?.split('\n').find(line => line.startsWith('context='));
       const delivered = JSON.parse(z.string().parse(JSON.parse(followupContext?.slice('context='.length) ?? 'null')));
       expect(delivered).toMatchObject({ savedBuild });

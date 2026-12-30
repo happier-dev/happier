@@ -56,8 +56,10 @@ export function savedDesignBuildOrigin(manifest: DesignBuildManifestV1) {
     return manifest.sessionId ?? (manifest.author.kind === 'agent' ? manifest.author.sessionId : undefined);
 }
 
-function feedbackSummary(words: string): string {
-    const line = words.trim().replace(/\s+/gu, ' ').replace(/\p{L}/u, letter => letter.toLowerCase());
+function observationSummary(words: string): string {
+    const line = words.trim().replace(/\s+/gu, ' ')
+        .replace(/(\p{L})([\p{L}\p{M}]*)/u, (word, first: string, rest: string) =>
+            !rest || /\p{Lu}/u.test(rest) ? word : first.toLowerCase() + rest);
     const characters = [...line];
     if (characters.length <= 200) return line;
     const prefix = characters.slice(0, 200).join('');
@@ -89,7 +91,7 @@ export function prepareSavedDesignBuildHandoff(
         if (hasDrawingFeedback(request)) {
             const mark = { ...request.feedback, drawing: normalizeDesignBuildDrawing(request.feedback.drawing) };
             if (!view[mark.side]) throw new PluginError({ code: 'artifact_design_build_picture_not_found' });
-            text = feedbackSummary(mark.text);
+            text = mark.text;
             if (onOlderBuild) description = `On Built ${request.number}`;
             savedBuild = { ...request, feedback: mark };
         } else if (request.feedback?.kind === 'observation') {
@@ -97,7 +99,7 @@ export function prepareSavedDesignBuildHandoff(
             const observation = manifest.observations?.find(item => item.viewId === view.id && item.id === observationId);
             if (!observation) throw new PluginError({ code: 'design_build_observation_not_found' });
             if (request.intent === 'repair') {
-                const summary = feedbackSummary(observation.text);
+                const summary = observationSummary(observation.text);
                 text = `Repair this: ${summary}${/[.!?\u2026]$/u.test(summary) ? '' : '.'}`;
             }
             savedBuild = { ...address, intent: request.intent, feedback: { kind: 'observation', observation } };

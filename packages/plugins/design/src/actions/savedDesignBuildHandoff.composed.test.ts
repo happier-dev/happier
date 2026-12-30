@@ -30,8 +30,8 @@ const savedBuild = { designArtifactRef, number: 1, viewId: 'mobile', intent: 're
     feedback: { kind: 'observation' as const, observationId: mobileObservation.id } };
 
 async function fixture({ legacyPersonSave = false, includeSource = false, viewer = false,
-    beforeAction, sessionSendRefusal, reviewedHandoffInput }: Pick<NonNullable<Parameters<typeof createDesignMixFixture>[0]>, 'beforeAction' | 'sessionSendRefusal' | 'reviewedHandoffInput'>
-    & { legacyPersonSave?: boolean; includeSource?: boolean; viewer?: boolean } = {}) {
+    beforeAction, sessionSendRefusal, reviewedHandoffInput, observationText = mobileObservation.text }: Pick<NonNullable<Parameters<typeof createDesignMixFixture>[0]>, 'beforeAction' | 'sessionSendRefusal' | 'reviewedHandoffInput'>
+    & { legacyPersonSave?: boolean; includeSource?: boolean; viewer?: boolean; observationText?: string } = {}) {
     // The test transport retains the exact manifest produced by built/save. Dispatch
     // passes through the real contributed action and the native Session handoff.
     const retained: SavedBuild[] = [];
@@ -69,7 +69,7 @@ async function fixture({ legacyPersonSave = false, includeSource = false, viewer
     const first = {
         designArtifactRef, sessionId: session.sessionId, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3b',
         selection: { kind: 'revision', revision }, ...(includeSource ? { source } : {}), views: [desktop, mobile],
-        observations: [mobileObservation, { ...mobileObservation, id: 'desktop-padding', number: 3, viewId: 'desktop' }],
+        observations: [{ ...mobileObservation, text: observationText }, { ...mobileObservation, id: 'desktop-padding', number: 3, viewId: 'desktop' }],
     };
     await f.invoke(DESIGN_ACTION_IDS.builtSave, first);
     f.advance('destination', work('Changed design'));
@@ -106,7 +106,7 @@ it('posts exact drawing feedback and labels only an older Built with its retaine
     const f = await fixture();
     try {
         const feedback = { kind: 'drawing' as const, side: 'built' as const,
-            drawing: [[[0.100031, 0.20001], [0.1005, 0.2], [0.20004, 0.30001]]] as const, text: 'Align the header with this edge.\nKeep this bit as it is.' };
+            drawing: [[[0.100031, 0.20001], [0.1005, 0.2], [0.20004, 0.30001]]] as const, text: '  Align the header with this edge.\nKeep this bit as it is.  ' };
         const marked = { designArtifactRef, viewId: 'mobile', intent: 'tell_agent' as const };
         for (const number of [1, 2]) {
             await expect(f.invoke(DESIGN_ACTION_IDS.mixHandoff, {
@@ -115,9 +115,8 @@ it('posts exact drawing feedback and labels only an older Built with its retaine
             })).resolves.toMatchObject({ kind: 'sendResult', result: { status: 'accepted' } });
         }
         const [older, newer] = f.sends.map(({ input }) => input);
-        const summary = 'align the header with this edge. Keep this bit as it is.';
-        expect(older?.text).toBe(summary);
-        expect(newer?.text).toBe(summary);
+        expect(older?.text).toBe(feedback.text);
+        expect(newer?.text).toBe(feedback.text);
         const normalized = { ...feedback, drawing: [[[0.1, 0.2], [0.2, 0.3]]] };
         await expect(f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 1 }))
             .resolves.toMatchObject({ repairs: [{ drawing: {
@@ -132,6 +131,16 @@ it('posts exact drawing feedback and labels only an older Built with its retaine
         }]);
         const [context] = resolved.attachments;
         expect(context?.status === 'ready' && JSON.parse(context.context!).savedBuild.feedback).toEqual(normalized);
+    } finally { await f.dispose(); }
+});
+
+it('retains a capitalized acronym at the start of the repair observation', async () => {
+    const f = await fixture({ observationText: 'CTA is cut off' });
+    try {
+        await f.invoke(DESIGN_ACTION_IDS.mixHandoff, {
+            savedBuild, sessionId: session.sessionId, idempotencyKey: 'repair-observation-with-acronym',
+        });
+        expect(f.sends[0]?.input.text).toBe('Repair this: CTA is cut off.');
     } finally { await f.dispose(); }
 });
 
@@ -171,7 +180,7 @@ it('reports an unavailable origin and opens the retained draft only by explicit 
         await expect(open(request, { signal, destination: 'new_session_draft' }))
             .resolves.toEqual({ kind: 'new_draft_opened' });
         expect(drafts).toMatchObject([{
-            prompt: 'align the header with this edge.', directoryIntent: { kind: 'path', path: source.workFolder },
+            prompt: 'Align the header with this edge.', directoryIntent: { kind: 'path', path: source.workFolder },
             attachments: [{ value: {
                 value: { savedBuild: { designArtifactRef, number: 1, viewId: 'mobile', intent: 'tell_agent', feedback }, source },
             } }],
@@ -369,5 +378,45 @@ it('reuses the input after an uncertain send and assigns a new input to a later 
         expect(attempts[1]).toEqual(attempts[0]);
         expect(attempts[2]).not.toEqual(attempts[1]);
         expect(f.sends).toHaveLength(2);
+    } finally { await f.dispose(); }
+});
+
+it('keeps overlapping Repair presses on one request and uses a fresh key after the approval receipt', async () => {
+    const f = await fixture();
+    try {
+        const keys: string[] = [];
+        const approval = { kind: 'approval_request_created', artifactId: 'repair-approval', actionId: DESIGN_ACTION_IDS.mixHandoff };
+        const release = Promise.withResolvers<typeof approval>();
+        const firstSend = Promise.withResolvers<void>();
+        const laterRead = Promise.withResolvers<void>();
+        let reads = 0;
+        const open = createSavedDesignBuildHandoff({
+            executeAction(id, value) {
+                if (id !== DESIGN_ACTION_IDS.mixHandoff) {
+                    return ++reads === 1 ? f.invoke(id, value) : laterRead.promise.then(() => f.invoke(id, value));
+                }
+                if (!value || typeof value !== 'object' || !('idempotencyKey' in value) || typeof value.idempotencyKey !== 'string') {
+                    throw new Error('Repair must include an idempotency key');
+                }
+                keys.push(value.idempotencyKey);
+                firstSend.resolve();
+                return release.promise;
+            },
+            async openNewSession() { throw new Error('an existing Session should be used'); },
+        });
+        const signal = new AbortController().signal;
+        const first = open(savedBuild, { signal });
+        const repeat = open(savedBuild, { signal });
+        await firstSend.promise;
+        release.resolve(approval);
+        await first;
+        laterRead.resolve();
+        for (const result of await Promise.all([first, repeat])) {
+            expect(result).toMatchObject({ kind: 'existing', handoff: { approvalPending: approval } });
+        }
+        expect(keys).toHaveLength(1);
+        await open(savedBuild, { signal });
+        expect(keys).toHaveLength(2);
+        expect(keys[1]).not.toBe(keys[0]);
     } finally { await f.dispose(); }
 });
