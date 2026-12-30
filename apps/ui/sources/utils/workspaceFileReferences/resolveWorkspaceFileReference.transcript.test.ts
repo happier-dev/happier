@@ -152,6 +152,13 @@ describe('transcript machine file references opt-in', () => {
         expect(resolveWorkspaceFileReference({
             url: `${prefix}/mnt/data/notes%3A4`, workspacePath: '/mnt/data', allowOutsideWorkspace: true,
         })).toEqual({ filePath: 'notes:4' });
+        expect(resolveWorkspaceFileReference({
+            url: `${prefix}/mnt/data/notes%3A4#%4C8`, workspacePath: '/mnt/data', allowOutsideWorkspace: true,
+        })).toEqual({
+            filePath: 'notes:4',
+            line: 8,
+            anchor: { kind: 'line', filePath: 'notes:4', line: 8 },
+        });
     });
 
     it.each([
