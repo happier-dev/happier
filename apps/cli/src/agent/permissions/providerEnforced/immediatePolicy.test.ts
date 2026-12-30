@@ -89,7 +89,8 @@ it.each([
   const metadata = createTestMetadata(unlisted
     ? { allowedTools: ['mcp__happier__action_spec_get'], unlistedTools: 'deny' }
     : { work: { sessionRolesV1: { roleId: 'builder', notes: '', overrides: {},
-      sessionRoles: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } } } });
+      sessionRoles: { builder: { roleId: 'builder', name: 'Builder', instructions: [], runsAs: { kind: 'session' },
+        workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } } } } });
   const readWorkspaceWrites = () => readSessionWorkspaceWritesV1(metadata);
   const readConfinement = () => readSessionToolConfinement(metadata, wireName, write);
   const readMcpToolContext = () => ({ catalog: null, mcpServerIdentities: {}, hasManagedHappierMcp: true as const });
