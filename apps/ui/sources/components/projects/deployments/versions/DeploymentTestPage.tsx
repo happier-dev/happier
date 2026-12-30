@@ -6,6 +6,7 @@ import { resolvePublicShareApplicationUrl } from '@/components/sessions/sharing/
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { Modal } from '@/modal';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 
 import { buildDeploymentInsightsHref, deploymentInsightsPath } from '../deploymentInsightsNavigation';
@@ -72,6 +73,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
         return async () => {
             const opened = await from.open();
             if ('ok' in opened && opened.ok) return;
+            if ('errorCode' in opened) return alertActionExecutionFailure(opened, { title: t('visitorVersions.designNotOpened') });
             // A design from before each version kept its drawing and its Session is improved from the design itself.
             const byHand = 'kind' in opened && (opened.reason === 'design_frame_unavailable' || opened.reason === 'design_session_unavailable');
             Modal.alert(t('visitorVersions.designNotOpened'), t(byHand ? 'visitorVersions.roundByHand' : 'visitorVersions.tryLater'));

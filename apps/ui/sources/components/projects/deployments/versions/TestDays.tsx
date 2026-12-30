@@ -7,8 +7,11 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import type { TestComparison } from './testReading';
+import { useNarrowPage } from './useNarrowPage';
 
 const DAY_MS = 86_400_000;
+/** Room for the three dates, so that none lies on another when the days are few. */
+const START_PX = 96, UNTIL_PX = 150, RESULT_PX = 96;
 const HEIGHT = 62;
 
 /** The days of a test: who came on each, whose time is over, and the two dates ahead. */
@@ -22,13 +25,14 @@ export const TestDays = React.memo(function TestDays({ cohorts, startedAtMs, new
     day: (atMs: number) => string;
 }>) {
     const { theme } = useUnistyles();
+    const phone = useNarrowPage();
     const whole = endsAtMs === undefined ? null : t('visitorVersions.wholeEnds', { end: day(endsAtMs) });
     const stripes = React.useId();
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
     const came = cohorts.map((cohort) => ({ assigned: cohort.versions.reduce((sum, version) => sum + version.assigned, 0),
         waiting: cohort.versions.some((version) => version.waiting > 0), known: cohort.evidence === 'known' }));
-    const enrol = Math.max(came.length, newVisitorsUntilMs === null ? 0 : Math.round((newVisitorsUntilMs - startedAtMs) / DAY_MS));
+    const enrol = Math.max(came.length, newVisitorsUntilMs === null ? 0 : Math.max(1, Math.round((newVisitorsUntilMs - startedAtMs) / DAY_MS)));
     const after = newVisitorsUntilMs === null || resultOnMs === null ? 0 : Math.max(0, Math.round((resultOnMs - newVisitorsUntilMs) / DAY_MS));
     const count = Math.max(1, enrol + after);
     const gap = Math.min(4, width / count * 0.2);
@@ -59,9 +63,9 @@ export const TestDays = React.memo(function TestDays({ cohorts, startedAtMs, new
             <View style={styles.dates}>
                 <Text variant="body" emphasis="medium" style={styles.date}>{day(startedAtMs)}</Text>
                 {flagAt === null || width === 0 ? null : (
-                    <View style={[styles.until, { right: Math.min(width - 150, Math.max(resultOnMs === null ? 0 : 96, width - flagAt)) }]}>
+                    <View style={[styles.until, { right: Math.max(resultOnMs === null ? 0 : RESULT_PX, Math.min(width - START_PX - UNTIL_PX, width - flagAt)) }]}>
                         <Text variant="body" emphasis="medium" style={styles.date}>{day(newVisitorsUntilMs!)}</Text>
-                        <Text variant="meta" style={styles.words}>{t('visitorVersions.newUntilHere')}</Text>
+                        <Text variant="meta" style={styles.words}>{t(phone ? 'visitorVersions.newAfterPhone' : 'visitorVersions.newUntilHere')}</Text>
                     </View>
                 )}
                 {resultOnMs === null ? null : (

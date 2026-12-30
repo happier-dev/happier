@@ -7,12 +7,12 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import { readDeploymentReadRefusalRecovery } from '../deploymentPresentation';
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { TestCard } from './TestCard';
 import { measureFigure } from './testReading';
+import { useNarrowPage } from './useNarrowPage';
 import { VersionBadge } from './VersionBadge';
 
 export type TestWayStep = Readonly<{ id: string; title: string; versions: readonly Readonly<{ version: string; visitors: number }>[] }>;
@@ -30,7 +30,7 @@ export const TestWay = React.memo(function TestWay({ steps, choices, replaced, o
     replaced: boolean;
     onOpenProduct?: () => void;
 }>) {
-    const phone = useDeviceType() === 'phone';
+    const phone = useNarrowPage();
     const first = steps[0];
     if (!first || steps.length < 2) return null;
     const visitors = (step: TestWayStep, id: string) => step.versions.find((version) => version.version === id)?.visitors ?? 0;

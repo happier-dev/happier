@@ -30,6 +30,7 @@ vi.mock('../useDeploymentProject', async (importOriginal) => ({
     readDeploymentProjectOwner: () => ({ controller: null }),
 }));
 
+const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
 const { t } = await import('@/text');
 const { DeploymentDraftView } = await import('./DeploymentDraftView');
 const { DeploymentTestsView } = await import('./DeploymentTestsView');
@@ -203,6 +204,22 @@ describe('a test with visitors', () => {
         expect(screen.findByTestId('visitor-test.keep')).toBeNull();
         await screen.pressByTestIdAsync('visitor-test.stay');
         expect(stop).toHaveBeenCalledWith({ environmentId: 'env-production', key: 'signup-page', expectedRevision: 1 });
+    });
+
+    it('reads like on a phone in a narrow pane beside the Inbox', async () => {
+        const page = <DeploymentTestView change={change} version={running} actions={createVisitorVersionActions()} counted
+            nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />;
+        const beside = async (width: number) => {
+            const screen = await renderScreen(<HappierListDetailLayout list={null} detail={page} testID="pane" minListWidth={300} minDetailWidth={300} preferredListRatio={0.6} />);
+            await act(async () => { screen.root.findAll((candidate) => typeof candidate.props.onLayout === 'function')[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 900 } } }); });
+            const said = screen.getTextContent();
+            standardCleanup();
+            return said;
+        };
+        // A narrow page has room for one step's name: the one it is in.
+        const first = t('visitorVersions.stepMade');
+        expect(await beside(2400)).toContain(first);
+        expect(await beside(1000)).not.toContain(first);
     });
 
     it('names the better version and keeps exactly that one', async () => {

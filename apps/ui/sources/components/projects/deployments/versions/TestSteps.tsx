@@ -5,9 +5,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
+import { useNarrowPage } from './useNarrowPage';
 
 const DOT_PX = 16;
 
@@ -25,7 +25,7 @@ export function testSteps(links: readonly DeploymentTestLink[]): readonly TestSt
 /** Where a test stands. `at` is the step it is in; the last one is done once somebody has `chosen`. */
 export const TestSteps = React.memo(function TestSteps({ steps, at: step, chosen = false }: Readonly<{ steps: readonly TestStepId[]; at: TestStepId; chosen?: boolean }>) {
     const { theme } = useUnistyles();
-    const phone = useDeviceType() === 'phone';
+    const phone = useNarrowPage();
     const names = steps.map((id) => t(NAMES[id]));
     const at = Math.max(0, steps.indexOf(step));
     return (

@@ -14,12 +14,12 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionDraftView } from './deploymentVersionViews';
 import type { TestMakingFacts } from './TestMaking';
 import { TestLinks, VersionDesignLink } from './TestLinks';
 import { TestGoingOnline, testMakingLinks, TestNextStepLine, testNextStepAction, testNextStepSentence } from './TestNextStepLine';
+import { useNarrowPage } from './useNarrowPage';
 import { useVersionEffect } from './useVersionEffect';
 import { TestSteps, testSteps } from './TestSteps';
 import { VersionBadge } from './VersionBadge';
@@ -44,7 +44,7 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
     onSeeOnline?: (versionId: string) => void;
 }>) {
     const { environmentId, environmentName, key, revision } = draft;
-    const phone = useDeviceType() === 'phone';
+    const phone = useNarrowPage();
     const backControl = usePageBackControl('visitor-draft.back', onBack, t('visitorVersions.flags'));
     const { busy, note, run } = useVersionEffect(environmentName, t('visitorVersions.draftChangedMeanwhile'));
     const [edit, setEdit] = React.useState<DraftEdit | null>(null);

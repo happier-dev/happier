@@ -32,13 +32,13 @@ import { RoundsApart, roundsApart } from './RoundsApart';
 import { choiceByResults, testDayWords, testDaysRun, testJustBegun, testPaused, testProgressWords, testWeekdayWords, versionsKeptUntil } from './testNow';
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
 import { testVersionChoices } from './testVersionChoices';
+import { useNarrowPage } from './useNarrowPage';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { audienceWords, changeTitle, versionLetter, versionTestRuns } from './versionWords';
 import { joinList } from '@/utils/text/joinList';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 const formatDay = testDayWords;
 
@@ -112,7 +112,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         return version.choices;
     }, [awaitingClose, test, testVersions, version.choices, version.serving]);
     const tested = new Set(test?.shares.map(({ versionId }) => versionId));
-    const phone = useDeviceType() === 'phone';
+    const phone = useNarrowPage();
     const [openId, setOpenId] = React.useState<string | null>(null);
     const closeVersion = React.useCallback(() => setOpenId(null), []);
     const { busy, note, run } = useVersionEffect(environmentName);

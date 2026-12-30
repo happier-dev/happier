@@ -3,9 +3,9 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
+import { useNarrowPage } from './useNarrowPage';
 import { VersionPicture } from './VersionPicture';
 
 export const SIDE_GAP_PX = 40;
@@ -16,7 +16,7 @@ export function FlagPanel({ sides, children }: Readonly<{
     sides: readonly Readonly<{ choice: DeploymentVersionChoiceView; name: string; who?: string; below?: React.ReactNode }>[];
     children: React.ReactNode;
 }>) {
-    const phone = useDeviceType() === 'phone';
+    const phone = useNarrowPage();
     return (
         <View style={[styles.panel, phone ? styles.panelPhone : null]}>
             <View style={[styles.sides, phone ? styles.sidesPhone : null]}>

@@ -17,6 +17,8 @@ const { t } = await import('@/text');
 const { DeploymentFlagView } = await import('./DeploymentFlagView');
 const { FlagWhy } = await import('./FlagWhy');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { createVisitorTest } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
+const { formatCalendarDate } = await import('@/utils/datetime/cachedIntlFormatters');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
 
@@ -92,4 +94,46 @@ it('answers why only for somebody who is named, by ID or by group', async () => 
     expect(screen.findByTestId('visitor-why.answer')).not.toBeNull();
     await screen.update(page({ personId: null, groupIds: [], path: '/' }));
     expect(screen.findByTestId('visitor-why.answer')).not.toBeNull();
+});
+
+it('offers what is left to do: everybody, the same in Production, the old code, and the test that decides', async () => {
+    const DAY = 86_400_000, everybody = { us: true, people: [], groups: [], share: 100 }, some = { ...everybody, share: 10 };
+    const remove = vi.fn();
+    const page = (environments: React.ComponentProps<typeof DeploymentFlagView>['change']['environments'], own: Partial<React.ComponentProps<typeof DeploymentFlagView>> = {}) =>
+        <DeploymentFlagView change={createVisitorChange({ environments })} environmentId={environments[0]!.environmentId} nowMs={VISITOR_VERSIONS_NOW} onOpenPage={() => {}}
+            actions={createVisitorVersionActions()} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} {...own} />;
+    const text = (testID: string) => screen.getTextContent(screen.findByTestId(testID)!);
+    // A page changed by hand goes from its first visitors straight to everybody.
+    const screen = await renderScreen(page([createVisitorVersion({ audience: some })], { pageChange: { entries: [] } }));
+    expect(text('visitor-flag.apply')).toBe(t('visitorVersions.giveEverybody'));
+    expect(screen.findByTestId('visitor-flag.people')).not.toBeNull();
+
+    // Another Environment's button brings Production up to it, unless a test decides there.
+    const tried = createVisitorVersion({ environmentId: 'env-test', environmentName: 'Test', production: false, revision: 2, audience: { ...some, share: 50 } });
+    await screen.update(page([tried, createVisitorVersion({ audience: some, revision: 2 })]));
+    expect(screen.findByTestId('visitor-flag.copy')).not.toBeNull();
+    expect(screen.findByTestId('visitor-flag.apply')).toBeNull();
+    await screen.update(page([tried, createVisitorVersion({ audience: some, revision: 2, mayChange: false })]));
+    expect(screen.findByTestId('visitor-flag.copy')).toBeNull();
+    await screen.update(page([tried, createVisitorVersion({ audience: some, revision: 3, test: createVisitorTest('running') })]));
+    expect(screen.findByTestId('visitor-flag.copy')).toBeNull();
+
+    // Everybody has had it for long: only the old code is left. The day before that it can still be turned off here.
+    const old = (days: number, revision: number) => page([createVisitorVersion({ audience: everybody, oneVersionId: 'a', revision, publishedAtMs: VISITOR_VERSIONS_NOW - days * DAY })], { onRemoveFromCode: remove });
+    await screen.update(old(29, 4));
+    expect(screen.findByTestId('visitor-flag.off')).not.toBeNull();
+    expect(screen.findByTestId('visitor-flag.removeOld')).toBeNull();
+    expect(screen.findByTestId('visitor-flag.people')).toBeNull();
+    await screen.update(old(30, 5));
+    expect(screen.findByTestId('visitor-flag.off')).toBeNull();
+    expect(screen.findByTestId('visitor-flag.openPage')).toBeNull();
+    expect(text('visitor-flag.sentence')).toContain(t('visitorVersions.oldOneInCode'));
+    await screen.pressByTestIdAsync('visitor-flag.removeOld');
+    expect(remove).toHaveBeenCalledOnce();
+
+    // While a test runs: until when, the test itself, and Turn off.
+    const resultOnMs = VISITOR_VERSIONS_NOW + 9 * DAY;
+    await screen.update(page([createVisitorVersion({ audience: some, revision: 6, test: { ...createVisitorTest('running'), resultOnMs } })]));
+    expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.testDecidesUntil', { environment: 'Production', when: formatCalendarDate(new Date(resultOnMs), undefined, VISITOR_VERSIONS_NOW) }));
+    expect(text('visitor-flag.off')).toBe(t('visitorVersions.turnOff'));
 });

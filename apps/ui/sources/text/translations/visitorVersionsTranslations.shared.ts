@@ -111,7 +111,6 @@ export type VisitorVersionsCopy = Readonly<{
     asksFirst: string;
     openApproval: string;
     turnOff: string;
-    turnOffTest: string;
     off: string;
     offLine: string;
     giveTo: string;
@@ -131,6 +130,7 @@ export type VisitorVersionsCopy = Readonly<{
     lastAskedYesterday: string;
     notSeenYet: string;
     testDecides: string;
+    testDecidesUntil: string;
     openTest: string;
     environment: string;
     sharesLabel: string;
@@ -268,6 +268,8 @@ export type VisitorVersionsCopy = Readonly<{
     lookAtIt: string;
     openPagesLater: string;
     everybodySince: string;
+    oldInCode: string;
+    oldOneInCode: string;
     lastAskedIn: string;
     tryHint: string;
     closedOthers: string;
@@ -382,6 +384,7 @@ export type VisitorVersionsCopy = Readonly<{
     chance: string;
     chanceUntil: string;
     newUntilHere: string;
+    newAfterPhone: string;
     theResult: string;
     allNumbers: string;
     goalSentence: string;
@@ -442,6 +445,7 @@ export type VisitorVersionsCopy = Readonly<{
     lineAlso: string;
     nothingElse: string;
     lineLimits: string;
+    limitsCard: string;
     somethingElse: string;
     atMostFewer: string;
     atMostMore: string;
@@ -634,6 +638,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             giveUsAnd: fillTranslation<{ name: string }>(copy.giveUsAnd),
             pullShare: fillTranslation<{ count: number }>(copy.pullShare),
             testDecides: fillTranslation<{ environment: string }>(copy.testDecides),
+            testDecidesUntil: fillTranslation<{ environment: string; when: string }>(copy.testDecidesUntil),
             appKeyStays: fillTranslation<{ environment: string }>(copy.appKeyStays),
             appKeyName: fillTranslation<{ environment: string }>(copy.appKeyName),
             environment: fillTranslation<{ name: string }>(copy.environment),
@@ -744,6 +749,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             valueStays: fillTranslation<{ version: string }>(copy.valueStays),
             leftInCode: fillTranslation<{ count: string | number }>(copy.leftInCode),
             everybodySince: fillTranslation<{ when: string }>(copy.everybodySince),
+            oldInCode: fillTranslation<{ name: string }>(copy.oldInCode),
             lastAskedIn: fillTranslation<{ environment: string }>(copy.lastAskedIn),
             closedOthers: fillTranslation<{ environment: string }>(copy.closedOthers),
             slowerBy: fillTranslation<{ amount: string }>(copy.slowerBy),

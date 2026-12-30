@@ -12,11 +12,13 @@ vi.mock('expo-clipboard', () => ({ setStringAsync: write }));
 
 const harness = await createScmNetworkTestHarness();
 const { act, renderScreen, standardCleanup } = await import('@/dev/testkit');
-const { createVisitorChanges, createVisitorVersionActions, VISITOR_VERSIONS_NOW } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
+const { createVisitorChanges, createVisitorReading, createVisitorTestDates, createVisitorVersionActions, VISITOR_VERSIONS_NOW } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
 const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
     await import('@/sync/domains/scope/serverCredentialAccountScope');
 const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { readDeploymentInsightsPath } = await import('../deploymentInsightsNavigation');
+const { PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 const { DeploymentTestPage } = await import('./DeploymentTestPage');
 
@@ -75,4 +77,36 @@ it('copies a link that opens this very round in its Environment, and says when t
     retirePresentationNotice();
     expect(await press(2)).toEqual({ ...here, round: 2 });
     expect(readPresentationNotice()?.message).toBe(t('shareSheet.copyLinkFailed'));
+});
+
+it.each([
+    ['the live page', 'pageEditor.notOpened', 'pageEditor.notOpenedBody'],
+    ['its design', 'visitorVersions.designNotOpened', null],
+] as const)('says why another round could not open %s, and lets it be tried again', async (from, title, body) => {
+    const signedIn = await resolveServerCredentialAccountScope(harness.serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home');
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
+    if (!lifetime) throw new Error('Expected the signed-in Home');
+    const change = createVisitorChanges()[1]!, four = change.environments[0]!;
+    const version = { ...four, mayChange: true, test: { ...four.test!, ...createVisitorTestDates(true), state: 'decide' as const },
+        ...(from === 'its design' ? { links: { session: { id: 's1' }, designs: [{ versionId: 'b', ref: { serverId: harness.serverId, artifactId: 'design-offer' }, revision: { headerVersion: 2, bodyVersion: 3 }, frameId: 'b' }] } }
+            : { links: undefined, pageAddress: 'https://kiln.example/', choices: four.choices.map((choice) => choice.original ? choice : { ...choice, value: { kind: 'page' as const, address: `/v1/page-files/${choice.id}` } }) }) };
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const nothing = () => {};
+    // Only the opener is asked of the binding here; the design's read is refused before it is reached.
+    const binding = { openSurface: async () => ({ ok: true }) } as unknown as React.ComponentProps<typeof PluginSurfaceDestinationNavigationBindingProvider>['binding'];
+    const screen = await renderScreen(<PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
+        <DeploymentTestPage lifetime={lifetime} projectSourceId="site-project" demand={{ mounted: true, visible: true, focused: true }}
+            change={change} version={version} reading={createVisitorReading('one-winner')} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW}
+            onBack={nothing} onStart={nothing} onTurnOnInsights={nothing} onOpenApproval={nothing} />
+    </PluginSurfaceDestinationNavigationBindingProvider>);
+    for (const times of [1, 2]) {
+        await screen.pressByTestIdAsync('visitor-test.round');
+        await vi.waitFor(async () => { await act(async () => {}); expect(alert).toHaveBeenCalledTimes(times); });
+    }
+    expect(alert.mock.lastCall![0]).toBe(t(title));
+    if (body) expect(alert.mock.lastCall![1]).toBe(t(body));
+    // The Home's own cause, not a general "try later".
+    else expect(alert.mock.lastCall![1]).not.toBe(t('visitorVersions.tryLater'));
+    alert.mockRestore();
 });

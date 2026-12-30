@@ -82,7 +82,7 @@ export const TestNumbers = React.memo(function TestNumbers({ reading, choices, o
 });
 
 const styles = StyleSheet.create((theme) => ({
-    title: { color: theme.colors.text.primary, marginBottom: theme.space.s12 },
+    title: { color: theme.colors.text.primary, fontSize: 20, lineHeight: 26, letterSpacing: -0.4, marginBottom: theme.space.s12 },
     stack: { gap: theme.space.s16 },
     row: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s16 },
     half: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },

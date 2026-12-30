@@ -13,11 +13,11 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import { closedWords } from './ClosedEnvironment';
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionEffectResult } from './deploymentVersionViews';
 import { FlagPanel } from './FlagPanel';
+import { useNarrowPage } from './useNarrowPage';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionEffectLine } from './VersionNotes';
 import { changeTitle, versionLetter, versionName } from './versionWords';
@@ -36,7 +36,7 @@ export const ClosedChange = React.memo(function ClosedChange({ change, lens, env
     onOpenApproval: (approvalId: string) => void;
 }>) {
     const { theme } = useUnistyles();
-    const phone = useDeviceType() === 'phone';
+    const phone = useNarrowPage();
     const backControl = usePageBackControl('visitor-closed.back', onBack, t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'));
     const { busy, note, run } = useVersionEffect(environment.environmentName);
     const known = change.environments[0]!;

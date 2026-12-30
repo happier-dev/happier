@@ -19,7 +19,6 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import { Crowd } from './Crowd';
 import { CrowdFaces, type FlagUs } from './CrowdFaces';
@@ -33,6 +32,7 @@ import { servedChoice } from './servedChange';
 import { TestLinks, VersionDesignLink } from './TestLinks';
 import type { TestMakingFacts } from './TestMaking';
 import { testMakingLinks, TestNextStepLine, testNextStepAction } from './TestNextStepLine';
+import { useNarrowPage } from './useNarrowPage';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -90,7 +90,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
 }>) {
     const version = change.environments.find((candidate) => candidate.environmentId === environmentId) ?? change.environments[0]!;
     const { theme } = useUnistyles();
-    const phone = useDeviceType() === 'phone';
+    const phone = useNarrowPage();
     const backControl = usePageBackControl('visitor-flag.back', onBack, t('visitorVersions.flags'));
     const { busy, note, run, setNote } = useVersionEffect(version.environmentName);
     const [choosing, setChoosing] = React.useState(false);
@@ -106,7 +106,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     // Once visitors get it or a test was started, that it is online is no news and starting no longer comes next.
     const making = made?.nextStep.kind === 'deployed' && (version.test || (!version.off && audience.share > 0)) ? { ...made, nextStep: { kind: 'none' as const } } : made;
     const startsHere = making?.nextStep.kind === 'deployed' && Boolean(making.nextStep.start);
-    const next = FLAG_PLACES.find((place, index) => index > position) ?? null;
+    // A page changed by hand goes from its first visitors to everybody; the line still offers 50.
+    const next = pageChange && !version.off && audience.share >= 10 && audience.share < 100 ? 'everybody' : FLAG_PLACES.find((place, index) => index > position) ?? null;
     const target = draft ?? next;
 
     const pick = (place: FlagPlace) => {
@@ -167,14 +168,15 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     };
     const menu: PageHeaderMenuAction[] = [];
     const tidy = flagTidy(change, nowMs, complete);
-    if (production && audienceWords(production) !== audienceWords(version)) menu.push({ id: 'copy', testID: 'visitor-flag.copy', title: t('visitorVersions.copyToProduction'), onSelect: () => void copyToProduction(production) });
-
+    const copyTo = production?.mayChange && !version.production && !testRuns && !draft && !versionTestHolds(production) && audienceWords(production) !== audienceWords(version) ? production : null;
+    // Everybody has it for good: what is left to do is the old code.
+    const removes = onRemoveFromCode && tidy === 'removable' && !pageChange && !draft && !copyTo && !version.off && audience.share >= 100 ? onRemoveFromCode : null;
     if (onTryWithVisitors && !testRuns && !startsHere) menu.push({ id: 'try', testID: 'visitor-flag.try', title: `${t('visitorVersions.tryWithVisitors')}…`, subtitle: t('visitorVersions.tryHint'), onSelect: onTryWithVisitors });
     if (onRemoveFromCode && tidy === 'removable') menu.push({ id: 'remove', testID: 'visitor-flag.remove', title: t('visitorVersions.removeFromCode'), onSelect: onRemoveFromCode });
     const { keepOnPurpose } = actions;
     if (tidy || version.keptOnPurpose) menu.push({ id: 'keep', testID: 'visitor-flag.keep', title: t('visitorVersions.keepOnPurpose'), checked: version.keptOnPurpose,
         onSelect: () => void run('keep', () => keepOnPurpose({ environmentId: version.environmentId, key, expectedRevision: revision, keep: !version.keptOnPurpose })) });
-    const somebody = testRuns ? null : (
+    const somebody = testRuns || share >= 100 ? null : (
         <DropdownMenu testID="visitor-flag.people" open={choosing} onOpenChange={setChoosing} items={chooseItems} selectedId="" matchTriggerWidth={false} onSelect={(id) => { setChoosing(false); void choose(id); }}
             trigger={({ toggle }) => <TextLinkButton testID="visitor-flag.people" icon="plus" label={t('visitorVersions.somebody')} disabled={busy !== null} onPress={toggle} />} />
     );
@@ -185,8 +187,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
             tabs={[...change.environments, ...closedEnvironments].sort((a, b) => Number(b.production) - Number(a.production)).map((candidate) => ({ id: candidate.environmentId, label: candidate.environmentName }))} />
     ) : null;
     const tested = offInTest(version);
-    const turnsOff = (version.off && !tested) || (position === 0 && !testRuns && !tested) ? null : {
-        testID: 'visitor-flag.off', title: t(testRuns ? 'visitorVersions.turnOffTest' : 'visitorVersions.turnOff'), loading: busy === 'off',
+    const turnsOff = removes || (version.off && !tested) || (position === 0 && !testRuns && !tested) ? null : {
+        testID: 'visitor-flag.off', title: t('visitorVersions.turnOff'), loading: busy === 'off',
         onPress: () => void run('off', () => actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision })),
     };
     const shown = draft ? audienceAt(draft, audience) : audience;
@@ -205,10 +207,12 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const nameOf = (choice: (typeof choices)[number]) => pageChange && phone ? t(choice.original ? 'visitorVersions.today' : 'visitorVersions.newOne') : pageChange ? t(choice.original ? 'pageEditor.pictureToday' : 'pageEditor.pictureNew') : versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne'));
     // Only we, or whom we chose by name, get it.
     const chosenOnly = !version.off && position === 1;
-    // What stands is said out loud once visitors get it; before that, and while somebody chooses, it is only a hint.
-    const quiet = draft !== null || chosenOnly;
+    // What a code flag does now is said out loud; a page changed by hand only while some get it. Everything else is a hint.
+    const quiet = draft !== null || testRuns || removes !== null || copyTo !== null || (pageChange !== undefined && (share <= 0 || share >= 100));
     const grow = phone ? styles.grow : undefined;
     const effect = target ? flagPlaceEffect(target, audience) : null;
+    const testUntil = version.test?.state === 'running' ? version.test.resultOnMs : null;
+    const oldName = versionName(original);
     // While the change isn't online yet, that is the page's one button; moving the line makes that press the main one again.
     const nextStep = making && !draft ? testNextStepAction(making.nextStep) : undefined;
     const notes: VersionNote[] = [];
@@ -222,7 +226,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const offFor = offForWords(version);
     if (offFor) notes.unshift({ id: 'offFor', icon: 'minus-circle', text: t('visitorVersions.offForLine', { who: offFor }) });
     if (testRuns) notes.unshift({ id: 'off', icon: 'arrow-counter-clockwise', text: t(version.off ? 'visitorVersions.offBackAll' : 'visitorVersions.offBackThese') });
-    if (onOpenPage && audience.us && !version.off && !testRuns) notes.unshift({ id: 'known', icon: 'user-circle', text: t('visitorVersions.openOnce'), ...(pageChange ? { action: { label: t('visitorVersions.openToLook'), onPress: onOpenPage } } : {}) });
+    if (onOpenPage && audience.us && !version.off && !testRuns && audience.share < 100) notes.unshift({ id: 'known', icon: 'user-circle', text: t('visitorVersions.openOnce'), ...(pageChange ? { action: { label: t('visitorVersions.openToLook'), onPress: onOpenPage } } : {}) });
     return (
         <NavigationBackChromeProvider control={backControl}>
             <ItemList testID="visitor-flag" pageColumn="wide">
@@ -269,16 +273,20 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                             <View style={styles.footer}>
                             <View style={[styles.foot, phone ? styles.footPhone : null]}>
                                 <Text testID="visitor-flag.sentence" variant={quiet ? 'body' : 'reading'} style={[styles.sentence, quiet ? styles.sentenceQuiet : null]}>
-                                    {tested ? t('visitorVersions.offTestRuns') : testRuns ? t('visitorVersions.testDecides', { environment: version.environmentName })
+                                    {tested ? t('visitorVersions.offTestRuns') : testRuns ? testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
+                                        : t('visitorVersions.testDecidesUntil', { environment: version.environmentName, when: formatCalendarDate(new Date(testUntil), undefined, nowMs) })
+                                        : removes ? `${t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(version.publishedAtMs ?? version.changedAtMs), undefined, nowMs) })} ${oldName ? t('visitorVersions.oldInCode', { name: oldName }) : t('visitorVersions.oldOneInCode')}`
                                         : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
                                 </Text>
-                                {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} onPress={onOpenTest} />
+                                {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} leading={<Icon name="flask" size={16} />} onPress={onOpenTest} />
                                     : <View style={phone ? styles.buttonsPhone : styles.buttons}>
                                         {pageChange ? pageChange.onLook && !draft && chosenOnly ? <RoundButton testID="visitor-flag.look" style={grow} display="secondary" title={t('visitorVersions.lookAsVisitor')} leading={<Icon name="eye" size={16} />} onPress={pageChange.onLook} /> : null
-                                            : onOpenPage && !draft && audience.us && !version.off ? <RoundButton testID="visitor-flag.openPage" style={grow} display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
+                                            : onOpenPage && !draft && audience.us && !version.off && audience.share < 100 ? <RoundButton testID="visitor-flag.openPage" style={grow} display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
                                         {pageChange?.onMakePartOfCode && !draft && share >= 100 ? <RoundButton testID="visitor-flag.partOfCode" style={grow} display="secondary" title={t('visitorVersions.makePartOfCode')} onPress={pageChange.onMakePartOfCode} /> : null}
                                         {draft ? <RoundButton testID="visitor-flag.undo" style={grow} display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setDraft(null)} /> : null}
-                                        {target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || making?.nextStep.kind === 'running' || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
+                                        {copyTo ? <RoundButton testID="visitor-flag.copy" style={grow} display="secondary" title={t('visitorVersions.copyToProduction')} loading={busy === 'copy'} onPress={() => void copyToProduction(copyTo)} />
+                                            : removes ? <RoundButton testID="visitor-flag.removeOld" style={grow} title={t('visitorVersions.removeFromCode')} onPress={removes} />
+                                            : target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || making?.nextStep.kind === 'running' || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
                                     </View>}
                             </View>
                             {pageChange && !testRuns && !draft && share > 0 && share < 100 ? <View style={[styles.beyond, phone ? styles.beyondPhone : null]}>

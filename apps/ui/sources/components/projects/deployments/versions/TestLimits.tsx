@@ -5,11 +5,11 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { TestCard, VERSION_COLUMN_PHONE_PX, VERSION_COLUMN_PX, VersionColumns } from './TestCard';
 import { measureFigure, measureOf, type DeploymentTestReading, type TestComparison, type TestMeasure } from './testReading';
+import { useNarrowPage } from './useNarrowPage';
 import { versionLetter } from './versionWords';
 
 type Limit = TestComparison['limits'][number];
@@ -50,7 +50,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
     besideId: string | null;
     replaced: boolean;
 }>) {
-    const phone = useDeviceType() === 'phone';
+    const phone = useNarrowPage();
     const { limits, versions } = reading.comparison;
     if (limits.length === 0) return null;
     const columnPx = phone ? VERSION_COLUMN_PHONE_PX : VERSION_COLUMN_PX;
@@ -59,7 +59,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
     const place = choices.findIndex((choice) => choice.id === besideId);
     if (over && place > 0) {
         return (
-            <TestCard testID="visitor-test.limits" title={t('visitorVersions.lineLimits')}>
+            <TestCard testID="visitor-test.limits" title={t('visitorVersions.limitsCard')}>
                 <Text variant="body" style={[styles.quiet, styles.purpose]}>{t(replaced ? 'visitorVersions.limitsBefore' : 'visitorVersions.limitsToday', { version: versionLetter(place) })}</Text>
                 {limits.map((limit, index) => {
                     const { title, kind } = measureOf(reading, limit.id);
@@ -87,7 +87,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
     }
     const missed = versions.some((version) => version.couldntShow > 0);
     return (
-        <TestCard testID="visitor-test.limits" title={t('visitorVersions.lineLimits')}>
+        <TestCard testID="visitor-test.limits" title={t('visitorVersions.limitsCard')}>
             <VersionColumns label={t('visitorVersions.atMostHead')} choices={choices} columnPx={columnPx} replaced={replaced} />
             {limits.map((limit, index) => {
                 const { title, kind } = measureOf(reading, limit.id);
