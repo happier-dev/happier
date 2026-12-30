@@ -2211,6 +2211,8 @@ async function createPluginUiTestkitInternal<TSurface>(
                     composerHostResources.set(message.subscriptionId, Object.freeze(resource));
                     break;
                 }
+                case 'onHeadPress':
+                    throw fixtureError('unsupported_method', 'File head is unavailable on this fixture.');
                 default:
                     return unreachableSurfaceHostMethod(message.method);
             }
