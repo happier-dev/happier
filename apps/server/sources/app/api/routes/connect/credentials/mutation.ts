@@ -1,9 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type { ConnectedServiceCredentialHealthV1 } from "@happier-dev/protocol";
 
-import { inAccountWriteTx } from "@/storage/inAccountWriteTx";
-import type { Tx } from "@/storage/inTx";
-import { getActiveDbProvider } from "@/storage/prisma";
+import { inTx, type Tx } from "@/storage/inTx";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { deleteConnectedServiceUsageSourcesForProfile } from "../providerAccountUsage/sourceStorage";
 import { recordConnectedServiceAccountProfileChange } from "../connectedServicesAccountProfileChange";
@@ -81,31 +79,16 @@ function readExistingIdentity(metadata: unknown): Readonly<{
     return null;
 }
 
-/** Refresh leases and legacy tokens change this row without updating Account, so it needs its own lock. */
-async function lockPostgresCredentialForWriteInTx(
-    tx: Tx,
-    params: Readonly<{ accountId: string; serviceId: string; profileId: string }>,
-): Promise<void> {
-    if (getActiveDbProvider() !== "postgres") return;
-    await tx.$queryRaw`
-        SELECT "id" FROM "ServiceAccountToken"
-        WHERE "accountId" = ${params.accountId} AND "vendor" = ${params.serviceId} AND "profileId" = ${params.profileId}
-        FOR NO KEY UPDATE
-    `;
-}
-
 /**
  * Canonical credential write owner for V1/V2/V3 adapters.
  *
  * Revision comparison, refresh-lease fencing, provider-identity transition, credential persistence,
- * and account projection publication are one transaction. Callers either run it as Serializable or
- * hold the Account row (`inAccountWriteTx`).
+ * and account projection publication are one serializable transaction.
  */
 export async function mutateConnectedServiceCredentialInTx(
     tx: Tx,
     params: ConnectedServiceCredentialMutationParams,
 ): Promise<ConnectedServiceCredentialMutationResult> {
-        await lockPostgresCredentialForWriteInTx(tx, params);
         const account = await tx.account.findUnique({
             where: { id: params.accountId },
             select: { publicKey: true, encryptionMode: true },
@@ -212,8 +195,7 @@ export async function mutateConnectedServiceCredentialInTx(
 export async function mutateConnectedServiceCredential(
     params: ConnectedServiceCredentialMutationParams,
 ): Promise<ConnectedServiceCredentialMutationResult> {
-    // The provider has already revoked the previous token. Losing this write forces a new sign-in.
-    return await inAccountWriteTx(params.accountId, async (tx) => {
+    return await inTx(async (tx) => {
         const result = await mutateConnectedServiceCredentialInTx(tx, params);
         if (result.status === "written") {
             await recordConnectedServiceAccountProfileChange(tx, { accountId: params.accountId });
@@ -229,8 +211,7 @@ export async function mutateConnectedServiceCredentialHealth(params: Readonly<{
     health: ConnectedServiceCredentialHealthV1;
     expectedCredentialRevision?: string;
 }>): Promise<ConnectedServiceCredentialHealthMutationResult> {
-    return await inAccountWriteTx(params.accountId, async (tx) => {
-        await lockPostgresCredentialForWriteInTx(tx, params);
+    return await inTx(async (tx) => {
         const current = await tx.serviceAccountToken.findUnique({
             where: {
                 accountId_vendor_profileId: {
@@ -282,7 +263,7 @@ export async function mutateLegacyConnectedServiceVendorToken(params: Readonly<{
     vendor: string;
     token: Uint8Array<ArrayBuffer>;
 }>): Promise<Readonly<{ status: "written" | "connected_credential_conflict" }>> {
-    return await inAccountWriteTx(params.accountId, async (tx) => {
+    return await inTx(async (tx) => {
         // Released server-v0.2.1 accepted this raw V1, server-sealed token independently of the
         // account content mode. Retain that last-writer-wins seam only for metadata-less legacy
         // rows; V2/V3 metadata rows remain protected below and their account-mode fence is unchanged.
@@ -335,7 +316,7 @@ export async function deleteLegacyConnectedServiceVendorToken(params: Readonly<{
     accountId: string;
     vendor: string;
 }>): Promise<Readonly<{ status: "deleted" | "not_found" | "connected_credential_conflict" }>> {
-    return await inAccountWriteTx(params.accountId, async (tx) => {
+    return await inTx(async (tx) => {
         const current = await tx.serviceAccountToken.findUnique({
             where: {
                 accountId_vendor_profileId: {

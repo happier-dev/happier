@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Fastify } from "../../../types";
 import { db } from "@/storage/db";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
-import { inAccountWriteTx } from "@/storage/inAccountWriteTx";
+import { inTx } from "@/storage/inTx";
 import {
   ConnectedServiceIdSchema,
   ConnectedServiceCredentialRevisionV1Schema,
@@ -194,7 +194,7 @@ export function registerConnectedServiceCredentialRoutesV2(
     const serviceId = request.params.serviceId satisfies ConnectedServiceId;
     const profileId = request.params.profileId;
 
-    const result = await inAccountWriteTx(userId, async (tx) => {
+    const result = await inTx(async (tx) => {
       const deleteResult = await deleteConnectedServiceCredentialInTx(tx, {
         accountId: userId,
         serviceId,

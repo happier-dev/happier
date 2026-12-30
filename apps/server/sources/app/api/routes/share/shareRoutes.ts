@@ -21,7 +21,7 @@ async function markSessionShareChanged(tx: Tx, sessionId: string, actorId: strin
     const markActor = () => markAccountChanged(tx, { accountId: actorId, kind: 'share', entityId: sessionId });
     // A different Session can have the same audience, so follow the Account order used by sends.
     if (actorId < recipientId) await markActor();
-    // A revocation's draft tombstone locks the recipient's Account row itself, so it runs in the recipient's turn.
+    // A revocation's draft tombstone locks its KV row before advancing the recipient's cursor, as draft saves do.
     if (beforeRecipient) await beforeRecipient();
     if (actorId === recipientId) await markActor();
     await markAccountChanged(tx, { accountId: recipientId, kind: 'share', entityId: sessionId });

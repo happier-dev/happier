@@ -22,7 +22,7 @@ import {
 
 import type { Fastify } from "../../../types";
 import { db } from "@/storage/db";
-import { inAccountWriteTx } from "@/storage/inAccountWriteTx";
+import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { recordConnectedServiceAccountProfileChange } from "../connectedServicesAccountProfileChange";
@@ -349,7 +349,7 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         };
         const policy = mergeConnectedServiceAuthGroupPolicyPatch(DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1, effectivePolicyPatch);
         try {
-            await inAccountWriteTx(accountId, async (tx) => {
+            await inTx(async (tx) => {
                 await tx.connectedServiceAuthGroup.create({
                     data: {
                         accountId,
@@ -480,7 +480,7 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         ) {
             return reply.code(409).send({ error: "connect_group_generation_conflict", generation: existing.generation });
         }
-        const patchResult = await inAccountWriteTx(request.userId, async (tx) => {
+        const patchResult = await inTx(async (tx) => {
             const data = {
                 ...(request.body.displayName !== undefined ? { displayName: request.body.displayName } : {}),
                 ...(request.body.policy !== undefined ? { policyJson: nextPolicyJson } : {}),
@@ -534,7 +534,7 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         const { serviceId, groupId } = request.params;
         const existing = await findAuthGroupForAccount({ accountId: request.userId, serviceId, groupId });
         if (!existing) return reply.code(404).send({ error: "connect_group_not_found" });
-        await inAccountWriteTx(request.userId, async (tx) => {
+        await inTx(async (tx) => {
             await deleteConnectedServiceUsageSourcesForGroup({
                 accountId: request.userId,
                 serviceId,
@@ -558,7 +558,7 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         },
     }, async (request, reply) => {
         const { serviceId, groupId } = request.params;
-        const result = await inAccountWriteTx(request.userId, async (tx) => {
+        const result = await inTx(async (tx) => {
             const group = await tx.connectedServiceAuthGroup.findUnique({
                 where: { accountId_vendor_groupId: { accountId: request.userId, vendor: serviceId, groupId } },
                 select: { id: true, generation: true, runtimeStateRevision: true, stateJson: true },
@@ -702,7 +702,7 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         }
         const expectedGeneration = request.body.expectedGeneration;
         try {
-            const result = await inAccountWriteTx(request.userId, async (tx) => {
+            const result = await inTx(async (tx) => {
                 const mutationResult = await createAuthGroupMemberAndBumpGenerationInTx(tx, {
                     accountId: request.userId,
                     serviceId,
@@ -758,7 +758,7 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
             return reply.code(400).send({ error: "connect_group_runtime_state_revision_required" });
         }
         const expectedGeneration = request.body.expectedGeneration;
-        const result = await inAccountWriteTx(request.userId, async (tx) => {
+        const result = await inTx(async (tx) => {
             const mutationResult = await updateAuthGroupMemberAndBumpGenerationInTx(tx, {
                 accountId: request.userId,
                 serviceId,
@@ -803,7 +803,7 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
             return reply.code(400).send({ error: "connect_group_generation_required" });
         }
         const expectedGeneration = request.query.expectedGeneration;
-        const result = await inAccountWriteTx(request.userId, async (tx) => {
+        const result = await inTx(async (tx) => {
             const mutationResult = await deleteAuthGroupMemberAndBumpGenerationInTx(tx, {
                 accountId: request.userId,
                 serviceId,
@@ -845,7 +845,7 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
             return reply.code(400).send({ error: "connect_group_generation_required" });
         }
         const expectedGeneration = request.body.expectedGeneration;
-        const result = await inAccountWriteTx(request.userId, async (tx) => {
+        const result = await inTx(async (tx) => {
             const group = await tx.connectedServiceAuthGroup.findUnique({
                 where: { accountId_vendor_groupId: { accountId: request.userId, vendor: serviceId, groupId } },
                 select: { id: true, activeProfileId: true, generation: true, stateJson: true },

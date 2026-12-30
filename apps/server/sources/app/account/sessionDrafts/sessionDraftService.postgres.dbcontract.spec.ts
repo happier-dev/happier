@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
+
+import { SESSION_DRAFT_ROUTE_MUTATE } from "@happier-dev/protocol";
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { shareRoutes } from "@/app/api/routes/share/shareRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { mutateAccountScopedKvRowsInTx } from "@/app/kv/accountScopedKv";
 import { db, initDbPostgres } from "@/storage/db";
-import { waitForBlockedBy } from "@/storage/dbcontract/waitForBlockedBy";
 import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
-import { mutateSessionDraft, readSessionDraft } from "./sessionDraftService";
+import { registerSessionDraftRoutes } from "./registerSessionDraftRoutes";
+import { mutateSessionDraft, readSessionDraft, sessionDraftPhysicalKey } from "./sessionDraftService";
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("PostgreSQL session draft contention", () => {
     let app: FastifyInstance;
@@ -18,7 +20,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         initDbPostgres();
         await db.$connect();
         const testApp = createAuthenticatedTestApp();
-        shareRoutes(testApp);
+        registerSessionDraftRoutes(testApp);
         app = testApp;
         await app.ready();
     });
@@ -58,9 +60,16 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         let pending!: Promise<T>;
         await inTx(async (tx) => {
             await hold(tx);
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
             pending = write();
             pending.catch(() => {});
-            await waitForBlockedBy(tx);
+            await expect.poll(async () => {
+                const [blocked] = await db.$queryRaw<{ count: bigint }[]>`
+                    SELECT COUNT(*) AS count FROM pg_stat_activity
+                    WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid))
+                `;
+                return Number(blocked.count);
+            }, { timeout: 10_000 }).toBeGreaterThan(0);
             await whenBlocked?.(tx);
         });
         return await pending;
@@ -73,19 +82,96 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
         const { ownerId, sessionId } = await sharedSession();
         const revision = await firstRevision(ownerId, sessionId);
-        await expect(whileHeld(bump(ownerId), () => save(ownerId, sessionId, "second", revision)))
-            .resolves.toMatchObject({ status: "updated", record: { content: { c: "second" } } });
+        const response = await whileHeld(bump(ownerId), async () => await app.inject({
+            method: "POST",
+            url: SESSION_DRAFT_ROUTE_MUTATE,
+            headers: { "x-test-user-id": ownerId },
+            payload: {
+                address: { kind: "session", sessionId },
+                expectedRevision: revision,
+                content: { t: "encrypted", c: "second" },
+            },
+        }));
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({ status: "updated", record: { revision: revision + 1, content: { c: "second" } } });
     });
 
-    it("lets exactly one of many writers replace the same revision", async () => {
+    it.each(["session", "newSession"] as const)("leaves Account publication available while a %s draft waits for a lifecycle writer", async (kind) => {
+        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
         const { ownerId, sessionId } = await sharedSession();
-        const revision = await firstRevision(ownerId, sessionId);
-        const results = await Promise.all(Array.from({ length: 8 }, (_, index) => save(ownerId, sessionId, `writer-${index}`, revision)));
+        const address = kind === "session" ? { kind, sessionId } : { kind, draftId: randomUUID() };
+        const key = sessionDraftPhysicalKey(address)!;
+        const saved = await mutateSessionDraft({ accountId: ownerId, address, expectedRevision: "absent", content: { t: "encrypted", c: "first" } });
+        if (saved.status !== "updated") throw new Error(`fixture: ${saved.status}`);
+
+        const outcome = await whileHeld(async tx => {
+            if (kind === "session") {
+                await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${sessionId} FOR NO KEY UPDATE`;
+            }
+            await tx.$queryRaw`SELECT "key" FROM "UserKVStore" WHERE "accountId" = ${ownerId} AND "key" = ${key} FOR NO KEY UPDATE`;
+        }, () => mutateSessionDraft({
+            accountId: ownerId, address, expectedRevision: saved.record.revision, content: { t: "encrypted", c: "second" },
+        }), async tx => {
+            await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${ownerId} FOR NO KEY UPDATE NOWAIT`;
+            await bump(ownerId)(tx);
+        });
+        expect(outcome).toMatchObject({ status: "updated", record: { content: { c: "second" } } });
+    });
+
+    it("rolls back a newly created draft when Account mode changes before publication", async () => {
+        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
+        const { ownerId } = await sharedSession();
+        const address = { kind: "newSession" as const, draftId: randomUUID() };
+        const outcome = await whileHeld(
+            tx => tx.account.update({ where: { id: ownerId }, data: { encryptionMode: "plain" } }),
+            () => mutateSessionDraft({
+                accountId: ownerId, address, expectedRevision: "absent", content: { t: "encrypted", c: "stale-mode" },
+            }),
+        );
+        expect(outcome).toEqual({ status: "invalidContentMode" });
+        expect(await db.userKVStore.count({ where: { accountId: ownerId } })).toBe(0);
+        expect(await db.accountChange.count({ where: { accountId: ownerId } })).toBe(0);
+    });
+
+    it.each(["session", "newSession"] as const)("lets exactly one writer replace the same %s draft revision", async (kind) => {
+        const { ownerId, sessionId } = await sharedSession();
+        const address = kind === "session" ? { kind, sessionId } : { kind, draftId: randomUUID() };
+        const initial = await mutateSessionDraft({
+            accountId: ownerId, address, expectedRevision: "absent", content: { t: "encrypted", c: "first" },
+        });
+        if (initial.status !== "updated") throw new Error(`fixture: ${initial.status}`);
+        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
+        const results = await Promise.all(Array.from({ length: 8 }, (_, index) => mutateSessionDraft({
+            accountId: ownerId, address, expectedRevision: initial.record.revision, content: { t: "encrypted", c: `writer-${index}` },
+        })));
         const winners = results.flatMap((result, index) => result.status === "updated" ? [index] : []);
         expect(winners).toHaveLength(1);
         expect(results.filter((result) => result.status === "conflict")).toHaveLength(7);
-        await expect(readSessionDraft({ accountId: ownerId, address: { kind: "session", sessionId } }))
+        await expect(readSessionDraft({ accountId: ownerId, address }))
             .resolves.toMatchObject({ status: "present", record: { content: { c: `writer-${winners[0]}` } } });
+    });
+
+    it("reports conflict when another writer creates a new-session draft before the insert settles", async () => {
+        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
+        const { ownerId } = await sharedSession();
+        const address = { kind: "newSession" as const, draftId: randomUUID() };
+        const outcome = await whileHeld(
+            async tx => {
+                await expect(mutateAccountScopedKvRowsInTx(tx, {
+                    accountId: ownerId,
+                    mutations: [{
+                        key: sessionDraftPhysicalKey(address)!,
+                        value: new TextEncoder().encode(JSON.stringify({ t: "encrypted", c: "first" })),
+                        expectedVersion: -1,
+                    }],
+                })).resolves.toMatchObject({ status: "updated" });
+                await bump(ownerId)(tx);
+            },
+            () => mutateSessionDraft({
+                accountId: ownerId, address, expectedRevision: "absent", content: { t: "encrypted", c: "second" },
+            }),
+        );
+        expect(outcome).toMatchObject({ status: "conflict", current: { revision: 0, content: { c: "first" } } });
     });
 
     it("rejects a draft from a recipient whose share is revoked while the save waits", async () => {
@@ -98,22 +184,4 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         expect(await db.userKVStore.count({ where: { accountId: recipientId } })).toBe(0);
     });
 
-    it("revokes a share without holding the draft row while it waits for the recipient's Account", async () => {
-        const { ownerId, recipientId, sessionId, shareId } = await sharedSession();
-        await firstRevision(recipientId, sessionId);
-        const revoked = await whileHeld(
-            (tx) => tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${recipientId} FOR NO KEY UPDATE`,
-            async () => await app.inject({
-                method: "DELETE",
-                url: `/v1/sessions/${sessionId}/shares/${shareId}`,
-                headers: { "x-test-user-id": ownerId },
-            }),
-            async (tx) => {
-                await expect(tx.$queryRaw`SELECT "key" FROM "UserKVStore" WHERE "accountId" = ${recipientId} FOR UPDATE NOWAIT`)
-                    .resolves.toHaveLength(1);
-            },
-        );
-        expect(revoked.statusCode).toBe(200);
-        expect(await db.userKVStore.count({ where: { accountId: recipientId, value: { not: null } } })).toBe(0);
-    });
 });

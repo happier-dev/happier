@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Fastify } from "../../../types";
 import { db } from "@/storage/db";
-import { inAccountWriteTx } from "@/storage/inAccountWriteTx";
+import { inTx } from "@/storage/inTx";
 import {
     CONNECTED_SERVICE_ERROR_CODES,
     ConnectedServiceCredentialHealthV1Schema,
@@ -321,7 +321,7 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
         const serviceId = request.params.serviceId satisfies ConnectedServiceId;
         const profileId = request.params.profileId;
 
-        const result = await inAccountWriteTx(userId, async (tx) => {
+        const result = await inTx(async (tx) => {
             const deleteResult = await deleteConnectedServiceCredentialInTx(tx, {
                 accountId: userId,
                 serviceId,
