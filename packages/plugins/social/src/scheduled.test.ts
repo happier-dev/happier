@@ -1595,34 +1595,28 @@ describe('Social scheduled publication', () => {
         expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
     });
 
-    it('lets an admitted occurrence finish while disabling future scheduling', async () => {
+    it('skips an occurrence that reaches Social while disabling a cancelled timer', async () => {
         const fixture = harness();
-        const { scheduledPostId } = await schedulePost(fixture);
-        const admittedRun = fixture.context(2000, true);
+        const { scheduledPostId, automationId } = await schedulePost(fixture);
+        const fireInput = fixture.automations.get(automationId)!.inputs;
         const execute = fixture.trigger.getMockImplementation()!;
+        const host = await fixture.actionHost();
         fixture.trigger.mockImplementation(async (...args) => {
             if (args[0] === 'workflow.trigger.update') {
-                await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, admittedRun))
-                    .resolves.toMatchObject({ status: 'published' });
+                const due = await host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, fireInput, fixture.context(2000, true));
+                expect(due).toEqual({ status: 'cancelled' });
             }
             return execute(...args);
         });
-        await expect(social.actions['scheduled-cancel'].run({ scheduledPostId }, fixture.context(1999)))
-            .resolves.toEqual({ scheduledPostId, cancelled: true });
-        expect(fixture.calls).toHaveLength(1);
-        expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
-    });
-
-    it('preserves an admitted draft that reaches Social after future scheduling is cancelled', async () => {
-        const fixture = harness();
-        const { scheduledPostId } = await schedulePost(fixture);
-        const admittedRun = fixture.context(2000, true);
-        await social.actions['scheduled-cancel'].run({ scheduledPostId }, fixture.context(1999));
-        expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'cancelled' });
-
-        await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, admittedRun))
-            .resolves.toMatchObject({ status: 'published' });
-        expect(fixture.calls).toHaveLength(1);
+        try {
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledCancel, { scheduledPostId }, fixture.context(1999)))
+                .resolves.toEqual({ scheduledPostId, cancelled: true });
+            expect(fixture.automations.get(automationId)?.enabled).toBe(false);
+            expect((await fixture.store.get(scheduledPostId))?.value.outcome).toEqual({ status: 'cancelled' });
+            expect(fixture.calls).toHaveLength(0);
+        } finally {
+            await host.dispose();
+        }
     });
 
     it('updates the same pending row and preserves the draft of an already admitted old occurrence', async () => {

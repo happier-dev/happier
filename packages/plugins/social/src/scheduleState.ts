@@ -257,41 +257,35 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
         const queuedSiblings = rows.filter(peer => peer.rowId !== saved.rowId
             && isQueuedScheduleTarget({ ...peer, value: activeScheduledPost(peer.value, triggerRevision) }));
         const disabling = schedule?.enabled && queuedSiblings.length === 0;
-        if (row.siteId !== undefined) {
-            if (row.outcome === null && row.brokerPublication) {
-                const broker = context.services.actions.cloudSocialSchedule;
-                const current = activeScheduledPost(row, oneShotSchedule(schedule)?.revision);
-                const pin = current.brokerPublication;
-                if (!broker || !pin?.stop) throw refusal('broker_signer_unavailable');
-                if (queuedSiblings.length) {
-                    if (!schedule) throw refusal('scheduled_automation_required');
-                    saved = await removeBrokerScheduleTarget(saved, queuedSiblings, schedule, context);
-                } else {
-                    await broker.withdraw({ brokerId: pin.brokerId, permission: pin.permission, stop: pin.stop });
-                }
+        if (row.siteId !== undefined && row.outcome === null && row.brokerPublication) {
+            const broker = context.services.actions.cloudSocialSchedule;
+            const current = activeScheduledPost(row, oneShotSchedule(schedule)?.revision);
+            const pin = current.brokerPublication;
+            if (!broker || !pin?.stop) throw refusal('broker_signer_unavailable');
+            if (queuedSiblings.length) {
+                if (!schedule) throw refusal('scheduled_automation_required');
+                saved = await removeBrokerScheduleTarget(saved, queuedSiblings, schedule, context);
+            } else {
+                await broker.withdraw({ brokerId: pin.brokerId, permission: pin.permission, stop: pin.stop });
             }
-            // Home's revision-checked row makes the post unsendable before optional schedule cleanup.
-            if (row.outcome === null) {
-                try {
-                    await store.put({ ...saved.value, outcome: { status: 'cancelled' } }, saved.revision);
-                } catch (error) {
-                    if (isPluginError(error) && error.code === 'scheduled_post_active') {
-                        throw cancellationDuringSend(error.code, error);
-                    }
-                    throw error;
+        }
+        // The revision-checked cancellation makes the post unsendable before optional schedule cleanup.
+        if (row.outcome === null) {
+            try {
+                await store.put({ ...saved.value, outcome: { status: 'cancelled' } }, saved.revision);
+            } catch (error) {
+                if (isPluginError(error) && error.code === 'scheduled_post_active') {
+                    throw cancellationDuringSend(error.code, error);
                 }
+                throw error;
             }
-            if (disabling) {
-                try {
-                    if (await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');
-                } catch (error) {
-                    return { ...receipt, automationError: historyError(error) };
-                }
+        }
+        if (disabling) {
+            try {
+                if (await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');
+            } catch (error) {
+                return { ...receipt, automationError: historyError(error) };
             }
-        } else {
-            if (disabling && await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');
-            const current = disabling ? await savedPost(saved.rowId, context) : saved;
-            if (current.value.outcome === null) await store.put({ ...current.value, outcome: { status: 'cancelled' } }, current.revision);
         }
     }
     return receipt;

@@ -350,9 +350,12 @@ async function fireTarget(request: ReturnType<typeof singleFireInput.parse>, con
     const row = saved.value;
     if (row.siteId !== undefined) throw refusal('scheduled_automation_required');
     if (caller.automationId !== row.automationId) throw refusal('scheduled_automation_required');
-    if (admittedAccount) {
-        if (!sameQualifiedConnectedAccountRef(admittedAccount, row.account)) throw refusal('connected_account_not_authorized');
-        if (asObject(row.outcome).status === 'cancelled') return { status: 'cancelled' as const };
+    if (admittedAccount && !sameQualifiedConnectedAccountRef(admittedAccount, row.account)) {
+        throw refusal('connected_account_not_authorized');
+    }
+    if (asObject(row.outcome).status === 'cancelled') {
+        if (!admittedAccount) await selectedRowAccount(row, context, request);
+        return { status: 'cancelled' as const };
     }
     const approvedDraft = selectedScheduledDraft(row, caller.cause.triggerRevision);
     if (!approvedDraft) throw refusal('scheduled_occurrence_mismatch');
