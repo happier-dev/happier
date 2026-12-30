@@ -54,7 +54,7 @@ const querySchemas = {
   live: asQuerySchemas(analytics.live),
   funnel: asQuerySchemas({ input: HostedAnalyticsFunnelReadInputV1Schema, result: analytics.funnelRead.hostedResult }),
   goalRate: asQuerySchemas(analytics.goalRate),
-  versionComparison: asQuerySchemas(analytics.versionComparison),
+  versionComparison: asQuerySchemas({ input: analytics.versionComparison.hostedInput, result: analytics.versionComparison.result }),
   overview: asQuerySchemas({ input: HostedAnalyticsOverviewInputV1Schema, result: HostedAnalyticsOverviewResultV1Schema }),
 } as const;
 export type HostedAnalyticsQueryOperationV1 = keyof typeof querySchemas;

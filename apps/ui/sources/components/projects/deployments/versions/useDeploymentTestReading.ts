@@ -65,18 +65,20 @@ export function useDeploymentTestComparisonSource(lifetime: ServerAccountScopeLi
     const source = environment ? resolveProductAnalyticsPlacement(environment) : null;
     const collectorId = source?.kind === 'collector' ? source.machineId : null;
     const hosted = source?.kind === 'hosted';
+    const telemetryFunnel = detail?.contentStorageMode === 'e2ee' && detail.content ? detail.content.telemetryFunnel ?? null : undefined;
     const eventsEnabled = hosted || (collectorId !== null && resolveDeploymentTelemetryCapabilitiesV1(detail?.content?.telemetry).events);
     const { invoke: invokeOverride, queryHostedAnalytics } = React.useContext(TelemetryCaptureTransportContext);
     const reads = React.useMemo(() => {
         if (!lifetime || !environmentId || !serverId || !eventsEnabled || snapshot.failure) return null;
-        if (hosted) return createHostedAnalyticsReads({ scope: lifetime.scope, environmentId, serverIdentityId: serverId }, { queryHostedAnalytics });
+        if (hosted) return createHostedAnalyticsReads(
+            { scope: lifetime.scope, environmentId, serverIdentityId: serverId, telemetryFunnel }, { queryHostedAnalytics });
         if (!collectorId) return null;
         const invoke = invokeOverride ?? createTelemetryCaptureTransport(createFrontDoorUiActionExecutor(
             undefined, { serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId },
         )).invoke;
         return createTelemetryCaptureReads(invoke,
             { scope: lifetime.scope, environmentId, serverIdentityId: serverId, collectorMachineId: collectorId });
-    }, [lifetime, environmentId, serverId, eventsEnabled, snapshot.failure, hosted, collectorId, queryHostedAnalytics, invokeOverride]);
+    }, [lifetime, environmentId, serverId, eventsEnabled, snapshot.failure, hosted, collectorId, telemetryFunnel, queryHostedAnalytics, invokeOverride]);
     const request = React.useCallback<ComparisonReader<ComparisonTransportResult>>(async (comparison, signal) => {
         if (!reads) return { ok: false, failure: { code: 'telemetry_unavailable', retryable: true } };
         try {
@@ -106,7 +108,7 @@ export function useDeploymentTestComparisonSource(lifetime: ServerAccountScopeLi
     const placement: DeploymentTestReadingPlacement = reads ? { status: 'ready', key: JSON.stringify([serverId, hosted, collectorId]) }
         : snapshot.failure || (collectorId && !detail?.content) ? { status: 'unavailable' }
         : snapshot.status === 'ready' ? { status: 'off' } : { status: 'loading' };
-    return { controller, placement, reads, read, readExploration, kind: hosted ? 'hosted' as const : collectorId ? 'collector' as const : null, retryPlacement: environmentRead.refresh };
+    return { controller, placement, reads, read, readExploration, placementFailure: snapshot.failure, kind: hosted ? 'hosted' as const : collectorId ? 'collector' as const : null, retryPlacement: environmentRead.refresh };
 }
 
 type TestVersion = Pick<DeploymentVersionView, 'environmentId' | 'test'>;
@@ -149,12 +151,12 @@ function useDeploymentTestExploration(lifetime: ServerAccountScopeLifetime | nul
         const operands = readExplorationOperands(reading);
         return operands ? { ...operands, detail } : null;
     }, [reading, detail]);
-    const { controller, placement, readExploration, retryPlacement } = useDeploymentTestComparisonSource(lifetime, address, !!input, demand);
+    const { controller, placement, readExploration, placementFailure, retryPlacement } = useDeploymentTestComparisonSource(lifetime, address, !!input, demand);
     const { snapshot, refresh } = useDeploymentVersionComparisonRead(controller, address.environmentId,
         placement.status === 'ready' ? placement.key : null, input, readExploration, demand);
     const status = !input ? 'off' : placement.status !== 'ready' ? placement.status
         : snapshot.status === 'idle' ? 'loading' : snapshot.status;
-    return { status, snapshot, retry: placement.status === 'unavailable' ? retryPlacement : refresh };
+    return { status, snapshot, placementFailure, retry: placement.status === 'unavailable' ? retryPlacement : refresh };
 }
 
 export function useDeploymentTestBreakdown(lifetime: ServerAccountScopeLifetime | null, address: DeploymentTestReadingAddress,
@@ -168,9 +170,9 @@ export function useDeploymentTestBreakdown(lifetime: ServerAccountScopeLifetime 
 
 export function useDeploymentTestWay(lifetime: ServerAccountScopeLifetime | null, address: DeploymentTestReadingAddress,
     version: TestVersion | null, demand: DeploymentReadDemandV1) {
-    const { status, snapshot, retry } = useDeploymentTestExploration(lifetime, address, version, wayDetail, demand);
+    const { status, snapshot, placementFailure, retry } = useDeploymentTestExploration(lifetime, address, version, wayDetail, demand);
     const value = snapshot.value;
-    return { status, reading: value?.kind === 'way' ? value : null, failure: snapshot.failure, retry };
+    return { status, reading: value?.kind === 'way' ? value : null, failure: placementFailure ?? snapshot.failure, retry };
 }
 
 export function useDeploymentTestReading(lifetime: ServerAccountScopeLifetime | null, address: DeploymentTestReadingAddress,

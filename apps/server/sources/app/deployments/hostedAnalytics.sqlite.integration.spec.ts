@@ -348,6 +348,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 return onAnalyticsRead(init.signal, input);
             }
             if (sql.includes('SELECT * FROM grouped ORDER BY at, version')) return new Response();
+            if (sql.includes('SELECT assignedVersion AS version, COUNT(*) AS assigned') && sql.includes('COUNT(reached0)')) {
+                return new Response();
+            }
             if (sql.includes('windowFunnel(')) {
                 expect(input.searchParams.get('param_step0_event')).toBe('pageview');
                 expect(input.searchParams.get('param_step1_event')).toBe('purchase');
@@ -3698,6 +3701,77 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             });
         }
         expect((await read(stranger.token)).statusCode).toBe(404);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('reads the way for a counted test on a %s Environment', async mode => {
+        await start();
+        const keys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { encryptionMode: mode, plan: 'pro',
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}),
+        } });
+        const f = await fixture(false, owner.id);
+        const steps = [{ event: 'pageview', propertyFilter: { key: 'path', value: '/pricing' } }, { event: 'purchase' }, { event: 'later' }];
+        const content = {
+            name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository' as const, ref: 'main' }, bindings: [],
+        };
+        async function storeDefinition(withFunnel: boolean) {
+            const document = withFunnel ? { ...content, telemetryFunnel: { revision: 1, steps } } : content;
+            if (mode === 'plain') {
+                return inTx(tx => createHostedDeploymentStoredContentInTx(tx, owner.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+                    document, 'Production'));
+            }
+            const dataKey = tweetnacl.randomBytes(32);
+            const artifact = await db.artifact.create({ data: {
+                id: randomUUID(), accountId: owner.id, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+                header: await sealSessionDataKeyBundleV0({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, dataKey),
+                body: await sealSessionDataKeyBundleV0({ body: JSON.stringify(document) }, dataKey),
+                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+                    recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }),
+            } });
+            return { contentArtifactId: artifact.id, contentHeaderVersion: artifact.headerVersion, contentBodyVersion: artifact.bodyVersion };
+        }
+        const now = Date.now();
+        const read = (detail: object, token = f.token) => app.inject({
+            method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${token}` },
+            payload: { operation: 'versionComparison', input: {
+                serverId, environmentId: f.environmentId, testId: 'purchase', round: 1, allocationRevision: 1,
+                enrollmentStartsAt: now - 60_000, enrollmentEndsAt: now - 30_000, evidenceEndsAt: now,
+                state: 'running', mode: 'concurrent', versions: [
+                    { version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 5000, needed: 100 },
+                ],
+                goal: { id: 'orders', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'purchase' }, windowMs: 30_000 },
+                furtherGoals: [], limits: [], gaps: [], detail,
+            } },
+        });
+        const way = { kind: 'way' };
+        const reference = await storeDefinition(true);
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: reference });
+        const withoutSteps = await read(way);
+        if (mode === 'e2ee') {
+            expect(withoutSteps.statusCode, withoutSteps.body).toBe(404);
+            expect(withoutSteps.json()).toMatchObject({ ok: false, code: 'deployment_content_unavailable' });
+        }
+        const ready = mode === 'e2ee' ? await read({ ...way, steps }) : withoutSteps;
+        expect(ready.statusCode, ready.body).toBe(200);
+        expect(HostedAnalyticsQueryResultV1Schema.parse(ready.json())).toEqual({
+            ok: true, result: { kind: 'way', status: 'ready', steps: steps.slice(0, 2).map(step => ({
+                step, versions: [{ version: 'A', reached: 0 }, { version: 'B', reached: 0 }],
+            })) },
+        });
+
+        const emptyReference = await storeDefinition(false);
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: emptyReference });
+        const empty = await read(mode === 'e2ee' ? { ...way, steps: null } : way);
+        expect(empty.statusCode, empty.body).toBe(200);
+        expect(HostedAnalyticsQueryResultV1Schema.parse(empty.json())).toEqual({ ok: true, result: { kind: 'way', status: 'no-funnel' } });
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: {
+            contentBodyVersion: emptyReference.contentBodyVersion + 1,
+        } });
+        const stale = await read(way);
+        expect(stale.statusCode, stale.body).toBe(404);
+        expect(stale.json()).toMatchObject({ ok: false, code: 'deployment_conflict' });
+        const other = await fixture(false);
+        expect((await read(mode === 'e2ee' ? { ...way, steps } : way, other.token)).statusCode).toBe(404);
     });
 
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {

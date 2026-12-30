@@ -267,18 +267,25 @@ const validComparison = z.refine<z.infer<typeof boundVersionComparison>>((input)
         && new Set(ids).size === ids.length;
 });
 const versionBreakdownDimension = z.enum(['device', 'browser', 'os', 'referrer', 'utm_campaign', 'entry', 'next']);
-const versionDetailRequest = z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('breakdown'), dimension: versionBreakdownDimension, ...page }),
-    z.strictObject({ kind: z.literal('way') }),
-]);
+const versionBreakdownDetail = z.strictObject({ kind: z.literal('breakdown'), dimension: versionBreakdownDimension, ...page });
+const versionWayDetail = z.strictObject({ kind: z.literal('way') });
+const versionDetailRequest = z.discriminatedUnion('kind', [versionBreakdownDetail, versionWayDetail]);
 const versionComparisonInput = z.strictObject({
     ...address, ...versionComparisonFields, visitorGroup: z.optional(z.enum(['phones', 'computers'])),
     detail: z.optional(versionDetailRequest),
     savedEvidence: z.optional(z.strictObject({ readAt: integer, assigned: integer })),
-}).check(validComparison, z.refine(input => !(input.visitorGroup && input.detail)
-    && (!input.savedEvidence || !!(input.visitorGroup || input.detail))));
+});
+const validComparisonDetail = z.refine<z.infer<typeof versionComparisonInput>>(input => !(input.visitorGroup && input.detail)
+    && (!input.savedEvidence || !!(input.visitorGroup || input.detail)));
+const hostedVersionComparisonInput = z.strictObject({
+    ...versionComparisonInput.shape,
+    detail: z.optional(z.discriminatedUnion('kind', [
+        versionBreakdownDetail,
+        z.extend(versionWayDetail, { steps: z.optional(z.nullable(DeploymentTelemetryFunnelStepsV1Schema)) }),
+    ])),
+}).check(validComparison, validComparisonDetail);
 export const AnalyticsBoundVersionComparisonV1Schema = projectZodProtocolSchema(boundVersionComparison.check(validComparison));
-export const AnalyticsVersionComparisonInputV1Schema = projectZodProtocolSchema(versionComparisonInput);
+export const AnalyticsVersionComparisonInputV1Schema = projectZodProtocolSchema(versionComparisonInput.check(validComparison, validComparisonDetail));
 const versionCounts = { version: text, assigned: integer, displayed: integer, couldntShow: integer, unreported: integer };
 const rangeEstimate = z.nullable(z.strictObject({ lower: z.number(), upper: z.number() }));
 const estimate = { version: text, n: integer, value: z.nullable(z.number()), range: rangeEstimate };
@@ -423,7 +430,11 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
             range: z.nullable(z.strictObject(time).check(range())),
         })),
     },
-    versionComparison: { input: AnalyticsVersionComparisonInputV1Schema, result: projectZodProtocolSchema(z.union([comparisonResult, versionDetailResult])) },
+    versionComparison: {
+        input: AnalyticsVersionComparisonInputV1Schema,
+        hostedInput: projectZodProtocolSchema(hostedVersionComparisonInput),
+        result: projectZodProtocolSchema(z.union([comparisonResult, versionDetailResult])),
+    },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
 };
 

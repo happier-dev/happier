@@ -272,7 +272,11 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         await expect(host.invokeAction('version-comparison/read', { ...versionComparison, environmentId: 'another-account' }))
             .rejects.toMatchObject({ code: 'source_access_denied' });
         expect(seen).toEqual(['shop', 'shop', 'another-account']);
+        expect(await host.invokeAction('version-comparison/read', { ...versionComparison, detail: { kind: 'way' } }, {
+            ...machine, requesterAccount: { accountId: 'team-member' },
+        })).toMatchObject({ kind: 'way', status: 'ready', steps: steps.map(step => ({ step })) });
         seen.length = 0;
+        privateReads.length = 0;
         const funnelInput = { ...address, since: 0, until: 3000 };
         expect(await host.invokeAction('funnel/read', funnelInput, { ...machine, requesterAccount: { accountId: 'team-member' },
             surface: 'agent', agentCaller: true, authority: 'account_automation', sessionId: 'agent' }))

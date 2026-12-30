@@ -53,7 +53,8 @@ import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResult
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { projectCapturedLogBody, regressionCompareResultSchema, resolveFunnelPatch } from '@happier-dev/plugins-telemetry/capture-views';
+import { projectCapturedLogBody, regressionCompareResultSchema, resolveFunnelPatch,
+  selectFunnel, selectVersionWayFunnel } from '@happier-dev/plugins-telemetry/capture-views';
 import {
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_DELETE_ACTOR_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
@@ -698,13 +699,15 @@ export function createHostedAnalyticsReads(
   }
   type FunnelRead = TelemetryAnalyticsInput<'funnelRead'>;
   type Funnel = ReturnType<typeof resolveDeploymentTelemetryFunnelsV1>[number];
-  async function readFunnel(active: Funnel, input: Omit<FunnelRead, 'funnelId'>, signal?: AbortSignal) {
-    const steps = active.steps.map(step => (
+  function funnelQuerySteps(steps: Funnel['steps']) {
+    return steps.map(step => (
       step.propertyFilter
         ? { event: step.event, propertyFilter: { key: step.propertyFilter.key, value: step.propertyFilter.value } }
         : { event: step.event }
     ));
-    const raw = await executeQuery('funnel', { ...input, steps }, signal);
+  }
+  async function readFunnel(active: Funnel, input: Omit<FunnelRead, 'funnelId'>, signal?: AbortSignal) {
+    const raw = await executeQuery('funnel', { ...input, steps: funnelQuerySteps(active.steps) }, signal);
     const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.safeParse(raw);
     if (!parsed.success) throw unreadableCapture();
     return parsed.data;
@@ -780,7 +783,7 @@ export function createHostedAnalyticsReads(
         const definition = environment.telemetryFunnel;
         const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
         const { funnelId, ...rest } = input as TelemetryAnalyticsInput<'funnelRead'>;
-        const active = funnelId === undefined ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
+        const active = selectFunnel(funnels, funnelId);
         if (!active && funnelId !== undefined) {
           throw new HappyError('funnel_not_found', false, { code: 'funnel_not_found' });
         }
@@ -790,7 +793,15 @@ export function createHostedAnalyticsReads(
         const result = await readFunnel(active, rest, signal);
         return { ...result, definition, activeFunnelId: active.id, funnels } as TelemetryAnalyticsResult<K>;
       }
-      const raw = await executeQuery(operation, input, signal);
+      let queryInput: object = input;
+      if (kind === 'versionComparison' && environment.telemetryFunnel !== undefined) {
+        const comparison = input as TelemetryAnalyticsInput<'versionComparison'>;
+        if (comparison.detail?.kind === 'way') {
+          const way = selectVersionWayFunnel(environment.telemetryFunnel, comparison.goal.step?.event);
+          queryInput = { ...comparison, detail: { ...comparison.detail, steps: way ? funnelQuerySteps(way.steps) : null } };
+        }
+      }
+      const raw = await executeQuery(operation, queryInput, signal);
       const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);
       if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
       return parsed.data as TelemetryAnalyticsResult<K>;

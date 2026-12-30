@@ -4,10 +4,12 @@ import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happi
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 
 import type { DeploymentVersionView } from './deploymentVersionViews';
@@ -23,18 +25,37 @@ afterEach(async () => {
     await homes.reset();
 });
 
-it('reads each shown exploration through the scoped Home and leaves unshown tabs idle', async () => {
+it.each([
+    { mode: 'plain', funnel: 'saved' },
+    { mode: 'e2ee', funnel: 'saved' },
+    { mode: 'e2ee', funnel: 'absent' },
+    { mode: 'e2ee', funnel: 'stale' },
+] as const)('reads each shown exploration on a $mode Home (funnel: $funnel)', async ({ mode, funnel }) => {
     const serverIdentityId = `srv_${'d'.repeat(32)}`;
+    const accountId = 'shop-owner';
+    const secret = new Uint8Array(32).fill(23);
+    const credentials = mode === 'e2ee' ? {
+        token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url'),
+    } : undefined;
     const serverId = await homes.addHome({ serverIdentityId, currentAccount: true, name: 'Shop Home',
-        serverUrl: 'https://test-exploration.test', accountId: 'shop-owner', accountEncryptionMode: 'plain' });
+        serverUrl: 'https://test-exploration.test', accountId, accountEncryptionMode: mode, credentials });
+    if (credentials) homes.answer(serverId, '/v1/account/encryption/currentness', {
+        body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId: serverIdentityId, secret }),
+    });
     const account = await captureLazyActionAccountContext(serverId);
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'production', serverId: serverIdentityId, projectSourceId: 'site',
         owner: { kind: 'account', accountId: 'shop-owner' }, createdByAccountId: 'shop-owner',
-        contentArtifactId: 'art-production', telemetryPlacement: 'hosted' });
+        contentArtifactId: 'art-production', telemetryPlacement: 'hosted',
+        ...(funnel === 'stale' ? { contentBodyVersion: 2 } : {}) });
+    const first = { id: 'signup', name: 'Signup', steps: [{ event: 'view' }, { event: 'signup' }] };
+    const steps = [{ event: 'view', propertyFilter: { key: 'path', value: '/checkout' } }, { event: 'purchase' }, { event: 'receipt' }];
+    const content = createDeploymentEnvironmentDetailV1({ environment }).content;
     await account.createArtifactDocument({
         artifactId: environment.contentArtifactId,
         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
-        body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content),
+        body: JSON.stringify({ ...content, ...(funnel !== 'absent' ? { telemetryFunnel: { revision: 1, steps: first.steps, funnels: [
+            first, { id: 'checkout', name: 'Checkout', steps },
+        ] } } : {}) }),
     });
     homes.answer(serverId, '/v1/deployments/environments/production', { body: { ok: true, environment, targetLinks: [] } });
     const started = Date.UTC(2026, 11, 29);
@@ -53,7 +74,7 @@ it('reads each shown exploration through the scoped Home and leaves unshown tabs
         environmentId: environment.id,
         test: { id: 'test', state: 'running', startedAtMs: started, newVisitorsUntilMs: started + 1, resultOnMs: started + 2,
             endedAtMs: null, keptVersionId: null, shares: [],
-            reading: { state: 'live', comparison: input, measures: { goal: { title: 'Purchase', kind: 'rate' } } } },
+            reading: { state: 'settled', choice: { kind: 'ask' }, comparison, operands: input, measures: { goal: { title: 'Purchase', kind: 'rate' } } } },
     };
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: raw => {
         const query = HostedAnalyticsQueryInputV1Schema.parse(raw);
@@ -77,6 +98,14 @@ it('reads each shown exploration through the scoped Home and leaves unshown tabs
     }, { initialProps: 'none' });
     try {
         expect(requests()).toHaveLength(0);
+        if (funnel === 'stale') {
+            await opened.rerender('way');
+            await waitForHomeGovernance(() => expect(opened.getCurrent().way).toMatchObject({
+                status: 'unavailable', failure: { code: 'deployment_conflict' },
+            }));
+            expect(requests()).toHaveLength(0);
+            return;
+        }
         await opened.rerender('phones');
         await waitForHomeGovernance(() => expect(opened.getCurrent().phones.reading?.comparison.case).toBe('exploratory'));
         expect(requests()).toHaveLength(1);
@@ -88,7 +117,11 @@ it('reads each shown exploration through the scoped Home and leaves unshown tabs
         await opened.rerender('way');
         await waitForHomeGovernance(() => expect(opened.getCurrent().way.reading?.status).toBe('no-funnel'));
         expect(requests()).toHaveLength(3);
-        expect(requests()[2]).toMatchObject({ input: { detail: { kind: 'way' } } });
+        expect(requests()[2]?.input).toHaveProperty('detail');
+        expect(requests()[2]?.input).toMatchObject({ savedEvidence: { readAt: comparison.readAt, assigned: 0 } });
+        const way = requests()[2];
+        if (way?.operation !== 'versionComparison') throw new Error('Expected the version comparison operation');
+        expect(way.input.detail).toEqual(mode === 'e2ee' ? { kind: 'way', steps: funnel === 'saved' ? steps : null } : { kind: 'way' });
     } finally {
         await opened.unmount();
         account.dispose();

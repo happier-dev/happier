@@ -909,15 +909,17 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 case 'goalRate': return await run(schemas.goalRate.input, input =>
                     clickhouse.queryGoalRate({ ...input, readAt: Date.now(), signal }));
                 case 'versionComparison': return await runWithSnapshot(
-                    schemas.versionComparison.input,
-                    (tx, input, loaded) => input.detail?.kind === 'way' ? readFunnelDefinition(tx, loaded) : Promise.resolve(undefined),
-                    (input, _loaded, stored) => {
-                        if (input.detail?.kind === 'way' && (!stored?.ok || !stored.content)) {
+                    schemas.versionComparison.hostedInput,
+                    async (tx, input, loaded) => {
+                        if (input.detail?.kind !== 'way' || input.detail.steps !== undefined) return null;
+                        const stored = await readFunnelDefinition(tx, loaded);
+                        if (!stored?.ok || !stored.content) {
                             throw new HostedAnalyticsQueryRefusal(stored && !stored.ok ? stored.error : 'deployment_content_unavailable');
                         }
-                        return readVersionAnalytics(clickhouse, { ...input, readAt: Date.now(), signal },
-                            stored?.ok ? stored.content?.telemetryFunnel ?? null : null);
+                        return stored.content.telemetryFunnel ?? null;
                     },
+                    (input, _loaded, definition) => readVersionAnalytics(clickhouse, { ...input, readAt: Date.now(), signal },
+                        definition, input.detail?.kind === 'way' ? input.detail.steps : undefined),
                 );
                 case 'funnel': return await runWithSnapshot(
                     HostedAnalyticsFunnelReadInputV1Schema,

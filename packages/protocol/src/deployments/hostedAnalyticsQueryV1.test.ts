@@ -33,6 +33,31 @@ describe('HostedAnalyticsQueryInputV1Schema funnel steps contract', () => {
     }
   });
 
+  it('limits version way operands to the hosted query and the ordinary funnel step shape', () => {
+    const input = {
+      serverId: base.serverId, environmentId: base.environmentId, testId: 'checkout', round: 1, allocationRevision: 1,
+      enrollmentStartsAt: 1000, enrollmentEndsAt: 2000, evidenceEndsAt: 3000,
+      state: 'stopped', mode: 'concurrent', gaps: [],
+      versions: [{ version: 'a', share: 5000, needed: null }, { version: 'b', share: 5000, needed: null }],
+      goal: { id: 'signup', kind: 'rate', direction: 'higher', unit: 'rate', windowMs: 1000, step: { event: 'signup' } },
+      furtherGoals: [], limits: [],
+    };
+    const hosted = (detail: object) => ({ operation: 'versionComparison', input: { ...input, detail } });
+    for (const detail of [{ kind: 'way' }, { kind: 'way', steps: null }, { kind: 'way', steps }]) {
+      expect(HostedAnalyticsQueryInputV1Schema.safeParse(hosted(detail))).toMatchObject({ success: true, data: hosted(detail) });
+    }
+    for (const detail of [
+      { kind: 'way', steps: [steps[0]] },
+      { kind: 'way', steps: [...steps, { event: 'finish', label: 'Private label' }] },
+      { kind: 'way', steps, funnelId: 'private' },
+      { kind: 'breakdown', dimension: 'device', steps },
+    ]) {
+      expect(HostedAnalyticsQueryInputV1Schema.safeParse(hosted(detail)).success).toBe(false);
+    }
+    expect(TELEMETRY_ANALYTICS_SCHEMAS_V1.versionComparison.input.safeParse({ ...input, detail: { kind: 'way' } }).success).toBe(true);
+    expect(TELEMETRY_ANALYTICS_SCHEMAS_V1.versionComparison.input.safeParse({ ...input, detail: { kind: 'way', steps } }).success).toBe(false);
+  });
+
   it('rejects supplying both steps and funnelId on hosted funnel queries', () => {
     expect(HostedAnalyticsQueryInputV1Schema.safeParse({
       operation: 'funnel',

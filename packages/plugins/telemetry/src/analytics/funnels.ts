@@ -27,15 +27,29 @@ export function selectFunnel(funnels: readonly Funnel[], funnelId?: string): Fun
     return funnelId === undefined ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
 }
 
+type FunnelSteps = Funnel['steps'];
+
+function findWayToGoal(steps: FunnelSteps, goalEvent: string | undefined) {
+    const end = steps.findIndex(step => step.event === goalEvent);
+    return end === -1 ? null : { steps, end };
+}
+
+export function selectVersionWayFunnel(definition: AnalyticsFunnelDefinitionV1 | null, goalEvent: string | undefined) {
+    for (const { steps } of resolveDeploymentTelemetryFunnelsV1(definition)) {
+        const way = findWayToGoal(steps, goalEvent);
+        if (way) return way;
+    }
+    return null;
+}
+
 export function readVersionAnalytics(store: Pick<AnalyticsStore, 'queryVersionComparison' | 'queryVersionBreakdown' | 'queryVersionWay'>,
-    input: VersionComparisonQuery, definition: AnalyticsFunnelDefinitionV1 | null) {
+    input: VersionComparisonQuery, definition: AnalyticsFunnelDefinitionV1 | null, openedSteps?: FunnelSteps | null) {
     if (!input.detail) return store.queryVersionComparison(input);
     if (input.detail.kind === 'breakdown') return store.queryVersionBreakdown({ ...input, ...input.detail });
-    const goal = input.goal.step?.event;
-    for (const { steps } of resolveDeploymentTelemetryFunnelsV1(definition)) {
-        const end = steps.findIndex(step => step.event === goal);
-        if (end !== -1) return store.queryVersionWay({ ...input, steps: steps.slice(0, end + 1) });
-    }
+    const goalEvent = input.goal.step?.event;
+    const way = openedSteps === undefined ? selectVersionWayFunnel(definition, goalEvent)
+        : openedSteps && findWayToGoal(openedSteps, goalEvent);
+    if (way) return store.queryVersionWay({ ...input, steps: way.steps.slice(0, way.end + 1) });
     return Promise.resolve({ kind: 'way' as const, status: 'no-funnel' as const });
 }
 

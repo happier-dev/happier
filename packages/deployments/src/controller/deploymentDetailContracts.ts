@@ -1,6 +1,7 @@
 import { HostedDeploymentBrokerEntryV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { DeploymentRuntimeReinstallV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ActionActorV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 import { DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentHeaderV1Schema } from '../artifacts/deploymentEnvironmentContent.js';
@@ -94,6 +95,8 @@ export const DeploymentEnvironmentDetailV1Schema = z.strictObject({
     secretScope: z.optional(DeploymentEnvironmentSecretScopeV1Schema),
     controller: z.optional(DeploymentControllerAvailabilityV1Schema),
     content: z.nullable(DeploymentEnvironmentContentStoredReadV1Schema),
+    /** Storage mode of the Environment Artifact that supplied the opened content. */
+    contentStorageMode: ArtifactDocumentV1Schema.shape.storageMode,
     targetLinks: z.array(z.strictObject({
         targetLink: DeploymentTargetLinkHeaderV1Schema,
         // Custody headers remain available without demanding private link bodies.
