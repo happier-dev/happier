@@ -219,6 +219,30 @@ describe('AgentInputPermissionRequests', () => {
         expect(screen.findByTestId('agentInput.permissionRequests.pager')).toBeNull();
     });
 
+    it('opens on the request a notice or Next was about, and leaves the pager to the person afterwards', async () => {
+        const { act } = await import('react-test-renderer');
+        const { clearPendingNavigationState, setPendingNavigationLanding } = await import('@/activity/source/pendingNavigationRuntime');
+        onTestFinished(() => clearPendingNavigationState());
+        const address = { serverId: 'home', sessionId: 's1' };
+        const request = (id: string) => ({ id, kind: 'permission' as const, tool: 'execute', arguments: { command: id }, turnId: 'turn', createdAt: 5 });
+        const land = (requestId: string, requestCreatedAt = 5) => setPendingNavigationLanding(address, requestId, 'pending', 'prompt', undefined,
+            { ...address, requestId, turnId: 'turn', requestCreatedAt }, 'exact');
+        land('p2');
+        const screen = await renderScreen(<AgentInputPermissionRequests sessionId="s1" serverId="home" permissionRequests={['p1', 'p2', 'p3'].map(request)}
+            permissionLocationsById={new Map()} metadata={null} canApprovePermissions maxHeightPx={280}
+            onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />);
+        const shownIds = () => screen.findAll((node) => String(node.type) === 'PermissionPromptCard').map((node) => node.props.request.id);
+        expect(shownIds()).toEqual(['p2']);
+        await screen.pressByTestIdAsync('agentInput.permissionRequests.previous');
+        expect(shownIds()).toEqual(['p1']);
+        await act(async () => land('p3'));
+        expect(shownIds()).toEqual(['p3']);
+        // An earlier request that used the same ID is not this one.
+        await act(async () => land('p2', 1));
+        expect(shownIds()).toEqual(['p3']);
+        await screen.unmount();
+    });
+
     it('renders approval requests and ignores explicit user action requests inside the composer chrome', async () => {
         capturedPermissionPromptCardProps.length = 0;
         capturedApprovalPromptCardProps.length = 0;

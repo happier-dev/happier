@@ -137,7 +137,9 @@ describe('Next landing through the mounted transcript jump host', () => {
             await flushHookEffects();
             if (hasOriginal) {
                 expect(jumpToTarget).toHaveBeenCalledOnce();
-                expect(jumpToTarget).toHaveBeenCalledWith(expect.objectContaining({ routeMessageId: 'local:original' }), expect.anything());
+                expect(jumpToTarget).toHaveBeenCalledWith(expect.objectContaining({ routeMessageId: 'local:original' }),
+                    // A settled question can be taller than the room above the keyboard or tray: it shows from its start.
+                    expect.objectContaining({ align: { kind: 'reveal', clearancePx: 0, focusTestId: 'transcript-message-original' } }));
             } else {
                 expect(jumpToTarget).not.toHaveBeenCalled();
             }

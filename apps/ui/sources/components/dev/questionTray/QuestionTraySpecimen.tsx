@@ -163,6 +163,8 @@ export function QuestionTraySpecimen(
     answerUserAction?: AnswerQuestion;
     onSend?: (text: string) => void;
     sessionId?: string;
+    /** The Home the tray belongs to; by default the active one. */
+    serverId?: string;
   }>,
 ) {
   const sessionId = props.sessionId ?? SESSION_ID;
@@ -170,7 +172,8 @@ export function QuestionTraySpecimen(
   const [deviceAnswer, setDeviceAnswer] = React.useState<Parameters<AnswerQuestion>[0] | null>(null);
   const recordedDeviceAnswer = props.scene === 'freeText' ? deviceAnswer : null;
   const requests: (typeof SCENES)[QuestionTrayScene] = recordedDeviceAnswer ? NO_REQUESTS : SCENES[props.scene];
-  const serverId = useActiveServerAccountScope()?.serverId ?? null;
+  const activeServerId = useActiveServerAccountScope()?.serverId ?? null;
+  const serverId = props.serverId ?? activeServerId;
   const { answerUserAction } = props;
   const calls = React.useMemo(() => {
     if (recordedDeviceAnswer) {
@@ -248,6 +251,7 @@ export function QuestionTraySpecimen(
           ) : (
             <AgentInputPermissionRequests
               sessionId={sessionId}
+              serverId={serverId ?? undefined}
               permissionRequests={NO_PERMISSIONS}
               questionRequests={questionRequests}
               permissionLocationsById={NO_LOCATIONS}

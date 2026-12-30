@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ToolViewProps } from '../core/_registry';
 import { resolvePermissionRequestId } from '../core/resolvePermissionRequestId';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
+import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -654,6 +655,15 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null,
         sessionId, request ?? tellLeadRequest, eligible, presentation,
     );
+    // The form leaves this row for the composer or Work after it was laid out here: the row gives back its room.
+    const mutateRowLayout = useTranscriptRowLayoutMutation();
+    const drawnElsewhere = isRunning && otherPresentation !== undefined;
+    const wasDrawnElsewhere = React.useRef(drawnElsewhere);
+    React.useLayoutEffect(() => {
+        if (wasDrawnElsewhere.current === drawnElsewhere) return;
+        wasDrawnElsewhere.current = drawnElsewhere;
+        if (drawnElsewhere) mutateRowLayout({ reason: 'content-change', sourceId: `question:${toolCallId ?? 'unknown'}` });
+    }, [drawnElsewhere, mutateRowLayout, toolCallId]);
     const { selections, freeformAnswers, busy: isSubmitting, outcome: submissionOutcome } = form;
     const sendFooter = useQuestionSendGroup();
     const grouped = sendFooter !== null && executionRun === undefined;

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { usePendingNavigationLanding, type PendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -23,7 +24,9 @@ import { ApprovalPromptRoomContext, resolveApprovalPromptTrayMaxHeight, shareApp
 import { Typography } from '@/constants/Typography';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import type { Metadata } from '@happier-dev/session-core/state';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { isPendingRequestAnswerableHere, requestWaitsForMachine, shouldShowSessionRuntimePrompts, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -62,6 +65,13 @@ function getAttentionRequestKey(request: AttentionRequest): string {
         case 'approval':
             return `approval:${request.request.artifact.id}`;
     }
+}
+
+/** Whether this is the entry a notice, Next or an Inbox row was opened for. */
+function holdsLanding(item: AttentionRequest, landing: PendingNavigationLanding): boolean {
+    if (item.kind === 'approval') return item.request.artifact.id === landing.requestId;
+    return (item.kind === 'questions' ? item.requests : [item.request]).some((request) => matchesPendingRequestOccurrence(landing.occurrence,
+        { ...landing.address, requestId: request.id, ...pendingRequestOccurrenceFacts(request) }));
 }
 
 // The tray's own spacing, which the requests' shared height leaves room for so the cards fit without a scroll.
@@ -238,6 +248,17 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     // Waiting requests show one at a time, whole, with a pager to the others, so a stack of them never takes the
     // screen from the transcript nor slips a card under the input. Deciding one shows the one that takes its place.
     const [current, setCurrent] = React.useState<Readonly<{ key: string; index: number }> | null>(null);
+    // Opened for one exact request: the tray turns to it once, then paging is the person's own.
+    const address = normalizeSessionAddress(props.serverId, props.sessionId);
+    const pendingLanding = usePendingNavigationLanding(address);
+    const landing = pendingLanding?.state === 'pending' ? pendingLanding : null;
+    const landedIndex = landing ? pendingRequests.findIndex((item) => holdsLanding(item, landing)) : -1;
+    const landedItem = pendingRequests[landedIndex];
+    const [turnedTo, setTurnedTo] = React.useState<number | null>(null);
+    if (landing && landedItem && landing.token !== turnedTo && !props.confidentialSendInProgress) {
+        setTurnedTo(landing.token);
+        setCurrent({ key: getAttentionRequestKey(landedItem), index: landedIndex });
+    }
     const oneAtATime = pendingRequests.length > 1 && pendingRequests.every(isPendingAttentionRequest);
     const currentIndex = (() => {
         if (!oneAtATime || !current) return 0;
@@ -318,6 +339,16 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         else if (focusedFacts.current?.cardId === cardId) focusedFacts.current = null;
         revealFocusedFacts();
     }, [revealFocusedFacts]);
+    // Questions share one scroller, so the one opened for comes into view from its start, where its text is. It keeps
+    // its place while the form loads; once the conversation has taken over, scrolling is the person's own.
+    const landedQuestion = React.useRef<View>(null);
+    const landedQuestionId = landing?.focusTarget === 'prompt' && landedItem?.kind === 'questions' ? landing.requestId : null;
+    React.useEffect(() => {
+        const card = landedQuestion.current;
+        if (landedQuestionId === null || !card) return;
+        focusFacts(landedQuestionId, card);
+        return () => focusFacts(landedQuestionId, null);
+    }, [focusFacts, landedQuestionId]);
     const room = React.useMemo<ApprovalPromptRoom>(() => {
         const available = trayMaxHeightPx - TRAY_BOTTOM_INSET_PX - (shownRequests.length - 1) * TRAY_DIVIDER_PX;
         // Until every card has reported, each gets an even part, so no decision starts out of view.
@@ -389,10 +420,10 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                 // One Send for the set, in the tray's foot (lab bots-next-1126 Questions Q1); each answer still goes to its own request.
                 <InlineQuestionSet group={questionSendGroup} single={item.single} onResults={revealQuestionResults}>
                     {item.requests.map((request, index) => (
-                        <React.Fragment key={request.id}>
+                        <View key={request.id} ref={request.id === landedQuestionId ? landedQuestion : undefined} collapsable={false}>
                             {index > 0 ? <View style={styles.divider} /> : null}
                             {renderQuestion(request)}
-                        </React.Fragment>
+                        </View>
                     ))}
                 </InlineQuestionSet>
             ) : item.kind === 'permission' ? (

@@ -3,11 +3,14 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { clearPendingNavigationState, setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Modal } from '@/modal';
+import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import type { QuestionTrayScene } from '@/components/dev/questionTray/QuestionTraySpecimen';
@@ -61,7 +64,7 @@ afterEach(async () => {
 
 /** Two waiting questions in the real tray, the first one answered unless `answer` is false. */
 async function renderQuestionTray(
-    width: number, roomPx: number, answer = true, answerUserAction?: () => Promise<void>, scene: 'set' | 'recommended' = 'set',
+    width: number, roomPx: number, answer = true, answerUserAction?: () => Promise<void>, scene: 'set' | 'recommended' = 'set', serverId?: string,
 ) {
     // react-native-web reads its window from the document element, which jsdom leaves at zero.
     Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
@@ -69,7 +72,7 @@ async function renderQuestionTray(
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
-    await act(async () => { root!.render(<AppPaneProvider><QuestionTraySpecimen scene={scene} roomPx={roomPx} answerUserAction={answerUserAction} /></AppPaneProvider>); });
+    await act(async () => { root!.render(<AppPaneProvider><QuestionTraySpecimen scene={scene} roomPx={roomPx} answerUserAction={answerUserAction} serverId={serverId} /></AppPaneProvider>); });
     // The card shows its question form a moment after it mounts; lay out the tray once its choices are there.
     const firstChoice = '[data-testid="ask-user-question.option:0:0"]';
     await vi.waitFor(async () => {
@@ -272,6 +275,26 @@ describe('two waiting questions in the composer tray, as a browser lays them out
         expect(container.querySelector('[data-testid="question-group-send"]')!.getAttribute('aria-disabled')).toBe('true');
         // A grouped question goes out with the set's one Send, so its own send line would describe a button it lacks.
         expect(container.querySelector('[data-testid="ask-user-question.hint"]')).toBeNull();
+    });
+
+    it('shows the start of the question a notice was about, below another waiting one', async () => {
+        onTestFinished(() => clearPendingNavigationState());
+        storage.getState().applySessions([createSessionFixture({ id: 'dev-question-tray', serverId: 'home', encryptionMode: 'plain',
+            metadata: { path: '/repo', host: 'computer', summary: { text: 'Release week', updatedAt: 1 } } })]);
+        setPendingNavigationLanding({ serverId: 'home', sessionId: 'dev-question-tray' }, 'dev-question-device', 'pending', 'prompt', undefined,
+            { serverId: 'home', sessionId: 'dev-question-tray', requestId: 'dev-question-device', turnId: 'dev-turn-2', requestCreatedAt: 1 }, 'exact');
+        const container = await renderQuestionTray(390, 300, false, undefined, 'set', 'home');
+        const viewport = { width: 390, height: 844 };
+        await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
+        const layout = await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
+        const questions = layout.rect('agentInput.permissionRequests.scroll');
+        const cards = [...container.querySelectorAll<HTMLElement>('[data-testid="user-action-prompt-card"]')];
+        expect(cards).toHaveLength(2);
+        const scroller = container.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.scroll"]')!;
+        expect(scroller.scrollTop).toBeGreaterThan(0);
+        const top = cards[1]!.getBoundingClientRect().top;
+        expect(top).toBeGreaterThanOrEqual(questions.top - 1);
+        expect(top).toBeLessThan(questions.bottom - 40);
     });
 
     it('brings a failed send\'s outcome into view while its question stays waiting', async () => {

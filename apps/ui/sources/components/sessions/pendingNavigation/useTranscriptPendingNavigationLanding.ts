@@ -6,6 +6,7 @@ import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessio
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
 import type { TranscriptJumpResult, TranscriptJumpTarget } from '@/components/sessions/transcript/viewport/jump/transcriptJumpTargetTypes';
+import type { TranscriptViewportJumpAlignment } from '@/components/sessions/transcript/viewport/transcriptViewportTypes';
 import type { ToolCallsGroupExpansionRequest } from '@/components/sessions/transcript/rowHost/useTranscriptToolCallsExpansionState';
 import { expandTranscriptToolCallGroupsForMessage } from '@/components/sessions/transcript/rowHost/useTranscriptToolCallsExpansionState';
 import { resolvePermissionToolCallLocations } from '@/utils/sessions/permissions/resolvePermissionToolCallLocations';
@@ -25,7 +26,7 @@ export type TranscriptPendingNavigationLandingInput = Readonly<{
     items: readonly ChatTranscriptListItem[];
     setToolCallsGroupExpanded(request: ToolCallsGroupExpansionRequest): void;
     waitForVisualUpdate(): Promise<void>;
-    jumpToTarget(target: TranscriptJumpTarget, options: Readonly<{ signal: AbortSignal; preferTargetWindow: boolean }>): Promise<TranscriptJumpResult>;
+    jumpToTarget(target: TranscriptJumpTarget, options: Readonly<{ signal: AbortSignal; preferTargetWindow: boolean; align: TranscriptViewportJumpAlignment }>): Promise<TranscriptJumpResult>;
 }>;
 
 type TranscriptPendingNavigationLandingProps = Omit<TranscriptPendingNavigationLandingInput, 'reducerState' | 'messagesById' | 'focused'> & Readonly<{
@@ -113,7 +114,9 @@ export function useTranscriptPendingNavigationLanding(input: TranscriptPendingNa
             await current.waitForVisualUpdate();
             if (controller.signal.aborted) return;
             const result = await frame.current.jumpToTarget({ kind: 'route-message-id', routeMessageId: targetId,
-                seqHint: message.seq ?? null }, { signal: controller.signal, preferTargetWindow: true });
+                seqHint: message.seq ?? null }, { signal: controller.signal, preferTargetWindow: true,
+                // Centred with what surrounds it; a row taller than its room starts at its own first line.
+                align: { kind: 'reveal', clearancePx: 0, focusTestId: `transcript-message-${message.id}` } });
             if (controller.signal.aborted || (result.status !== 'scrolled' && result.status !== 'window-rendered')) return;
             markPendingNavigationTranscriptReady(landing);
         };

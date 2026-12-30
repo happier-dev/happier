@@ -2384,6 +2384,34 @@ describe('AskUserQuestionView', () => {
         expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });
     });
 
+    it('gives back the room of its form in the conversation when the tray takes the question', async () => {
+        const { TranscriptRowLayoutMutationProvider } = await import('@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext');
+        const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        const request = { id: 'toolu_1', tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'tray-turn', createdAt: 1, arguments: makeFreeformTool().input };
+        askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: request } } };
+        const row = makeToolViewProps(makeFreeformTool({ permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
+        const heightChanges = vi.fn();
+        let showTray: React.Dispatch<React.SetStateAction<boolean>> = () => {};
+        function SessionScreen() {
+            const [tray, setTray] = React.useState(false);
+            showTray = setTray;
+            return React.createElement(React.Fragment, null,
+                React.createElement(TranscriptRowLayoutMutationProvider, { value: heightChanges }, React.createElement(AskUserQuestionView, row)),
+                tray ? React.createElement(AgentInputPermissionRequests, {
+                    sessionId: 's1', serverId: account.serverId, permissionRequests: [], questionRequests: [request],
+                    permissionLocationsById: new Map(), metadata: null, canApprovePermissions: true, maxHeightPx: 500,
+                    onContentSizeChange: () => {}, onLayout: () => {}, onScroll: () => {},
+                }) : null);
+        }
+        const screen = await renderScreen(React.createElement(SessionScreen));
+        expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeNull();
+        expect(heightChanges).not.toHaveBeenCalled();
+        await act(async () => showTray(true));
+        expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeTruthy();
+        // Without it the row keeps the form's height as an empty space above the next one.
+        expect(heightChanges).toHaveBeenCalledWith(expect.objectContaining({ reason: 'content-change' }));
+    });
+
     it('keeps a stale answer as recoverable text without filling the replacement question', async () => {
         const form = makeToolViewProps(makeFreeformTool(), { sessionId: 's1' });
         activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'old-turn' };
