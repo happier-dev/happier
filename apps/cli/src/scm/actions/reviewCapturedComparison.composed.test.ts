@@ -1108,6 +1108,76 @@ describe('Review captured comparison transport', () => {
       }
     })));
 
+  it('retains only the selected lines and whole files when starting a Review', async () => runWithScmAccountScope('review-commit-selection', () => runWithRealGitScmRuntime(async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-commit-selection-' });
+    const cwd = fixture.rootPath;
+    const sessionId = 'capture-session';
+    const records = createInMemoryReviewRecordPortV1();
+    const registry = createScmBackendRegistry([createGitBackend()]);
+    const capturedIds = new Set<string>();
+    const git = (...args: string[]) => runScmExecutable(cwd, 'git', args);
+    try {
+      await writeFile(join(cwd, 'partial.txt'), 'old selected line\nkeep this line\nold unselected line\n');
+      await writeFile(join(cwd, 'old-name.txt'), 'selected rename\n');
+      await writeFile(join(cwd, 'deleted.txt'), 'selected deletion\n');
+      git('add', '--', 'partial.txt', 'old-name.txt', 'deleted.txt');
+      git('commit', '-m', 'Comparison baseline');
+      const baseline = git('rev-parse', 'HEAD');
+      await writeFile(join(cwd, 'partial.txt'), 'new selected line\nkeep this line\nnew unselected line\n');
+      await writeFile(join(cwd, 'whole.txt'), 'selected whole file\n');
+      await writeFile(join(cwd, 'unrelated.txt'), 'unselected staged file\n');
+      await writeFile(join(cwd, 'binary.bin'), Uint8Array.of(0, 1, 2, 3));
+      const binaryBlob = git('hash-object', '--', 'binary.bin');
+      git('mv', '--', 'old-name.txt', 'new-name.txt');
+      await rm(join(cwd, 'deleted.txt'));
+      git('add', '--', 'unrelated.txt');
+      const originalIndex = git('write-tree');
+      const source = { kind: 'workingTree' as const, area: 'included' as const };
+      const selection = { paths: ['whole.txt', 'partial.txt', 'new-name.txt', 'old-name.txt', 'deleted.txt', 'binary.bin'], patches: [{ path: 'partial.txt', patch:
+        'diff --git a/partial.txt b/partial.txt\n--- a/partial.txt\n+++ b/partial.txt\n@@ -1 +1 @@\n-old selected line\n+new selected line\n' }] };
+      const capture = async (input: unknown) => {
+        const result = ScmComparisonCaptureOutputSchema.parse(await executeScmActionOperation({
+          actionId: 'scm.diffSummary.capture', workingDirectory: cwd, input, registry,
+          authorizeSession: async candidate => candidate === sessionId,
+        }));
+        if (result.success) capturedIds.add(result.comparison.id);
+        return result;
+      };
+      const selected = await capture({ cwd, sessionId, source, commitSelection: selection });
+      expect(selected, JSON.stringify(selected)).toMatchObject({ success: true, comparison: { inventory: { state: 'complete' } } });
+      if (!selected.success) throw new Error(selected.error);
+      const comparisonId = selected.comparison.id;
+      const executor = createActionExecutor({
+        reviewRecords: () => records, resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
+        scmActionExecute: async request => capture(request.input),
+        reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+        executionRunStart: async () => ({ runId: 'selected-review', callId: 'call', sidechainId: 'sidechain' }),
+      });
+      const launched = await executor.execute('review.start', { cwd, source, sessionId, comparisonId,
+        instructions: 'Review the commit selection.', reviewers: [reviewer] }, { surface: 'ui' });
+      expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true });
+      // Reopen the retained evidence after both the worktree and index change.
+      await writeFile(join(cwd, 'partial.txt'), 'later checkout line\n');
+      expect(git('write-tree')).toBe(originalIndex);
+      git('add', '--', 'partial.txt');
+      const reopened = await capture({ cwd, sessionId, source, comparisonId });
+      expect(reopened).toMatchObject({ success: true, comparison: { id: comparisonId,
+        endpoints: { before: baseline }, inventory: { state: 'complete' } } });
+      if (!reopened.success) throw new Error(reopened.error);
+      const tree = reopened.comparison.endpoints.after!;
+      expect(git('show', tree + ':partial.txt')).toBe('new selected line\nkeep this line\nold unselected line');
+      expect(git('ls-tree', '--name-only', tree, '--', 'old-name.txt'), 'retained Review still contains the rename source').toBe('');
+      expect(git('show', tree + ':new-name.txt')).toBe('selected rename');
+      expect(git('rev-parse', tree + ':binary.bin')).toBe(binaryBlob);
+      expect(git('ls-tree', '--name-only', tree, '--', 'deleted.txt', 'unrelated.txt')).toBe('');
+      expect(reopened.comparison.inventory.files.map(file => file.path).sort())
+        .toEqual(['binary.bin', 'deleted.txt', 'new-name.txt', 'partial.txt', 'whole.txt']);
+    } finally {
+      for (const comparisonId of capturedIds) await deleteCapturedScmComparison({ cwd, comparisonId, sessionId });
+      await rm(cwd, { recursive: true, force: true });
+    }
+  })));
+
   it('retains admitted endpoints after ambient HEAD changes and admits the neighboring detached worktree', async () => runWithScmAccountScope('review-capture-worktree-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-capture-worktree-' });
     const worktreeParent = await mkdtemp(join(tmpdir(), 'review-capture-neighbor-'));

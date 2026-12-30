@@ -113,7 +113,9 @@ export type SessionScmReviewTarget = Readonly<{
 
 export function resolveSessionScmReviewComparisonLabel(comparison: SessionScmReviewComparison): string {
     switch (comparison.kind) {
-        case 'workingTree': return t('scmComparison.scope.workingTree');
+        case 'workingTree': return comparison.area === 'included'
+            ? t('files.toolbar.selectedForCommitView')
+            : t('scmComparison.scope.workingTree');
         case 'session': return t('scmComparison.scope.session');
         case 'turnCheckpoint': return t('scmComparison.scope.turn');
         case 'branch': return t('scmComparison.scope.branch', { head: comparison.head, base: comparison.base });

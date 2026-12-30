@@ -10,7 +10,7 @@ import { resolveCommitAdjacentPushActionState } from '@/scm/operations/commitAdj
 import { buildCommitSelectionPathHints } from '@/scm/operations/commitSelectionHints';
 import { formatRemoteTargetForDisplay } from '@/scm/operations/remoteFeedback';
 import { snapshotToScmStatusFiles } from '@/scm/scmStatusFiles';
-import { isAtomicCommitStrategy, SCM_COMMIT_STRATEGIES, type ScmCommitStrategy } from '@/scm/settings/commitStrategy';
+import { addCommitSelectionRenameSources, isAtomicCommitStrategy, SCM_COMMIT_STRATEGIES, type ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import type { ScmPushRejectPolicy } from '@/scm/settings/preferences';
 import { useScmCommitMessageSuggestion } from '@/scm/operations/useScmCommitMessageSuggestion';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
@@ -133,7 +133,7 @@ export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase, commitF
             scope,
             commitMessage: trimmed,
             scmCommitStrategy,
-            commitSelectionPaths: [...commitSelectionPaths],
+            commitSelectionPaths: addCommitSelectionRenameSources(commitSelectionPaths, commitSelectionPatches, snapshot),
             commitRequiresSelection,
             commitSelectionPatches: [...commitSelectionPatches],
             refreshScmData: refresh,
@@ -141,7 +141,7 @@ export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase, commitF
             setScmOperationStatus,
             tracking: null,
         });
-    }, [commitAllowed, commitRequiresSelection, commitSelectionPatches, commitSelectionPaths, error, refresh, scmCommitStrategy, scope]);
+    }, [commitAllowed, commitRequiresSelection, commitSelectionPatches, commitSelectionPaths, error, refresh, scmCommitStrategy, scope, snapshot]);
 
     const commitAdjacentPushState = React.useMemo(() => {
         return resolveCommitAdjacentPushActionState({

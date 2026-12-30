@@ -92,8 +92,8 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     ),
   );
   const host = React.useMemo(
-    () => (sessionId ? { sessionId } : { machineId: scope.machineId }),
-    [sessionId, scope.machineId],
+    () => (sessionId ? { sessionId } : { machineId: scope.machineId, workspace: scope.workspace }),
+    [sessionId, scope.machineId, scope.workspace],
   );
   const machine = React.useMemo(
     () => ({ machineId: scope.machineId, basePath: scope.rootPath }),

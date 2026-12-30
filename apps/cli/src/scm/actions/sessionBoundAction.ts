@@ -15,12 +15,13 @@ import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { admitScmRemotePolicy } from '@happier-dev/protocol/scm/remotePolicy';
 import { admitScmCommitPolicy, admitScmCommitUndoLast } from '@happier-dev/protocol/scm/capabilities';
 import { ScmBackendDescribeResponseSchema, ScmRemoteRequestSchema, ScmCommitCreateRequestSchema } from '@happier-dev/protocol/scm';
-import type { ScmCapabilities } from '@happier-dev/protocol/scm';
+import type { ScmCapabilities, ScmCapturedDiffFileRequest } from '@happier-dev/protocol/scm';
 import { ScmPullRequestOpenOrReuseResponseSchema, type ScmPullRequestOpenOrReuseResponse } from '@happier-dev/protocol/scm/pullRequests';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import type { ResolvedSessionPullRequestBindingInputV1 } from '@/session/actions/createCliActionDeps';
 import { createTargetedActionRpcRequestV1, ManagedWorkspaceScmRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import type { ScmCommitCreateActionInput, ScmRemotePushActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import type { ScmComparisonCaptureActionInput } from '@happier-dev/protocol/scm/diffSummary';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { resolveFilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { resolveCwd } from '@/scm/runtime';
@@ -292,7 +293,10 @@ export function createSessionBoundScmAction(
       return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };
     }
     const workspace = actionId === 'scm.commit.create' || actionId === 'scm.remote.push'
-      ? (inputRecord as ScmCommitCreateActionInput | ScmRemotePushActionInput).workspace : undefined;
+      ? (inputRecord as ScmCommitCreateActionInput | ScmRemotePushActionInput).workspace
+      : actionId === 'scm.diffSummary.capture' || actionId === 'scm.diff.file'
+        ? (inputRecord as ScmComparisonCaptureActionInput | ScmCapturedDiffFileRequest).workspace
+        : undefined;
     const project = target?.kind === 'machine' ? target.project ?? (
       !machineInventory && actionId !== 'scm.repository.clone' && inputRecord.cwd === undefined
         ? readMachineActionProject(context) : undefined
@@ -336,7 +340,7 @@ export function createSessionBoundScmAction(
       const installedScmOwner = localRuntime !== null;
       await localRuntime?.release();
       // Live work for another Account needs the receiving identity owner.
-      if (operation && params.credentials && nativeScmAction && (retainedReviewAction || installedScmOwner
+      if (!workspace && operation && params.credentials && nativeScmAction && (retainedReviewAction || installedScmOwner
         && (captureScope || !signedAuthorization || signedAuthorization.binding.accountId === signedAuthorization.binding.custodianAccountId))) {
         const currentMachine = await readCurrentMachineControlIdentity();
         if (currentMachine.machineId === machineId) {
@@ -407,7 +411,7 @@ export function createSessionBoundScmAction(
       }
       const machineInput = {
         ...inputRecord,
-        ...(actionId.startsWith('scm.diffSummary.') || machineInventory
+        ...(actionId.startsWith('scm.diffSummary.') || machineInventory || (workspace && actionId === 'scm.diff.file' && retainedReviewAction)
           ? {}
           : { outcomeVersion: 1 }),
         ...(actionId === 'scm.status.snapshot' ? { operationStateVersion: 1 } : {}),

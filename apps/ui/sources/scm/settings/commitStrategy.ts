@@ -1,4 +1,4 @@
-import type { ScmCommitCreateRequest } from '@happier-dev/protocol/scm';
+import type { ScmCommitCreateRequest, ScmCommitPatch } from '@happier-dev/protocol/scm';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
 export const SCM_COMMIT_STRATEGIES = ['atomic', 'git_staging'] as const;
@@ -33,6 +33,26 @@ export function resolveCommitScopeForStrategy(
         return options?.requireSelection || options?.hasPatches ? undefined : { kind: 'all-pending' };
     }
     return undefined;
+}
+
+/**
+ * A whole rename includes its source deletion and destination. Partial patches already describe their exact scope.
+ */
+export function addCommitSelectionRenameSources(
+    paths: readonly string[],
+    patches: readonly Pick<ScmCommitPatch, 'path'>[],
+    snapshot: ScmWorkingSnapshot | null,
+): string[] {
+    if (!paths.length || !snapshot) return [...paths];
+    const wholePaths = new Set(paths);
+    for (const patch of patches) wholePaths.delete(patch.path);
+    const selected = [...paths];
+    for (const entry of snapshot.entries) {
+        if (entry.kind === 'renamed' && entry.previousPath && wholePaths.has(entry.path)) {
+            selected.push(entry.previousPath);
+        }
+    }
+    return selected;
 }
 
 export function normalizeCommitSelectionPaths(paths: readonly string[]): string[] {

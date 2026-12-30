@@ -26,7 +26,7 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionRightPanelGitCommitSelection } from './useSessionRightPanelGitCommitSelection';
 import type { ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import { useSessionCommitPlan } from '@/components/sessions/files/commits/useSessionCommitPlan';
-import { describeChangedFilesModeAsComparison } from '@/components/sessions/files/comparison/filesComparison';
+import { describeChangedFilesModeAsComparison, describeSelectedCommitReview, type SelectedCommitReview } from '@/components/sessions/files/comparison/filesComparison';
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { reconcileScmCommitPlanGroupSelection, selectScmCommitPlanGroupIntent, type ScmCommitPlanGroupSelection } from '@/sync/domains/scm/diffSummary/commitPlanSelection';
 import { View } from 'react-native';
@@ -35,6 +35,8 @@ import { GitProposedCommitsCard } from './GitProposedCommitsCard';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { GitProposalHighlight } from './SessionRightPanelGitCommitTab';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+
+export type GitReviewComparison = SessionScmReviewComparison | SelectedCommitReview;
 
 export type SessionRightPanelGitCommitTabContentProps = Readonly<{
     theme: any;
@@ -75,7 +77,7 @@ export type SessionRightPanelGitCommitTabContentProps = Readonly<{
     active?: boolean;
     onOpenFilesSidebar: (revealPath?: string) => void;
     /** Opens Review on the scope this list shows. */
-    onOpenReviewAllChanges: (comparison: SessionScmReviewComparison | null) => void;
+    onOpenReviewAllChanges: (comparison: GitReviewComparison | null) => void;
     /** Opens the Commits view of pending changes, at a proposed commit when one is named. */
     onOpenCommitPlan?: (groupId?: string) => void;
     /** Opens the Walkthrough of pending changes (the proposal's Review in walkthrough). */
@@ -244,8 +246,15 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
 
     const openReviewAllChanges = props.onOpenReviewAllChanges;
     const openReview = React.useCallback(() => {
+        if (scopedChangedFilesViewMode === 'selected') {
+            openReviewAllChanges(describeSelectedCommitReview(
+                props.scmCommitStrategy, props.commitSelectionPaths, props.commitSelectionPatches, props.scmSnapshot,
+            ));
+            return;
+        }
         openReviewAllChanges(describeChangedFilesModeAsComparison(scopedChangedFilesViewMode, latestTurnChangeSet?.turnId ?? latestTurnId ?? null));
-    }, [latestTurnChangeSet?.turnId, latestTurnId, openReviewAllChanges, scopedChangedFilesViewMode]);
+    }, [latestTurnChangeSet?.turnId, latestTurnId, openReviewAllChanges, props.commitSelectionPaths,
+        props.commitSelectionPatches, props.scmCommitStrategy, props.scmSnapshot, scopedChangedFilesViewMode]);
 
     const currentScopeChangedFiles = React.useMemo<readonly ScmFileStatus[]>(() => {
         if (scopedChangedFilesViewMode === 'selected') return selectedRepositoryChangedFiles;

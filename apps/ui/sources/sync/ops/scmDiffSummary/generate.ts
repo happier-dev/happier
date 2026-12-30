@@ -35,6 +35,7 @@ import {
     type CapturedScmRead,
 } from '@/sync/domains/scm/diffSummary/state';
 import type { ScmDiffSummaryHost } from './results';
+import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
 import { invokeUiScmAction, readUiScmActionFailure, type UiScmActionFailure, type UiScmActionExecutor } from '@/sync/ops/scm/scmActionInvocation';
 import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
@@ -61,7 +62,17 @@ export type ScmComparisonCaptureRpc = (
     opts?: Readonly<{ serverId?: string | null; scope?: ServerAccountScope; signal?: AbortSignal }>,
 ) => Promise<ScmComparisonCaptureResult>;
 
-export type CaptureScmComparisonParams<Input = ScmComparisonCaptureInput> = ScmDiffSummaryHost & Readonly<{
+export type ScmComparisonReadHost = ScmDiffSummaryHost & Readonly<{ workspace?: WorkspaceScopeBase['workspace'] }>;
+
+export function capturedScmWorkspaceKey(host: ScmComparisonReadHost | null): string | null {
+    if (!host?.workspace) return null;
+    const { workspace } = host;
+    return tryBuildWorkspaceCacheKey({
+        workspace, serverId: workspace.serverId, machineId: workspace.controller.machineId, rootPath: workspace.rootPath,
+    });
+}
+
+export type CaptureScmComparisonParams<Input = ScmComparisonCaptureInput> = ScmComparisonReadHost & Readonly<{
     /** Retained comparison owner when evidence is read from a different Machine. */
     comparisonSessionId?: string;
     serverId?: string | null;
@@ -226,10 +237,10 @@ function buildGenerateRequest(params: GenerateScmDiffSummaryParams): ScmDiffSumm
     };
 }
 
-export function capturedScmFileReadKey(scope: ServerAccountScope | null, host: ScmDiffSummaryHost | null,
+export function capturedScmFileReadKey(scope: ServerAccountScope | null, host: ScmComparisonReadHost | null,
     cwd: string, comparisonId: string | undefined, comparisonSessionId?: string): string {
     return JSON.stringify([scope?.serverId, scope?.accountId, host?.sessionId ?? comparisonSessionId,
-        host?.sessionId ? undefined : host?.machineId, cwd, comparisonId]);
+        host?.sessionId ? undefined : host?.machineId, cwd, comparisonId, capturedScmWorkspaceKey(host)]);
 }
 
 export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDeps = {}) {
@@ -298,6 +309,7 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
         if (!current()) return retired();
         const sessionId = params.sessionId ?? params.comparisonSessionId;
         const request = { ...params.input, projection: params.input.projection ?? { kind: 'index' as const },
+            ...(params.workspace ? { workspace: params.workspace } : {}),
             ...(sessionId ? { sessionId } : {}) };
         const result = await invokeUiScmAction({ actionId: 'scm.diffSummary.capture', input: request,
             schema: ScmComparisonCaptureOutputSchema, context: actionContext(params), executor: deps.actionExecutor,
@@ -317,7 +329,8 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
         const current = () => !params.signal?.aborted && params.shouldContinue?.() !== false;
         const sessionId = params.sessionId ?? params.comparisonSessionId;
         const result = await invokeUiScmAction({ actionId: 'scm.diff.file',
-            input: { cwd: params.input.cwd, captured: { comparisonId: params.input.comparisonId,
+            input: { cwd: params.input.cwd, ...(params.workspace ? { workspace: params.workspace } : {}),
+                captured: { comparisonId: params.input.comparisonId,
                 source: params.input.source, path: params.input.path,
                 ...(sessionId ? { sessionId } : {}) } },
             schema: ScmDiffFileResponseSchema, context: actionContext(params), executor: deps.actionExecutor,

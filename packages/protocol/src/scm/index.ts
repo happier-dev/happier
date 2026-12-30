@@ -11,6 +11,7 @@ import {
   VcsLocalStateFreshnessSchema,
 } from './freshness.js';
 import { ScmSelectedMutationPathSchema } from './selectedMutationPath.js';
+import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 import {
   ScmBackendIdSchema,
   ScmBackendPreferenceSchema,
@@ -25,7 +26,14 @@ import { HUNK_HEADER } from '../diff/hunks.js';
 import { ScmOperationOutcomeSchema } from './operationOutcome.js';
 import { ScmComparisonFileSchema, ScmComparisonSchema, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema } from './comparison.js';
 import { FilesystemPreparedExportSchema } from '../actions/filesystemActionFamily.js';
-import { ScmCommitOidSchema, ScmCommitExpectedRefSchema, ScmCommitPublicationSchema, ScmCommitHookContentChangesSchema } from './commitPublication.js';
+import {
+  SCM_COMMIT_PATCH_MAX_COUNT,
+  ScmCommitExpectedRefSchema,
+  ScmCommitHookContentChangesSchema,
+  ScmCommitOidSchema,
+  ScmCommitPatchSchema,
+  ScmCommitPublicationSchema,
+} from './commitPublication.js';
 import { ScmRepositoryOperationKindSchema } from './operationState.js';
 import { ScmRemotePolicyFields, validateScmRemoteLeaseAuthority } from './remotePolicy.js';
 export { admitScmRemotePolicy, type ScmRemotePolicy } from './remotePolicy.js';
@@ -174,8 +182,6 @@ export {
 } from '../plugins/contributions/scmBackends.js';
 
 export const SCM_COMMIT_MESSAGE_MAX_LENGTH = 4096;
-export const SCM_COMMIT_PATCH_MAX_COUNT = 256;
-export const SCM_COMMIT_PATCH_MAX_LENGTH = 200_000;
 /**
  * Bounded length for the `scm.log.list` commit-search query. Queries are user-typed search
  * terms; the bound protects the SCM command line and result transport, not a UX limit.
@@ -288,11 +294,16 @@ export const ScmDiffFileRequestSchema = lazyZodSchema(() => z.extend(ScmRequestB
 export type ScmDiffFileRequest = z.infer<typeof ScmDiffFileRequestSchema>;
 
 const ScmCapturedDiffFileRequestSchema = lazyZodSchema(() => z.strictObject({
-  ...ScmRequestBaseSchema.shape, captured: z.strictObject({
+  ...ScmRequestBaseSchema.shape, workspace: z.optional(ManagedWorkspaceAddressV2Schema), captured: z.strictObject({
     comparisonId: z.string().check(z.regex(/^[a-f0-9]{64}$/)), source: ScmComparisonSourceSchema,
     path: z.string().check(z.minLength(1)), sessionId: z.optional(z.string().check(z.minLength(1))),
   }),
-}));
+}).check(z.superRefine((value, ctx) => {
+  const { captured, workspace } = value;
+  if (workspace && (captured.sessionId !== undefined || captured.source.kind !== 'workingTree' || captured.source.area !== 'included')) {
+    ctx.addIssue({ code: 'custom', message: 'A managed Workspace file requires its selected working-tree scope.', path: ['workspace'] });
+  }
+})));
 const ScmLegacyDiffFileActionRequestSchema = lazyZodSchema(() => z.extend(ScmDiffFileRequestSchema, {
   captured: z.optional(z.never()),
   renamed: z.optional(z.never()),
@@ -303,6 +314,7 @@ const ScmRenamedDiffFileActionRequestSchema = lazyZodSchema(() => z.strictObject
   renamed: z.strictObject({ path: z.string(), previousPath: z.string() }),
   area: z.optional(ScmDiffAreaSchema),
 }));
+export type ScmCapturedDiffFileRequest = z.infer<typeof ScmCapturedDiffFileRequestSchema>;
 export type ScmLiveDiffFileRequest = z.infer<typeof ScmLegacyDiffFileActionRequestSchema> | z.infer<typeof ScmRenamedDiffFileActionRequestSchema>;
 /** Named arms bound declaration inference without widening either wire contract.
  * Missing legacy path makes old daemons refuse rather than return live worktree bytes. */
@@ -469,12 +481,6 @@ export const ScmChangeDiscardResponseSchema = lazyZodSchema(() => z.object({
   errorCode: z.optional(ScmOperationErrorCodeSchema),
 }));
 export type ScmChangeDiscardResponse = z.infer<typeof ScmChangeDiscardResponseSchema>;
-
-export const ScmCommitPatchSchema = lazyZodSchema(() => z.strictObject({
-  path: ScmSelectedMutationPathSchema,
-  patch: z.string().check(z.minLength(1), z.maxLength(SCM_COMMIT_PATCH_MAX_LENGTH)),
-}));
-export type ScmCommitPatch = z.infer<typeof ScmCommitPatchSchema>;
 
 const scmOrdinaryCommitMessageSchema = lazyZodSchema(() => z.string().check(z.maxLength(SCM_COMMIT_MESSAGE_MAX_LENGTH)));
 

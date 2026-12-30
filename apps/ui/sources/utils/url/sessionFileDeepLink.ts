@@ -1,4 +1,5 @@
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { ManagedWorkspaceAddressV2Schema, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ReviewCommentCreateRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { isLineContentHash } from '@/utils/text/lineContentHash';
@@ -54,9 +55,20 @@ export type CapturedWorkspaceFileTarget = Readonly<{
 export function buildCapturedWorkspaceFileLink(input: CapturedWorkspaceFileTarget): string {
     const query = new URLSearchParams({ serverId: input.scope.serverId, machineId: input.scope.machineId,
         rootPath: input.scope.rootPath, path: input.path, fileView: 'changes',
+        ...(input.scope.workspace ? { managedWorkspace: JSON.stringify(input.scope.workspace) } : {}),
         ...serializeScmReviewTarget({ comparison: input.comparison, evidenceSessionId: input.comparisonSessionId }),
         ...(input.review ? { reviewId: input.review.reviewId, reviewRound: String(input.review.roundOrdinal) } : {}) });
     return `/files/captured?${query}`;
+}
+
+export function readCapturedFileWorkspace(value: unknown): Extract<WorkspaceAddressV2, { kind: 'managed' }> | undefined {
+    const encoded = firstString(value);
+    if (!encoded) return undefined;
+    try {
+        return ManagedWorkspaceAddressV2Schema.safeParse(JSON.parse(encoded)).data;
+    } catch {
+        return undefined;
+    }
 }
 
 /** URL launch fields share the Action's view validator; unknown intent stays absent. */

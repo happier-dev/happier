@@ -15,7 +15,7 @@ import {
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 
 import { toRepoRootLiteralPathspec } from './literalPathspec.js';
-import { GIT_INSTALLABLE_DEP_ID } from './installables/gitInstallable.js';
+import { GIT_SCM_COMMAND } from './installables/gitInstallable.js';
 
 const SAFE_GIT_ALLOW_PROTOCOL = 'https:ssh:git:file';
 
@@ -48,10 +48,7 @@ export function runScmCommand(input: {
   signal?: AbortSignal;
   stdoutConsumer?: BackendCommandStreamInput['stdoutConsumer'];
 }): Promise<ScmExecResult> {
-  return runScmBackendCommand({
-    installableKey: GIT_INSTALLABLE_DEP_ID,
-    command: input.bin,
-  }, {
+  return runScmBackendCommand(GIT_SCM_COMMAND, {
     cwd: input.cwd,
     args: input.args,
     timeoutMs: input.timeoutMs,
@@ -77,7 +74,7 @@ export async function runGitPatchId(input: Readonly<{
 }>): Promise<ScmExecResult> {
   const runPlacedPatchId = readCurrentBackendRuntimeServices()?.runGitPatchId;
   if (runPlacedPatchId) return runPlacedPatchId({
-    ...input, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID,
+    ...input, ...GIT_SCM_COMMAND,
     env: { ...input.env, GIT_ALLOW_PROTOCOL: SAFE_GIT_ALLOW_PROTOCOL },
   });
 

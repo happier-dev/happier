@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
@@ -24,7 +26,13 @@ import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artif
 import { t } from '@/text';
 import { ModalProvider, useVisibleModalKind } from '@/modal';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainMachineRowFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const navigator = vi.hoisted(() => ({ params: {} as Record<string, string> }));
@@ -295,6 +303,103 @@ it.each([
         quota?.mockRestore();
         await screen.unmount();
         storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});
+
+it('sends the current selection from the mounted Apply action with a prior Workflow input', async () => {
+    const id = 'workflow-fix-review';
+    const home = await addReviewHome(id, 'alice', 'Review the work', true, Promise.resolve());
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    const features = createRootLayoutFeaturesResponse();
+    features.capabilities.session.pendingInput = { protocolVersion: 1 };
+    homes.answer(home.serverId, 'GET /v1/features', { body: features });
+    homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    try {
+        const machineId = 'fix-computer';
+        const target = installSessionActionFixture({ homes, storage, serverId: home.serverId, session: {
+            id: 'fix-session', ownerAccountId: home.accountId, encryptionMode: 'plain', active: false,
+            metadata: { path: '/repo', host: 'tester.local', homeDir: '/home/alice', machineId, flavor: 'codex' },
+        } });
+        const computer = createMachineFixture({ id: machineId, active: false, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineInventoryForTest({ serverId: home.serverId, accountId: home.accountId }, [computer]);
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: home.accountId, machine: computer });
+        homes.answer(home.serverId, `GET /v1/machines/${machineId}`, { body: { machine } });
+        homes.answer(home.serverId, 'GET /v1/machines', { body: [machine] });
+        homes.answer(home.serverId, 'GET /v1/machines?includeRevoked=true', { body: [machine] });
+
+        const workflowRunId = 'review-workflow';
+        const addFinding = (name: string, fingerprint: string, body: string) => buildReviewCommentFixture({
+            id: name, reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: fingerprint.repeat(64),
+            author: { kind: 'workflow', runId: workflowRunId }, workspace: { machineId, path: '/repo' },
+            reviewTriageStatus: 'accept', body,
+            finding: { id: name, title: name, summary: body, severity: 'high', category: 'correctness', filePath: `src/${name}.ts` },
+        });
+        const done = addFinding('first-finding', 'a', 'Check the first result.');
+        const stillOpen = addFinding('second-finding', 'b', 'Check the other result.');
+        const unselected = addFinding('third-finding', 'c', 'Inspect the unrelated result.');
+        let findings = [done, stillOpen, unselected];
+        let commentReads = 0;
+        homes.answer(home.serverId, 'GET /v1/reviews/comments', { select: () => {
+            commentReads += 1;
+            return { body: { items: findings.map(storePlainReviewCommentFixture), cursor: null } };
+        } });
+        const pendingPath = `/v2/sessions/${target.id}/pending`;
+        // Start at the Home boundary after the Workflow's turn input was delivered.
+        // The daemon's Workflow runtime and its initial delivery run in the CLI suite.
+        const workflowLocalId = deriveWorkflowSessionInputLocalIdV2({
+            purpose: 'invocation', runId: workflowRunId, invocationRecordId: 'fix-record', workDepth: 1,
+        });
+        const sent = new Map<string, unknown>([[workflowLocalId, { localId: workflowLocalId, message: [done.body, stillOpen.body].join('\n') }]]);
+        homes.answer(home.serverId, `POST ${pendingPath}`, { select: input => {
+            if (!input || typeof input !== 'object') throw new Error('Expected the Pending enqueue body');
+            const localId = PendingLocalIdSchema.parse(Reflect.get(input, 'localId'));
+            const didWrite = !sent.has(localId);
+            if (didWrite) sent.set(localId, input);
+            return { body: { pending: { localId }, didWrite, requestedAction: Reflect.get(input, 'requestedAction') } };
+        } });
+        homes.answer(home.serverId, `GET ${pendingPath}`, { body: { pending: [] } });
+        const revised = { ...stillOpen, body: 'Check the changed result before retrying.', bodyVersion: 2, serverRevision: 2 };
+        findings = [{ ...done, reviewTriageStatus: 'reject', serverRevision: 2 }, revised, unselected];
+        navigator.params = { id, serverId: home.serverId };
+        const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        try {
+            const apply = 'review-detail:implement-primary';
+            const destination = `transcript-send-to-session-option-${target.id}`;
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
+            await screen.pressByTestIdAsync('happier-list-selection-mode');
+            await screen.pressByTestIdAsync(`review-findings:select:${done.id}`);
+            await screen.pressByTestIdAsync(`review-findings:select:${stillOpen.id}`);
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(apply)).not.toBeNull());
+            await screen.pressByTestIdAsync(apply);
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(destination)).not.toBeNull());
+            await screen.pressByTestIdAsync(destination);
+            await waitForHomeGovernance(() => expect(sent.size).toBe(2));
+            const input = JSON.stringify([...sent.values()][1]);
+            expect(input).toContain(revised.body);
+            expect(input).not.toContain(done.body);
+            expect(input).not.toContain(stillOpen.body);
+            expect(input).not.toContain(unselected.body);
+
+            // The picker can remain open while the selected finding changes on the Home.
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(apply)).not.toBeNull());
+            await screen.pressByTestIdAsync(apply);
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(destination)).not.toBeNull());
+            findings = [findings[0]!, { ...revised, reviewTriageStatus: 'reject', serverRevision: 3 }, unselected];
+            const beforeConfirm = commentReads;
+            await screen.pressByTestIdAsync(destination);
+            await waitForHomeGovernance(() => expect(commentReads).toBeGreaterThan(beforeConfirm));
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(destination)).toBeNull());
+            expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        await connection.dispose();
     }
 });
 

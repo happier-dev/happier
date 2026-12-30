@@ -10,7 +10,7 @@ import { executeScmCommit } from './executeScmCommit';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { evaluateScmOperationPreflight } from '@/scm/core/operationPolicy';
-import type { ScmCommitStrategy } from '@/scm/settings/commitStrategy';
+import { addCommitSelectionRenameSources, type ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import type { ScmPushRejectPolicy } from '@/scm/settings/preferences';
 import { validateCommitMessage } from '@/scm/operations/commitMessage';
 import { trackBlockedScmOperation } from '@/scm/operations/reporting';
@@ -138,7 +138,7 @@ export function useFilesScmOperations(input: {
             repoPath: sessionPath,
             commitMessage: validation.message,
             scmCommitStrategy,
-            commitSelectionPaths,
+            commitSelectionPaths: addCommitSelectionRenameSources(commitSelectionPaths, commitSelectionPatches, scmSnapshot),
             commitSelectionPatches,
             refreshScmData: async () => {
                 if (!mountedRef.current) return;
@@ -160,6 +160,7 @@ export function useFilesScmOperations(input: {
         commitSelectionPatches,
         commitSelectionPaths,
         scmCommitStrategy,
+        scmSnapshot,
         refreshScmData,
         loadCommitHistory,
         sessionId, serverId,

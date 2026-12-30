@@ -857,6 +857,12 @@ context, without giving prose or proposals Git authority.
 | `commit` | Selected parent to the immutable commit; a root uses the empty tree and a merge requires an explicit parent. |
 | `pullRequest` | Source-attested repository/PR identity and merge-base-to-head diff endpoints, with a separate base-tip freshness witness and paged evidence from the hosting source. |
 
+In unreleased 0.3 source, **Selected for commit** opens a retained `workingTree`
+comparison with `area: 'included'`. For atomic selection, the capture action
+accepts the selected paths and partial-file patches and applies the Git commit
+selection to a temporary index seeded from captured HEAD. Staging mode captures
+the Git index. Both modes reopen by comparison ID.
+
 In unreleased 0.3 source, the canonical Git checkpoint command owner ignores
 mutable replacement refs for immutable checkpoint/comparison reads. Captured
 inventory, patches and surrounding-file materialization therefore refer to the

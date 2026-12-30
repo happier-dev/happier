@@ -18,6 +18,7 @@ import { findRepositoryCheckpointTurnEvidenceByReceipt, readRepositoryCheckpoint
 import { readGitComparisonFiles, type GitComparisonFile } from './readGitComparisonFiles';
 import { disposeOwnedRepositoryCheckpointRef } from '../checkpoints/cleanup';
 import type { RepositoryCheckpointRef } from '../checkpoints/types';
+import { scmRpcOperationContextStorage } from '../rpc/operationContext';
 import { runScmRoute } from '../rpc/dispatch';
 import type { ScmBackendRegistry } from '../registry';
 import type { ScmCommitTargetCaptureResponse } from '../types';
@@ -29,7 +30,7 @@ import { materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGi
 import { groupGitComparisonPatchSections } from '@happier-dev/cli-common/scm/gitComparisonOutput';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { projectCapturedComparisonIndex } from './projectCapturedComparison';
-import { StoredScmComparisonSchema, readStoredScmComparison, writeStoredScmComparison, withStoredScmComparison, resolveStoredScmComparisonPath, resolveStoredScmComparisonEndpointsPath } from './comparisonStorage';
+import { resolveComparisonScopeSegments, StoredScmComparisonSchema, readStoredScmComparison, writeStoredScmComparison, withStoredScmComparison, resolveStoredScmComparisonPath, resolveStoredScmComparisonEndpointsPath } from './comparisonStorage';
 import type { StoredScmComparison, StoredScmComparisonReader } from './comparisonStorage';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -95,6 +96,7 @@ export type CaptureScmComparisonInput = Readonly<{
   signal?: AbortSignal;
   cwd: string; source: ScmComparisonSource; sessionId?: string; turnId?: string;
   registry?: ScmBackendRegistry;
+  commitSelection?: ScmComparisonCaptureInput['commitSelection'];
   captureCommitTarget?: (cwd: string) => Promise<ScmCommitTargetCaptureResponse>;
   checkpointReceiptId?: string; turnEvidenceMode?: ScmDiffSummaryTurnEvidenceMode;
   readTranscriptPage?: ReadRepositoryCheckpointTranscriptPage;
@@ -121,9 +123,15 @@ export function captureScmComparisonCommitTarget(input: Readonly<{
   });
 }
 
+function comparisonScope(sessionId?: string) {
+  const sourceId = scmRpcOperationContextStorage.getStore()?.managedWorkspaceSourceId;
+  const workspaceScopeKey = sourceId ? encodeRepositoryCheckpointScope(sourceId) : undefined;
+  return { sessionId, workspaceScopeKey };
+}
+
 function comparisonNamespace(sessionId?: string): string {
   const account = (comparisonShelf.getStore() ?? hostScmComparisonShelf).refNamespace;
-  return `${account}/${sessionId ? encodeRepositoryCheckpointScope(sessionId) : 'repository'}`;
+  return [account, ...resolveComparisonScopeSegments(comparisonScope(sessionId))].join('/');
 }
 
 export function resolveCapturedScmComparisonRefPrefix(input: Readonly<{ comparisonId: string; sessionId?: string }>): string {
@@ -131,7 +139,7 @@ export function resolveCapturedScmComparisonRefPrefix(input: Readonly<{ comparis
 }
 
 function comparisonPath(id: string, sessionId?: string): string {
-  return resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir, comparisonId: id, sessionId });
+  return resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir, comparisonId: id, ...comparisonScope(sessionId) });
 }
 
 async function withStoredComparison<T>(input: Readonly<{ comparisonId: string; sessionId?: string }>,
@@ -756,8 +764,21 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       ({ before, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () => input.captureCommitTarget
         ? input.captureCommitTarget(rootPath)
         : captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry })));
-      indexOid = await readWorkingTreeComparisonIndex(rootPath, { indexPath: context?.checkpointGitPaths?.index });
       const area = source.area ?? 'both';
+      if (input.commitSelection && context) {
+        const { paths, patches } = input.commitSelection;
+        const selected = await gitCheckpointAdapter.captureCommitSelectionTree(context, {
+          baseTree: before,
+          selection: { ...(paths.length ? { scope: { kind: 'paths', include: paths } } : {}), patches },
+          reportCleanupFailure: diagnostic => logger.debug('Failed to remove commit selection index', { diagnostic }),
+        });
+        if (!selected.success) throw createActionExecuteFailureError({
+          ok: false, errorCode: selected.errorCode, error: selected.error ?? 'Commit selection is unavailable',
+        });
+        indexOid = selected.treeOid;
+      } else {
+        indexOid = await readWorkingTreeComparisonIndex(rootPath, { indexPath: context?.checkpointGitPaths?.index });
+      }
       after = area === 'included' ? indexOid : await snapshot();
       if (area === 'pending') before = indexOid;
       const staged = area === 'pending' ? undefined : await readGitComparisonFiles({ cwd: rootPath, before, after: indexOid });

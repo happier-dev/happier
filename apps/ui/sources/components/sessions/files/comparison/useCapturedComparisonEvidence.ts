@@ -3,13 +3,12 @@ import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { capturedScmFileReadKey, getScmDiffSummaryState, openCapturedScmFile,
-    retainCapturedScmFile, subscribeScmDiffSummaryHostState, type CapturedScmFileResponse } from '@/sync/ops/scmDiffSummary/generate';
-import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
+    retainCapturedScmFile, subscribeScmDiffSummaryHostState, type CapturedScmFileResponse, type ScmComparisonReadHost } from '@/sync/ops/scmDiffSummary/generate';
 
 export function useCapturedComparisonEvidence(
     comparison: ScmComparison | null,
     options: Readonly<{
-        host: ScmDiffSummaryHost | null;
+        host: ScmComparisonReadHost | null;
         serverId?: string | null;
         comparisonSessionId?: string;
         presented?: boolean;
@@ -20,6 +19,7 @@ export function useCapturedComparisonEvidence(
     const scope = binding?.scope ?? null;
     const sessionId = host?.sessionId;
     const machineId = host?.machineId;
+    const workspace = host?.workspace;
     const comparisonId = comparison?.id;
     const cwd = comparison?.repository.rootPath ?? '';
     const key = capturedScmFileReadKey(scope, host, cwd, comparisonId, comparisonSessionId);
@@ -42,9 +42,9 @@ export function useCapturedComparisonEvidence(
             return { success: false as const, errorCode: 'result_unavailable',
                 error: file?.evidence.state === 'unavailable' ? file.evidence.reason : undefined };
         }
-        return openCapturedScmFile(binding, { ...(sessionId ? { sessionId } : { machineId: machineId! }), comparisonSessionId,
+        return openCapturedScmFile(binding, { ...(sessionId ? { sessionId } : { machineId: machineId!, workspace }), comparisonSessionId,
             input: { cwd, comparisonId: comparison.id, source: comparison.source, path } }, original);
-    }, [binding, comparison, comparisonSessionId, cwd, files, machineId, readSnapshot, sessionId]);
+    }, [binding, comparison, comparisonSessionId, cwd, files, machineId, readSnapshot, sessionId, workspace]);
 
     // Each presentation submits deferred paths once. Explicit Files retry
     // stays with the current diff loader.

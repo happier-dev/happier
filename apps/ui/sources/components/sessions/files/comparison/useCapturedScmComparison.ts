@@ -6,11 +6,10 @@ import { isMetadataOccurrence } from '@happier-dev/protocol/scm/comparisonOccurr
 import { projectScmViewedFiles } from '@happier-dev/protocol/scm/reviewedMarks';
 import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { scmComparisonSourceOf, scmReviewComparisonMatchesSource } from '@/sync/domains/scm/diffSummary/selection';
 import { captureScmComparisonForSession, readCapturedScmFileForSession, getScmDiffSummaryState,
-    subscribeScmDiffSummaryHostState, retainCapturedScmRead } from '@/sync/ops/scmDiffSummary/generate';
+    subscribeScmDiffSummaryHostState, retainCapturedScmRead, capturedScmWorkspaceKey, type ScmComparisonReadHost } from '@/sync/ops/scmDiffSummary/generate';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { CapturedScmRead } from '@/sync/domains/scm/diffSummary/state';
 import type { ScmFileViewedProgress } from '@/sync/domains/scm/fileViewed';
@@ -57,7 +56,7 @@ function readCapturedComparisonError(error: unknown): NonNullable<CapturedScmRea
 
 /** Active Files reads evidence from the machine owner; a pinned identity is never recaptured. */
 export function useCapturedScmComparison(params: Readonly<{
-    host: ScmDiffSummaryHost;
+    host: ScmComparisonReadHost;
     comparisonSessionId?: string;
     machine: Readonly<{ machineId: string; basePath: string }> | null;
     identity: Readonly<{ machineId: string | null; basePath: string | null }>;
@@ -93,12 +92,13 @@ export function useCapturedScmComparison(params: Readonly<{
     const readyKnown = knownFileNeedsHydration ? null : known;
     const pinnedComparisonId = comparisonId ?? known?.id;
     const selectorKey = scmComparisonKey(pinnedComparisonId ? { ...params.comparison, comparisonId: pinnedComparisonId } : params.comparison);
-    const selectedKey = JSON.stringify([scope?.serverId, scope?.accountId, sessionId, identity.machineId, basePath, selectorKey, params.filePath]);
+    const workspaceKey = capturedScmWorkspaceKey(params.host);
+    const selectedKey = JSON.stringify([scope?.serverId, scope?.accountId, sessionId, identity.machineId, basePath, selectorKey, params.filePath, workspaceKey]);
     const requestLifetime = React.useRef<AbortController | null>(null);
     // Navigation pins the identity returned by this capture before changing views.
     // That exact evidence is already loaded for this Account, host and source.
     const unpinnedKey = JSON.stringify([scope?.serverId, scope?.accountId, sessionId, identity.machineId, basePath,
-        scmComparisonKey(unpinnedComparison), params.filePath]);
+        scmComparisonKey(unpinnedComparison), params.filePath, workspaceKey]);
     const getSnapshot = React.useCallback(() => {
         const reads = getScmDiffSummaryState().capturedReadsByKey;
         const unpinned = reads?.[unpinnedKey]?.value;

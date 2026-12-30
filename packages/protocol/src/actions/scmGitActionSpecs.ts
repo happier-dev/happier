@@ -2346,6 +2346,7 @@ export function isScmMemberFolderRpcMethod(method: string): boolean {
 /** The managed workspace carries its exact placement through these RPCs. */
 export function supportsManagedWorkspaceScmRpcMethod(method: string): boolean {
   return method === RPC_METHODS.SCM_COMMIT_CREATE || method === RPC_METHODS.SCM_REMOTE_PUSH
+    || method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
     || findScmRpcSpec(method)?.localRepository === 'read';
 }
 

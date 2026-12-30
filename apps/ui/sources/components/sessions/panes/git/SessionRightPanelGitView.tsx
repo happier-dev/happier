@@ -73,7 +73,10 @@ import { useWorkspaceStartPresentation } from '@/components/workspaces/reachabil
 import { StartableWorkspaceStoppedState } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { t } from '@/text';
 import { GitPaneLayout, resolveGitPaneActiveSubTab } from '@/components/workspaces/scm/GitPaneLayout';
-import { SessionRightPanelGitCommitTabContent } from './SessionRightPanelGitCommitTabContent';
+import { SessionRightPanelGitCommitTabContent, type GitReviewComparison } from './SessionRightPanelGitCommitTabContent';
+import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { Modal } from '@/modal';
 import { useWorkspaceScmTabState } from '@/components/workspaces/scm/useWorkspaceScmTabState';
 import { useSessionRightPanelGitOpenDetails, type OpenGitChangedFile } from './useSessionRightPanelGitOpenDetails';
 import type { SourceControlRemoteAction } from '@/components/workspaces/scm/SourceControlRemoteActionsRail';
@@ -379,6 +382,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     }, [generateCommitMessageSuggestion]);
 
     const onOpenFilesSidebar = fileNavigation.openFiles;
+    const reviewCaptureHome = props.serverId ?? resolveServerIdForSessionIdFromLocalCache(props.sessionId);
+    const { binding: reviewCaptureBinding } = useServerCredentialAccountScopeBinding(reviewCaptureHome);
 
     const defaultOpenReviewAllChanges = React.useCallback((comparison: SessionScmReviewComparison | null) => {
         pane.openDetailsTab(createSessionScmReviewDetailsTab(comparison ? { comparison } : {}), { intent: 'pinned' });
@@ -393,9 +398,34 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const onOpenStashDetailsRef = React.useRef(onOpenStashDetailsSource);
     onOpenReviewAllChangesRef.current = onOpenReviewAllChangesSource;
     onOpenStashDetailsRef.current = onOpenStashDetailsSource;
-    const onOpenReviewAllChanges = React.useCallback((comparison: SessionScmReviewComparison | null) => {
-        onOpenReviewAllChangesRef.current(comparison);
-    }, []);
+    const onOpenReviewAllChanges = React.useCallback((comparison: GitReviewComparison | null) => {
+        if (comparison?.kind !== 'workingTree' || comparison.area !== 'included') {
+            onOpenReviewAllChangesRef.current(comparison);
+            return;
+        }
+        if (!sessionPath || !reviewCaptureBinding?.isCurrent()) {
+            Modal.alert(t('common.error'), t('scmComparison.unsupportedReason'));
+            return;
+        }
+        const commitSelection = 'commitSelection' in comparison ? comparison.commitSelection : undefined;
+        const openCapturedReview = onOpenReviewAllChangesRef.current;
+        const captureSelected = async () => {
+            const result = await captureScmComparisonForSession({
+                sessionId: props.sessionId, serverId: reviewCaptureBinding.serverId, scope: reviewCaptureBinding.scope,
+                shouldContinue: reviewCaptureBinding.isCurrent,
+                input: { cwd: sessionPath, source: { kind: 'workingTree', area: 'included' },
+                    ...(commitSelection ? { commitSelection } : {}) },
+            });
+            if (!reviewCaptureBinding.isCurrent()) return;
+            if (!result.success || result.comparison.inventory.state !== 'complete') {
+                const error = result.success ? result.comparison.inventory.reasons[0] : result.error;
+                Modal.alert(t('common.error'), error || t('scmComparison.unsupportedReason'));
+                return;
+            }
+            openCapturedReview({ kind: 'workingTree', area: 'included', comparisonId: result.comparison.id });
+        };
+        fireAndForget(captureSelected(), { tag: 'SessionRightPanelGitView.captureSelectedReview' });
+    }, [props.sessionId, reviewCaptureBinding, sessionPath]);
     const onOpenStashDetails = React.useCallback(() => {
         onOpenStashDetailsRef.current();
     }, []);

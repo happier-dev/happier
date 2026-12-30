@@ -9,7 +9,7 @@ import { useCapturedFileByPath, type CapturedFileByPath } from '@/components/ses
 import { useScmFileViewed, useScmFileViewedFile, useScmFileViewedStatus } from '@/components/sessions/files/comparison/useScmFileViewed';
 import type { ScmFileViewedSource } from '@/sync/domains/scm/fileViewed';
 import type { DiffHunkAction, DiffHunkInfo, DiffHunkNumbering, DiffHunkReviewState, DiffViewerHunks } from '@/components/ui/code/diff/diffViewerTypes';
-import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
+import type { ScmComparisonReadHost } from '@/sync/ops/scmDiffSummary/generate';
 import { getLiveReviewBase, buildHunkReviewNavigation, buildHunkReviewSummary, moveHunkReviewCursor, resolveHunkReviewUnit, type HunkReviewCursor, type HunkReviewFile } from './hunkReviewModel';
 import { buildChangedFilesReviewFileIndex, type ChangedFilesReviewFileOrder } from '../changedFilesReviewFileIndex';
 import { t } from '@/text';
@@ -60,7 +60,7 @@ export type HunkReviewControllerParams = Readonly<{
     /** Reuse the reading surface's captured lookup rather than indexing the same inventory twice. */
     capturedFileByPath?: CapturedFileByPath | null;
     contentHash?: string | null;
-    host: ScmDiffSummaryHost | null;
+    host: ScmComparisonReadHost | null;
     serverId: string | null;
     writeUnavailableReason?: string | null;
     /** A parent comparison reuses its one Account observer across rendered files. */

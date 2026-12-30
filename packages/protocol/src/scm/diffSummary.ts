@@ -14,6 +14,10 @@ import { SessionModelRefSchema } from '../providers/selection/v2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { LlmTaskRunnerAutoV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../sessions/metadata/metadataOverridesV1.js';
+import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
+import { ScmSelectedMutationPathSchema } from './selectedMutationPath.js';
+import { SCM_COMMIT_PATCH_MAX_COUNT, ScmCommitPatchSchema } from './commitPublication.js';
+
 export * from './comparison.js';
 export * from './reviewedMarks.js';
 
@@ -147,20 +151,33 @@ const ScmComparisonActionProjectionSchema = lazyZodSchema(() => z.discriminatedU
 ]));
 
 function createScmComparisonRequestSchema<TSessionId extends z.ZodMiniType,
-  TProjection extends z.ZodMiniType<z.infer<typeof ScmComparisonActionProjectionSchema>>>(sessionId: TSessionId, projection: TProjection) {
+  TProjection extends z.ZodMiniType<z.infer<typeof ScmComparisonActionProjectionSchema>>>(sessionId: TSessionId, projection: TProjection,
+    options?: Readonly<{ managedWorkspace: true }>) {
   return z.strictObject({
     cwd: z.string().check(z.minLength(1)), sessionId: z.optional(sessionId),
+    ...(options?.managedWorkspace ? { workspace: z.optional(ManagedWorkspaceAddressV2Schema) } : {}),
     comparisonId: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+    commitSelection: z.optional(z.strictObject({
+      paths: z.array(ScmSelectedMutationPathSchema),
+      patches: z.array(ScmCommitPatchSchema).check(z.maxLength(SCM_COMMIT_PATCH_MAX_COUNT)),
+    })),
     projection: z.optional(projection),
     backendPreference: z.optional(ScmBackendPreferenceSchema), source: z.optional(ScmDiffSummarySourceSchema),
     turnId: z.optional(z.string().check(z.minLength(1))), checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
     turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
   }).check(z.superRefine((value, ctx) => {
+    if (value.workspace && (value.sessionId !== undefined || value.source?.kind !== 'workingTree' || value.source.area !== 'included')) {
+      ctx.addIssue({ code: 'custom', message: 'A managed Workspace capture requires its selected working-tree scope.', path: ['workspace'] });
+    }
     if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
       ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
     }
+    if (value.commitSelection && (value.comparisonId || value.source?.kind !== 'workingTree' || value.source.area !== 'included'
+      || (!value.commitSelection.paths.length && !value.commitSelection.patches.length))) {
+      ctx.addIssue({ code: 'custom', message: 'A new included comparison requires a nonempty commit selection.', path: ['commitSelection'] });
+    }
     if (value.comparisonId && !value.source) return;
-    const { comparisonId: _comparisonId, projection: _projection, ...selectors } = value;
+    const { comparisonId: _comparisonId, projection: _projection, commitSelection: _commitSelection, workspace: _workspace, ...selectors } = value;
     // Public selectors are resolved by Action admission before this same check sees a concrete Session.
     const parsed = ScmDiffSummaryGenerateInputSchema.safeParse({ ...selectors,
       sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined });
@@ -174,7 +191,7 @@ export function createScmComparisonCaptureInputSchema<TSessionId extends z.ZodMi
 }
 
 export function createScmComparisonCaptureActionInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
-  return createScmComparisonRequestSchema(sessionId, ScmComparisonActionProjectionSchema);
+  return createScmComparisonRequestSchema(sessionId, ScmComparisonActionProjectionSchema, { managedWorkspace: true });
 }
 
 export const ScmComparisonCaptureActionInputSchema = lazyZodSchema(() => createScmComparisonCaptureActionInputSchema(z.string().check(z.minLength(1))));
