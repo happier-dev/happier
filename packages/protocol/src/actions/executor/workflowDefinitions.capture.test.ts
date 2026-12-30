@@ -489,6 +489,38 @@ describe('capturing a Session through the Action owner', () => {
     } });
   });
 
+  it('defaults Uses to the previous kept Session step and honors an explicit empty Uses choice', async () => {
+    const item = (id: string, kind: 'plan_item' | 'request' | 'helper_run', order: number) => ({
+      id, kind, title: id, requestText: id, actor: { kind: 'agent', agentTarget }, outcome: 'completed', order, dependsOnIds: [],
+    });
+    const capture = harness(undefined, undefined, undefined, true, undefined, undefined, {
+      readSessionWorkflowCaptureSources: async () => ({ kind: 'session_sources', items: [
+        item('second', 'request', 5), item('first', 'plan_item', 1), item('helper', 'helper_run', 4),
+        item('excluded-first', 'plan_item', 0), item('excluded-middle', 'request', 2),
+        item('input', 'plan_item', 3), item('cleared', 'plan_item', 6), item('after-clear', 'request', 7),
+      ] }),
+    });
+    const result = await capture({ kind: 'session', session, name: 'Keep the Session order',
+      itemIds: ['second', 'after-clear', 'cleared', 'input', 'excluded-middle', 'excluded-first', 'helper', 'first'],
+      choices: [
+        { id: 'excluded-first', role: 'exclude' }, { id: 'excluded-middle', role: 'exclude' },
+        { id: 'input', role: 'input' }, { id: 'cleared', role: 'step', dependsOnIds: [] },
+      ],
+    });
+    expect(result).toMatchObject({ ok: true, result: { status: 'ready', steps: [
+      { id: 'excluded-first', role: 'exclude', dependsOnIds: [] },
+      { id: 'first', role: 'step', dependsOnIds: [] },
+      { id: 'excluded-middle', role: 'exclude', dependsOnIds: [] },
+      { id: 'input', role: 'input', dependsOnIds: [] },
+      { id: 'helper', role: 'step', dependsOnIds: [] },
+      { id: 'second', role: 'step', dependsOnIds: ['first'] },
+      { id: 'cleared', role: 'step', dependsOnIds: [] },
+      { id: 'after-clear', role: 'step', dependsOnIds: ['cleared'] },
+    ] } });
+    await expect(capture({ kind: 'session', session, name: 'One request', itemIds: ['second'] }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'ready', steps: [{ id: 'second', dependsOnIds: [] }] } });
+  });
+
   it('asks once per unknown or non-portable Agent in workflow step order', async () => {
     const capture = harness(undefined, undefined, undefined, true, undefined, undefined, {
       readSessionWorkflowCaptureSources: async () => ({ kind: 'session_sources', items: [
@@ -499,7 +531,8 @@ describe('capturing a Session through the Action owner', () => {
             identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' } } }, order: 1, dependsOnIds: [] },
       ] }),
     });
-    const result = await capture({ kind: 'session', session, itemIds: ['unknown', 'configured'], name: 'Investigate and summarize' });
+    const result = await capture({ kind: 'session', session, itemIds: ['unknown', 'configured'], name: 'Investigate and summarize',
+      choices: [{ id: 'configured', role: 'step', dependsOnIds: [] }] });
     expect(result).toMatchObject({ ok: true, result: { status: 'needs_review', unresolved: [
       { id: 'unknown', reason: 'agent_required', inputName: 'participant_2' },
       { id: 'configured', reason: 'agent_required', inputName: 'participant_1' },

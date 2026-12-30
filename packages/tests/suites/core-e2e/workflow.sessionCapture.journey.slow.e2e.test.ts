@@ -21,7 +21,7 @@ import { WorkflowCaptureActionResultV1Schema } from '@happier-dev/protocol/workf
 
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
@@ -31,7 +31,9 @@ import { waitFor } from '../../src/testkit/timing';
 
 const dirs = createRunDirs({ runLabel: 'workflow-session-capture' });
 const instruction = 'Write a short release changelog from the current project.';
+const nextInstruction = 'Check the release changelog for missing breaking changes.';
 const editedInstruction = 'Summarize package version changes in three short bullets.';
+const editedNextInstruction = 'Check that the changelog names each breaking change.';
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 const features = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' };
 
@@ -93,11 +95,12 @@ it.each(['plain', 'e2ee'] as const)('captures a finished %s Session and saves, r
   const capturedSourceId = await owner.withPersonActionClient(async (execute, compose) => {
     const act = async (id: ActionId, input: unknown, context?: Parameters<typeof execute>[2]) =>
       actionValue(await execute(id, input, context), id);
-    if (mode === 'plain') {
-      expect(await act('session.message.send', { sessionId, message: instruction, reply: 'wait' }))
-        .toMatchObject({ status: 'replied' });
-    } else {
-      await composeCompletedTurn(readSession, compose, instruction);
+    for (const message of [instruction, nextInstruction]) {
+      if (mode === 'plain') {
+        expect(await act('session.message.send', { sessionId, message, reply: 'wait' })).toMatchObject({ status: 'replied' });
+      } else {
+        await composeCompletedTurn(readSession, compose, message);
+      }
     }
     await act('session.stop', { sessionId });
     await waitFor(async () => !(await readSession()).active, { context: 'the finished Session is stopped' });
@@ -106,9 +109,10 @@ it.each(['plain', 'e2ee'] as const)('captures a finished %s Session and saves, r
 
     const items = captureItems(await act('workflow.definition.capture', capture));
     const item = items.find(candidate => candidate.requestText === instruction);
-    if (!item) {
+    const nextItem = items.find(candidate => candidate.requestText === nextInstruction);
+    if (!item || !nextItem) {
       const inventory = items.map(({ kind, outcome }) => ({ kind, outcome }));
-      throw new Error(`The committed ${mode} request was missing from capture candidates: ${JSON.stringify(inventory)}`);
+      throw new Error(`A committed ${mode} request was missing from capture candidates: ${JSON.stringify(inventory)}`);
     }
     expect(item).toMatchObject({ dependsOnIds: [], actor: { kind: 'agent', agentTarget } });
     await act('session.archive', { sessionId });
@@ -117,7 +121,10 @@ it.each(['plain', 'e2ee'] as const)('captures a finished %s Session and saves, r
 
     const name = 'Release changelog';
     const captured = WorkflowCaptureActionResultV1Schema.parse(await act('workflow.definition.capture', {
-      ...capture, itemIds: [item.id], name, choices: [{ id: item.id, role: 'step', instruction: editedInstruction }],
+      ...capture, itemIds: [nextItem.id, item.id], name, choices: [
+        { id: item.id, role: 'step', instruction: editedInstruction },
+        { id: nextItem.id, role: 'step', instruction: editedNextInstruction },
+      ],
     }));
     if (!('kind' in captured) || captured.kind !== 'session' || !captured.definition) {
       throw new Error(`The archived Session did not yield an editable definition: ${JSON.stringify(captured)}`);
@@ -126,9 +133,11 @@ it.each(['plain', 'e2ee'] as const)('captures a finished %s Session and saves, r
       name, status: 'ready', provenance: { session }, unresolved: [],
     });
     expect(JSON.stringify(captured)).not.toContain(machine.workspaceDir);
-    expect(captured.definition.blocks).toMatchObject([{
-      kind: 'step', document: { text: editedInstruction }, execution: { agentTarget },
-    }]);
+    expect(captured.definition.blocks).toMatchObject([
+      { kind: 'step', id: 'step_1', document: { text: editedInstruction }, execution: { agentTarget } },
+      { kind: 'step', document: { text: editedNextInstruction }, execution: { agentTarget },
+        input: [{ kind: 'result', producer: { blockId: 'step_1' } }] },
+    ]);
     expect(captured.definition.inputs).toEqual([]);
 
     expect(await act('workflow.definition.list', {})).toMatchObject({ definitions: [] });
@@ -152,7 +161,12 @@ it.each(['plain', 'e2ee'] as const)('captures a finished %s Session and saves, r
       runId: run.id, conditions: ['terminal'],
     }, workflowContext));
     expect(waited).toMatchObject({ observation: 'terminal', run: { id: run.id, state: 'succeeded' } });
-    await waitForFakeClaudeUserText(native.logPath, text => text.includes(editedInstruction));
+    const prompts = (await readFakeClaudeLogEvents(native.logPath))
+      .flatMap(event => event.type === 'sdk_stdin' && typeof event.userText === 'string' ? [event.userText] : []);
+    const first = prompts.findIndex(text => text.includes(editedInstruction));
+    const second = prompts.findIndex(text => text.includes(editedNextInstruction));
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(second).toBeGreaterThan(first);
     const reopened = WorkflowDefinitionGetResultV1Schema.parse(await act('workflow.definition.get', { definitionId: saved.definitionId }));
     const reopenedRun = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: run.id }, workflowContext));
     expect(reopened).toMatchObject({

@@ -111,6 +111,7 @@ export function captureWorkflowSessionV1(request: DraftRequest, selected: readon
   const inputDefinitions: WorkflowInputDefinition[] = [];
   const unresolved: Unresolved = [];
   let inputIndex = 0;
+  let previousSessionStepId: string | undefined;
   const steps = selected.map((source): SelectedStep => {
     const choice = choices.get(source.id);
     const role = choice?.role ?? 'step';
@@ -121,8 +122,12 @@ export function captureWorkflowSessionV1(request: DraftRequest, selected: readon
       if (chosenText.trim()) inputs[inputName] = chosenText;
     }
     const agentTarget = role === 'step' ? readPortableAgent(source) : undefined;
+    const followsSessionOrder = role === 'step' && (source.kind === 'plan_item' || source.kind === 'request');
+    const defaultDependencies = followsSessionOrder && previousSessionStepId && source.dependsOnIds.length === 0
+      ? [previousSessionStepId] : source.dependsOnIds;
+    if (followsSessionOrder) previousSessionStepId = source.id;
     return { source, messageId: source.id, role, perRun: true,
-      dependsOnMessageIds: role === 'exclude' ? [] : [...new Set(choice?.dependsOnIds ?? source.dependsOnIds)],
+      dependsOnMessageIds: role === 'exclude' ? [] : [...new Set(choice?.dependsOnIds ?? defaultDependencies)],
       ...(role === 'step' ? { instruction: chosenText } : {}),
       ...(inputName ? { inputName } : {}), ...(agentTarget ? { agentTarget } : {}),
     };

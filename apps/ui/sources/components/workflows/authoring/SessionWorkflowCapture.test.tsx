@@ -161,12 +161,34 @@ it('asks for a piece at each run or leaves it out, and keeps the choice while th
     expect(router.value?.spies.push).not.toHaveBeenCalled();
 });
 
+it('ticks the default Uses link and keeps it cleared when opening the editor', async () => {
+    computer.answer.mockResolvedValue({ ok: true, result: { kind: 'session_sources',
+        items: work.map(item => ({ ...item, dependsOnIds: [] })) } });
+    const { screen, row, editor, settled } = await openSaveAsWorkflow();
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-review');
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    await screen.pressByTestIdAsync('discussion-pattern-capture-step:plan:publish:header');
+    const useId = 'discussion-pattern-capture-use:plan:publish:plan:notes';
+    const checked = () => screen.findByTestId(useId)?.props.accessibilityState?.checked;
+    expect(checked()).toBe(true);
+    await screen.pressByTestIdAsync(useId);
+    await settled(() => expect(checked()).toBe(false));
+
+    await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+    await settled(() => expect(router.value?.spies.push).toHaveBeenCalledTimes(1));
+    const entry = router.value?.spies.push.mock.calls[0]?.[0] as { params: { definitionDraftSeedId: string } };
+    expect(readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account-a' }))
+        .toMatchObject({ definition: { blocks: [{ kind: 'parallel' }] } });
+});
+
 it('lists what each run asks for in the order of the steps', async () => {
     // The first step uses the second one, so the workflow runs them the other way round.
     computer.answer.mockImplementation(async () => ({ ok: true, result: { kind: 'session_sources', items: [
-        { ...work[1]!, dependsOnIds: ['plan:notes'] }, { ...work[0]!, order: 1 }] } }));
+        { ...work[1]!, dependsOnIds: ['plan:notes'] }, { ...work[0]!, kind: 'helper_run', order: 1 }] } }));
     const { screen, row, editor, settled } = await openSaveAsWorkflow();
     await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:plan:notes');
     await screen.pressByTestIdAsync('discussion-pattern-capture-review');
     await settled(() => expect(editor()?.props.disabled).not.toBe(true));
     const asked = screen.findByTestId('discussion-pattern-capture-asked')!.findAll(node => typeof node.type === 'string'
