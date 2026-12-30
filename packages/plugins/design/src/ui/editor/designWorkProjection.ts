@@ -102,7 +102,14 @@ export function designViewportSize({ frameOnly: _, ...size }: DesignWorkV1['view
 /** Add a size for one new frame: frames that follow the Work's sizes keep theirs. The first size is the Work's own. */
 export function designWithFrameViewport(viewports: DesignWorkV1['viewports'],
   viewport: DesignWorkV1['viewports'][number]): DesignWorkV1['viewports'] {
-  return [...viewports, { ...designViewportSize(viewport), ...(viewports.length ? { frameOnly: true as const } : {}) }];
+  return designWithFrameViewports(viewports, [viewport]);
+}
+
+export function designWithFrameViewports(viewports: DesignWorkV1['viewports'],
+  additions: readonly DesignWorkV1['viewports'][number][]): DesignWorkV1['viewports'] {
+  return [...viewports, ...additions.map((viewport, index) => ({
+    ...designViewportSize(viewport), ...(viewports.length + index ? { frameOnly: true as const } : {}),
+  }))];
 }
 
 /** Materialize viewer widths for each consumer of the same opened Work. */

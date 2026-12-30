@@ -81,6 +81,7 @@ import {
 } from '../../render/renderDesignFrame.js';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import {
+  DESIGN_RASTER_MIME_TYPES,
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../../artifacts/designMediaImport.js';
@@ -338,6 +339,7 @@ export type DesignCanvasEditorProps = Readonly<{
     target?: DesignLayerInsertTarget,
     options?: Readonly<{ svgMode?: DesignSvgImportMode }>,
   ) => Promise<readonly string[] | undefined>;
+  onInsertPictureFrames?: (files: readonly File[], parentId: string) => Promise<void>;
   /** What the Insert panel browses beyond the Work itself. */
   insertSources?: DesignInsertSources;
   importAssets?: Readonly<{
@@ -1237,8 +1239,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     select(target.frameId, ids, viewport?.frameId === target.frameId ? viewport.id : undefined);
     return true;
   };
-  /** Pictures dropped on the canvas: the same upload as Insert, placed where they were dropped. */
+  /** An all-picture drop beside the frames creates a scene per picture. Other drops use Insert. */
   const dropImages = props.onInsertImage ? async (files: readonly File[], hit: CanvasPress['hit']) => {
+    const parentId = nodeId ?? framePage;
+    if (!hit && parentId !== null && props.onInsertPictureFrames && files.length > 1
+      && files.every(file => DESIGN_RASTER_MIME_TYPES.some(mime => mime === file.type))) {
+      await props.onInsertPictureFrames(files, parentId);
+      return;
+    }
     for (const [index, file] of files.entries()) {
       const target = hit ? { frameId: hit.frameId, parentId: null, at: { x: hit.x + index * 16, y: hit.y + index * 16 } } : undefined;
       if (!await placeMedia(where => props.onInsertImage!(file, where), false, target)) return;

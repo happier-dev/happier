@@ -3183,6 +3183,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             onRedo: async () => { await replay('redo'); },
             ...(canWrite() ? {
               onInsertImage: insertImage,
+              // One Undo for the whole drop needs the Home's version history; a checkout keeps placing pictures in a frame.
+              ...(repo ? {} : { onInsertPictureFrames: insertPictureFrames }),
               importAssets: {
                 signal: input.signal, executeAction: input.executeAction, onImport: insertLocalAssets,
                 ...(input.hostApi?.openResource ? { onOpenPack: (artifactId, signal) => input.hostApi!.openResource!({ kind: 'artifact', artifactId }, { signal }) } : {}),
@@ -4674,6 +4676,56 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       controller.abort();
       bgRemovalStop = undefined;
     }
+  }
+
+  async function insertPictureFrames(files: readonly File[], parentId: string) {
+    if (!editable()) return;
+    const pictures: { mime: string; data: string; label: string; width: number; height: number }[] = [];
+    const failedLabels: string[] = [];
+    const reportFailures = (rejected = failedLabels) => {
+      if (!rejected.length || stopped()) return;
+      const message = say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.');
+      input.onStatus(rejected.map(label => `${label}: ${message}`).join(' '));
+    };
+    for (const file of files) {
+      if (stopped()) return;
+      try {
+        const data = encodeBase64(new Uint8Array(await file.arrayBuffer()));
+        const image = new Image();
+        image.src = `data:${file.type};base64,${data}`;
+        await image.decode();
+        const { naturalWidth: width, naturalHeight: height } = image;
+        if (width && height) pictures.push({ mime: file.type, data, label: file.name, width, height });
+        else failedLabels.push(file.name);
+      } catch {
+        failedLabels.push(file.name);
+      }
+    }
+    if (!pictures.length) {
+      reportFailures();
+      return;
+    }
+    await enqueueReopeningMutation(async refuse => {
+      const before = artifactBasis().revision.bodyVersion;
+      const result = await input.executeAction(DESIGN_ACTION_IDS.frame, { ...mutationBasis(), parentId, fromPictures: pictures }, options);
+      if (awaitingApproval(result, 'frame', refuse)) {
+        await reopen(undefined, undefined, 'own-write');
+        return;
+      }
+      if (!isRecord(result) || !Array.isArray(result.frameIds)) return;
+      const rejected = [...failedLabels, ...(Array.isArray(result.failedLabels)
+        ? result.failedLabels.filter((label): label is string => typeof label === 'string') : [])];
+      if (!result.frameIds.length) {
+        reportFailures(rejected);
+        return;
+      }
+      return { result, before, rejected };
+    }, ({ result, before, rejected }) => {
+      if (committed && readRevision(result).bodyVersion === artifactBasis().revision.bodyVersion) {
+        layerHistory.record({ restore: { bodyVersion: before, work: committed } });
+      }
+      reportFailures(rejected);
+    });
   }
 
   async function insertImage(

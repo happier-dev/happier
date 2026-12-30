@@ -24,7 +24,7 @@ import {
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema, readOpenedDesignBaseWidths, readOpenedDesignBreakpoints, type OpenedDesignBreakpointBasis } from './designWorkBreakpoints.js';
 import { designId } from '../artifacts/designMarkup.js';
-import { decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
+import { createDesignMediaSourceAsset, decodeDesignImageAsset, DESIGN_RASTER_MIME_TYPES, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
 import { collectDesignFontFaces, designFrameFontTokens } from '../artifacts/designFontClosure.js';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, fontFaceIdentityKey, mergeDesignWorkMedia,
@@ -46,7 +46,7 @@ import {
     projectDesignMarkdown, projectDesignTokensCss, replaceDesignSystem,
 } from '../artifacts/designSystemV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
-import { designViewports, designViewportSize, designWithFrameViewport } from '../ui/editor/designWorkProjection.js';
+import { designViewports, designViewportSize, designWithFrameViewport, designWithFrameViewports } from '../ui/editor/designWorkProjection.js';
 
 const positive = z.number().int().positive();
 // The SDK schema type permits draft extensions that this closed source descriptor does not use.
@@ -700,6 +700,17 @@ export async function writeDesignFrame(input: PutDesignFrame | PutDesignFrameWit
         }
         if (!previousViewport) work.viewports = designWithFrameViewport(work.viewports, input.viewport);
     }
+    const frame = putDesignFrame(work, input, nextWorkRevision(basis));
+    const { frameRevision } = frame;
+    checkScene?.(work);
+    if ('artifact' in basis) {
+        const media = fontSource && await missingDesignFrameFonts(context, basis, frame, fontSource);
+        return { ...await save(context, basis, work, undefined, media), frameRevision };
+    }
+    return save(context, basis, work);
+}
+
+function putDesignFrame(work: DesignWorkV1, input: Pick<PutDesignFrame, 'frame' | 'title' | 'parentId'>, revision: number) {
     const id = input.frame.frameId;
     const previous = work.nodes[id];
     if (previous && previous.kind !== 'frame') fail('design_invalid_edit', 'The Design node is already used by another page.');
@@ -710,16 +721,48 @@ export async function writeDesignFrame(input: PutDesignFrame | PutDesignFrameWit
     }
     work.nodes[id] = { kind: 'frame', title: input.title, children: previous?.children ?? [] };
     const previousFrame = work.frames[id];
-    const frameRevision = Math.max(nextWorkRevision(basis), (previousFrame?.frameRevision ?? 0) + 1);
+    const frameRevision = Math.max(revision, (previousFrame?.frameRevision ?? 0) + 1);
     const frame = { ...input.frame, frameRevision };
     if (previousFrame) assertDesignFrameWritePreservesLocks(previousFrame, frame);
     work.frames[id] = frame;
-    checkScene?.(work);
-    if ('artifact' in basis) {
-        const media = fontSource && await missingDesignFrameFonts(context, basis, frame, fontSource);
-        return { ...await save(context, basis, work, undefined, media), frameRevision };
+    return frame;
+}
+
+const putDesignPictureFramesInput = z.strictObject({
+    ...artifactMutation, parentId: designId,
+    fromPictures: z.array(imageUpload.extend({ mime: z.enum(DESIGN_RASTER_MIME_TYPES), width: positive, height: positive })).min(1),
+});
+
+async function writeDesignPictureFrames(input: z.output<typeof putDesignPictureFramesInput>, context: PluginAccountActionContext) {
+    const pictures = [];
+    const failedLabels: string[] = [];
+    for (const { mime, data, label, width, height } of input.fromPictures) {
+        try {
+            pictures.push({ ...createDesignMediaSourceAsset({ mime, label, bytes: decodeBase64(data) }), label, width, height });
+        } catch (error) {
+            if (!isPluginError(error) || error.code !== 'design_package_invalid') throw error;
+            failedLabels.push(label);
+        }
     }
-    return save(context, basis, work);
+    const frameIds: string[] = [];
+    if (!pictures.length) return { frameIds, failedLabels };
+    const basis = await readMutation(context, input);
+    const work = structuredClone(basis.work);
+    const viewports = await inheritedViewportsBeforeFixedFrame(context, basis);
+    const assets = new Map<string, DesignPackageAssetV1>();
+    const frameViewports = [];
+    const revision = nextWorkRevision(basis);
+    for (const { asset, layerTree, label, width, height } of pictures) {
+        const frameId = globalThis.crypto.randomUUID();
+        frameIds.push(frameId);
+        frameViewports.push({ id: frameId, name: label, width, height });
+        putDesignFrame(work, { frame: { frameId, viewportId: frameId, layerTree, styles: {}, stylesheet: '' },
+            title: label, parentId: input.parentId }, revision);
+        assets.set(asset.assetId, asset);
+    }
+    work.viewports = designWithFrameViewports(viewports, frameViewports);
+    work.assets = [...new Set([...work.assets, ...assets.keys()])];
+    return { ...await save(context, basis, work, undefined, { assets, fontFaces: [] }), frameIds, failedLabels };
 }
 
 export const designActions = {
@@ -953,12 +996,14 @@ export const designActions = {
     [ids.frame]: action(ids.frame, { key: 'plugins.design.actions.frame.put', fallback: 'Put Design frame' }, z.union([
         putDesignFrameInput,
         putDesignFrameWithFontSourceInput,
+        putDesignPictureFramesInput,
         // Insert another Work as a template: its frames are copied with the media, tokens and fields they use.
         z.strictObject({
             ...mutation, fromWork: z.strictObject({ ref, frameIds: z.array(designId).min(1).optional() }),
             parentId: z.union([designId, z.null()]).optional(),
         }),
     ]), true, async (input, context) => {
+        if ('fromPictures' in input) return writeDesignPictureFrames(input, context);
         if (!('fromWork' in input)) return writeDesignFrame(input, context);
         const basis = await readMutation(context, input, { verifyAllObserved: true });
         const source = await openWork(context, input.fromWork.ref);

@@ -19,11 +19,12 @@ import { manifest } from '../manifest.js';
 import { placeDesignBlock, readDesignBlockProvenance, stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
-import { DesignLayerEditBatchV1Schema, editDesignWorkLayers, restoreDesignWork, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, restoreDesignWork, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { FILL_TEMPLATE_HERO } from '../testkit/fillTemplate.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
-import { designFramePlacements } from './editor/designWorkProjection.js';
+import { createDesignMixFixture } from '../../testkit/designMixFixture.js';
+import { DESIGN_PAGE_LAYOUT, designFramePlacements } from './editor/designWorkProjection.js';
 import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
 import { watchDesignAppearance } from './designAppearance.js';
 
@@ -218,6 +219,96 @@ it('places a picture dropped on a frame where it was dropped', async () => {
   if (insert?.op !== 'insert_layers') throw new Error('Expected an insert');
   expect(insert.parentId).toBeNull();
   expect(insert.layerTree.nodes[insert.layerTree.roots[0]!]).toMatchObject({ tag: 'img', styles: { position: 'absolute', left: '30px', top: '50px' } });
+});
+
+const landscape = 'iVBORw0KGgoAAAANSUhEUgAAACgAAAAeCAIAAADRv8uKAAAAKUlEQVR4nO3NoQ0AAAwCMP5/ensBh2lS31wysVnFYrFYLBaLxWKxWFx5Pp2rjeB5c/4AAAAASUVORK5CYII=';
+const portrait = 'iVBORw0KGgoAAAANSUhEUgAAABkAAAA8CAIAAAAc6oaxAAAALUlEQVR4nO3MoQ0AAAwCMP5/ersAh2xS3VyyMotcLpfL5XK5XC6Xy+VyuVzVAyTQ1nAamfWGAAAAAElFTkSuQmCC';
+const photo = (name: string, png: string) => new File([Buffer.from(png, 'base64')], name, { type: 'image/png' });
+
+async function dropBesideFrames(host: HTMLElement, files: File[]) {
+  const event = new MouseEvent('drop', { bubbles: true, cancelable: true, clientX: -5000, clientY: -5000 });
+  Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files } });
+  await act(async () => { host.querySelector('.dce-canvas')!.dispatchEvent(event); });
+}
+
+it('saves dropped pictures as ordered, independently sized frames and undoes them together after reopening', async () => {
+  // JSDOM cannot decode images. Read PNG dimensions at the browser decoding boundary.
+  class DecodedImage {
+    src = '';
+    naturalWidth = 0;
+    naturalHeight = 0;
+    async decode() {
+      const png = Buffer.from(this.src.split(',')[1]!, 'base64');
+      if (png.toString('ascii', 1, 4) !== 'PNG') throw new Error('Image decode failed');
+      this.naturalWidth = png.readUInt32BE(16);
+      this.naturalHeight = png.readUInt32BE(20);
+    }
+  }
+  vi.stubGlobal('Image', DecodedImage);
+  const fixture = await createDesignMixFixture();
+  onTestFinished(() => fixture.dispose());
+  const id = 'destination';
+  const reopen = async () => {
+    const revision = fixture.revisions.get(id)!;
+    const saved = fixture.storedBodyAt(id, revision);
+    const media = saved.bytes ? decodeDesignPackageV1(saved.bytes) : undefined;
+    return { artifactId: id, title: 'Destination', revision, media,
+      work: DesignWorkV1Schema.parse(JSON.parse(media?.snapshot ?? String(saved.body))) };
+  };
+  const initial = await reopen();
+  const execute = async (actionId: string, input: unknown) => actionId === 'discussion.list' ? emptyDiscussions
+    : fixture.invoke(actionId, input as Parameters<typeof fixture.invoke>[1]);
+  const editor = await mount(initial.work, execute, { opened: initial, reopen, canEdit: true });
+  const expected = ['beach.png', 'trees.png'];
+  await dropBesideFrames(editor.host, [photo(expected[0]!, landscape), photo('broken.png', ''), photo(expected[1]!, portrait)]);
+  await vi.waitFor(async () => expect(Object.values((await reopen()).work.nodes).map(node => node.title)).toEqual(['Main', ...expected]));
+  await vi.waitFor(() => expect(editor.statuses.at(-1)).toContain('broken.png'));
+  const saved = await reopen();
+  expect(saved.revision.bodyVersion).toBe(initial.revision.bodyVersion + 1);
+  const placements = designFramePlacements(saved.work, saved.work.roots[0]!).filter(placement => expected.includes(placement.title));
+  expect(placements.map(({ title, viewport, y }) => [title, viewport.width, viewport.height, y]))
+    .toEqual([[expected[0], 40, 30, 0], [expected[1], 25, 60, 0]]);
+  expect(placements[1]!.x - placements[0]!.x - 40).toBe(DESIGN_PAGE_LAYOUT.sceneGap);
+  for (const [index, placement] of placements.entries()) {
+    const tree = saved.work.frames[placement.frameId]!.layerTree;
+    expect(Object.values(tree.nodes)).toMatchObject([{ tag: 'img', children: [], attributes: { alt: expected[index] } }]);
+    expect(tree.roots).toEqual(Object.keys(tree.nodes));
+  }
+  expect(saved.media?.assets.size).toBe(2);
+
+  const press = (label: 'Undo' | 'Redo') => act(async () => {
+    const control = button(editor.host, label) as HTMLButtonElement;
+    expect(control.disabled).toBe(false);
+    control.click();
+  });
+  await press('Undo');
+  expect(Object.keys((await reopen()).work.frames)).toEqual(Object.keys(initial.work.frames));
+  await press('Redo');
+  await act(async () => editor.detachEditor());
+
+  const reopened = await reopen();
+  const remounted = await mount(reopened.work, execute, { opened: reopened, reopen });
+  const reopenedPictures = [...remounted.host.querySelectorAll('[data-dce-placement]')]
+    .flatMap(placement => [...(placement.shadowRoot?.querySelectorAll('img') ?? [])]);
+  expect(reopenedPictures.map(img => img.alt)).toEqual(expected);
+  expect(reopenedPictures.every(img => img.getAttribute('src')?.startsWith('data:image/png;base64,'))).toBe(true);
+});
+
+it('still places several pictures in a frame of a checkout', async () => {
+  const work = createPricingWork();
+  const writes: string[] = [];
+  const { host } = await mount(work, async id => {
+    if (id === 'discussion.list') return emptyDiscussions;
+    writes.push(id);
+    throw new Error('Unexpected checkout edit');
+  }, { opened: {
+    ref: { kind: 'repo', machineId: 'machine', workspaceId: 'workspace', path: '.happier/designs/pricing/work.json' },
+    title: 'Pricing', work, canEdit: true, diagnostics: [], breakpointProjection: { breakpoints: [], personalBreakpoints: [] },
+    repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} },
+  } });
+  await dropBesideFrames(host, [photo('beach.png', landscape), photo('trees.png', portrait)]);
+  await vi.waitFor(() => expect(writes).toContain(DESIGN_ACTION_IDS.edit));
+  expect(writes).not.toContain(DESIGN_ACTION_IDS.frame);
 });
 
 describe('Studio component library', () => {
