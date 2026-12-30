@@ -2,7 +2,7 @@ import { PIECE_GROUP_ORDER, resolvePieceGroup, type PieceGroup, type PieceGroupI
 import { readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
-import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
+import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, orderInternalJobTasks, type TaskList } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 
 type Task = TaskList['todos'][number];
@@ -194,17 +194,13 @@ export function projectJobInventoryRemoval(list: TaskList, removed: readonly str
 function indexTasks(list: TaskList) {
   const viewer = list.scope.accountId;
   const rows = new Map<string, Row>();
-  for (const task of list.todos) {
+  for (const task of orderInternalJobTasks(list, list.todos)) {
     const ref = internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer);
     const key = triageEntryRowKey(ref);
     const group = 'group' in task && task.group === true ? true : undefined;
     rows.set(key, { task, ref, key, group, children: [] });
   }
-  // The list arrives newest first; a job stands in the order it was saved in. Finished pieces have left that order and lead.
-  const saved = new Map(list.undoneOrder.map((id, index) => [id, index]));
-  const inOrder = [...rows.values()].sort((a, b) =>
-    (saved.get(a.task.id) ?? -1) - (saved.get(b.task.id) ?? -1) || a.task.createdAt - b.task.createdAt);
-  for (const row of inOrder) {
+  for (const row of rows.values()) {
     if (row.task.parentId === undefined) continue;
     const parentKey = triageEntryRowKey(internalTaskRef(row.task.parentId, row.task.ownerAccountId ?? viewer, viewer));
     row.parent = rows.get(parentKey);

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { useShallow } from 'zustand/react/shallow';
@@ -85,6 +86,7 @@ import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } f
 import { WorkSelectionProvider } from './workSelection';
 import { useSessionLedReports, type SessionReportsMembership } from './useSessionArchivedReports';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
+import { useWorkReportFailureDiagnostics } from './useWorkReportFailureDiagnostics';
 import { WorkStopsProvider } from './workStops';
 import {
     EMPTY_WORK_SUMMARY,
@@ -224,15 +226,22 @@ function readSessionWorkActivity(
     return workerUpdateHeadline?.trim() || null;
 }
 
-function readReportFailureIssue(
+function readReportFailure(
     runtime: Pick<SessionPresentationRecord, 'latestTurnStatus' | 'latestTurnId' | 'lastRuntimeIssue'>,
     status: WorkReportSessionSource['statusFacts'],
-): WorkReportSessionSource['failureIssue'] {
+    allowTranscript: boolean,
+): Pick<WorkReportSessionSource, 'failureIssue' | 'failureDiagnosticLocalId'> {
     const { primary } = status.awareness.operational;
-    if (primary !== 'failed' || runtime.latestTurnStatus !== 'failed') return undefined;
     const issue = runtime.lastRuntimeIssue;
-    if (!issue || (issue.agentTurnId && runtime.latestTurnId && issue.agentTurnId !== runtime.latestTurnId)) return undefined;
-    return issue;
+    if (primary !== 'failed' || runtime.latestTurnStatus !== 'failed' || !issue) return {};
+    if (allowTranscript && runtime.latestTurnId && issue.failureCause?.phase === 'turn'
+        && issue.failureCause.failureReason === 'unclassified_provider_error') {
+        // Home publishes the latest turn and issue together. The transcript uses that turn's
+        // ID even when the provider assigned its own ID.
+        return { failureIssue: issue, failureDiagnosticLocalId: runtimeFailureDiagnosticLocalId(runtime.latestTurnId) };
+    }
+    if (issue.agentTurnId && runtime.latestTurnId && issue.agentTurnId !== runtime.latestTurnId) return {};
+    return { failureIssue: issue };
 }
 
 export function toWorkReportSessionSource(
@@ -251,7 +260,7 @@ export function toWorkReportSessionSource(
     const location = getSessionWorkContextParts(display, display.serverId).locationLabel;
     const machineId = resolveSessionMachineId(display.metadata);
     const statusFacts = readSessionWorkStatusFacts(session, nowMs, presentationSource);
-    const failureIssue = readReportFailureIssue(presentationSource ? readSessionListPresentationRuntime(presentationSource) : session, statusFacts);
+    const runtime = presentationSource ? readSessionListPresentationRuntime(presentationSource) : session;
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
     const canStop = session.active === true && session.archivedAt == null
@@ -281,7 +290,7 @@ export function toWorkReportSessionSource(
         activity: readSessionWorkActivity(statusFacts, (update && describeWorkerUpdateHeadline(update, { title, stateWord: '' }))
             || context.lastWord),
         atMs: resolveSessionListRenderableMeaningfulActivityAt({ ...(presentationSource?.lifecycle ?? session), createdAt: session.createdAt }),
-        ...(failureIssue ? { failureIssue } : {}),
+        ...readReportFailure(runtime, statusFacts, true),
         statusFacts: update?.workerKind === 'session' ? { ...statusFacts, latestWorkerUpdate: update } : statusFacts,
         stalled: sessionWorkStalledFromStatus(presentationSource?.lifecycle ?? session, statusFacts),
         archived: typeof session.archivedAt === 'number',
@@ -300,7 +309,6 @@ function toGuestWorkReportSessionSource(
     const row = { ...viewerRow, managedSessions: null, workDisplay: null, workflowHeadline: null, openApprovalObservedAt: null };
     const source = createSessionListPresentationSource(row, { serverId });
     const statusFacts = readSessionWorkStatusFacts(row, nowMs, source);
-    const failureIssue = readReportFailureIssue(readSessionListPresentationRuntime(source), statusFacts);
     const display = readSessionListPresentationDisplay(source);
     return {
         sessionId: row.id,
@@ -311,7 +319,7 @@ function toGuestWorkReportSessionSource(
         facts: [],
         createdAt: row.createdAt,
         atMs: resolveSessionListRenderableMeaningfulActivityAt({ ...source.lifecycle, createdAt: row.createdAt }),
-        ...(failureIssue ? { failureIssue } : {}),
+        ...readReportFailure(readSessionListPresentationRuntime(source), statusFacts, false),
         statusFacts,
         stalled: sessionWorkStalledFromStatus(source.lifecycle, statusFacts),
         archived: typeof row.archivedAt === 'number',
@@ -568,12 +576,23 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         [managedRuns.runs, params.sessionId],
     );
 
+    const reportSources = React.useMemo(() => {
+        const nowMs = Date.now();
+        return mapReportInputs(reportSessions, params.serverId, input => {
+            const reportId = readSessionPresentationRecord(input).id;
+            return toWorkReportSessionSource(input, nowMs, {
+                leadLocation, workerUpdate: workerUpdates?.[reportId],
+                lastWord: lastWords.get(reportId), stopScopeLifetime: operationBinding,
+            });
+        });
+    }, [lastWords, leadLocation, operationBinding, params.serverId, reportContexts, reportSessions, workerUpdates]);
+    const readFailureDiagnostic = useWorkReportFailureDiagnostics(reportSources, operationBinding, namedSessionsDemandActive);
+
     const { entries, readSubagentForEntry, subagents } = params.agentActivity;
     const previousProjection = React.useRef<Readonly<{
         sessionId: string; serverId: string | null; accountId: string | null; projection: WorkProjection;
     }> | null>(null);
     const projection = React.useMemo(() => {
-        const nowMs = Date.now();
         const previous = previousProjection.current;
         const next = projectWork({
             sessionId: params.sessionId,
@@ -582,10 +601,8 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             workCapacity,
             actionOperations,
             describeOperationStatus,
-            reportSessions: mapReportInputs(reportSessions, params.serverId, input => toWorkReportSessionSource(input, nowMs, {
-                leadLocation, workerUpdate: workerUpdates?.[readSessionPresentationRecord(input).id],
-                lastWord: lastWords.get(readSessionPresentationRecord(input).id), stopScopeLifetime: operationBinding,
-            })),
+            reportSessions: reportSources,
+            readReportFailureDiagnostic: readFailureDiagnostic,
             agentEntries: entries,
             readExecutionRunFailure: (entryId) => readSubagentForEntry(entryId)?.executionRunFailure,
             runStops: leadCanWrite
@@ -608,7 +625,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             ? previous.projection : null);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, lastWords, leadCanWrite, leadLocation, managedRuns, operationAccountId, operationBinding, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readSubagentForEntry, reportContexts, reportSessions, subagents, workCapacity, workerUpdates, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, leadCanWrite, managedRuns, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readFailureDiagnostic, readSubagentForEntry, reportSources, subagents, workCapacity, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({

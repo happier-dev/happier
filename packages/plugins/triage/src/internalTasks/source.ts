@@ -21,6 +21,7 @@ export { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from './identity.js';
 import { isInternalTaskConfiguredInstanceV1 } from './configuration.js';
 import { readInternalTaskAskV1, type InternalTaskDetailDataV1 } from './detailData.js';
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from './failure.js';
+import { indexTriagePersonalTaskOrderV1 } from './listProjection.js';
 export { INTERNAL_TASK_DRAFT_V1, isInternalTaskConfiguredInstanceV1 } from './configuration.js';
 
 export type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
@@ -102,6 +103,15 @@ function admitsRef(ref: TriageSourceEntryLocalRefV1): boolean { return internalT
 
 function taskDueDate(task: Task): string | null {
   return task.dueAt === undefined ? null : new Date(task.dueAt).toISOString();
+}
+
+/** The private unfinished rank wins. Finished and shared Tasks have no rank in this Account. */
+export function orderInternalJobTasks(list: TaskList, tasks: readonly Task[]): Task[] {
+  const viewer = list.scope.accountId;
+  const rankOf = indexTriagePersonalTaskOrderV1(list.undoneOrder, viewer);
+  return tasks.map(task => ({ task, rank: rankOf(taskRef(task.id, ownerOf(task, list), viewer)) ?? -1 }))
+    .sort((a, b) => a.rank - b.rank || a.task.createdAt - b.task.createdAt)
+    .map(({ task }) => task);
 }
 
 const inFlightTaskListReads = new WeakMap<object, Promise<TaskList | null>>();
@@ -593,13 +603,13 @@ export function projectInternalTaskSessionLinks(input: { localRef?: TriageSource
 
 /** Join the Task owner's saved lead and visible parent edges from the admitted inventory. */
 export function projectInternalTaskSessionWorkRefs(list: TaskList, sessionIds: ReadonlySet<string>,
-  includeNativeTaskFacts?: true): readonly TriageEntryRefV1[] {
+  workLinks?: readonly TriageEntryRefV1[]): readonly TriageEntryRefV1[] {
   const selected = new Set<Task>();
   const pending: Task[] = [];
   for (const task of list.todos) {
     const { assignedSessionId } = internalTaskSessionLinks(task, list.scope);
     if (assignedSessionId !== undefined && sessionIds.has(assignedSessionId)) selected.add(task);
-    const savedLeadSessionId = includeNativeTaskFacts ? readSavedLeadSessionId(task) : undefined;
+    const savedLeadSessionId = workLinks === undefined ? undefined : readSavedLeadSessionId(task);
     if (savedLeadSessionId === undefined || !sessionIds.has(savedLeadSessionId)) continue;
     selected.add(task);
     if (task.group) pending.push(task);
@@ -617,7 +627,50 @@ export function projectInternalTaskSessionWorkRefs(list: TaskList, sessionIds: R
       }
     }
   }
-  return [...selected].map(task => taskRef(task.id, ownerOf(task, list), list.scope.accountId));
+  const viewer = list.scope.accountId;
+  const ordered = workLinks === undefined ? selected : orderSessionWorkTasks(list, selected, workLinks);
+  return [...ordered].map(task => taskRef(task.id, ownerOf(task, list), viewer));
+}
+
+function orderSessionWorkTasks(list: TaskList, selected: Set<Task>, links: readonly TriageEntryRefV1[]): readonly Task[] {
+  if (selected.size === 0 && !links.some(isInternalTaskReferenceV1)) return [];
+  const viewer = list.scope.accountId;
+  const byKey = new Map(list.todos.map(task => [taskKey(task.id, ownerOf(task, list)), task]));
+  for (const link of links) {
+    if (!isInternalTaskReferenceV1(link)) continue;
+    const owner = internalTaskOwnerAccountIdV1(link, viewer);
+    const task = owner === null ? undefined : byKey.get(taskKey(link.entryId, owner));
+    if (task !== undefined) selected.add(task);
+  }
+  if (selected.size < 2) return [...selected];
+
+  const parentOf = (task: Task) => task.parentId === undefined ? undefined : byKey.get(taskKey(task.parentId, ownerOf(task, list)));
+  const ancestors = new Set<Task>();
+  for (const task of selected) {
+    for (let member: Task | undefined = task; member !== undefined && !ancestors.has(member); member = parentOf(member)) {
+      ancestors.add(member);
+    }
+  }
+  const ordered = orderInternalJobTasks(list, [...ancestors]);
+  const children = new Map<Task | undefined, Task[]>();
+  for (const task of ordered) {
+    const parent = parentOf(task);
+    const siblings = children.get(parent);
+    if (siblings === undefined) children.set(parent, [task]);
+    else siblings.push(task);
+  }
+  // Walk visible phases before their own pieces, even when only their pieces were linked.
+  const result: Task[] = [];
+  const pending = [...(children.get(undefined) ?? [])].reverse();
+  while (pending.length > 0) {
+    const task = pending.pop()!;
+    if (selected.delete(task)) result.push(task);
+    const nested = children.get(task) ?? [];
+    for (let i = nested.length - 1; i >= 0; i--) pending.push(nested[i]!);
+  }
+  // Retain readable pieces even when historical parent edges form a cycle.
+  if (selected.size > 0) for (const task of ordered) if (selected.has(task)) result.push(task);
+  return result;
 }
 
 export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): Readonly<{

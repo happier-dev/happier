@@ -1,7 +1,7 @@
 import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
-import { describeSessionLastTurnFailure, presentExecutionRunFailureSummary, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { describeSessionLastTurnFailure, presentExecutionRunFailureSummary, presentSessionRuntimeIssue, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 
 import type { WorkManagedRunSource } from './workProjection';
@@ -34,11 +34,18 @@ function causeKey(source: string, code: string, issue?: SessionRuntimeIssueV1 | 
     return JSON.stringify([source, code, diagnosticCode, ...issueKey(issue)]);
 }
 
-export function readWorkSessionFailure(issue: SessionRuntimeIssueV1): WorkFailureCause | undefined {
+export function readWorkSessionFailure(issue: SessionRuntimeIssueV1, diagnostic?: SessionRuntimeIssueV1): WorkFailureCause | undefined {
     const key = causeKey('session_turn', issue.code, issue);
     if (!key) return undefined;
-    const { summary, reset } = presentSessionRuntimeIssue(issue, { sessionRestart: 'unavailable' });
-    return { key, summary: summary ?? describeSessionLastTurnFailure(issue), ...(reset ? { reset } : {}) };
+    const presented = presentSessionRuntimeIssue(issue, { sessionRestart: 'unavailable' });
+    const reason = diagnostic?.code === issue.code && diagnostic.occurredAt === issue.occurredAt
+        ? readUnexplainedTurnReason(presented, diagnostic) : null;
+    const { summary, reset } = presented;
+    return {
+        key: reason ? JSON.stringify([key, reason]) : key,
+        summary: reason || (summary ?? describeSessionLastTurnFailure(issue)),
+        ...(reset ? { reset } : {}),
+    };
 }
 
 export function readWorkExecutionRunFailure(error: ExecutionRunError): WorkFailureCause | undefined {

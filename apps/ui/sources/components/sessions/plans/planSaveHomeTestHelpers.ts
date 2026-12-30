@@ -159,6 +159,11 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
             delete envelope.v.savedPlans;
             rows.set(row.key, { ...row, value: encodePlain(envelope) });
         },
+        unfinishedTitlesInOrder: () => {
+            const index = rows.get('todo.index');
+            const order = index && readPlain(index).v.undoneOrder;
+            return Array.isArray(order) ? order.map(id => readPlain(rows.get(`todo.${id}`)!).v.title) : undefined;
+        },
         taskIds: () => [...rows.keys()].filter(key => key.startsWith('todo.') && key !== 'todo.index').map(key => key.slice(5)).sort(),
         deleteTask: (id: string) => rows.delete(`todo.${id}`),
         hideTaskContent: (taskId: string) => { unavailableTaskId = taskId; },

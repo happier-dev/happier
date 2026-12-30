@@ -380,6 +380,87 @@ describe('the Session Work operation source', () => {
         expect(groupPiecesByFailure(projection.pieces).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
     });
 
+    it('uses the admitted failed-turn reason once for matching reports and keeps other failures separate', async () => {
+        const { runtimeFailureDiagnosticLocalId } = await import('@happier-dev/protocol/sessions/control/runtimeIssueV1');
+        const { buildSessionMessageByLocalIdPath } = await import('@/sync/api/session/readSessionMessageByLocalId');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+        const reason = 'The test delivery service didn’t answer.';
+        const otherReason = 'The inventory service did not answer.';
+        const now = Date.now();
+        const reports = ['cart', 'delivery', 'inventory', 'inaccessible', 'mismatched', 'recovered'];
+        const rowReads: string[] = [];
+        let openReads = 0;
+        let mostOpenReads = 0;
+        const issues = new Map(reports.map(id => [id, {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            occurredAt: now, agentTurnId: id === 'delivery' ? 'codex-provider-turn' : id, code: 'acp_turn_failed',
+            failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: -32000 },
+        } as const]));
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-failure-cause.test', serverIdentityId: 'srv_work_failure_cause', accountId: 'reader',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                for (const [id, issue] of issues) {
+                    const localId = runtimeFailureDiagnosticLocalId(id);
+                    if (path !== buildSessionMessageByLocalIdPath(id, localId)) continue;
+                    rowReads.push(id);
+                    mostOpenReads = Math.max(mostOpenReads, ++openReads);
+                    await new Promise(resolve => setTimeout(resolve, 5));
+                    openReads -= 1;
+                    if (id === 'inaccessible') return new Response(null, { status: 404 });
+                    return Response.json({ message: { id: `row-${id}`, localId, seq: 1, createdAt: now,
+                        content: { t: 'plain', v: { role: 'agent', content: {
+                            type: 'event', id: localId, data: { type: 'message', message: 'A transcript fallback' },
+                        },
+                            meta: { source: 'runtime', runtimeIssueHasNativeReason: true,
+                                runtimeIssueV1: { ...issue, occurredAt: id === 'mismatched' ? now - 1 : now, failureCause: {
+                                ...issue.failureCause, providerErrorMessage: id === 'inventory' ? otherReason : reason,
+                            } } } } },
+                    } });
+                }
+                return sessionHttp.handle(url, init);
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const lead = createSessionFixture({ id: 'lead', serverId, encryptionMode: 'plain' });
+        const children = reports.map(id => createSessionFixture({
+            id, serverId, encryptionMode: 'plain', manager: { sessionId: 'lead' },
+            active: true, activeAt: now, latestTurnId: id, latestTurnStatus: id === 'recovered' ? 'completed' : 'failed',
+            latestTurnStatusObservedAt: now, lastRuntimeIssue: issues.get(id),
+            viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        }));
+        storage.setState({
+            sessions: Object.fromEntries([lead, ...children].map(session => [session.id, session])),
+            sessionListRowsByServerId: { [serverId]: Object.fromEntries([lead, ...children].map(session =>
+                [session.id, buildSessionListRenderableFromSession(session)])) },
+        });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
+            try {
+                const cause = (id: string) => hook.getCurrent().projection.sessions.find(({ key }) => key === `session:${id}`)?.cause;
+                await vi.waitFor(() => expect([...rowReads].sort()).toEqual(['cart', 'delivery', 'inaccessible', 'inventory', 'mismatched']));
+                await vi.waitFor(() => {
+                    expect(cause('cart')?.summary).toBe(reason);
+                    expect(cause('delivery')).toEqual(cause('cart'));
+                    expect(cause('inventory')?.summary).toBe(otherReason);
+                });
+                expect(cause('inventory')?.key).not.toBe(cause('cart')?.key);
+                expect(cause('inaccessible')?.summary).toBe(t('errors.agentStoppedWithError'));
+                expect(cause('mismatched')?.summary).toBe(t('errors.agentStoppedWithError'));
+                expect(cause('recovered')).toBeUndefined();
+                expect(mostOpenReads).toBe(1);
+                await hook.rerender();
+                expect(rowReads.sort()).toEqual(['cart', 'delivery', 'inaccessible', 'inventory', 'mismatched']);
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
+    });
+
     it('says what a finished helper said instead of its state a second time', () => {
         const now = Date.now();
         const report = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' }, active: false, activeAt: now });

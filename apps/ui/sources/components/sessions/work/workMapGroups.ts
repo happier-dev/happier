@@ -30,8 +30,21 @@ export function readWorkMapGroups(projection: WorkProjection): readonly WorkMapG
         return top;
     };
     const under = new Map<string, { lead: WorkItem; agents: WorkMapAgent[] }>();
-    const partOf = (key: string) => projection.piecesByWorkerKey.get(key)?.find(({ phase }) => phase !== null)?.phase ?? null;
-    const readAgent = (item: WorkItem): WorkMapAgent => ({ item, state: resolvePieceGroup(readWorkItemGroupInput(item)) ?? 'waiting', part: partOf(item.key) });
+    const firstPieceByWorker = new Map<string, { phase: WorkPiecePhase; order: number }>();
+    for (const [order, piece] of projection.pieces.entries()) {
+        if (piece.phase === null) continue;
+        const part = { phase: piece.phase, order };
+        for (const key of piece.workerKeys) {
+            if (!firstPieceByWorker.has(key)) firstPieceByWorker.set(key, part);
+        }
+        if (piece.assignedKey !== undefined && !firstPieceByWorker.has(piece.assignedKey)) {
+            firstPieceByWorker.set(piece.assignedKey, part);
+        }
+    }
+    const readAgent = (item: WorkItem): WorkMapAgent => ({
+        item, state: resolvePieceGroup(readWorkItemGroupInput(item)) ?? 'waiting',
+        part: firstPieceByWorker.get(item.key)?.phase ?? null,
+    });
     for (const item of items) {
         const lead = topOf(item);
         if (lead === item) continue;
@@ -41,10 +54,14 @@ export function readWorkMapGroups(projection: WorkProjection): readonly WorkMapG
     }
     const loose = items.filter((item) => topOf(item) === item && !under.has(item.key));
     if (under.size === 0 && loose.length < LOOSE_GROUP_MIN) return null;
-    const groups: WorkMapGroup[] = items.flatMap((item) => {
+    const groups = items.flatMap<{ key: string; lead: WorkItem | null; agents: WorkMapAgent[] }>((item) => {
         const group = under.get(item.key);
         return group ? [{ key: item.key, ...group }] : [];
     });
     if (loose.length > 0) groups.push({ key: LOOSE_GROUP_KEY, lead: null, agents: loose.map(readAgent) });
+    if (firstPieceByWorker.size > 0) {
+        const orderOf = ({ item }: WorkMapAgent) => firstPieceByWorker.get(item.key)?.order ?? projection.pieces.length;
+        for (const { agents } of groups) agents.sort((a, b) => orderOf(a) - orderOf(b));
+    }
     return groups;
 }

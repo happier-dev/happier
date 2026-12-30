@@ -65,11 +65,12 @@ export async function findLinkedTriageWorkItems(request: PluginWorkItemsFindLink
     // The relation owner supplies both proven links and coverage, including partial reads.
     const linked = read.links.flatMap(link => {
         const kind = sources.get(renderSourceQualifiedId(link.entryRef.source))?.descriptor.kinds.find(kind => kind.id === link.entryRef.kindId);
-        return kind?.task === true ? [buildTriageEntryRouteSegmentV1(link.entryRef)] : [];
+        return kind?.task === true ? [link.entryRef] : [];
     });
-    const nativeSessionWork = tasks === null ? []
-        : projectInternalTaskSessionWorkRefs(tasks, sessionIds, request.includeNativeTaskFacts).map(buildTriageEntryRouteSegmentV1);
-    const itemIds = [...new Set([...linked, ...nativeSessionWork])];
+    const workLinks = request.includeNativeTaskFacts ? linked : undefined;
+    const nativeSessionWork = tasks === null ? [] : projectInternalTaskSessionWorkRefs(tasks, sessionIds, workLinks);
+    const refs = workLinks === undefined ? [...linked, ...nativeSessionWork] : [...nativeSessionWork, ...linked];
+    const itemIds = [...new Set(refs.map(buildTriageEntryRouteSegmentV1))];
     return { itemIds, complete: read.kind === 'complete' };
 }
 

@@ -3,14 +3,14 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { PluginWorkItemsFindLinkedRequestV1Schema, PluginWorkItemsResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/workItems';
-import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { applyTodoSessionLinkV1, createTodoItemV1, resolveTodoSessionLinkInputV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { TaskResourceV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { describe, expect, it } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginAccountApi, PluginServices } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { InternalTaskActionIdSchema, InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { buildTriageEntryRouteSegmentV1, TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
@@ -19,6 +19,97 @@ import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.j
 import { findLinkedTriageWorkItems, resolveTriageWorkItems, TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } from './runtime.js';
 
 describe('internal task Work Items batch', () => {
+    it.each(['saved plan', 'single creates'] as const)('uses the stored phase and piece order from %s, then honors a fresh reorder', async kind => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const lead = 'lead';
+        const rows = new Map<string, { value: unknown; version: number }>();
+        const port: AccountJsonKvCollectionPort = {
+            read: async key => rows.get(key) ?? { value: null, version: -1 },
+            list: async prefix => [...rows].reverse().flatMap(([key, row]) => key.startsWith(prefix) ? [{ key, ...row }] : []),
+            mutate: async mutations => ({
+                success: true,
+                results: mutations.map(({ key, value, version }) => {
+                    expect(rows.get(key)?.version ?? -1).toBe(version);
+                    rows.set(key, { value, version: version + 1 });
+                    return { key, version: version + 1 };
+                }),
+            }),
+        };
+        let nextId = 0;
+        const execute = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+            executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => `task-${++nextId}` });
+        let firstPhase: string;
+        let secondPhase: string;
+        let firstPiece: string;
+        let secondPiece: string;
+        let lastPiece: string;
+        if (kind === 'saved plan') {
+            const saved = InternalTaskCreateOutputSchema.parse(await execute('tasks.internal.create', { plan: {
+                source: { kind: 'session_work', id: 'authored-order' }, sessionId: lead, title: 'Release',
+                milestones: [{ id: 'build', title: 'Build' }, { id: 'ship', title: 'Ship' }],
+                tasks: [
+                    { id: 'compile', title: 'Compile', milestoneId: 'build' },
+                    { id: 'test', title: 'Test', milestoneId: 'build' },
+                    { id: 'publish', title: 'Publish', milestoneId: 'ship' },
+                ],
+            } }));
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const phase = (id: string) => saved.phases!.find(({ milestoneId }) => milestoneId === id)!.taskId;
+            const piece = (id: string) => saved.tasks.find(({ planTaskId }) => planTaskId === id)!.taskId;
+            [firstPhase, secondPhase] = [phase('build'), phase('ship')];
+            [firstPiece, secondPiece, lastPiece] = [piece('compile'), piece('test'), piece('publish')];
+        } else {
+            const create = async (title: string, parentId?: string) => {
+                const result = InternalTaskCreateOutputSchema.parse(await execute('tasks.internal.create', {
+                    fields: { title, ...(parentId === undefined ? {} : { parentId }) },
+                }));
+                if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+                return result.todo.id;
+            };
+            firstPhase = await create('Build');
+            secondPhase = await create('Ship');
+            firstPiece = await create('Compile', firstPhase);
+            secondPiece = await create('Test', firstPhase);
+            lastPiece = await create('Publish', secondPhase);
+        }
+        // Some parts already have helpers; the saved plan's other parts come only from the lead's membership.
+        for (const taskId of kind === 'saved plan' ? [lastPiece, secondPiece] : [lastPiece, secondPiece, firstPiece]) {
+            const key = `todo.${taskId}`;
+            await applyTodoSessionLinkV1(resolveTodoSessionLinkInputV1({ taskId, session: { sessionId: lead } }, scope), {
+                read: () => port.read(key),
+                compareAndSet: async (value, version) => {
+                    const result = await port.mutate([{ key, value, version }]);
+                    if (!result.success) throw new Error('test task link could not be written');
+                    return { success: true, version: result.results[0]!.version };
+                },
+            }, { requireCurrent() {} });
+        }
+        const { kit, onInvoke, invoke } = await createWorkItemsTestkit({
+            execute: (id: string, input: unknown) => execute(InternalTaskActionIdSchema.parse(id), input),
+        } as unknown as PluginServices['actions']);
+        const request = { serverId: scope.serverId, sessionIds: [lead], includeNativeTaskFacts: true as const };
+        try {
+            onInvoke(async context => {
+                const readWork = async (readContext: PluginAccountActionContext) => {
+                    const { itemIds } = await findLinkedTriageWorkItems(request, readContext);
+                    const resolved = await resolveTriageWorkItems({ ...request, itemIds }, readContext);
+                    return itemIds.flatMap(id => {
+                        const item = resolved[id];
+                        return item?.task && !item.task.group ? [[item.task.parent?.title, item.title]] : [];
+                    });
+                };
+                expect(await readWork(context)).toEqual([['Build', 'Compile'], ['Build', 'Test'], ['Ship', 'Publish']]);
+                const reorder = (sourceId: string, anchorId: string) => executeInternalTaskReorder({
+                    input: { scope, sourceId, position: { anchorId, placement: 'before' } }, scope, port, requireCurrent() {},
+                });
+                await expect(reorder(secondPhase, firstPhase)).resolves.toEqual({ status: 'applied' });
+                await expect(reorder(secondPiece, firstPiece)).resolves.toEqual({ status: 'applied' });
+                expect(await readWork({ ...context })).toEqual([['Ship', 'Publish'], ['Build', 'Test'], ['Build', 'Compile']]);
+            });
+            await invoke();
+        } finally { await kit.dispose(); }
+    });
+
     it('shares one Task inventory across discovery and resolution, including saved work before and after transfer', async () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const source = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.source;

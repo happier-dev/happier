@@ -305,6 +305,7 @@ export type WorkReportSessionSource = Readonly<{
     /** Awareness, state word and "settled", from the one Session facts owner (`readSessionWorkStatusFacts`). */
     statusFacts: SessionWorkStatusFacts;
     failureIssue?: SessionRuntimeIssueV1;
+    failureDiagnosticLocalId?: string;
     /** Offline with a turn in flight (`readSessionWorkStalled`); never inferred from the bucket. */
     stalled: boolean;
     archived: boolean;
@@ -333,6 +334,7 @@ export type WorkProjectionInput = Readonly<{
     actionOperations?: readonly ActionOperationProjection[];
     describeOperationStatus?: (operation: ActionOperationProjection) => string;
     reportSessions: readonly WorkReportSessionSource[];
+    readReportFailureDiagnostic?: (source: WorkReportSessionSource) => SessionRuntimeIssueV1 | undefined;
     runStops?: ReadonlyMap<string, Readonly<{ sideQuestion?: true }>>;
     canSendAgentMessages?: boolean;
     agentEntries: readonly AgentActivityEntry[];
@@ -477,7 +479,7 @@ function projectReportSessions(
                 recordWorking(source.workflowRunId ?? null);
             }
             const usageLimit = source.statusFacts.usageLimit;
-            const cause = source.failureIssue && readWorkSessionFailure(source.failureIssue);
+            const cause = source.failureIssue && readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source));
             const { currentWork, taskProgress } = source.statusFacts.awareness;
             const steps = !source.statusFacts.settled && taskProgress && currentWork?.kind
                 && currentWork.status === 'active' && isSessionTaskItemV1({ kind: currentWork.kind })

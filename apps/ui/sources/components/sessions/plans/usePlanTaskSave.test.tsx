@@ -90,6 +90,23 @@ it('returns the committed job and Task ids to Start', async () => {
     expect(home.chatLookups).toHaveLength(0);
 });
 
+it('stores the phase and piece ranks from Save as tasks', async () => {
+    const home = await mountPlanSaveHome();
+    const card = await home.mount({
+        ...home.offer,
+        milestones: [{ id: 'build', title: 'Build' }, { id: 'ship', title: 'Ship' }],
+        tasks: [
+            { id: 'compile', title: 'Compile', milestoneId: 'build' },
+            { id: 'test', title: 'Test', milestoneId: 'build' },
+            { id: 'publish', title: 'Publish', milestoneId: 'ship' },
+        ],
+    });
+    await act(async () => { await card.getCurrent().save(); });
+
+    expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 3 });
+    expect(home.unfinishedTitlesInOrder()).toEqual(['Move the project', 'Build', 'Ship', 'Compile', 'Test', 'Publish']);
+});
+
 it('leaves a shared Session proposal unsaved until the colleague saves it to their own list', async () => {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const ownerRows = new Map<string, KvItem>();
