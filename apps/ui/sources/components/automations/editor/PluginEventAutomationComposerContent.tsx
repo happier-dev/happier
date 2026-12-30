@@ -223,9 +223,9 @@ export function PluginEventAutomationComposerContent(props: Props) {
         ? t('projects.open.chooseMachine')
         : t('automations.form.trigger.receiveOn');
     const fieldColors = resolveFieldBoxColors(theme);
-    const selectedEventAvailability = selectedEvent
-        ? props.model.getPluginPresentation(selectedEvent).availability
-        : null;
+    const selectedEventPlugin = selectedEvent ? props.model.getPluginPresentation(selectedEvent) : null;
+    const selectedEventAvailability = selectedEventPlugin?.availability ?? null;
+    const webhookService = selectedEventPlugin?.displayName ?? null;
     // Index producer-supplied facts without deriving eligibility again. Full
     // origins keep equal Machine ids on different Homes distinct.
     const watcherFailureByOrigin = React.useMemo(() => new Map((props.model.watcherFailures ?? []).map(failure => [
@@ -685,7 +685,9 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                     ) : webhookEndpoint ? (
                                         <View testID="automation-event-webhook-endpoint" style={styles.webhookEndpoint}>
                                             <Text style={styles.webhookEndpointTitle}>
-                                                {t('automations.form.trigger.webhookEndpointTitle')}
+                                                {webhookService
+                                                    ? t('automations.form.trigger.webhookEndpointTitle', { service: webhookService })
+                                                    : t('automations.form.trigger.observationDurablePush')}
                                             </Text>
                                             <Text style={styles.webhookEndpointInstructions}>
                                                 {t('automations.form.trigger.webhookEndpointInstructions')}

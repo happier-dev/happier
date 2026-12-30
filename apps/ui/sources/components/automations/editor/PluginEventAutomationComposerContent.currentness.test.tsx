@@ -49,6 +49,7 @@ function createModel(options: Readonly<{
     webhookEndpoint?: PluginEventAutomationComposerModel['webhookEndpoint'];
     refreshWebhookEndpoint?: PluginEventAutomationComposerModel['refreshWebhookEndpoint'];
     webhookEndpointRefreshing?: boolean;
+    pluginName?: string | null;
 }> = {}): PluginEventAutomationComposerModel {
     const eventAvailable = options.eventAvailable ?? false;
     const watcherCurrent = options.watcherCurrent ?? true;
@@ -114,7 +115,7 @@ function createModel(options: Readonly<{
         getEventPresentation: (candidate: { event: { title: string; description: string | null } }) => ({ title: candidate.event.title, description: candidate.event.description }),
         getPluginPresentation: () => ({
             eventKey: 'acme.github:events/repository',
-            displayName: 'Acme GitHub',
+            displayName: options.pluginName === undefined ? 'Acme GitHub' : options.pluginName,
             availability: eventAvailable ? 'available' : 'unavailable',
             installedPackage: null,
             expectedOccurrenceId: null,
@@ -474,6 +475,27 @@ describe('PluginEventAutomationComposerContent webhook endpoint readiness', () =
         expect(confirmed.findByTestId('automation-event-webhook-endpoint-readiness')).toBeNull();
         expect(confirmed.getTextContent())
             .not.toContain('automations.form.trigger.webhookEndpointAwaitingConfirmation');
+    });
+
+    it.each([
+        ['GitLab', 'automations.form.trigger.webhookEndpointTitle(service=GitLab)'],
+        ['Linear', 'automations.form.trigger.webhookEndpointTitle(service=Linear)'],
+        // A plugin without a name is never called by its raw id, nor by another service's name.
+        [null, 'automations.form.trigger.observationDurablePush'],
+    ])('heads the webhook with the service its trigger belongs to (%s)', async (pluginName, title) => {
+        const screen = await renderScreen(
+            <PluginEventAutomationComposerContent
+                model={createModel({ eventAvailable: true, watcherCurrent: true, pluginName, webhookEndpoint: {
+                    webhookEndpointId: 'whep_a',
+                    publicUrl: 'https://ingress.example/hooks/abc',
+                    readiness: 'providerConfirmationRequired',
+                    oneTimeGeneratedSecret: 'whsec-account-a-private',
+                } })}
+            />,
+        );
+        const text = screen.getTextContent();
+        expect(text).toContain(title);
+        if (pluginName === null) expect(text).not.toContain('automations.form.trigger.webhookEndpointTitle');
     });
 
     it('does not demand a credential rotation for an endpoint the provider already confirmed', async () => {

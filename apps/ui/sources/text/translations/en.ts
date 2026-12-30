@@ -3013,10 +3013,10 @@ const enAutomations = {
       observationCheckpointedPull: 'Poll for changes',
       observationSocket: 'Live connection',
       observationDurablePush: 'Webhook',
-      webhookEndpointTitle: 'Add this webhook in GitHub',
+      webhookEndpointTitle: ({ service }: { service: string }) => `Add this webhook in ${service}`,
       webhookEndpointInstructions:
-        'Open your repository settings, add a webhook with this payload URL and secret, choose "application/json", and select the events you want. Happier only receives deliveries after you save it there.',
-      webhookEndpointUrl: 'Payload URL',
+        'Open the settings there, add a webhook with this URL and secret, and select the events you want. If you can choose a content type, choose "application/json". Happier only receives deliveries after you save it there.',
+      webhookEndpointUrl: 'Webhook URL',
       webhookEndpointSecret: 'Secret (shown once)',
       webhookEndpointSecretLost:
         'This endpoint already exists and its secret was shown once. Rotate the credential from the webhook settings to get a new one.',
