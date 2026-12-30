@@ -201,6 +201,9 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
     const { createUiConnectedAccountBroker } = await import('./connectedAccountBroker');
     const { BrokerEntrySubmissionV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySealContextV1,
         HOME_BROKER_ENTRIES_PATH_V1, readBrokerEntryHeaderV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const {
+        ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, SignedPlainBrokerSigningNominationV1Schema, verifyPlainBrokerSigningNominationV1,
+    } = await import('@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1');
     const { BROKER_OAUTH_STATE_PLACEHOLDER_V1, formatBrokerOAuthAppReturnV1, sealBrokerOAuthAnswerV1 }
         = await import('@happier-dev/protocol/broker/brokerOAuthV1');
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
@@ -224,15 +227,27 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
     const pin = { v: 1 as const, homeOrigin: serverUrl, homeId, brokerId: 'installed-broker', callbackUrl, appCallbackUrl,
         proofLifetimeMs: 55_000, wrappingKey: { keyId, publicKey: encodeBase64(recipient.publicKey, 'base64url') } };
     let answerKey: Uint8Array | undefined;
+    let nominatedKey: string | undefined;
     let activationCount = 0;
     let saved: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse> | undefined;
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials, configureSocket: configureConnectedServerSocketBoundary,
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
+            if (path === ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1) {
+                expect(init?.method).toBe('PUT');
+                expect(new Headers(init?.headers).get('authorization') === `Bearer ${credentials.token}`).toBe(true);
+                const nomination = SignedPlainBrokerSigningNominationV1Schema.parse(await new Response(init?.body).json());
+                expect(nomination.statement).toMatchObject({ homeId, accountId, expectedPriorSigningPublicKey: null });
+                expect(await verifyPlainBrokerSigningNominationV1(nomination)).toBe(true);
+                nominatedKey = nomination.statement.signingPublicKey;
+                return new Response(null, { status: 204 });
+            }
             if (path === HOME_BROKER_ENTRIES_PATH_V1) {
                 const submission = BrokerEntrySubmissionV1Schema.parse(await new Response(init?.body).json());
                 const digest = computeBrokerEntryDigestV1(submission.entry);
                 if (submission.sealedSecret) {
+                    expect(nominatedKey !== undefined).toBe(mode === 'plain');
+                    if (mode === 'plain') expect(nominatedKey === readBrokerEntryHeaderV1(submission.entry).ownerSigningPublicKey).toBe(true);
                     const secret = await openXWingBoxV1WithPortableKem({ recipient, purpose: 'private-deployment-broker',
                         context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(submission.entry), keyId),
                         envelope: decodeBase64(submission.sealedSecret.ciphertext, 'base64url') });

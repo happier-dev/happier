@@ -47,7 +47,7 @@ import {
     type TeamCredentialResourceSourceResolution,
 } from "./resourceSourceResolver";
 import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
-import { brokerPermissionWithdrawalRowSelect, readActiveTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey } from './privateBrokerRecipient';
+import { brokerPermissionWithdrawalRowSelect, readActiveTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey, teamCredentialBrokerRecipientKeySelect } from './privateBrokerRecipient';
 import { projectSourceAuthenticationReadiness, sourceRequiresReconnect } from './sourceReadiness';
 import {
     matchesTeamCredentialRecipientBinding,
@@ -1156,8 +1156,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             select: { resourceId: true, sourceMemberKey: true, sourceVersion: true, recipientMode: true, recipientContentPublicKeyFingerprint: true },
         }), tx.account.findUnique({
             where: { id: input.actorAccountId },
-            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-                pqRecoveryRotationProofV1: true, pqSigningPublicKey: true },
+            select: { id: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true,
+                pqRecoveryRotationProofV1: true, ...teamCredentialBrokerRecipientKeySelect },
         }), tx.teamCredentialActivityEvent.findMany({
             where: { resourceId: { in: candidates.map(row => row.id) }, actorAccountId: input.actorAccountId, kind: 'direct_delivered' },
             select: { resourceId: true },

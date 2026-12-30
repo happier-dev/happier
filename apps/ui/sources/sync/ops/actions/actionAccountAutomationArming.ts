@@ -47,6 +47,7 @@ import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErro
 import { ResourceCurrentAccountRecipientV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
+import type { LazyActionAccountContext } from './actionAccountContext';
 import type { withAccountInstallationCapability as WithAccountInstallationCapability } from '@/sync/api/machines/managedInstallationTransport';
 import type { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
@@ -166,6 +167,44 @@ export async function withInstalledBrokerJobSigningSeed<T>(authority: InstalledB
     } finally {
         seed.fill(0);
     }
+}
+
+/** Publishes discovery for this device. Existing Broker entries and permissions retain their original pins. */
+export async function publishInstalledPlainBrokerSigner(
+    account: Pick<LazyActionAccountContext, 'accountId' | 'serverIdentityId' | 'credentials' | 'request' | 'accountLifetime' | 'invocationSignal'>,
+    authority: InstalledBrokerJobAuthority,
+    expectedPriorSigningPublicKey: string | null = null,
+    signal: AbortSignal | undefined = authority.signal,
+): Promise<'published' | 'plain_broker_signer_changed' | 'broker_signer_unavailable'> {
+    if (authority.encryptionMode !== 'plain' || authority.accountId !== account.accountId
+        || authority.homeId !== account.serverIdentityId) return 'broker_signer_unavailable';
+    const {
+        ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, createPlainBrokerSigningNominationInputV1,
+        PlainBrokerSigningNominationConflictV1Schema, SignedPlainBrokerSigningNominationV1Schema,
+    } = await import('@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1');
+    const { withActionAccountRequestSignal } = await import('./actionAccountContext');
+    return await withActionAccountRequestSignal(account, signal, async ownedSignal => {
+        const nomination = await withInstalledBrokerJobSigningSeed({ ...authority, signal: ownedSignal }, true, async (homeId, seed) => {
+            const statement = {
+                v: 1 as const, homeId, accountId: authority.accountId, expectedPriorSigningPublicKey,
+                signingPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+            };
+            const signature = await signAccountMlDsa65(createPlainBrokerSigningNominationInputV1(statement), seed, getRandomBytes);
+            return SignedPlainBrokerSigningNominationV1Schema.safeParse({ statement, signature: encodeBase64(signature, 'base64url') });
+        });
+        if (!nomination?.success) return 'broker_signer_unavailable';
+        const response = await account.request(ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, {
+            method: 'PUT', signal: ownedSignal,
+            headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(nomination.data),
+        }, { includeAuth: false, retry: 'none' });
+        if (response.status === 204) return 'published';
+        if (response.status === 409) {
+            const refusal = PlainBrokerSigningNominationConflictV1Schema.safeParse(await response.json().catch(() => null));
+            if (refusal.success && refusal.data.error === 'plain_broker_signer_changed') return refusal.data.error;
+        }
+        return 'broker_signer_unavailable';
+    });
 }
 
 /** Signs the target its owner confirms; null when this installation holds no signing key. */

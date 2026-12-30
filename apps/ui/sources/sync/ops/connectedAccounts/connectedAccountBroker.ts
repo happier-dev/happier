@@ -34,7 +34,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { isInstalledBrokerOAuthPin, loadAppConfig, type AppConfig } from '@/sync/runtime/appConfig';
 import {
-    prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt,
+    prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal,
+    publishInstalledPlainBrokerSigner, verifyInstalledBrokerWithdrawalReceipt,
 } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 
@@ -143,6 +144,9 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
     type Prepare = (replaces?: string) => ReturnType<typeof prepareInstalledBrokerEntry>;
     type Prepared = NonNullable<Awaited<ReturnType<Prepare>>>;
     const pending = new WeakMap<ConnectedAccountAttemptSettlementRequest, { prepared: Prepared; retry?: Prepare }>();
+    const publishOnFirstEntry = async (signer: Awaited<ReturnType<typeof authority>>) => {
+        if (signer.encryptionMode === 'plain') await publishInstalledPlainBrokerSigner(account, signer);
+    };
     const conflict = (code = 'connected_account_settlement_conflict') => ({ status: 'conflict', code }) as const;
     const postEnrollment = async (prepared: Prepared) => {
         try {
@@ -165,13 +169,18 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             if ((row?.credentialRevision ?? null) !== expectedCredentialRevision
                 || (row?.configurationRevision ?? null) !== expectedConfigurationRevision) return conflict();
             const previous = row?.metadata.secretLocation === 'broker' ? await persistence.openBrokerCredential(row) : null;
-            const prepare: Prepare = async replaces => prepareInstalledBrokerEntry(await authority(), {
-                brokerId, wrappingKey,
-                entry: { entryId: randomUUID(), entryVersion: 1, ref, destination: null,
-                    authenticationModeId: request.authenticationModeId, settings: configuration?.settings ?? {},
-                    ...(replaces ? { replaces } : {}) },
-                secret: { credentialValues: { ...request.stagedCredentials }, configurationValues: { ...configuration?.secrets } },
-            });
+            const prepare: Prepare = async replaces => {
+                const signer = await authority();
+                const prepared = await prepareInstalledBrokerEntry(signer, {
+                    brokerId, wrappingKey,
+                    entry: { entryId: randomUUID(), entryVersion: 1, ref, destination: null,
+                        authenticationModeId: request.authenticationModeId, settings: configuration?.settings ?? {},
+                        ...(replaces ? { replaces } : {}) },
+                    secret: { credentialValues: { ...request.stagedCredentials }, configurationValues: { ...configuration?.secrets } },
+                });
+                if (prepared && !replaces) await publishOnFirstEntry(signer);
+                return prepared;
+            };
             const prepared = await prepare(previous?.entryDigest);
             if (!prepared) return { status: 'unavailable', code: 'broker_signer_unavailable' };
             attempt = { prepared, ...(previous ? { retry: prepare } : {}) };
@@ -419,7 +428,8 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                     if (error instanceof QualifiedConnectedAccountCredentialSecretUnavailableError) return null;
                     throw error;
                 }) : null;
-            const attempt = await prepareInstalledBrokerOAuthEntry(await authority(), {
+            const signer = await authority();
+            const attempt = await prepareInstalledBrokerOAuthEntry(signer, {
                 brokerId, callbackUrl, appCallbackUrl, wrappingKey, authorizeOrigin: input.authorizeOrigin,
                 entry: { entryId: randomUUID(), entryVersion: 1, ref: input.ref, authenticationModeId: input.modeId,
                     destination: null, settings: input.settings, ...(previous ? { replaces: previous.entryDigest } : {}) },
@@ -427,6 +437,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             });
             if (!attempt) return connectedAccountBrokerFailure('broker_signer_unavailable');
             try {
+                if (!previous) await publishOnFirstEntry(signer);
                 const authorizationUrl = attempt.openUrl(await post(HOME_BROKER_ENTRIES_PATH_V1, attempt.enrollment));
                 if (!authorizationUrl) return connectedAccountBrokerFailure('broker_operation_unavailable');
                 const { entryDigest, signedEntry } = attempt;

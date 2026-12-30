@@ -30,6 +30,11 @@ import {
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { AccountRecoveryRotationBindingV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import {
+    decodePlainBrokerSigningPublicKeyV1,
+    verifyPlainBrokerSigningNominationV1,
+    type SignedPlainBrokerSigningNominationV1,
+} from '@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { AccountRecipientEnvelopeReadiness } from '@happier-dev/protocol/account/encryptionMode';
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -580,6 +585,34 @@ export async function admitFirstAccountPqEnrollmentForModeConversionInTx(tx: Tx,
     if (!enrollment) return null;
     await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
     return enrollment;
+}
+
+/** The nomination affects directory discovery. The Broker entry and permission own their signed pins. */
+export async function admitPlainBrokerSigningNominationInTx(
+    tx: Tx,
+    accountId: string,
+    nomination: SignedPlainBrokerSigningNominationV1,
+): Promise<'published' | 'invalid_proof' | 'account_not_plain' | 'plain_broker_signer_changed'> {
+    const { statement } = nomination;
+    const proposed = decodePlainBrokerSigningPublicKeyV1(statement.signingPublicKey);
+    const previous = statement.expectedPriorSigningPublicKey;
+    const expected = previous === null ? null : decodePlainBrokerSigningPublicKeyV1(previous);
+    if (accountId !== statement.accountId || !proposed || (previous !== null && !expected)
+        || statement.signingPublicKey === previous
+        || statement.homeId !== await readCurrentServerIdentityId(process.env, tx)
+        || !await verifyPlainBrokerSigningNominationV1(nomination)) return 'invalid_proof';
+
+    const activePlainAccount = { id: accountId, status: 'active', encryptionMode: 'plain' } as const;
+    const committed = await tx.account.updateMany({
+        where: { ...activePlainAccount, plainBrokerSigningPublicKey: expected && copyBytes(expected) },
+        data: { plainBrokerSigningPublicKey: copyBytes(proposed) },
+    });
+    if (committed.count === 1) return 'published';
+    const current = await tx.account.findUnique({
+        where: activePlainAccount, select: { plainBrokerSigningPublicKey: true },
+    });
+    if (!current) return 'account_not_plain';
+    return bytesEqual(current.plainBrokerSigningPublicKey, proposed) ? 'published' : 'plain_broker_signer_changed';
 }
 
 export async function admitAccountPqEnrollmentInTx(

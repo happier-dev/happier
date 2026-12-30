@@ -6,6 +6,11 @@ import {
     AccountScopedResealCompletionRequestSchema,
     AccountScopedResealCompletionResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
+import {
+    ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1,
+    PlainBrokerSigningNominationConflictV1Schema,
+    SignedPlainBrokerSigningNominationV1Schema,
+} from '@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1';
 import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
@@ -30,6 +35,7 @@ import { type Fastify } from "../../types";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import {
     admitAccountPqEnrollmentInTx,
+    admitPlainBrokerSigningNominationInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
     readAccountResourceRecipientAdmissionsInTx,
@@ -39,6 +45,7 @@ import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentness
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import {
     isPresentUserAuthTokenKind,
+    PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
     requireNonMachinePresentUserSignIn,
     requireOwnSignIn,
@@ -196,6 +203,30 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 return (await tx.account.findFirst({ where, select: { id: true } })) !== null;
             });
             return kept ? reply.code(204).send() : reply.code(409).send({ error: 'account_not_plain' });
+        },
+    );
+
+    app.put(
+        ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1,
+        {
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+            schema: {
+                body: SignedPlainBrokerSigningNominationV1Schema,
+                response: {
+                    204: z.undefined(),
+                    403: z.union([PresentUserRequiredResponseSchema, z.strictObject({ error: z.literal('invalid_proof') })]),
+                    409: PlainBrokerSigningNominationConflictV1Schema,
+                },
+            },
+        },
+        async (request, reply) => {
+            if (!request.authSignInId || request.authOtherComputer) {
+                return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+            }
+            const result = await inTx(tx => admitPlainBrokerSigningNominationInTx(tx, request.userId, request.body));
+            if (result === 'published') return reply.code(204).send();
+            if (result === 'invalid_proof') return reply.code(403).send({ error: result });
+            return reply.code(409).send({ error: result });
         },
     );
 

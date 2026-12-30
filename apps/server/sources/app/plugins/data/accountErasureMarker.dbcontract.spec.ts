@@ -57,7 +57,9 @@ it('recovers after the erasing process exits after the purge and before outside 
 
 it('clears retained setup and rewrites distinct admissions as JSON on the active database', async () => {
     const accountId = 'erasure-retained-admissions';
-    await db.account.create({ data: { id: accountId, encryptionMode: 'plain', status: 'disabled' } });
+    await db.account.create({ data: {
+        id: accountId, encryptionMode: 'plain', status: 'disabled', plainBrokerSigningPublicKey: Uint8Array.of(1, 2, 3),
+    } });
     const admittedInputs = [
         { v: 1, homeCreation: { errorCode: 'first', agentStart: { prompt: 'private first' } } },
         { v: 1, homeCreation: { errorCode: 'second', agentStart: { prompt: 'private second' } } },
@@ -74,6 +76,8 @@ it('clears retained setup and rewrites distinct admissions as JSON on the active
         const retained = await tx.managedMachine.findMany({ where: { custodianAccountId: accountId } });
         await eraseRetainedAccountContentInTx(tx, accountId, retained);
     });
+    await expect(db.account.findUniqueOrThrow({ where: { id: accountId }, select: { plainBrokerSigningPublicKey: true } }))
+        .resolves.toEqual({ plainBrokerSigningPublicKey: null });
     const rows = await db.managedMachine.findMany({
         where: { custodianAccountId: accountId },
         orderBy: { id: 'asc' },

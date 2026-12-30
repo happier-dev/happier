@@ -1,5 +1,6 @@
 import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
 import {
+    teamCredentialBrokerRecipientKeySelect,
     brokerPermissionWithdrawalRowSelect, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
     removeTeamCredentialRecipientRowsInTx, writeTeamCredentialBrokerPermissionsInTx,
 } from './privateBrokerRecipient';
@@ -200,10 +201,10 @@ export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: 
     });
     const accounts = await tx.account.findMany({
         where: { id: { in: [resource.custodianAccountId, ...accountIds] } },
-        select: { id: true, encryptionMode: true, pqSigningPublicKey: true },
+        select: { id: true, ...teamCredentialBrokerRecipientKeySelect },
     });
     const custodian = accounts.find(account => account.id === resource.custodianAccountId);
-    if (!custodian || !readTeamCredentialBrokerRecipientKey(custodian)) {
+    if (!custodian || custodian.encryptionMode !== 'e2ee' || !readTeamCredentialBrokerRecipientKey(custodian)) {
         return { ok: false as const, reason: 'broker_signer_unavailable' as const };
     }
     const rows = await tx.teamCredentialRecipientMaterial.findMany({
