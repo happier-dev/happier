@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_08bb44f8be4556fd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_367d9f23d3e56c2f, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_796a602f179a7077, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_b0a8711fdb4e3060, ActionDtoShape_c5f96bee3698cc1d, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f, ActionDtoShape_f75945dfd74794eb } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_0697112133e2dddf, ActionDtoShape_08bb44f8be4556fd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2856f388bbae7cfc, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_367d9f23d3e56c2f, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_c5f96bee3698cc1d, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f, ActionDtoShape_f75945dfd74794eb } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionTranscriptsActionInputById = {
@@ -103,7 +103,7 @@ export type SessionTranscriptsActionResultById = {
         reply: {
             v: 1;
             status: 'available';
-            progress: ActionDtoShape_796a602f179a7077;
+            progress: ActionDtoShape_2856f388bbae7cfc;
             verifiedPersonQuestion?: true | undefined;
             recipient?: ActionDtoShape_731723e8c29b7659;
             returnRecipient?: ActionDtoShape_731723e8c29b7659;
@@ -212,7 +212,7 @@ export type SessionTranscriptsActionResultById = {
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
-            inputAdmissionReceipt?: ActionDtoShape_b0a8711fdb4e3060;
+            inputAdmissionReceipt?: ActionDtoShape_0697112133e2dddf;
             localId?: null | string | undefined;
             sidechainId?: null | string | undefined;
             messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
@@ -242,7 +242,7 @@ export type SessionTranscriptsActionResultById = {
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
-            inputAdmissionReceipt?: ActionDtoShape_b0a8711fdb4e3060;
+            inputAdmissionReceipt?: ActionDtoShape_0697112133e2dddf;
             localId?: null | string | undefined;
             sidechainId?: null | string | undefined;
             messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;

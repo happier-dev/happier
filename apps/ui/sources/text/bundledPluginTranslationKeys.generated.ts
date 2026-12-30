@@ -5525,6 +5525,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.word'
     | 'plugins.documentPreviews.word.contents'
     | 'plugins.documentPreviews.word.gone'
+    | 'plugins.documentPreviews.word.keepReturns'
+    | 'plugins.documentPreviews.word.keepReturnsAll'
+    | 'plugins.documentPreviews.word.letterChanged'
     | 'plugins.documentPreviews.workbook'
     | 'plugins.droid.text.factoryApiKey'
     | 'plugins.elevenlabs.text.bringYourOwnElevenlabsAccount'
@@ -17810,6 +17813,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.word",
   "plugins.documentPreviews.word.contents",
   "plugins.documentPreviews.word.gone",
+  "plugins.documentPreviews.word.keepReturns",
+  "plugins.documentPreviews.word.keepReturnsAll",
+  "plugins.documentPreviews.word.letterChanged",
   "plugins.documentPreviews.workbook",
   "plugins.droid.text.factoryApiKey",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount",
