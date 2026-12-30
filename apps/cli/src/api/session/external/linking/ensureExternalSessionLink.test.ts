@@ -40,6 +40,7 @@ import {
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createClaudeExternalSessionsContribution } from '../../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
 import {
+  resolveExternalSessionIdentityTag,
   resolveExternalSessionTagLookupCandidates,
 } from './externalSessionTagLookupCandidates';
 
@@ -2662,6 +2663,39 @@ describe('ensureExternalSessionLink', () => {
     expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
     expect(getOrCreateSessionByTagMock).toHaveBeenCalledOnce();
     expect(creationShouldCommit?.()).toBe(false);
+  });
+
+  it('reuses a hosted Claude Session from a scoped Link after identity backfill', async () => {
+    const configDir = await realpath(await createTempDir('happier-link-claude-'));
+    onTestFinished(() => removeTempDir(configDir));
+    const projectId = 'project-a';
+    const remoteSessionId = 'hosted-claude';
+    const machineId = 'machine_1';
+    const agentId = 'claude';
+    const root = { kind: 'claudeConfig', configDir } as const;
+    await mkdir(join(configDir, 'projects', projectId), { recursive: true });
+    await writeFile(join(configDir, 'projects', projectId, `${remoteSessionId}.jsonl`), `${JSON.stringify({
+      type: 'user', uuid: 'first', timestamp: '2026-06-08T00:00:00.000Z', cwd: '/repo', message: { content: 'First question' },
+    })}\n`);
+    const rootTag = resolveExternalSessionIdentityTag({ machineId, agentId, remoteSessionId }, resolveExternalSessionsSourceKey(root));
+    accountKv.set(externalSessionIdentityBackfillKvKey(machineId), { value: { v: 1, completedAtMs: 1 }, version: 0 });
+    const id = 'original-hosted-claude';
+    const metadata = { machineId, flavor: agentId, claudeSessionId: remoteSessionId };
+    tryDecryptSessionMetadataMock.mockReturnValue(metadata);
+    getOrCreateSessionByTagMock.mockResolvedValue({ session: { id: 'unwanted-duplicate' }, created: true });
+    lookupSessionsByTagsMock.mockImplementation(async ({ tags }: { tags: string[] }) => ({
+      state: 'available', tags,
+      sessions: tags.includes(rootTag) ? [{ id, currentStorageState: 'hosted' }] : [],
+      externalIdentities: tags.includes(rootTag) ? [{ sessionId: id, externalIdentityTag: rootTag, tagMatched: false }] : [],
+    }));
+
+    expect(await ensureExternalSessionLink({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
+      machineId, agentId, remoteSessionId, source: { ...root, projectId },
+      nowMs: () => 123,
+    })).toMatchObject({ sessionId: id, created: false });
+    expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
+    expect(claimSessionExternalIdentityMock).not.toHaveBeenCalled();
   });
 
   it('reuses a hosted session that already owns the same Agent-native resume identity', async () => {

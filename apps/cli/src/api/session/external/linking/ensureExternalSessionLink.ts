@@ -36,6 +36,8 @@ import {
 } from './qualifiedLinkIdentity';
 import {
   resolveExternalSessionTagLookupCandidates,
+  resolveNativeConversationIdentityTags,
+  resolveNativeConversationRootSource,
   type ExternalSessionTagLookupCandidate,
 } from './externalSessionTagLookupCandidates';
 import {
@@ -200,6 +202,7 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
     ...ExternalSessionTagLookupCandidate[],
   ];
   resolveSourceKey(source: ExternalSessionsSource): string | null;
+  hostedRootOnly?: true;
   proof?: ExternalSessionIndexedTagLookupProof;
   admittedCurrentness?: AccountEncryptionCurrentnessResponse;
   history?: ResourceDataKeyHistory;
@@ -220,7 +223,10 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
   if (!sameStringSet(lookup.tags, requestedTags)) {
     return { state: 'conflict' };
   }
-  if (lookup.sessions.length === 0) {
+  const rowIndex = params.hostedRootOnly
+    ? lookup.externalIdentities?.findIndex(identity => identity.externalIdentityTag === requestedTags[0]) ?? -1
+    : 0;
+  if (lookup.sessions.length === 0 || rowIndex === -1) {
     return {
       state: 'available',
       proof: lookup,
@@ -230,12 +236,12 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
   // Every requested tag is account-unique. More than one returned row means
   // that supported tag identities disagree about the canonical Happier
   // owner, so neither an arbitrary winner nor creation is safe.
-  if (lookup.sessions.length !== 1) return { state: 'conflict' };
+  if (!params.hostedRootOnly && lookup.sessions.length !== 1) return { state: 'conflict' };
 
-  const row = lookup.sessions[0]!;
+  const row = lookup.sessions[rowIndex]!;
   // A proof from a tag-only lookup carries no identity projection: its row was
   // matched by creation tag and records nothing yet as far as it can tell.
-  const rowIdentity = lookup.externalIdentities?.[0]
+  const rowIdentity = lookup.externalIdentities?.[rowIndex]
     ?? { sessionId: row.id, externalIdentityTag: null, tagMatched: true };
   let sharedOrLegacyMetadata = tryDecryptSessionMetadata({
     credentials: params.credentials,
@@ -334,6 +340,9 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
   });
   if (hostedIdentityProof.state === 'conflict') {
     return { state: 'conflict' };
+  }
+  if (params.hostedRootOnly && hostedIdentityProof.state !== 'matched') {
+    return { state: 'available', proof: lookup, existing: null };
   }
 
   let kind: ExistingExternalSessionLookup['kind'] | null = null;
@@ -633,16 +642,22 @@ async function ensureExternalSessionLinkMeasured(
     });
   }
 
-  const lookupTags = resolveExternalSessionTagLookupCandidates({
+  const identity = {
     machineId: params.machineId,
     agentId: params.agentId,
     remoteSessionId,
+  };
+  const lookupTags = resolveExternalSessionTagLookupCandidates({
+    ...identity,
     source,
     releasedPersistedSource: params.source,
     sourceKey: sourceKeyOwner.sourceKey,
     releasedSourceKeys,
   });
   const tag = lookupTags[0].tag;
+  const rootSource = resolveNativeConversationRootSource(source);
+  const rootKey = rootSource === source ? null : sourceKeyOwner.resolveSourceKey(rootSource);
+  const rootTag = rootKey === null ? null : resolveNativeConversationIdentityTags(identity, rootKey, sourceKeyOwner.sourceKey).root;
   span.mark('identity');
   const connectedServiceRuntimeSnapshot = await resolveConnectedServiceRuntimeSnapshotForExternalSession({
     agentId: params.agentId,
@@ -653,24 +668,34 @@ async function ensureExternalSessionLinkMeasured(
     admittedCurrentness: accountEncryptionCurrentness,
     ...(params.signal ? { signal: params.signal } : {}),
   }, async history => {
-    const indexedLookup = await resolveExternalSessionIndexedTagLookup({
+    const indexedLookupInput = {
+      ...identity,
       credentials: params.credentials,
       history,
       accountEncryptionMode: accountEncryptionCurrentness.mode,
-      machineId: params.machineId,
-      agentId: params.agentId,
-      remoteSessionId,
       source,
-      tagCandidates: lookupTags,
       resolveSourceKey: sourceKeyOwner.resolveSourceKey,
-      ...(params.indexedTagLookupProof
-        ? { proof: params.indexedTagLookupProof }
-        : {}),
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.deadlineAtMs !== undefined
         ? { deadlineAtMs: params.deadlineAtMs }
         : {}),
-    });
+    };
+    // A project-scoped request can omit the root from its released aliases.
+    // Probe only for a hosted claim there so older config-wide Browse links keep their scope.
+    const hostedRootLookup = rootTag && !params.indexedTagLookupProof && !lookupTags.some(lookup => lookup.tag === rootTag)
+      ? await resolveExternalSessionIndexedTagLookup({
+          ...indexedLookupInput,
+          hostedRootOnly: true,
+          tagCandidates: [{ kind: 'canonical', tag: rootTag, expectedSource: source }],
+        })
+      : null;
+    const indexedLookup = hostedRootLookup && (hostedRootLookup.state !== 'available' || hostedRootLookup.existing)
+      ? hostedRootLookup
+      : await resolveExternalSessionIndexedTagLookup({
+          ...indexedLookupInput,
+          tagCandidates: lookupTags,
+          ...(params.indexedTagLookupProof ? { proof: params.indexedTagLookupProof } : {}),
+        });
     span.mark('indexedTagLookup');
     if (indexedLookup.state === 'conflict') {
       throw new ExternalSessionProviderFailureError({

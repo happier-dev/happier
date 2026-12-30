@@ -28,7 +28,7 @@ import { discoverNativeUsageSourceMetadata, resolveNativeUsageSourceMetadata, ty
 import { logger } from '@/ui/logger';
 import { ensureExternalSessionIdentity, lookupClaimedExternalSessionIdentities } from '@/api/session/external/linking/externalSessionIdentity';
 import type { UnresolvedExternalConversation } from '@/api/session/external/linking/externalSessionIdentityBackfill';
-import { resolveExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
+import { resolveNativeConversationIdentityTags } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
 import { createNativeUsageProjectResolver } from './nativeUsageProjectResolver';
 
 export type NativeUsageDaemonRuntimeInput = Readonly<{
@@ -151,19 +151,19 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                     const sourceKeyOwner = hasQualifiedSources
                         ? createExternalSessionSourceKeyOwnerFromAgentProjection({ agents: sourceAgents }, agentId, source.source)
                         : null;
-                    const sourceTag = (nativeSessionId: string, sourceKey: string) => resolveExternalSessionIdentityTag({
-                        machineId: input.authority.machineId, agentId, remoteSessionId: nativeSessionId,
-                    }, sourceKey);
-                    // A Session Happier ran is recorded under the source root, a Browse link under the row's own selector (a Claude project).
                     const tags = new Map<string, { root: string; selector: string | null }>();
                     for (const [key, { nativeSessionId, sessionSourceFields }] of threads) {
-                        const root = sourceTag(nativeSessionId, source.sourceKey);
-                        if (!sessionSourceFields) { tags.set(key, { root, selector: null }); continue; }
-                        if (!sourceKeyOwner) continue;
-                        const sessionSource = { ...source.source, ...sessionSourceFields };
-                        const selectorKey = preservesExternalSessionSourceIdentity(source.source, sessionSource)
-                            ? sourceKeyOwner.resolveSourceKey(sessionSource) : null;
-                        tags.set(key, { root, selector: selectorKey === null ? null : sourceTag(nativeSessionId, selectorKey) });
+                        let selectorKey: string | null = null;
+                        if (sessionSourceFields) {
+                            if (!sourceKeyOwner) continue;
+                            const sessionSource = { ...source.source, ...sessionSourceFields };
+                            if (preservesExternalSessionSourceIdentity(source.source, sessionSource)) {
+                                selectorKey = sourceKeyOwner.resolveSourceKey(sessionSource);
+                            }
+                        }
+                        tags.set(key, resolveNativeConversationIdentityTags({
+                            machineId: input.authority.machineId, agentId, remoteSessionId: nativeSessionId,
+                        }, source.sourceKey, selectorKey));
                     }
                     const { claims: indexed, failed } = await lookupClaimedExternalSessionIdentities({ token: input.token,
                         tags: [...tags.values()].flatMap(({ root, selector }) => selector === null ? [root] : [root, selector]), signal });
