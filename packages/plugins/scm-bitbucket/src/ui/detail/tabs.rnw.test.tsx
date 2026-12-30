@@ -144,6 +144,20 @@ describe('the mounted Bitbucket pull-request detail tablist', () => {
     expect(reads).toBe(2);
   });
 
+  it('says once what the merged Activity could not show, and never how much was read', async () => {
+    const detail = await mountDetail({ ...FIXTURE.detailInput, panel: 'activity' } as unknown as JsonValue, {
+      [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listActivity]: {
+        kind: 'activity', rows: [{ key: 'approval:Anouk', kind: 'approval', rawKind: 'approval', actor: 'Anouk', atMs: 1_700_000_000_000 }],
+        omittedRowCount: 2, projectionTruncated: false,
+      },
+      [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listComments]: {
+        kind: 'comments', rows: [], omittedRowCount: 1, projectionTruncated: false,
+      },
+    });
+    await expect(detail.getByText('Entries that couldn’t be shown: 3.')).resolves.toBeDefined();
+    expect(document.body.textContent).not.toMatch(/\bread\./u);
+  });
+
   it('reads comments and activity as one chronological stream, each remark once', async () => {
     const detail = await mountDetail({ ...FIXTURE.detailInput, panel: 'activity' } as unknown as JsonValue, {
       [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listActivity]: {

@@ -148,11 +148,29 @@ function PageFailureBanner({
     readFailed={text('plugins.azureDevops.ui.readFailed', 'Azure DevOps could not complete this read.')} />;
 }
 
+/** The entries one panel could not show, said once and only when true, however many reads it merges. */
+function RowsNotShown({
+  reads,
+}: Readonly<{
+  reads: readonly (AzurePagedStateV1<unknown> | AzureReadStateV1<Readonly<{ omittedRowCount: number }>>)[];
+}>): React.ReactElement | null {
+  const count = reads.reduce((total, read) => total
+    + ('value' in read ? read.value.omittedRowCount : 'omittedRowCount' in read ? read.omittedRowCount : 0), 0);
+  return count === 0 ? null : (
+    <Text
+      variant="micro"
+      tone="neutral"
+      valueKey="plugins.azureDevops.ui.rowsUnreadable"
+      fallback="Entries that couldn’t be shown: {count}."
+      values={{ count }}
+    />
+  );
+}
+
 function SettledReadEvidence({
   state,
 }: Readonly<{
   state: AzureReadStateV1<Readonly<{
-    omittedRowCount: number;
     projectionTruncated: boolean;
   }>>;
 }>): React.ReactElement | null {
@@ -162,15 +180,6 @@ function SettledReadEvidence({
     <Stack gap="small">
       <TriageSourcePartialReadBanner failure={state.failure}
         readFailed={text('plugins.azureDevops.ui.readFailed', 'Azure DevOps could not complete this read.')} />
-      {state.value.omittedRowCount === 0 ? null : (
-        <Text
-          variant="micro"
-          tone="neutral"
-          valueKey="plugins.azureDevops.ui.rowsUnreadable"
-          fallback="{count} row(s) in this response could not be understood."
-          values={{ count: state.value.omittedRowCount }}
-        />
-      )}
       {!state.value.projectionTruncated ? null : (
         <Banner
           tone="neutral"
@@ -179,70 +188,6 @@ function SettledReadEvidence({
           description="Open the pull request in Azure DevOps to read the complete text."
           descriptionKey="plugins.azureDevops.ui.shortened.description"
         />
-      )}
-    </Stack>
-  );
-}
-
-/** The footer every paged panel shares: what was read, and how to ask for more. */
-function PagedFooter({
-  state,
-  loadMoreTitle,
-  onLoadMore,
-  onRefresh,
-  refreshLabel,
-  refreshLabelKey,
-  summary,
-  summaryKey,
-  summaryValues,
-}: Readonly<{
-  state: AzurePagedStateV1<unknown>;
-  /** Absent where the Activity stream owns this collection's continuation. */
-  loadMoreTitle?: string;
-  onLoadMore?: () => void;
-  /** Absent where the Activity stream owns the re-read (`TriageActivityTimeline` `refresh`). */
-  onRefresh?: () => void;
-  refreshLabel?: string;
-  refreshLabelKey?: string;
-  /** Absent where the section header already carries the count. */
-  summary?: string;
-  summaryKey?: string;
-  summaryValues?: Readonly<Record<string, string | number>>;
-}>): React.ReactElement {
-  return (
-    <Stack gap="small">
-      {summary === undefined ? null : <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />}
-      {state.omittedRowCount === 0
-        ? null
-        : (
-          <Text
-            variant="micro"
-            tone="neutral"
-            valueKey="plugins.azureDevops.ui.rowsUnreadable"
-            fallback="{count} row(s) on the pages read could not be understood."
-            values={{ count: state.omittedRowCount }}
-          />
-        )}
-      {state.canLoadMore && loadMoreTitle !== undefined && onLoadMore !== undefined
-        ? (
-          <Button
-            title={loadMoreTitle}
-            variant="secondary"
-            busy={state.pending}
-            onPress={onLoadMore}
-          />
-        )
-        : null}
-      {onRefresh === undefined ? null : (
-        <Row gap="small">
-          <Action.Refresh
-            onRefresh={onRefresh}
-            disabled={state.pending}
-            variant="plain"
-            {...(refreshLabel === undefined ? {} : { accessibilityLabel: refreshLabel })}
-            {...(refreshLabelKey === undefined ? {} : { accessibilityLabelKey: refreshLabelKey })}
-          />
-        </Row>
       )}
     </Stack>
   );
@@ -386,6 +331,7 @@ function OverviewPanel({
           rollup={policyRollup.rollup} failing={policyRollup.failing} />}>
         {input.observation.snapshot.summary === undefined ? null : <Text value={input.observation.snapshot.summary} />}
         <SettledReadEvidence state={iterations} />
+        <RowsNotShown reads={[iterations]} />
         {iterations.kind !== 'unavailable' ? null : (
           <Banner
             tone="warning"
@@ -587,6 +533,7 @@ function FilesPanel({
           description="Azure DevOps reports that this iteration changes no files."
           descriptionKey="plugins.azureDevops.ui.noFiles.description"
         />
+        <RowsNotShown reads={[iterations, state]} />
       </Stack>
     );
   }
@@ -602,11 +549,17 @@ function FilesPanel({
       renderBody={NO_FILE_BODY}
       header={header}
       endContent={(
-        <PagedFooter
-          state={state}
-          loadMoreTitle={text('plugins.azureDevops.ui.showMoreFiles', 'Show more files')}
-          onLoadMore={loadMore}
-        />
+        <Stack gap="small">
+          <RowsNotShown reads={[iterations, state]} />
+          {!state.canLoadMore ? null : (
+            <Button
+              title={text('plugins.azureDevops.ui.showMoreFiles', 'Show more files')}
+              variant="secondary"
+              busy={state.pending}
+              onPress={loadMore}
+            />
+          )}
+        </Stack>
       )}
     />
   );
@@ -665,6 +618,7 @@ function PoliciesPanel({ controller, refreshInPanel }: Readonly<{
   return (
     <Stack gap="large">
         <SettledReadEvidence state={state} />
+        <RowsNotShown reads={[state]} />
         {!view.evaluationsPartial ? null : (
           <Banner
             tone="warning"
@@ -1048,25 +1002,7 @@ function ActivityStreamPanel({
           || (threadState.kind === 'ready' && threadState.pending),
         onRefresh: () => { onRefreshIterations(); commits.refresh(); threads.refresh(); },
       }}
-      footer={(
-        <Stack gap="small">
-          {commits.state.kind === 'unavailable' ? null : (
-            <PagedFooter
-              state={commits.state}
-              summary={`${String(commits.state.rows.length)} commit(s) read.`}
-              summaryKey="plugins.azureDevops.ui.commitsRead"
-              summaryValues={{ count: commits.state.rows.length }}
-            />
-          )}
-          <Text
-            variant="micro"
-            tone="neutral"
-            valueKey="plugins.azureDevops.ui.threadsShown"
-            fallback="{shown} of {total} thread(s) shown."
-            values={{ shown: shownThreads.length, total: threadRows.length }}
-          />
-        </Stack>
-      )}
+      footer={<RowsNotShown reads={[iterations, commits.state, threadState]} />}
     />
   );
 }

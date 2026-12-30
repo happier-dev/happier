@@ -139,7 +139,37 @@ function PageFailureBanner({
     readFailed={text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.')} />;
 }
 
-/** The footer every paged panel shares: what was read, and how to ask for more. */
+/** What a paged collection could not show, said once and only when true, however many walks it merges. */
+function ReadNotices({
+  states,
+}: Readonly<{ states: readonly BitbucketPagedStateV1<unknown>[] }>): React.ReactElement | null {
+  const unreadable = states.reduce((count, state) => count + state.omittedRowCount, 0);
+  const incomplete = states.some((state) => state.incomplete !== null);
+  if (unreadable === 0 && !incomplete) return null;
+  return (
+    <Stack gap="small">
+      {unreadable === 0 ? null : (
+        <Text
+          variant="micro"
+          tone="neutral"
+          valueKey="plugins.bitbucket.ui.rowsUnreadable"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: unreadable }}
+        />
+      )}
+      {!incomplete ? null : (
+        <Text
+          variant="micro"
+          tone="neutral"
+          valueKey="plugins.bitbucket.ui.paginationIncomplete"
+          fallback="Bitbucket offered another page, but this build could not carry its position, so this list stops here."
+        />
+      )}
+    </Stack>
+  );
+}
+
+/** The footer every paged panel shares: what could not be shown, and how to ask for more. */
 function PagedFooter({
   state,
   loadMoreTitle,
@@ -148,49 +178,24 @@ function PagedFooter({
   onRefresh,
   refreshLabel,
   refreshLabelKey,
-  summary,
-  summaryKey,
-  summaryValues,
 }: Readonly<{
   state: BitbucketPagedStateV1<unknown>;
-  /** Absent where the Activity stream owns this collection's continuation. */
-  loadMoreTitle?: string;
-  loadMoreTitleKey?: string;
-  onLoadMore?: () => void;
-  /** Absent where the Activity stream owns the re-read (`TriageActivityTimeline` `refresh`). */
+  loadMoreTitle: string;
+  loadMoreTitleKey: string;
+  onLoadMore: () => void;
+  /** Absent where the page's one refresh re-reads this panel. */
   onRefresh?: () => void;
   refreshLabel?: string;
   refreshLabelKey?: string;
-  /** Absent where the section header already carries the count. */
-  summary?: string;
-  summaryKey?: string;
-  summaryValues?: Readonly<Record<string, string | number>>;
 }>): React.ReactElement {
   return (
     <Stack gap="small">
-      {summary === undefined ? null : <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />}
-      {state.omittedRowCount === 0 ? null : (
-        <Text
-          variant="micro"
-          tone="neutral"
-          valueKey="plugins.bitbucket.ui.rowsUnreadable"
-          fallback="{count} provider row(s) could not be included in this result."
-          values={{ count: state.omittedRowCount }}
-        />
-      )}
-      {state.incomplete === null ? null : (
-        <Text
-          variant="micro"
-          tone="neutral"
-          valueKey="plugins.bitbucket.ui.paginationIncomplete"
-          fallback="Bitbucket offered another page, but this build could not carry its position, so this list stops here."
-        />
-      )}
-      {state.canLoadMore && loadMoreTitle !== undefined && onLoadMore !== undefined
+      <ReadNotices states={[state]} />
+      {state.canLoadMore
         ? (
           <Button
             title={loadMoreTitle}
-            {...(loadMoreTitleKey === undefined ? {} : { titleKey: loadMoreTitleKey })}
+            titleKey={loadMoreTitleKey}
             variant="secondary"
             busy={state.pending}
             onPress={onLoadMore}
@@ -645,9 +650,6 @@ function BuildsPanel({
           onRefresh={controller.refresh}
           refreshLabel="Re-read the builds from Bitbucket"
           refreshLabelKey="plugins.bitbucket.ui.rereadBuilds"
-          summary={`${String(state.rows.length)} build status(es) read.`}
-          summaryKey="plugins.bitbucket.ui.buildStatusesRead"
-          summaryValues={{ count: state.rows.length }}
         />
       )}
       renderItem={(row) => (
@@ -880,26 +882,7 @@ function ActivityStreamPanel({
           || (comments.state.kind === 'ready' && comments.state.pending),
         onRefresh: () => { activity.refresh(); comments.refresh(); },
       }}
-      footer={(
-        <Stack gap="small">
-          {activity.state.kind === 'ready' ? (
-            <PagedFooter
-              state={activity.state}
-              summary={`${String(activity.state.rows.length)} entry/entries read.`}
-              summaryKey="plugins.bitbucket.ui.entriesRead"
-              summaryValues={{ count: activity.state.rows.length }}
-            />
-          ) : null}
-          {comments.state.kind === 'ready' ? (
-            <PagedFooter
-              state={comments.state}
-              summary={`${String(comments.state.rows.length)} comment(s) read.`}
-              summaryKey="plugins.bitbucket.ui.commentsRead"
-              summaryValues={{ count: comments.state.rows.length }}
-            />
-          ) : null}
-        </Stack>
-      )}
+      footer={<ReadNotices states={[activity.state, comments.state]} />}
     />
   );
 }

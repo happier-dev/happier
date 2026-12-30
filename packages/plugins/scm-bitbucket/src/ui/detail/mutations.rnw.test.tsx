@@ -47,6 +47,8 @@ let completedMutations = 0;
 let readResults: Readonly<Record<string, JsonValue>> = {};
 /** Further proposals the linked review returns after the fixture's own one. */
 let extraProposals: readonly Readonly<Record<string, JsonValue>>[] = [];
+/** Replaces the proposals' answer: none linked, or a read that failed. */
+let proposalsRead: 'linked' | 'none' | 'failed' = 'linked';
 
 /** One Bitbucket comment page, at whichever resolution the case needs. */
 function commentsResult(
@@ -126,6 +128,8 @@ async function mountDetail(
           recorded.push({ action, input });
           if (nextActionError !== null) throw nextActionError;
           if (action === 'reviews.comments.list') {
+            if (proposalsRead === 'failed') throw new Error('The proposals could not be read.');
+            if (proposalsRead === 'none') return { items: [], cursor: null } as JsonValue;
             const revision = FIXTURE.detailInput.observation.snapshot.reviewRevision;
             if (revision === undefined) throw new Error('fixture must expose a review revision');
             return {
@@ -175,6 +179,7 @@ async function mountDetail(
 afterEach(async () => {
   recorded.splice(0);
   extraProposals = [];
+  proposalsRead = 'linked';
   readResults = {};
   embeddedReview = false;
   nextActionError = null;
@@ -297,6 +302,22 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
     expect(submitted.input.publicationPlan.entries.map((entry) => entry.happierCommentId)).toEqual(['review-comment-1']);
     expect(submitted.input.publicationPlan.verdict.body).toContain('Looks right once the invariant is named.');
     expect(submitted.input.publicationPlan.verdict.body).toContain('Reviewed with Happier');
+  });
+
+  it.each(['none', 'failed'] as const)('offers no reply control without a proposal, and says only when the read failed (%s)', async (answer) => {
+    proposalsRead = answer;
+    readResults = { [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listComments]: commentsResult([{ id: '9001', resolution: 'unresolved' }]) };
+    const detail = await mountDetail({
+      ...FIXTURE.detailInput,
+      linkedSessions: [{ sessionId: 'session-review-1', displayTitle: 'Review this pull request' }],
+    } as unknown as JsonValue);
+    await detail.press(await detail.getByRole('tab', { name: 'Activity' }));
+    const said = () => document.body.textContent?.includes('Proposed review comments are unavailable') ?? false;
+    await act(async () => { await expect.poll(said).toBe(answer === 'failed'); });
+    expect(document.body.textContent).toContain('Please rename this');
+    expect(detail.controls.presentation('Post reply')).toBeUndefined();
+    await expect(detail.queryByText('Reply with a review proposal')).resolves.toBeUndefined();
+    await expect(detail.queryByText('No proposed review comment is linked to this entry yet.')).resolves.toBeUndefined();
   });
 
   it('reads the pull request again and holds every publish control after an unreadable answer', async () => {
