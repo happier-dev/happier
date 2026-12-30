@@ -1162,6 +1162,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const next = {
             baseRevision: acceptedRevision ?? (basis === undefined ? saved?.revision ?? null : basis.baseRevision),
             ...(basis?.omittedActionInputs === undefined ? {} : { omittedActionInputs: basis.omittedActionInputs }),
+            ...(basis?.omittedOtherPrivateValues === undefined ? {} : { omittedOtherPrivateValues: basis.omittedOtherPrivateValues }),
             ...(createOwnerOverride === undefined ? {} : { createOwnerTeamId: createOwnerOverride }),
             ...(triggerBaseRevision === undefined ? {} : { triggerBaseRevision }),
             ...(computerRun?.pendingComputerRunId === undefined ? {} : {

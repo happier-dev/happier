@@ -6304,6 +6304,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             projectTarget: project, triggers: { rows: [{ trigger: schedule }] },
         });
         if (mode === 'schedule and private Folder Event') {
+            expect(reopened.findByTestId('workflow-editor-device-draft-warning')).not.toBeNull();
             const findEvent = () => reopened.findByType(WorkflowEditorBody)?.findAllByType(WorkflowTriggerBlock)
                 .find(block => block.props.testID === `workflow-editor-trigger:new:${eventClientId}`);
             if (!findEvent()) await reopened.pressByTestIdAsync('workflow-editor-when-toggle');
@@ -6452,8 +6453,10 @@ describe('WorkflowEditorHostScreen composition', () => {
         },
     } as const;
 
-    it.each(['saved branch step', 'legacy saved branch step', 'new branch step'] as const)('protects omitted inputs from a %s across edit, reopen and Save', async mode => {
+    it.each(['saved branch step', 'saved branch step with private command environment', 'legacy saved branch step', 'new branch step'] as const)(
+        'protects omitted inputs from a %s across edit, reopen and Save', async mode => {
         const existsOnHome = mode !== 'new branch step';
+        const hasPrivateCommandEnvironment = mode === 'saved branch step with private command environment';
         const base = createWorkflowDefinitionFixture({ defaults: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
         } });
@@ -6468,7 +6471,10 @@ describe('WorkflowEditorHostScreen composition', () => {
         const draft = readBodyProps()!.draftStore.get();
         await act(async () => readBodyProps()!.onChange({
             ...draft, name: 'Recovered branch suite',
-            blocks: existsOnHome ? draft.blocks : [recoveredBranchStep, ...draft.blocks],
+            blocks: hasPrivateCommandEnvironment ? [...draft.blocks, {
+                kind: 'code', id: 'check-environment', code: 'return true;', input: [],
+                execution: { environmentVariables: { API_KEY: 'transient-command-value' } },
+            }] : existsOnHome ? draft.blocks : [recoveredBranchStep, ...draft.blocks],
         }));
         const storage = getPersistenceStorage();
         const key = storage.getAllKeys().find(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX));
@@ -6478,12 +6484,24 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(device.snapshot.draft.blocks[0].input).toEqual({});
         if (mode === 'legacy saved branch step') {
             delete device.omittedActionInputs;
+            delete device.omittedOtherPrivateValues;
             storage.set(key!, JSON.stringify(device));
         }
         await first.unmount();
 
         const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
         await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get().name).toBe('Recovered branch suite'));
+        if (existsOnHome) {
+            const reopenedBlocks = readBodyProps()!.draftStore.get().blocks;
+            expect(reopenedBlocks[0]).toMatchObject(recoveredBranchStep);
+            const warning = reopened.findByTestId('workflow-editor-device-draft-warning');
+            if (mode === 'saved branch step') expect(warning).toBeNull();
+            else expect(warning).not.toBeNull();
+            if (hasPrivateCommandEnvironment) {
+                const command = reopenedBlocks.find(block => block.id === 'check-environment');
+                expect(command?.kind === 'code' && command.execution?.environmentVariables).toBeUndefined();
+            }
+        }
         await reopened.pressByTestIdAsync('workflow-editor-save');
         if (existsOnHome) {
             await waitForHomeGovernance(() => expect(boundary.updates).toHaveLength(1));

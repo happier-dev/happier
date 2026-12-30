@@ -80,6 +80,7 @@ const recordSchema = z.object({
         }),
     }),
     omittedPrivateValues: z.boolean(),
+    omittedOtherPrivateValues: z.optional(z.boolean()),
     omittedActionInputs: z.optional(z.array(omittedActionInputSchema)),
 });
 
@@ -92,6 +93,7 @@ export type WorkflowDeviceDraft = Readonly<{
     pendingComputerRunDefaults?: WorkflowEditorDraft['defaults'];
     snapshot: WorkflowEditorSnapshot;
     omittedActionInputs?: readonly OmittedActionInput[];
+    omittedOtherPrivateValues?: boolean;
 }>;
 type StoredDraft = WorkflowDeviceDraft & Readonly<{ omittedPrivateValues: boolean }>;
 
@@ -179,9 +181,14 @@ export function restoreDeviceDraftActionInputs(recovered: StoredDraft, saved: Wo
             return action ? { ...action, input: { ...action.input, ...restored } } : block;
         });
     }
+    const omittedActionInputs = readMissingActionInputs(draft, omissions);
+    // Older records cannot distinguish other omissions from Action inputs.
+    const omittedOtherPrivateValues = recovered.omittedOtherPrivateValues ?? recovered.omittedPrivateValues;
     return {
         ...recovered,
-        omittedActionInputs: readMissingActionInputs(draft, omissions),
+        omittedActionInputs,
+        omittedOtherPrivateValues,
+        omittedPrivateValues: omittedActionInputs.length > 0 || omittedOtherPrivateValues,
         snapshot: { ...recovered.snapshot, draft },
     };
 }
@@ -190,12 +197,12 @@ function encode(draft: WorkflowDeviceDraft): string {
     const { draft: definition, triggers, incompleteTriggers } = draft.snapshot;
     const omittedActionInputs = new Map(readMissingActionInputs(definition, draft.omittedActionInputs ?? [])
         .map(omitted => [omitted.blockId, omitted]));
-    let omittedPrivateValues = omittedActionInputs.size > 0;
+    let omittedOtherPrivateValues = draft.omittedOtherPrivateValues ?? false;
     // Mark the typed holders only. A JSON default or binding can have the same keys and shape.
     const replacements = new WeakMap<object, { key: string; value: unknown }>();
     const omitField = (holder: object, key: string, original: unknown, value: unknown) => {
         if (original === undefined) return;
-        if (original !== null && (typeof original !== 'object' || Object.keys(original).length > 0)) omittedPrivateValues = true;
+        if (original !== null && (typeof original !== 'object' || Object.keys(original).length > 0)) omittedOtherPrivateValues = true;
         replacements.set(holder, { key, value });
     };
 
@@ -216,7 +223,6 @@ function encode(draft: WorkflowDeviceDraft): string {
                 else fields.add(field);
             }
             if (fields.size > 0 || omitted?.fields === null) {
-                omittedPrivateValues = true;
                 omittedActionInputs.set(block.id, {
                     blockId: block.id, actionId: block.actionId, fields: omitted?.fields === null ? null : [...fields],
                 });
@@ -242,7 +248,7 @@ function encode(draft: WorkflowDeviceDraft): string {
             enabled: row.enabled,
             when: { kind: 'pluginEvent', value: null, eventRef: { pluginId, localId } },
         });
-        omittedPrivateValues = true;
+        omittedOtherPrivateValues = true;
         return false;
     });
     const omitWhenSetup = (when: TriggerWhenValue) => {
@@ -265,7 +271,9 @@ function encode(draft: WorkflowDeviceDraft): string {
         triggers: { ...triggers, rows },
         incompleteTriggers: { ...incompleteTriggers, pending: [...incompleteTriggers.pending, ...eventsRequiringSetup] },
     };
-    return JSON.stringify({ version: 1, ...draft, snapshot, omittedPrivateValues, omittedActionInputs: [...omittedActionInputs.values()] }, function (this: object, key, value: unknown) {
+    const omittedPrivateValues = omittedActionInputs.size > 0 || omittedOtherPrivateValues;
+    const record = { version: 1, ...draft, snapshot, omittedPrivateValues, omittedOtherPrivateValues, omittedActionInputs: [...omittedActionInputs.values()] };
+    return JSON.stringify(record, function (this: object, key, value: unknown) {
         const replacement = replacements.get(this);
         return replacement?.key === key ? replacement.value : value;
     });
