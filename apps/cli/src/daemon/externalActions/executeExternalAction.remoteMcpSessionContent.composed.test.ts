@@ -485,14 +485,12 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       return reviewAgents && !/\/v1\/features(?:\/authenticated)?$/.test(url)
         ? fetchForSdk(request, init) : Response.json(features);
     });
-    if (startsSessions) {
-      // The computer's own sign-in is the one of the Home it is connected to.
-      env.patch({ HAPPIER_ACTIVE_SERVER_ID: serverIdentityId });
-      reloadConfiguration();
-    }
+    // The Settings snapshot and Action executor use the same local Home profile.
+    env.patch({ HAPPIER_ACTIVE_SERVER_ID: serverIdentityId });
+    reloadConfiguration();
     if (reviewWorkspace) {
       const happyHomeDir = join(reviewWorkspace, '.git', 'happier-test');
-      env.patch({ HAPPIER_HOME_DIR: happyHomeDir, HAPPIER_ACTIVE_SERVER_ID: serverIdentityId,
+      env.patch({ HAPPIER_HOME_DIR: happyHomeDir,
         ...(reviewAgents ? { HAPPIER_EXPERIMENTAL_EXECUTION_RUNS: '1', HAPPIER_SERVER_URL: address, HAPPIER_PUBLIC_SERVER_URL: address } : {}) });
       reloadConfiguration();
       if (reviewAgents) {
@@ -1271,7 +1269,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     await reviewDaemon?.close();
     await approvalAcknowledgement.close();
     try { await (gitRuntime ? gitRuntime.dispose() : pluginRuntimeController.shutdown()); }
-    finally { if (reviewWorkspace || startsSessions) { env.restore(); reloadConfiguration(); } }
+    finally { env.restore(); reloadConfiguration(); }
     for (const client of additionalDaemons) client.disconnect();
     daemon?.disconnect(); await io.close(); await app.close();
     resetActiveAccountSettingsSnapshotForTests();
