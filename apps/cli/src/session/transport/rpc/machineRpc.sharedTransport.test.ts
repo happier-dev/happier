@@ -1,9 +1,10 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
-import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -13,6 +14,8 @@ import type { ResolvedPluginHookHandler } from '@/plugins/runtime/types';
 const ioCalls = vi.hoisted(() => [] as unknown[]);
 const createdSockets = vi.hoisted(() => [] as Array<ReturnType<typeof createMockSocket>>);
 let nextConnectError: Error | null = null;
+let stallNextHandshake = false;
+let directoryPreflightReply: unknown;
 let closeCount = 0;
 let emitCalls: Array<{ event: string; payload: unknown }> = [];
 
@@ -22,6 +25,10 @@ function createMockSocket() {
     io: createSocketIoManagerStub(),
     connected: false,
     connect: vi.fn(() => {
+      if (stallNextHandshake) {
+        stallNextHandshake = false;
+        return;
+      }
       if (nextConnectError) {
         const err = nextConnectError;
         nextConnectError = null;
@@ -51,6 +58,10 @@ function createMockSocket() {
     },
     emitWithAck: vi.fn(async (event: string, payload: unknown) => {
       emitCalls.push({ event, payload });
+      if (directoryPreflightReply && payload && typeof payload === 'object' && 'method' in payload
+        && payload.method === `machine-1:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
+        return { ok: true, result: directoryPreflightReply };
+      }
       return { ok: true, result: { echoed: payload } };
     }),
   };
@@ -88,6 +99,9 @@ afterEach(() => {
   ioCalls.length = 0;
   createdSockets.length = 0;
   nextConnectError = null;
+  stallNextHandshake = false;
+  directoryPreflightReply = undefined;
+  vi.unstubAllEnvs();
   closeCount = 0;
   emitCalls = [];
   homeGet.mockReset();
@@ -115,6 +129,57 @@ function installPlainMachineMock() {
     throw new Error(`Unexpected GET ${url}`);
   });
 }
+
+describe('Workflow Session directory preflight', () => {
+  it('waits for the Home after an unsent directory preflight handshake times out', async () => {
+    const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'workflow-owner' })).toString('base64url')}.sig`;
+    installPlainMachineMock();
+    vi.stubEnv('HAPPIER_SESSION_SOCKET_CONNECT_TIMEOUT_MS', '25');
+    stallNextHandshake = true;
+    directoryPreflightReply = {
+      ok: true,
+      directory: '/workflow-project',
+      directoryKind: 'path',
+      directoryCreationRequired: false,
+      checkout: null,
+    };
+    const actionDeps = createCliActionDeps({
+      credentials: { token, encryption: null },
+      token,
+      sessionId: 'cli',
+      serverId: 'home',
+      serverHttpBaseUrl: 'https://home.test',
+      mode: 'plain',
+      ctx: null,
+    });
+    const input = SessionSpawnNewInputV2Schema.parse({
+      creationKey: 'workflow-home-reconnect',
+      executionTarget: { serverId: 'home', machineId: 'machine-1' },
+      directory: { kind: 'path', path: '/workflow-project' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    });
+
+    const result = await actionDeps.sessionSpawnNewDirectoryApprovalPreflight!({
+      input,
+      context: {
+        surface: 'cli',
+        authority: 'account_automation',
+        admittedWorkflowStepStart: SESSION_SPAWN_NEW_ACTION_ID_V1,
+      },
+      signal: new AbortController().signal,
+    });
+
+    expect(result, result.type === 'error' ? JSON.stringify(result.result) : undefined)
+      .toMatchObject({ type: 'not_required', preparedTarget: { directory: '/workflow-project' } });
+    expect(createdSockets).toHaveLength(2);
+    expect(createdSockets[0]?.emitWithAck).not.toHaveBeenCalled();
+    expect(emitCalls).toEqual([{
+      event: SOCKET_RPC_EVENTS.CALL,
+      payload: expect.objectContaining({ method: `machine-1:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}` }),
+    }]);
+  });
+});
 
 describe('withSharedMachineRpcTransport', () => {
   it('shares one connection per authority for an Action After hook and opens the current Machine for each call', async () => {

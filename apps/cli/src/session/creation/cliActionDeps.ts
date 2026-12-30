@@ -285,6 +285,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             ...(input.signal ? { signal: input.signal } : {}),
             // A person's first start can ask for the administrator password. Their answer ends that wait.
             ...(directoryPreflight ? { timeoutMs: null } : {}),
+            // Only the read can reattach, and only while the admitted Workflow start is live.
+            ...(directoryPreflight && input.signal && input.context?.admittedWorkflowStepStart === SESSION_SPAWN_NEW_ACTION_ID_V1
+              ? { reattachOnReconnect: true as const }
+              : {}),
           });
     } catch (error) {
       if (input.signal?.aborted) {
