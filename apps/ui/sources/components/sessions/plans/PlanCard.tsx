@@ -13,6 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { PlanCardEdge, PlanCardRule } from './PlanCardRule';
 import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep } from './planCardModel';
 
 /** Below this window width the footer states where the plan stands and Edit moves into the head. */
@@ -138,6 +139,7 @@ export function PlanCard(props: PlanCardProps) {
         <DeclinePlan model={model} testID={testID} />
         {startEditing ? <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={startEditing} /> : null}
     </> : null;
+    const steps = content.steps.length > 0 ? <PlanSteps steps={content.steps} leadMark={model.lead?.mark} numbered renderField={props.renderField} /> : null;
     const contents = (
         <>
             {props.framed ? null : <View style={styles.head}>
@@ -164,7 +166,7 @@ export function PlanCard(props: PlanCardProps) {
             ) : (
                 <>
                     {content.text ? text(content.text) : null}
-                    {content.steps.length > 0 ? <PlanSteps steps={content.steps} leadMark={model.lead?.mark} numbered renderField={props.renderField} /> : null}
+                    {content.text && content.steps.length > 0 ? <PlanCardRule>{steps}</PlanCardRule> : steps}
                     {content.groups.map(group => (
                         <View key={group.id} style={styles.section}>
                             {field(group.id, group.title, { accessibilityRole: 'header', style: styles.sectionTitle })}
@@ -191,7 +193,7 @@ export function PlanCard(props: PlanCardProps) {
     );
     const body = props.framed
         ? <View testID={testID} style={styles.card}>{contents}</View>
-        : <SurfaceCard testID={testID} padding="md" style={styles.card}>{contents}</SurfaceCard>;
+        : <PlanCardEdge.Provider value={CARD_PADDING_PX}><SurfaceCard testID={testID} padding="md" style={styles.card}>{contents}</SurfaceCard></PlanCardEdge.Provider>;
     return props.renderFrame ? props.renderFrame(body, footer, phoneHead) : body;
 }
 
@@ -262,7 +264,7 @@ function PlanChecks(props: Readonly<{ checks: readonly PlanCardCheck[]; renderFi
     const styles = stylesheet;
     const { theme } = useUnistyles();
     return (
-        <View style={[styles.section, styles.ruled]}>
+        <PlanCardRule style={styles.section}>
             <View style={styles.markRow}>
                 <View style={styles.mark}><Icon name="target" size={MARK_PX} color={theme.colors.text.secondary} /></View>
                 {props.renderField('checks:label', t('session.planOutput.howWeKnow'), { accessibilityRole: 'header', style: styles.quiet })}
@@ -273,7 +275,7 @@ function PlanChecks(props: Readonly<{ checks: readonly PlanCardCheck[]; renderFi
                     {check.measure ? props.renderField(`${check.id}:measure`, check.measure, { selectable: true, style: styles.value }) : null}
                 </View>
             ))}
-        </View>
+        </PlanCardRule>
     );
 }
 
@@ -295,7 +297,7 @@ function PlanOptions(props: Readonly<{ options: readonly PlanCardOption[]; testI
         </View>
     );
     return (
-        <View style={[styles.section, styles.ruled]}>
+        <PlanCardRule style={styles.section}>
             <HappierPressable
                 testID={`${props.testID}-options`}
                 accessibilityRole="button"
@@ -330,7 +332,7 @@ function PlanOptions(props: Readonly<{ options: readonly PlanCardOption[]; testI
                     </HappierPressable>
                 ) : <View key={option.id} style={styles.optionRow}>{row}</View>;
             }) : null}
-        </View>
+        </PlanCardRule>
     );
 }
 
@@ -405,7 +407,7 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; onChange: (upd
                         onPress={() => onChange(current => ({ ...current, watchOut: current.watchOut.filter((_, at) => at !== index) }))} />
                 </View>
             ))}
-            <View style={[styles.section, styles.ruled]}>
+            <PlanCardRule style={styles.section}>
                 <View style={styles.markRow}>
                     <View style={styles.mark}><Icon name="target" size={MARK_PX} color={theme.colors.text.secondary} /></View>
                     <Text style={styles.quiet}>{t('session.planOutput.howWeKnow')}</Text>
@@ -427,7 +429,7 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; onChange: (upd
                             onChange(current => ({ ...current, checks: [...current.checks, check] }));
                         }} />
                 </View>
-            </View>
+            </PlanCardRule>
         </>
     );
 }
@@ -500,7 +502,7 @@ function PlanFooter(props: Readonly<{
                 <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={state.kind === 'notSent' ? styles.attention : styles.quiet}>{note}</Text>
             ) : null}
             {hasActions ? (
-                <View style={[styles.footer, edit ? styles.footerFromWords : null]}>
+                <View style={[styles.footer, phone ? styles.footerPhone : null, edit ? styles.footerFromWords : null]}>
                     {edit}
                     {words}
                     {decline}
@@ -546,7 +548,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     stepWords: { gap: theme.space.s2 },
     stepTitle: { color: theme.colors.text.primary, ...Typography.variant('label') },
     section: { gap: theme.space.s8 },
-    ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default, paddingTop: theme.space.s12 },
     optionRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, minHeight: 28 },
     optionLabel: { width: 150 },
     wrap: { flexWrap: 'wrap' },
@@ -560,7 +561,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginTop: -theme.space.s8, paddingTop: theme.space.s8, paddingBottom: CARD_PADDING_PX, backgroundColor: theme.colors.edge.cardFill,
         borderBottomLeftRadius: SURFACE_CARD_RADIUS_PX, borderBottomRightRadius: SURFACE_CARD_RADIUS_PX,
     },
-    answersPhone: { paddingLeft: 14, paddingRight: theme.space.s10, paddingBottom: theme.space.s10 },
+    answersPhone: { paddingLeft: theme.space.s12, paddingRight: theme.space.s8, paddingBottom: theme.space.s10 },
+    footerPhone: { columnGap: theme.space.s6 },
     phoneState: { color: theme.colors.text.secondary, ...Typography.variant('meta') },
     editRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     editSteps: { gap: theme.space.s12 },

@@ -7,6 +7,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { PlanCardRule } from './PlanCardRule';
 import type { PlanTaskSaveState } from './planTaskSaveState';
 
 type Line = Readonly<{ icon: IconName; title: string; detail?: string }>;
@@ -71,8 +72,9 @@ export function PlanTaskSave(props: Readonly<{
         ? <RoundButton testID={`${testID}-open`} size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={props.onOpen} /> : null;
     const again = (state.kind === 'absent' || state.kind === 'refused') && props.onSave
         ? <RoundButton testID={`${testID}-again`} size="small" display="secondary" title={t('session.planOutput.saveTasks')} action={async () => { await props.onSave?.(); }} /> : null;
+    const Row = props.flat ? View : PlanCardRule;
     return (
-        <View testID={testID} style={[styles.row, props.flat ? styles.flat : null]}>
+        <Row testID={testID} style={styles.row}>
             <View style={styles.words}>
                 <View style={styles.mark}><Icon name={line.icon} size={16} color={theme.colors.text.secondary} /></View>
                 <View accessibilityLiveRegion="polite" style={styles.text}>
@@ -81,7 +83,7 @@ export function PlanTaskSave(props: Readonly<{
                 </View>
             </View>
             {check || again || compare || saveAsNew || open ? <View style={styles.actions}>{check}{again}{compare}{saveAsNew}{open}</View> : null}
-        </View>
+        </Row>
     );
 }
 
@@ -90,7 +92,7 @@ export function PlanTasksNotSent({ onSendAgain }: Readonly<{ onSendAgain: () => 
     const styles = stylesheet;
     const { theme } = useUnistyles();
     return (
-        <View testID="plan-task-links" style={styles.row}>
+        <PlanCardRule testID="plan-task-links" style={styles.row}>
             <View style={styles.words}>
                 <View style={styles.mark}><Icon name="warning-circle" size={16} color={theme.colors.text.secondary} /></View>
                 <View accessibilityLiveRegion="polite" style={styles.text}>
@@ -100,14 +102,13 @@ export function PlanTasksNotSent({ onSendAgain }: Readonly<{ onSendAgain: () => 
             <View style={styles.actions}>
                 <RoundButton testID="plan-task-links-retry" size="small" display="secondary" title={t('session.pendingMessages.actions.sendAgain')} onPress={onSendAgain} />
             </View>
-        </View>
+        </PlanCardRule>
     );
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
     // Buttons stand beside the words and move below them where the card is narrow.
-    row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s10, paddingTop: theme.space.s10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
-    flat: { paddingTop: 0, borderTopWidth: 0 },
+    row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s10 },
     words: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10, flexGrow: 1, flexShrink: 1, flexBasis: 220 },
     mark: { width: 16, minHeight: 20, alignItems: 'center', justifyContent: 'center' },
     text: { flex: 1, minWidth: 0, gap: theme.space.s2 },
