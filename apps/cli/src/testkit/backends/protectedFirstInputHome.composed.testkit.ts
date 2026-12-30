@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { expect, vi } from 'vitest';
-import { buildTrustedHostSessionInputAdmissionV1, FeaturesResponseSchema,
+import { FeaturesResponseSchema,
     SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema,
@@ -23,6 +23,7 @@ import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import { buildHostCallerSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { logger } from '@/ui/logger';
 import { materializeNextPendingQueueV2Message } from '@/api/session/pendingQueueV2Transport';
@@ -74,6 +75,7 @@ import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/
 import { registerSessionTurnMutationRoute } from '../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute';
 import { registerSessionMessageRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { artifactsRoutes } from '../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
 import { registerSessionPatchRoute } from '../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionCreateOrLoadRoute } from '../../../../server/sources/app/api/routes/session/registerSessionCreateOrLoadRoute';
@@ -106,8 +108,10 @@ type ProtectedSessionStart = (input: Readonly<{
 }>) => Promise<Readonly<{ session: SessionCreateOrLoadResult; initialInputLocalId: string }>>;
 
 /** Real Home storage and Session socket handlers, with a loopback Home for signed Start. */
-export async function createProtectedFirstInputHomeHarness() {
-    const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-protected-first-input-', initAuth: true });
+export async function createProtectedFirstInputHomeHarness({ artifactPublication = false }: Readonly<{ artifactPublication?: boolean }> = {}) {
+    const harness = await createLightSqliteHarness({
+        tempDirPrefix: 'happier-protected-first-input-', initAuth: true, initEncrypt: artifactPublication,
+    });
     return {
         close: () => harness.close(),
         async createSession(text: string, options: Readonly<{
@@ -352,7 +356,7 @@ export async function createProtectedFirstInputHomeHarness() {
             }
             const localId = initialInputLocalId ?? randomUUID();
             const serverSocket = startedPublisher ?? await registerPublisher(sessionId);
-            const admission = buildTrustedHostSessionInputAdmissionV1('ui');
+            const admission = buildHostCallerSessionInputAdmissionV1({ surface: 'ui', authority: 'present_user', descendant: false });
             const enqueueViaAccountHttp = options.enqueueViaAccountHttp === true;
             const enqueue = async (inputId = localId, inputText = text, options?: {
                 actorAccountId?: string;
@@ -437,6 +441,7 @@ export async function createProtectedFirstInputHomeHarness() {
             registerSessionMessageRoutes(pendingApp);
             registerSessionTurnMutationRoute(pendingApp);
             registerAccountEncryptionRoutes(pendingApp);
+            if (artifactPublication) artifactsRoutes(pendingApp);
             registerSessionPatchRoute(pendingApp);
             if (encryption) registerSessionListingRoutes(pendingApp);
             await pendingApp.ready();
@@ -479,6 +484,11 @@ export async function createProtectedFirstInputHomeHarness() {
                         isAxiosError: true, response: { status: response.statusCode },
                     });
                 }
+                if (artifactPublication && pathname === '/v1/artifacts') {
+                    const response = await injectJson(pendingApp, { method: 'POST', url: pathname,
+                        headers: { authorization: String(args[0]?.headers?.Authorization) }, payload });
+                    return { status: response.statusCode, data: response.json() };
+                }
                 if (!priorPost) throw new Error(`Unexpected Pending POST ${pathname}`);
                 return await priorPost(url, payload, ...args);
             });
@@ -514,11 +524,19 @@ export async function createProtectedFirstInputHomeHarness() {
                     });
                     return { status: response.statusCode, data: response.json() };
                 }
+                if (artifactPublication && pathname.startsWith('/v1/artifacts/')) {
+                    const { pathname, search } = new URL(String(url));
+                    const response = await pendingApp.inject({ method: 'GET', url: pathname + search,
+                        headers: { authorization: String(args[0]?.headers?.Authorization) } });
+                    return { status: response.statusCode, data: response.json() };
+                }
                 if (!priorGet) throw new Error(`Unexpected Pending GET ${pathname}`);
                 return await priorGet(url, ...args);
             });
             vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({
-                features: { sharing: { pendingQueueV2: { enabled: true } } }, capabilities: {
+                features: { sharing: { pendingQueueV2: { enabled: true } },
+                    ...(artifactPublication ? { sessions: { enabled: true } } : {}) }, capabilities: {
+                    ...(artifactPublication && terminalBinding ? { serverIdentity: { serverIdentityId: terminalBinding.homeId } } : {}),
                     session: { pendingInput: { protocolVersion: 5 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } },
                 },
             })));

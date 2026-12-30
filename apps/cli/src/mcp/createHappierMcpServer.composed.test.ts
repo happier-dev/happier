@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -43,7 +44,7 @@ import { createCommittedContributedActionDefinitionLister, createCommittedContri
 import { createDaemonPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -102,6 +103,11 @@ import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester'
 import { buildPiRpcArgs } from '../../../../packages/plugins/pi/src/agent/runtime/rpc/args';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
+import { withCodexEngine } from '@/testkit/engines/codex';
+import { openSession } from '@/testkit/engines/host';
 
 // The native socket fixture owns TMPDIR. Isolate only its OS-user startup
 // lock from running native Agents, preserving the real lock and JSON-RPC path.
@@ -2319,6 +2325,79 @@ describe('createHappierMcpServer real host admission', () => {
       await daemon.close();
     }
   });
+
+  it.each(['colleague', 'owner'] as const)('commits the workspace file returned for the %s through MCP', sender =>
+    withCodexEngine(async engine => {
+      const home = await createProtectedFirstInputHomeHarness({ artifactPublication: true });
+      try {
+        const input = 'Return the report in result.md';
+        const stored = await home.createSession(input, {
+          enqueueImmediately: false, enqueueViaAccountHttp: true, pairedTerminal: true,
+          metadata: { path: engine.cwd },
+        });
+        try {
+          const file = { kind: 'workspace_file', sessionId: stored.sessionId, path: 'result.md' } as const;
+          await updateMachineRegistration(() => ({ machineId: stored.machineId, accountId: stored.accountId }));
+          await writeFile(join(engine.cwd, file.path), '# Report\n');
+          const inputId = await (sender === 'colleague' ? stored.enqueueSharedInput(input) : stored.enqueueOwnerInput(input));
+          const conversation = await openSession(engine, null, undefined, undefined, stored);
+          try {
+            await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining(input)]));
+            const inputRow = (await stored.readTranscript()).find(row => row.localId === inputId);
+            const actorAccountId = inputRow?.inputAdmissionReceipt?.actorAccountId;
+            expect(actorAccountId).toEqual(expect.any(String));
+            expect(actorAccountId === stored.accountId).toBe(sender === 'owner');
+            expect(conversation.readActiveTurnAdmissionWitness()?.actionRequestAttributionV1?.requester?.accountId).toBe(actorAccountId);
+
+            const runner = applyRunnerMcpSessionContext(stored.client, {
+              getActiveTurnAdmissionWitness: conversation.readActiveTurnAdmissionWitness,
+            });
+            await withMcpClient(createHappierMcpServer(runner, {
+              authorityScope: 'account', credentials: stored.credentials,
+              actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+                accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
+                  approvalWaivedSurfaces: { [SESSION_UPDATE_POST_ACTION_ID_V1]: ['agent'] } } }),
+              }),
+            }), async client => {
+              const summary = 'Returned a report';
+              const response = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+                arguments: { actionId: SESSION_UPDATE_POST_ACTION_ID_V1, input: { summary, deliverables: [file] } } }));
+              const reply = response.content.find(item => item.type === 'text');
+              if (!reply || reply.type !== 'text') throw new Error('Missing MCP Action result');
+              expect(response.isError, reply.text).toBe(false);
+              const result: unknown = JSON.parse(reply.text);
+              expect(result).toMatchObject({ persisted: true, sessionId: stored.sessionId, localId: expect.any(String) });
+              if (!result || typeof result !== 'object' || !('localId' in result)) throw new Error('Missing committed report id');
+              const committed = (await stored.readTranscript()).filter(row => row.localId === result.localId);
+              const createdIds = vi.mocked(axios.post).mock.calls
+                .filter(([url]) => new URL(url).pathname === '/v1/artifacts')
+                .map(([, body]) => body.id);
+              const [artifactId] = createdIds;
+              const deliverable = sender === 'colleague'
+                ? { ...file, notKept: { code: 'permission_denied' } }
+                : { kind: 'artifact', artifactId: expect.any(String), bodyVersion: 1, sourcePath: file.path };
+              expect({ committed, createdIds }).toMatchObject({
+                committed: [{ content: { t: 'plain', v: {
+                  role: 'agent', content: { type: 'event', data: { type: 'worker-report', summary,
+                    deliverables: [sender === 'owner' && artifactId ? { ...deliverable, artifactId } : deliverable] } },
+                } } }],
+                createdIds: sender === 'colleague' ? [] : [expect.any(String)],
+              });
+            });
+          } finally {
+            try {
+              if (engine.vendor.prompts.length > 0) await engine.vendor.finishTurn();
+            } finally {
+              await conversation.dispose();
+            }
+          }
+        } finally {
+          await stored.close();
+        }
+      } finally {
+        await home.close();
+      }
+    }), 120_000);
 
   it.each([
     { asks: 'nothing', actions: {}, waived: true, run: false, posts: true },
