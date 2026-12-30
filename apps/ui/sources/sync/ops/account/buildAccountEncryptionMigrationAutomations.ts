@@ -31,6 +31,7 @@ import { encodeAutomationTemplateForTransport, resolveAutomationTemplatePayload,
     AUTOMATION_TEMPLATE_ENVELOPE_KIND } from '@/sync/domains/automations/automationTemplateTransport';
 import { AutomationTemplateEncryptionMaterialUnavailableError } from '@/sync/domains/automations/automationTemplateAvailability';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import type { InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
 
 type MigrationTemplateSession = Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>;
 type MigrationTemplateSessionResolver = (sessionId: string) => Promise<MigrationTemplateSession | null>;
@@ -84,10 +85,25 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     target?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AdmittedAccountWritePolicy }>;
     historicalMaterial?: AccountScopedContentCryptoMaterial;
     resolveSession?: MigrationTemplateSessionResolver;
+    brokerReviewMigration?: Readonly<{ source: AccountScopedStorageContext; plainAuthority: InstalledBrokerJobAuthority }>;
 }>): Promise<string> {
     const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext);
     if (observationOnly) {
         const templateVersion = observationOnly.templateVersion + 1;
+        if (observationOnly.brokerDelivery && observationOnly.brokerDeliveryReview !== undefined) {
+            if (!params.brokerReviewMigration || (params.toMode === 'e2ee' && !params.target)) {
+                throw new AutomationTemplateEncryptionMaterialUnavailableError();
+            }
+            const { resealHostedDataViewBrokerReview } = await import('@/sync/domains/workflows/hostedDataViewDeliveryBroker');
+            const brokerDeliveryReview = await resealHostedDataViewBrokerReview({
+                brokerDelivery: observationOnly.brokerDelivery,
+                review: observationOnly.brokerDeliveryReview,
+                ...params.brokerReviewMigration,
+                target: params.target ? { mode: 'e2ee', ...params.target } : { mode: 'plain' },
+            });
+            const { brokerDeliveryReview: _sourceReview, ...definition } = observationOnly;
+            return JSON.stringify({ ...definition, templateVersion, ...(brokerDeliveryReview === null ? {} : { brokerDeliveryReview }) });
+        }
         if (params.toMode === 'e2ee') {
             const { hostedDataViewAlert: _alert, hostedDataViewDigest: _digest, ...publicObservation } = observationOnly;
             return JSON.stringify({ ...publicObservation, templateVersion });
@@ -197,6 +213,7 @@ type AutomationMigrationPrerequisites = Readonly<{
     accountId: string; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee';
     sourceStorage: AccountScopedStorageContext; targetCredentials: AuthCredentials | null;
     sourceCredentials?: AuthCredentials; sourceContentKeyFingerprint?: string | null;
+    plainBrokerReviewAuthority?: InstalledBrokerJobAuthority;
     targetWritePolicy?: AdmittedAccountWritePolicy;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     targetRecipientHomeId?: string;
@@ -305,6 +322,9 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
                 return opened?.value ?? null;
             } : undefined,
             target, historicalMaterial: sourceMaterial ?? undefined, resolveSession,
+            ...(params.plainBrokerReviewAuthority ? { brokerReviewMigration: {
+                source: params.sourceStorage, plainAuthority: params.plainBrokerReviewAuthority,
+            } } : {}),
         });
     /** A Run keeps the input it started with: a Workflow envelope, an Action recipe, or the template of a 0.2 schedule. */
     const convertExecutionInput = async (runId: string, serialized: string | null): Promise<string | null> => {

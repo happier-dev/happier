@@ -322,11 +322,14 @@ export async function disarmHostedDataViewTriggers(
     removesEffect: (triggerId: string) => boolean,
     operation: Operation,
 ) {
-    const affected = definition.triggers.filter(trigger => trigger.kind === 'schedule' && trigger.enabled && removesEffect(trigger.id));
-    if (affected.length === 0) return;
     const { brokerDelivery, brokerDeliveryReview } = definition.observationOnly ?? {};
+    const missingReview = brokerDelivery !== undefined && brokerDeliveryReview === undefined;
+    const affected = definition.triggers.filter(trigger =>
+        trigger.kind === 'schedule' && (trigger.enabled || missingReview) && removesEffect(trigger.id));
+    if (affected.length === 0) return;
     if (brokerDelivery) {
-        if (!brokerDeliveryReview || affected.length !== 1) brokerRefusal('data_view_rearm_required');
+        if (!brokerDeliveryReview) return { brokerPermissionWithdrawal: 'not_withdrawn' } as const;
+        if (affected.length !== 1) brokerRefusal('data_view_rearm_required');
         const { accountLifetime, signal } = operation;
         const { scope } = accountLifetime;
         const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
@@ -359,7 +362,8 @@ export async function disarmHostedDataViewBrokerForArtifact(artifactId: string, 
             signal?.throwIfAborted();
             for (const definition of page.automations) {
                 if (definition.hostedDataViewArtifactId !== artifactId) brokerRefusal('broker_scope_mismatch');
-                await disarmHostedDataViewTriggers(definition, () => true, operation);
+                const receipt = await disarmHostedDataViewTriggers(definition, () => true, operation);
+                if (receipt?.brokerPermissionWithdrawal === 'not_withdrawn') brokerRefusal('data_view_rearm_required');
             }
             cursor = page.nextCursor;
         } while (cursor !== null);

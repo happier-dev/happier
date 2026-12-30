@@ -51,7 +51,7 @@ import {
   type WorkflowTriggerUpdateRequestV1, type WorkflowTriggerRemoveRequestV1,
   type WorkflowTriggerSetV1,
   type WorkflowTriggerWriteResultV1Schema,
-  type WorkflowTriggerListResultV1Schema, type WorkflowTriggerRemoveResultV1Schema,
+  type BrokerPermissionWithdrawal, type WorkflowTriggerListResultV1Schema, type WorkflowTriggerRemoveResultV1Schema,
   type SessionTriggerListResultV1Schema,
   SessionTriggerListRequestV1Schema, SessionTriggerAddRequestV1Schema,
   SessionTriggerRemoveRequestV1Schema,
@@ -176,6 +176,7 @@ type WorkflowTriggerListRow = AutomationDefinitionDisplayRowV1<AutomationDefinit
 type WorkflowTriggerWrittenRow = AutomationDefinitionDetail & Readonly<{
   /** Custody saved by the Account host during this write. */
   savedArmedWorkflow?: ArmedWorkflowVersionsV1;
+  brokerPermissionWithdrawal?: BrokerPermissionWithdrawal;
 }>;
 
 export type WorkflowTriggerAutomationOperations = Readonly<{
@@ -191,7 +192,7 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
     current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal, caller?: Caller,
     preserveExistingCustody?: boolean) => Promise<WorkflowTriggerWrittenRow>;
-  delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse>;
+  delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse & Readonly<{ brokerPermissionWithdrawal?: BrokerPermissionWithdrawal }>>;
   runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId' | 'scheduledSocialDraftRevision'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1;
     socialBrokerPress?: import('../../broker/brokerJobV1.js').SignedBrokerPressV1 }>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
@@ -1895,7 +1896,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const trigger = triggerId ? row.triggers.find((item) => item.id === triggerId) : undefined;
     const managedGithubRepositoryHook = row.managedGithubRepositoryHooks?.find(item => item.triggerId === triggerId)?.result;
     const managedSep3415Webhook = row.managedSep3415Webhooks?.find(item => item.triggerId === triggerId)?.result;
+    const { brokerPermissionWithdrawal } = row;
     const receipt = withManagedWebhookRemovalWarning({ ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
+      ...(brokerPermissionWithdrawal ? { brokerPermissionWithdrawal } : {}),
       ...(managedSep3415Webhook ? { managedSep3415Webhook } : {}),
       ...(triggerId ? { triggerId } : {}), ...(trigger ? { triggerRevision: trigger.revision } : {}) },
       row.managedGithubRepositoryHookRemovalError);
@@ -3401,7 +3404,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         await withdrawPrivateGscSchedule(current.context.brokerGscSchedule, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
       }
       const deleted = await deps.automations.delete(row.id, row, caller?.signal);
+      const { brokerPermissionWithdrawal } = deleted;
       const result = withManagedWebhookRemovalWarning({ automationId: row.id, deleted: true as const,
+        ...(brokerPermissionWithdrawal ? { brokerPermissionWithdrawal } : {}),
         ...(deleted.removedRevision === undefined ? {} : { removedRevision: deleted.removedRevision }) },
         deleted.managedGithubRepositoryHookRemovalError);
       try {

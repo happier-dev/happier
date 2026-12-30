@@ -438,9 +438,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         }
 
         if (nextMode === 'e2ee') refuseEncryptionWithoutAccountKey({ credentials, currentness });
-        const expectedAudience = nextMode === 'e2ee'
-            ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })
-            : null;
+        const homeAudience = resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId });
+        const expectedAudience = nextMode === 'e2ee' ? homeAudience : null;
         const readArtifactRecipients = createArtifactAccessApi(credentials, { request: homeRequest }).readRecipients;
         const artifactCensuses = new Map<string, Awaited<ReturnType<typeof readArtifactRecipients>>>();
         let ownedMachines: ReturnType<typeof fetchLiveOwnedMachineRows> | undefined;
@@ -936,6 +935,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 reviewCommentsInventory,
                 sessionOrganizationInventory,
                 automationsInventory,
+                plainBrokerReviewAuthority: {
+                    homeId: homeAudience?.serverIdentityId, accountId, credentials,
+                    isCurrent: capturedRequest.isCurrent, signal: params.signal,
+                },
                 privateLabels: privateLabelsInventory,
                 managedMachinePresetsInventory,
                 resolveSession: async sessionId => sessionModes.get(sessionId) ?? null,
@@ -1143,8 +1146,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             });
         requireCurrentScope();
         // The person's own computers and other devices go on by this statement; the Home can't make one.
-        const encryptionOffHomeId = nextMode === 'plain'
-            ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })?.serverIdentityId : undefined;
+        const encryptionOffHomeId = nextMode === 'plain' ? homeAudience?.serverIdentityId : undefined;
         const encryptionOffAtMs = encryptionOffHomeId && sourceStorage.mode === 'e2ee' && holdsAccountE2eeMaterial(credentials)
             ? Math.max(Date.now(), (credentials.encryptionOffAtMs ?? -1) + 1) : undefined;
         if (encryptionOffHomeId && encryptionOffAtMs !== undefined && sourceStorage.mode === 'e2ee') {

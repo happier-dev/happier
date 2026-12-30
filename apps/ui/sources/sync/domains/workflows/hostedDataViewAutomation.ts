@@ -80,6 +80,7 @@ type BrokerAttempt = Readonly<{
     target: AutomationCloudDataViewTarget;
     prepared: Awaited<ReturnType<typeof prepareHostedDataViewBrokerDelivery>>;
     predecessor?: BrokerReportPermission;
+    rearmReceipt?: BrokerReportRearmReceipt;
 }>;
 type BoundBroker = Parameters<typeof prepareHostedDataViewBrokerDelivery>[0];
 
@@ -607,46 +608,39 @@ function readHostedScheduleTrigger(definition: Awaited<ReturnType<typeof reviewH
     return trigger;
 }
 
-async function withBrokerReportReview<T>(
-    target: HostedDataViewAutomationTarget, operation: ViewOperation,
-    use: (review: Readonly<{
-        definition: Awaited<ReturnType<typeof reviewHostedDataViewTriggerSet>>;
-        trigger: ReturnType<typeof readHostedScheduleTrigger>;
-        delivery: Extract<NonNullable<Awaited<ReturnType<typeof reviewHostedDataViewTriggerSet>>['hostedDataViewDeliveryReview']>, { kind: 'broker_delivery' }>;
-        selection: Awaited<ReturnType<typeof readHostedDataViewBrokerReview>>;
-        account: LazyActionAccountContext;
-        broker: BoundBroker;
-    }>) => Promise<T>,
-    saved?: Readonly<{
-        definition: Awaited<ReturnType<typeof reviewHostedDataViewTriggerSet>>;
-        trigger: ReturnType<typeof readHostedScheduleTrigger>;
-    }>,
+async function withBrokerReportAccount<T>(operation: ViewOperation,
+    use: (account: LazyActionAccountContext, broker: BoundBroker) => Promise<T>,
 ) {
-    const reviewed = saved?.definition ?? await reviewHostedDataViewTriggerSet(target.automationId, operation);
-    const trigger = saved?.trigger ?? readHostedScheduleTrigger(reviewed, target);
-    const delivery = reviewed.hostedDataViewDeliveryReview;
-    if (delivery?.kind === 'view_changed') brokerRefusal(HOSTED_DATA_VIEW_CREATE_AGAIN);
-    if (delivery?.kind === 'unavailable') brokerRefusal('data_view_needs_new_view');
-    if (delivery?.kind !== 'broker_delivery' || !delivery.brokerDeliveryReview) brokerRefusal('data_view_rearm_required');
     const { accountLifetime, signal } = operation;
     const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
     try {
         const custody = bindUiBrokerAccount(account, signal);
         if (custody.kind !== 'bound') brokerRefusal('broker_scope_mismatch');
-        const selection = await readHostedDataViewBrokerReview(custody.broker, delivery.brokerDelivery, delivery.brokerDeliveryReview,
-            { automationId: target.automationId, triggerId: trigger.id, artifactId: target.artifactId, target: delivery.target });
-        return await use({ definition: reviewed, trigger, delivery, selection, account, broker: custody.broker });
+        return await use(account, custody.broker);
     } finally {
         account.dispose();
     }
 }
 
-export function readHostedDataViewScheduleEdit(target: HostedDataViewAutomationTarget, operation: ViewOperation) {
-    return withBrokerReportReview(target, operation, async ({ definition, trigger, selection }) => ({
-        revision: definition.revision, enabled: definition.enabled && trigger.enabled,
-        trigger, delivery: selection.delivery,
-    }));
+export async function readHostedDataViewScheduleEdit(target: HostedDataViewAutomationTarget, operation: ViewOperation) {
+    const definition = await reviewHostedDataViewTriggerSet(target.automationId, operation);
+    const trigger = readHostedScheduleTrigger(definition, target);
+    const delivery = definition.hostedDataViewDeliveryReview;
+    if (delivery?.kind === 'view_changed') brokerRefusal(HOSTED_DATA_VIEW_CREATE_AGAIN);
+    if (delivery?.kind === 'unavailable') brokerRefusal('data_view_needs_new_view');
+    const schedule = { revision: definition.revision, enabled: definition.enabled && trigger.enabled, trigger };
+    if (!delivery && definition.observationOnly?.brokerDelivery && !definition.observationOnly.brokerDeliveryReview) {
+        return { ...schedule, kind: 'rearm_required' as const };
+    }
+    if (delivery?.kind !== 'broker_delivery') brokerRefusal('data_view_rearm_required');
+    return withBrokerReportAccount(operation, async (_account, broker) => {
+        const selection = await readHostedDataViewBrokerReview(broker, delivery.brokerDelivery, delivery.brokerDeliveryReview,
+            { automationId: target.automationId, triggerId: trigger.id, artifactId: target.artifactId, target: delivery.target });
+        return { ...schedule, kind: 'ready' as const, delivery: selection.delivery };
+    });
 }
+
+type BrokerReportRearmReceipt = Readonly<{ saved: true; brokerPermissionWithdrawal: 'not_withdrawn' }>;
 
 export async function renewHostedDataViewAutomation(
     target: HostedDataViewAutomationTarget,
@@ -659,7 +653,7 @@ export async function renewHostedDataViewAutomation(
         overlapPolicy?: ScheduleTrigger['overlapPolicy'];
         name?: string;
     }>,
-): Promise<boolean> {
+): Promise<boolean | BrokerReportRearmReceipt> {
     requireInstalledDataViewBrokerClient(operation);
     if (draft.arm && draft.enrollment) {
         return await armCommittedHostedSchedule(draft, operation, draft.arm, draft.enrollment);
@@ -673,15 +667,18 @@ export async function renewHostedDataViewAutomation(
     const { kind, schedule, overlapPolicy } = scheduleTrigger;
     const identity = { automationId: target.automationId, triggerId: scheduleTrigger.id };
     const delivery = definition.hostedDataViewDeliveryReview;
-    if (!delivery) brokerRefusal('data_view_rearm_required');
-    if (delivery.kind === 'view_changed') brokerRefusal(HOSTED_DATA_VIEW_CREATE_AGAIN);
-    if (delivery.kind === 'unavailable') brokerRefusal('data_view_needs_new_view');
+    const observation = definition.observationOnly;
+    const missingReviewPin = !delivery && !observation?.brokerDeliveryReview ? observation?.brokerDelivery : undefined;
+    if (!delivery && (!missingReviewPin || !edit)) brokerRefusal('data_view_rearm_required');
+    if (delivery?.kind === 'view_changed') brokerRefusal(HOSTED_DATA_VIEW_CREATE_AGAIN);
+    if (delivery?.kind === 'unavailable') brokerRefusal('data_view_needs_new_view');
     const activate = enable && (!definition.enabled || !scheduleTrigger.enabled);
-    if (delivery.kind === 'broker_delivery') {
+    const brokerReview = delivery?.kind === 'broker_delivery' ? delivery : undefined;
+    const currentBrokerPin = brokerReview?.brokerDelivery ?? missingReviewPin;
+    if (currentBrokerPin) {
         const { accountLifetime, signal } = operation;
-        const brokerDeliveryReview = delivery.brokerDeliveryReview;
-        if (!brokerDeliveryReview) brokerRefusal('data_view_rearm_required');
-        return withBrokerReportReview(target, operation, async ({ account, broker, selection }) => {
+        return withBrokerReportAccount(operation, async (account, broker) => {
+            if (currentBrokerPin.brokerId !== broker.pin.brokerId) brokerRefusal('broker_scope_mismatch');
             const withdraw = ({ brokerDelivery, brokerDeliveryReview }: BrokerReportPermission,
                 withdrawalTarget?: Parameters<typeof withdrawHostedDataViewBrokerDelivery>[5]) =>
                 withdrawHostedDataViewBrokerDelivery(broker, account.accountId, brokerDelivery, brokerDeliveryReview, identity, withdrawalTarget);
@@ -689,29 +686,31 @@ export async function renewHostedDataViewAutomation(
             if (staged) {
                 const subject = staged.prepared.enrollment.permission.subject;
                 if (subject.kind !== 'schedule') brokerRefusal('data_view_rearm_required');
-                if (matchesBrokerReportPermission(delivery.brokerDelivery, staged.prepared.brokerDelivery)) {
+                if (matchesBrokerReportPermission(currentBrokerPin, staged.prepared.brokerDelivery)) {
                     if (scheduleTrigger.revision !== subject.triggerRevision) brokerRefusal('workflow_outcome_unresolved');
                     if (staged.predecessor) await withdraw(staged.predecessor).catch(reportBrokerCleanupFailure);
-                    if (definition.enabled && scheduleTrigger.enabled) return true;
+                    if (definition.enabled && scheduleTrigger.enabled) return staged.rearmReceipt ?? true;
                     draft.brokerAttempt = null;
-                } else if (staged.predecessor && scheduleTrigger.revision >= subject.triggerRevision) {
+                } else if ((staged.predecessor || staged.rearmReceipt) && scheduleTrigger.revision >= subject.triggerRevision) {
                     draft.brokerAttempt = null;
                     await withdraw(staged.prepared, 'candidate').catch(reportBrokerCleanupFailure);
                 }
             }
 
             if (edit && definition.revision !== edit.expectedRevision) brokerRefusal('currentness_conflict');
+            const selection = brokerReview && await readHostedDataViewBrokerReview(broker,
+                brokerReview.brokerDelivery, brokerReview.brokerDeliveryReview, { ...identity, artifactId: target.artifactId, target: brokerReview.target });
             const nextSchedule = edit?.schedule ?? schedule;
-            const nextDelivery = edit ? draft.delivery : selection.delivery;
-            const privateCheck = selection.delivery.kind === 'alert' && !selection.delivery.destination;
-            if (!nextDelivery || nextDelivery.kind !== selection.delivery.kind
+            const nextDelivery = edit ? draft.delivery : selection?.delivery;
+            const privateCheck = nextDelivery?.kind === 'alert' && !nextDelivery.destination;
+            if (!nextDelivery || (selection && nextDelivery.kind !== selection.delivery.kind)
                 || (edit && !privateCheck && (schedule.kind === 'once' || nextSchedule.kind === 'once'))) {
                 brokerRefusal('data_view_rearm_required');
             }
             const cadenceChanged = !sameStrictJsonValue(nextSchedule, schedule);
             const nextOverlap = edit?.overlapPolicy ?? overlapPolicy;
-            const name = privateCheck ? edit?.name?.trim() || selection.name : undefined;
-            if (edit && !cadenceChanged && nextOverlap === overlapPolicy && name === selection.name
+            const name = privateCheck ? edit?.name?.trim() || selection?.name : undefined;
+            if (edit && selection && !cadenceChanged && nextOverlap === overlapPolicy && name === selection.name
                 && sameStrictJsonValue(nextDelivery, selection.delivery)) return true;
             const startsAt = nextSchedule.kind === 'once' ? nextSchedule.scheduledAt
                 : draft.brokerAttempt?.reviewed.startsAt
@@ -720,11 +719,13 @@ export async function renewHostedDataViewAutomation(
             const triggerRevision = scheduleTrigger.revision + 1;
             const attempt = await prepareBrokerReportAttempt(draft, identity, triggerRevision,
                 nextDelivery, { schedule: nextSchedule, startsAt }, account, broker, operation,
-                { target: delivery.target, stop: selection.stop, keepSelectedCredential: edit !== undefined }, name);
+                brokerReview && selection ? { target: brokerReview.target, stop: selection.stop, keepSelectedCredential: edit !== undefined } : undefined, name);
             if (!attempt) return false;
             const { prepared } = attempt;
-            const predecessor = { brokerDelivery: delivery.brokerDelivery, brokerDeliveryReview };
-            draft.brokerAttempt = { ...attempt, predecessor };
+            const predecessor = brokerReview && { brokerDelivery: brokerReview.brokerDelivery, brokerDeliveryReview: brokerReview.brokerDeliveryReview };
+            const rearmReceipt: BrokerReportRearmReceipt | undefined = missingReviewPin
+                ? { saved: true, brokerPermissionWithdrawal: 'not_withdrawn' } : undefined;
+            draft.brokerAttempt = { ...attempt, predecessor, rearmReceipt };
             await enrollHostedDataViewBrokerDelivery(broker, prepared);
             const result = await finishBrokerScheduleReplacement({
                 async write() {
@@ -764,14 +765,14 @@ export async function renewHostedDataViewAutomation(
                     draft.brokerAttempt = null;
                     await withdraw(prepared, 'candidate');
                 },
-                withdrawPredecessor: () => withdraw(predecessor),
+                withdrawPredecessor: predecessor ? () => withdraw(predecessor) : undefined,
                 onCleanupFailure: reportBrokerCleanupFailure,
             });
             if (result.cleanupFailure) reportBrokerCleanupFailure();
-            return true;
-        }, { definition, trigger: scheduleTrigger });
+            return rearmReceipt ?? true;
+        });
     }
-    if (edit) brokerRefusal('data_view_rearm_required');
+    if (!delivery || edit) brokerRefusal('data_view_rearm_required');
     const startsAt = schedule.kind === 'once' ? schedule.scheduledAt : activate
         ? await previewRecurringStart(schedule, operation) : scheduleTrigger.nextRunAt;
     if (startsAt == null) brokerRefusal('data_view_rearm_required');

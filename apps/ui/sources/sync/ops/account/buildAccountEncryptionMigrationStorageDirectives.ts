@@ -890,6 +890,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         sessionOrganizationInventory:
             SessionOrganizationAccountEncryptionMigrationInventory;
         automationsInventory?: AccountEncryptionMigrateAutomationsInventoryResponse;
+        plainBrokerReviewAuthority?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['plainBrokerReviewAuthority'];
         targetWritePolicy?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['targetWritePolicy'];
         resolveSession?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['resolveSession'];
         sessionSourceCredentials: AuthCredentials;
@@ -1037,7 +1038,8 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             sourceStorage: sourceAccountStorage, targetCredentials: params.sessionTargetCredentials,
             sourceCredentials: params.sessionSourceCredentials, sourceContentKeyFingerprint: sourceCurrentness?.contentKeyFingerprint,
             targetAccountRecipient: params.targetAccountRecipient, targetRecipientHomeId: params.targetRecipientHomeId,
-            targetWritePolicy: params.targetWritePolicy, resolveSession: params.resolveSession })
+            targetWritePolicy: params.targetWritePolicy, resolveSession: params.resolveSession,
+            plainBrokerReviewAuthority: params.plainBrokerReviewAuthority })
         : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const savedSecretResources = params.savedSecretResources

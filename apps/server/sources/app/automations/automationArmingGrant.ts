@@ -340,7 +340,7 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
     accountMode: AutomationAccountCurrentnessWitnessV1['mode'];
     observation: AutomationObservationOnlyDefinitionV1;
     target: AutomationCloudDataViewTarget;
-}>): Promise<NonNullable<AutomationDefinitionDetail['hostedDataViewDeliveryReview']>> {
+}>): Promise<AutomationDefinitionDetail['hostedDataViewDeliveryReview']> {
     const { accountId, automationId, target } = input;
     const view = await tx.dataView.findFirst({ where: { accountId, id: target.dataViewId },
         select: { revision: true, sourceKind: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
@@ -349,8 +349,9 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
     if (input.observation.brokerDelivery) {
         if (!current) return { kind: 'view_changed' };
         const { brokerDelivery, brokerDeliveryReview } = input.observation;
-        return view.sourceKind === 'broker_delivery' && brokerDeliveryReview !== undefined
-            ? { kind: 'broker_delivery', target, brokerDelivery, brokerDeliveryReview } : { kind: 'unavailable' };
+        if (view.sourceKind !== 'broker_delivery') return { kind: 'unavailable' };
+        if (brokerDeliveryReview === undefined) return undefined;
+        return { kind: 'broker_delivery', target, brokerDelivery, brokerDeliveryReview };
     }
     const binding = parseHostedDataViewDeliveryBinding(view.sourceRef);
     if (!current && (binding || await isHostedDataViewDeliveryInTx(tx, input))) return { kind: 'view_changed' };

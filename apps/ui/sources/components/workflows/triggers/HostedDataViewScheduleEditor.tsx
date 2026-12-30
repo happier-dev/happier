@@ -19,7 +19,7 @@ import { publishWorkflowTriggerPostWriteFailure } from '../presentation/workflow
 
 import { accountTriggerRemoval, readRecurringDataViewDelivery } from './accountTriggerRows';
 import {
-    HostedDataViewScheduleFields, HostedScheduleResultRow, readHostedScheduleDelivery, type HostedScheduleDeliveryDraft,
+    HostedDataViewScheduleFields, HostedScheduleResultRow, initialHostedScheduleDelivery, readHostedScheduleDelivery, type HostedScheduleDeliveryDraft,
 } from './HostedDataViewScheduleFields';
 import { formatTriggerSetSummary } from './formatTriggerSummary';
 import { readScheduleWhen } from './sessionTriggerForm';
@@ -71,20 +71,22 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
         return () => { retirement.dispose(); controller.abort(); };
     }, [lifetime, automationId, triggerId, artifactId]);
     const saved = read.kind === 'ready' ? read.value : null;
+    const needsRearm = saved?.kind === 'rearm_required';
+    const savedDelivery = saved?.kind === 'ready' ? saved.delivery : undefined;
     // The list already knows this schedule's cadence: it opens the form at once, and only what is sent is read.
     const listed = readRecurringDataViewDelivery(set);
     const savedTrigger = saved?.trigger ?? listed;
     if (!savedTrigger) return null;
     const when = readSavedWhen(savedTrigger);
-    const delivery: HostedScheduleDeliveryDraft | null = edited ?? (saved && {
-        outcome: saved.delivery.kind, destination: saved.delivery.destination ?? null, credential: saved.delivery.credential ?? null,
-        condition: saved.delivery.kind === 'alert' ? saved.delivery.condition : null,
-    });
+    const delivery: HostedScheduleDeliveryDraft | null = edited ?? (savedDelivery ? {
+        outcome: savedDelivery.kind, destination: savedDelivery.destination ?? null, credential: savedDelivery.credential ?? null,
+        condition: savedDelivery.kind === 'alert' ? savedDelivery.condition : null,
+    } : needsRearm ? initialHostedScheduleDelivery : null);
     const selected = delivery ? readHostedScheduleDelivery(delivery) : undefined;
     const enabled = saved?.enabled ?? !isWorkflowLibraryTriggerSetOff(set);
     const refusal = read.kind === 'unavailable' || lifetime === null
         ? formatWorkflowProblemMessage(read.kind === 'unavailable' ? read.error : null, 'schedule') : undefined;
-    const known = saved?.delivery ?? readListedHostedDataViewDelivery(set.observationOnly?.brokerDeliveryReview);
+    const known = savedDelivery ?? readListedHostedDataViewDelivery(set.observationOnly?.brokerDeliveryReview);
     return <TriggerPopover testID="workflows-column-trigger-popover"
         // One form from the first frame. Only a cadence saved since that list was read starts it again.
         key={saved && listed && !sameStrictJsonValue(when, readSavedWhen(listed), { omitUndefinedObjectMembers: true }) ? 'reviewed' : 'listed'}
@@ -99,7 +101,8 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
         readOnly={enabled || refusal !== undefined ? undefined : { notice: t('workflows.triggers.hosted.turnOnToChange'), canTurnOn: true }}
         newTitle={formatTriggerSetSummary([savedTrigger], { offSaidElsewhere: true })}
         setRows={enabled && lifetime && delivery
-            ? <HostedDataViewScheduleFields lifetime={lifetime} artifactId={artifactId} editing draft={delivery} onChange={setEdited} />
+            ? <HostedDataViewScheduleFields lifetime={lifetime} artifactId={artifactId}
+                editing={needsRearm ? undefined : true} draft={delivery} onChange={setEdited} />
             : <>
                 {known ? <HostedScheduleResultRow outcome={known.kind} /> : null}
                 {known && !enabled ? <Item mode="info" title={t('workflows.bi.scheduledDestination')}
@@ -115,10 +118,10 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
             const controller = new AbortController();
             const retirement = lifetime.onRetire(() => controller.abort());
             try {
-                const done = await renewHostedDataViewAutomation({ automationId, triggerId, artifactId }, draft,
+                const receipt = await renewHostedDataViewAutomation({ automationId, triggerId, artifactId }, draft,
                     { accountLifetime: lifetime, signal: controller.signal }, false,
                     { expectedRevision: saved.revision, schedule: trigger.schedule, overlapPolicy: trigger.overlapPolicy });
-                if (!done) return false;
+                if (!receipt) return false;
                 if (lifetime.isCurrent()) onWritten();
             } finally {
                 retirement.dispose();

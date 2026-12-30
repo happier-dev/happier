@@ -1278,9 +1278,9 @@ if (trigger.kind === 'sessionLifecycle') {
         ...(namedSessions.length > 0 ? { namedSessions } : {}) };
     };
   };
-  const commitRequesterScopes = async (
+  const commitRequesterScopes = async <Row extends AutomationDefinitionDetail>(
     previous: ReturnType<typeof requesterScopes>, next: ReturnType<typeof requesterScopes>,
-    write: (armedWorkflow?: ArmedWorkflowVersionsV1, keptGrant?: AutomationKeptStartGrantRequestV1) => Promise<AutomationDefinitionDetail>, beforeWrite?: () => Promise<void>, signal?: AbortSignal,
+    write: (armedWorkflow?: ArmedWorkflowVersionsV1, keptGrant?: AutomationKeptStartGrantRequestV1) => Promise<Row>, beforeWrite?: () => Promise<void>, signal?: AbortSignal,
     kept?: KeptDefinition, preserveExistingCustody = false,
   ) => {
     let armedWorkflow: ArmedWorkflowVersionsV1 | undefined;
@@ -1313,7 +1313,7 @@ if (trigger.kind === 'sessionLifecycle') {
       }
       await beforeWrite?.();
     } catch (error) { await retireRequesterScopes(next, previous, signal, rollback); throw error; }
-    let committed: AutomationDefinitionDetail;
+    let committed: Row;
     try { committed = await write(armedWorkflow, keptGrant); }
     catch (error) {
       if (isConfirmedActionWriteRefusal(error)) await retireRequesterScopes(next, previous, signal, rollback);
@@ -1606,13 +1606,15 @@ if (trigger.kind === 'sessionLifecycle') {
           workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,
           scopeSessionId, fixedMachineId, conversationScope }, preserveExistingCustody);
         await reconcileWebhookPermissions(row, committed, signal);
-        return materializePrivateDetail(committed);
+        const detail = await materializePrivateDetail(committed);
+        const { brokerPermissionWithdrawal } = committed;
+        return brokerPermissionWithdrawal ? { ...detail, brokerPermissionWithdrawal } : detail;
       },
       delete: async (automationId, current, signal) => {
-        if (!params.workflowRequesterCustody && !params.reconcileWebhookPermissions) return params.automations.delete(automationId);
+        if (!params.workflowRequesterCustody && !params.reconcileWebhookPermissions) return params.automations.delete(automationId, current, signal);
         const previous = current ?? await params.automations.get(automationId);
         if (previous) await reconcileWebhookPermissions(previous, null, signal);
-        const result = await params.automations.delete(automationId);
+        const result = await params.automations.delete(automationId, previous ?? undefined, signal);
         if (previous && params.workflowRequesterCustody) await retireRequesterScopes(requesterScopes(previous), [], signal);
         return result;
       },

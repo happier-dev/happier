@@ -780,6 +780,9 @@ export const WorkflowTriggerListResultV1Schema: z.ZodMiniObject<{
     environmentId: WorkflowDeploymentBackupTargetV1Schema.shape.environmentId,
   }))),
 }));
+const brokerPermissionWithdrawalSchema = z.literal('not_withdrawn');
+export type BrokerPermissionWithdrawal = z.output<typeof brokerPermissionWithdrawalSchema>;
+
 export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
     set: typeof WorkflowTriggerSetV1Schema;
     triggerId: zMini.ZodMiniOptional<typeof AutomationTriggerIdSchema>;
@@ -788,6 +791,7 @@ export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
     managedSep3415Webhook: z.ZodMiniOptional<typeof ManagedSep3415WebhookSaveResultV1Schema>;
     postWriteFailure: z.ZodMiniOptional<typeof ActionExecuteFailureSchema>;
     triggerDefinition: z.ZodMiniOptional<typeof WorkflowTriggerEventDefinitionV1Schema>;
+    brokerPermissionWithdrawal: z.ZodMiniOptional<typeof brokerPermissionWithdrawalSchema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   set: WorkflowTriggerSetV1Schema,
   triggerId: zMini.optional(AutomationTriggerIdSchema),
@@ -797,11 +801,13 @@ export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
   // The Automation mutation committed even when a follow-up could not settle.
   postWriteFailure: z.optional(ActionExecuteFailureSchema),
   triggerDefinition: z.optional(WorkflowTriggerEventDefinitionV1Schema),
+  brokerPermissionWithdrawal: z.optional(brokerPermissionWithdrawalSchema),
 }));
 export const WorkflowTriggerRemoveResultV1Schema = lazyZodSchema(() => z.union([
   WorkflowTriggerWriteResultV1Schema,
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), deleted: z.literal(true),
-    removedRevision: z.optional(Revision), postWriteFailure: z.optional(ActionExecuteFailureSchema) }),
+    removedRevision: z.optional(Revision), postWriteFailure: z.optional(ActionExecuteFailureSchema),
+    brokerPermissionWithdrawal: z.optional(brokerPermissionWithdrawalSchema) }),
 ]));
 export type WorkflowTriggerListRequestV1 = z.infer<typeof WorkflowTriggerListRequestV1Schema>;
 export type WorkflowTriggerAddRequestV1 = z.infer<typeof WorkflowTriggerAddRequestV1Schema>;

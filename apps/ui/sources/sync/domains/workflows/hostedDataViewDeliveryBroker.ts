@@ -15,7 +15,7 @@ import {
     HostedWorkerSecretPinV1Schema, type SavedSecretBrokerEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountScopedContentRootRequiredError, openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -36,11 +36,13 @@ import {
     installedBrokerScheduleStopFields, postInstalledBrokerScheduleEnrollment, postInstalledBrokerScheduleWithdrawal,
     sameInstalledBrokerSchedulePermission, type InstalledBrokerScheduleStop, type InstalledBrokerScheduleWithdrawal,
 } from '@/sync/ops/actions/installedBrokerSchedule';
-import { withInstalledBrokerJobSigningSeed } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 
 import { brokerRefusal } from './hostedDataViewBroker';
+import { WorkflowActionError } from './workflowActionError';
 
 const deliveryFields = {
     destination: asProtocolZod(ConversationNotificationDestinationV1Schema),
@@ -84,6 +86,24 @@ function reviewSigningInput(payload: z.input<typeof reviewSchema>) {
     return new TextEncoder().encode(createCanonicalJsonSigningInput({ domain: 'happier.data-view-delivery.review.v1', payload }));
 }
 const reviewContentKind = 'plugin_collection_private_payload';
+type ReviewPayload = z.output<typeof reviewSchema>;
+type ReviewWriteStorage = { mode: 'plain' } | Pick<Extract<AccountScopedStorageContext, { mode: 'e2ee' }>, 'mode' | 'material' | 'writePolicy'>;
+type PlainReviewAuthority = () => Promise<InstalledBrokerJobAuthority>;
+
+async function sealHostedDataViewBrokerReview(payload: ReviewPayload, storage: ReviewWriteStorage,
+    readAuthority: PlainReviewAuthority, enrollPlainSigner = false): Promise<string> {
+    const envelope = storage.mode === 'plain'
+        ? await withInstalledBrokerJobSigningSeed({ ...await readAuthority(), encryptionMode: 'plain' }, enrollPlainSigner, async (_homeId, seed) => ({
+            t: 'plain' as const, v: payload,
+            signature: encodeBase64(await signAccountMlDsa65(reviewSigningInput(payload), seed, getRandomBytes), 'base64url'),
+        }))
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+            kind: reviewContentKind, material: storage.material, writePolicy: storage.writePolicy, payload, randomBytes: getRandomBytes,
+        }) };
+    if (!envelope) brokerRefusal('broker_signer_unavailable');
+    return JSON.stringify(envelope);
+}
+
 type ReviewAddress = Pick<z.output<typeof reviewSchema>, 'automationId' | 'triggerId' | 'artifactId' | 'target'>;
 type BoundBroker = Extract<ReturnType<typeof bindUiBrokerAccount>, { kind: 'bound' }>['broker'];
 export const HOSTED_DATA_VIEW_TELEGRAM_CONSENT = { service: 'always_on', purpose: 'telegram_automation_result' } as const;
@@ -172,17 +192,9 @@ export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, r
         ...(predecessor ? { predecessor } : {}),
     });
     if (!payload.success) brokerRefusal('data_view_invalid_request');
-    const review = storage.mode === 'plain' ? await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => ({
-        t: 'plain' as const, v: payload.data,
-        signature: encodeBase64(await signAccountMlDsa65(reviewSigningInput(payload.data), seed, getRandomBytes), 'base64url'),
-    }))
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-            kind: reviewContentKind, material: storage.material, writePolicy: storage.writePolicy, payload: payload.data, randomBytes: getRandomBytes,
-        }) };
-    if (!review) brokerRefusal('broker_signer_unavailable');
     return {
         brokerDelivery: { brokerId, permission: prepared.ref, input } satisfies BrokerDataViewDeliveryPinV1,
-        brokerDeliveryReview: JSON.stringify(review),
+        brokerDeliveryReview: await sealHostedDataViewBrokerReview(payload.data, storage, async () => authority),
         enrollment: prepared.enrollment,
         ...(delivery.kind === 'alert' && storage.mode === 'plain' && name !== undefined ? { displayName: name } : {}),
     };
@@ -192,29 +204,72 @@ export async function enrollHostedDataViewBrokerDelivery(broker: BoundBroker, pr
     await postInstalledBrokerScheduleEnrollment(broker, prepared.brokerDelivery.permission, prepared.enrollment, brokerRefusal);
 }
 
-async function openHostedDataViewBrokerReview(broker: BoundBroker, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string) {
+async function openHostedDataViewBrokerReviewEnvelope(brokerDelivery: BrokerDataViewDeliveryPinV1, review: string,
+    readStorage: () => Promise<AccountScopedStorageContext>, readAuthority: PlainReviewAuthority) {
     let candidate: unknown;
-    try { candidate = JSON.parse(review); } catch { brokerRefusal('data_view_rearm_required'); }
-    const envelope = reviewEnvelopeSchema.safeParse(candidate);
-    if (!envelope.success || brokerDelivery.brokerId !== broker.pin.brokerId) brokerRefusal('data_view_rearm_required');
-    const storage = await broker.persistence.content.readStorage('fresh-authority');
-    const value = envelope.data;
-    const payload = storage.mode === 'plain' && value.t === 'plain'
-        ? await withInstalledBrokerJobSigningSeed(await broker.authority(), false, async (_homeId, seed) => {
-            const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
-            return await verifyBrokerOwnerSignatureV1(publicKey, value.signature, reviewSigningInput(value.v)) ? value.v : null;
-        })
-        : storage.mode === 'e2ee' && envelope.data.t === 'encrypted'
-            ? (await openAccountScopedBlobCiphertextWithHistory({
-                kind: reviewContentKind, ciphertext: envelope.data.c, material: storage.material,
-                readPredecessorHistory: storage.readPredecessorHistory,
-            }))?.value
-            : undefined;
-    const parsed = reviewSchema.safeParse(payload);
-    if (!parsed.success || !sameInstalledBrokerSchedulePermission(parsed.data.permission, brokerDelivery.permission)) {
-        brokerRefusal('data_view_rearm_required');
+    try {
+        candidate = JSON.parse(review);
+    } catch (error) {
+        if (error instanceof SyntaxError) return null;
+        throw error;
     }
-    return parsed.data;
+    const envelope = reviewEnvelopeSchema.safeParse(candidate);
+    if (!envelope.success) return null;
+    const storage = await readStorage();
+    const value = envelope.data;
+    let payload: unknown;
+    if (storage.mode === 'plain' && value.t === 'plain') {
+        const authority = { ...await readAuthority(), encryptionMode: 'plain' as const };
+        try {
+            payload = await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => {
+                const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+                return await verifyBrokerOwnerSignatureV1(publicKey, value.signature, reviewSigningInput(value.v)) ? value.v : null;
+            });
+        } catch (error) {
+            if (!(error instanceof WorkflowActionError) || error.rawCode !== 'broker_signer_unavailable') throw error;
+        }
+    } else if (storage.mode === 'e2ee' && value.t === 'encrypted') {
+        try {
+            payload = (await openAccountScopedBlobCiphertextWithHistory({
+                kind: reviewContentKind, ciphertext: value.c, material: storage.material,
+                readPredecessorHistory: storage.readPredecessorHistory,
+            }))?.value;
+        } catch (error) {
+            if (!(error instanceof AccountScopedContentRootRequiredError)) throw error;
+        }
+    }
+    const parsed = reviewSchema.safeParse(payload);
+    return parsed.success && sameInstalledBrokerSchedulePermission(parsed.data.permission, brokerDelivery.permission)
+        ? parsed.data : null;
+}
+
+async function openHostedDataViewBrokerReview(broker: BoundBroker, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string) {
+    if (brokerDelivery.brokerId !== broker.pin.brokerId) brokerRefusal('data_view_rearm_required');
+    const payload = await openHostedDataViewBrokerReviewEnvelope(brokerDelivery, review,
+        () => broker.persistence.content.readStorage('fresh-authority'), () => broker.authority());
+    if (!payload) brokerRefusal('data_view_rearm_required');
+    return payload;
+}
+
+export async function resealHostedDataViewBrokerReview(input: Readonly<{
+    brokerDelivery: BrokerDataViewDeliveryPinV1; review: string;
+    source: AccountScopedStorageContext; target: ReviewWriteStorage; plainAuthority: InstalledBrokerJobAuthority;
+}>): Promise<string | null> {
+    const { plainAuthority } = input;
+    const assertCurrent = () => {
+        plainAuthority.signal?.throwIfAborted();
+        if (!plainAuthority.isCurrent()) brokerRefusal('action_account_scope_changed');
+    };
+    assertCurrent();
+    if (!plainAuthority.homeId) brokerRefusal('broker_scope_mismatch');
+    const readAuthority = async () => plainAuthority;
+    const payload = await openHostedDataViewBrokerReviewEnvelope(input.brokerDelivery, input.review,
+        async () => input.source, readAuthority);
+    assertCurrent();
+    if (!payload) return null;
+    const sealed = await sealHostedDataViewBrokerReview(payload, input.target, readAuthority, input.target.mode === 'plain');
+    assertCurrent();
+    return sealed;
 }
 
 export async function readHostedDataViewBrokerReview(

@@ -527,25 +527,26 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return admitHostedComputerTerms(caller, () => createAutomationDefinition(account.credentials, captured, account, { hostedWorkflowSite: true }));
         },
         reconcile: async (automationId, input, previous, _beforeWrite, signal, caller) => {
-            if (previous?.hostedDataViewArtifactId) {
-                await disarmHostedDataViewTriggers(previous, triggerId => !input.enabled
+            const disarm = previous?.hostedDataViewArtifactId
+                ? await disarmHostedDataViewTriggers(previous, triggerId => !input.enabled
                     || input.removedTriggers.some(trigger => trigger.triggerId === triggerId)
                     || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.triggerId === triggerId && trigger.enabled === false),
-                { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
-            }
+                { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal })
+                : undefined;
             const captured = await withSiteAnalytics(input, caller, signal);
             const detail = await admitHostedComputerTerms(caller, () => reconcileAutomationDefinition(account.credentials, automationId, captured, account, { hostedWorkflowSite: true }));
             if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
                 storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
             }
-            return detail;
+            return disarm ? { ...detail, ...disarm } : detail;
         },
         delete: async (automationId, previous, signal) => {
-            if (previous?.hostedDataViewArtifactId) {
-                await disarmHostedDataViewTriggers(previous, () => true,
-                    { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
-            }
-            return current(() => deleteAutomationDefinition(account.credentials, automationId, account));
+            const disarm = previous?.hostedDataViewArtifactId
+                ? await disarmHostedDataViewTriggers(previous, () => true,
+                    { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal })
+                : undefined;
+            const deleted = await current(() => deleteAutomationDefinition(account.credentials, automationId, account));
+            return disarm ? { ...deleted, ...disarm } : deleted;
         },
         runNow: (automationId, options, caller) => admitHostedComputerTerms(caller, () => runAutomationDefinitionNow(account.credentials, automationId, account,
             resolveHostStampedAuthority(caller ?? {}) === 'present_user' ? options : { ...options, authorityCeiling: 'account_automation' })),
