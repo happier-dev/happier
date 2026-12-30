@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,11 +8,15 @@ import axios from 'axios';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import type { AgentRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol';
+import {
+  ExecutionRunTurnStreamCancelRequestSchema, ExecutionRunTurnStreamReadRequestSchema,
+  ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartV2RequestSchema,
+} from '@happier-dev/protocol/execution/runs/streaming';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
-import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { formatVoiceToolResultsFollowUp, formatVoiceTurnContext } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { MessageAckResponseSchema } from '@happier-dev/protocol/updates';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import {
@@ -29,6 +34,9 @@ import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTurnMutationAppliedSocketAck } from '@/testkit/backends/apiSessionSocketHarness';
+import { createDeferred } from '@/testkit/async/deferred';
+import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskStreamingGeneration } from '@/providers/broker/backgroundTaskRequest';
+import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
 import * as executionRunRegistration from '@/rpc/handlers/executionRuns';
 import {
   parseRuntimeSessionClientDurableMutation, resolveSessionClientDurableMutationOutboxPath,
@@ -39,6 +47,7 @@ import {
 } from './voiceAgentTurnStreams';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker } from './activityMarkers';
 import type { ExecutionRunState } from './executionRunTypes';
+import { createBackgroundTaskRuntime } from './runtime/backgroundTaskRuntime';
 import type { ExecutionRunController, ExecutionRunVoiceAgentController } from '../../../executionRuns/controllers/types';
 
 // Native ESM namespaces are immutable. This configurable OS-boundary view still
@@ -66,6 +75,7 @@ async function createTurnStreamFixture(options: Readonly<{
   persistenceMode?: 'persistent' | 'ephemeral';
   reply?: (prompt: string, index: number) => string;
   direct?: DirectVoiceTurn;
+  resolvePromptPreparation?: ConstructorParameters<typeof VoiceAgentManager>[0]['resolvePromptPreparation'];
   onSend?: (request: AgentSessionSendRequest, publish: (event: ProviderEvent) => void) => void;
   beforeMarkerRename?: () => Promise<void>;
   nowMs?: number;
@@ -237,16 +247,19 @@ async function createTurnStreamFixture(options: Readonly<{
         async dispose() { listeners.clear(); },
       };
     } } };
-    manager = new VoiceAgentManager({ createRuntime: ({ modelRole }) => {
-      const runtime = createVoiceSessionRuntimeThroughNativeFactory({
-        runtime: sdk, session: actualSession, modelId: 'chat-model', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
-      });
-      if (modelRole !== 'chat' || !options.direct) return runtime;
-      const directRuntime: typeof runtime = Object.create(runtime, {
-        streamDirectVoiceTurn: { value: options.direct },
-      });
-      return directRuntime;
-    } });
+    manager = new VoiceAgentManager({
+      resolvePromptPreparation: options.resolvePromptPreparation,
+      createRuntime: ({ modelRole }) => {
+        if (modelRole === 'chat' && options.direct) {
+          return createBackgroundTaskRuntime('direct-voice', async () => {
+            throw new Error('Expected the direct Voice stream');
+          }, options.direct);
+        }
+        return createVoiceSessionRuntimeThroughNativeFactory({
+          runtime: sdk, session: actualSession, modelId: 'chat-model', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+        });
+      },
+    });
     const actualManager = manager;
     const startedAgent = await actualManager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, chatModelId: 'chat-model', commitModelId: 'chat-model',
@@ -426,6 +439,116 @@ describe('voiceAgentTurnStreams', () => {
       try { await fixture?.dispose(); } finally { fetch.mockRestore(); }
     }
   });
+
+  it.each(['before result submission', 'during continuation preparation'] as const)(
+    'pairs the Run wire effects with their original provider calls on the first input after Stop %s', async boundary => {
+      const actions = [
+        { id: 'send-cedar', t: 'sendSessionMessage', args: { sessionTitle: 'Cedar', message: 'Check the fixtures.' }, localId: 'cedar-receipt' },
+        { id: 'send-willow', t: 'sendSessionMessage', args: { sessionTitle: 'Willow', message: 'Check the documentation.' }, localId: 'willow-receipt' },
+      ];
+      const question = 'Which Sessions received my requests?';
+      const answer = 'Cedar and Willow received them.';
+      const bodies: Array<{ messages: Array<{ role: string; content: string; tool_call_id?: string }> }> = [];
+      const preparationStarted = createDeferred();
+      const releasePreparation = createDeferred();
+      let holdPreparation = false;
+      const upstream = createServer(async (request, response) => {
+        const bytes: Buffer[] = [];
+        for await (const chunk of request) bytes.push(chunk);
+        bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+        const toolCalls = actions.map(({ id, t, args }, index) => ({
+          index, id, type: 'function', function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify({ t, args }) },
+        }));
+        const frames = bodies.length === 1
+          ? [{ delta: { tool_calls: toolCalls }, finish_reason: null }, { delta: {}, finish_reason: 'tool_calls' }]
+          : [{ delta: { content: answer }, finish_reason: 'stop' }];
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(frames.map(choice => `data: ${JSON.stringify({ choices: [{ index: 0, ...choice }] })}\r\n\r\n`).join('') + 'data: [DONE]\r\n\r\n');
+      });
+      await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+      let fixture: Awaited<ReturnType<typeof createTurnStreamFixture>> | undefined;
+      try {
+        const address = upstream.address();
+        if (!address || typeof address === 'string') throw new Error('Loopback address unavailable');
+        const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+          route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+          modelId: 'chat-model',
+          request: bindBackgroundTaskBrokerRequest({
+            endpointUrl: `http://127.0.0.1:${address.port}/v1`, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+          }),
+          tools,
+        }));
+        const run = await createTurnStreamFixture({
+          persistenceMode: 'ephemeral', direct,
+          async resolvePromptPreparation() {
+            if (holdPreparation) {
+              preparationStarted.resolve();
+              await releasePreparation.promise;
+            }
+            return { systemAppendBlocks: [], disabledActionIds: [] };
+          },
+        });
+        fixture = run;
+        const start = (message: string, personInput: boolean) => run.start(ExecutionRunTurnStreamStartV2RequestSchema.parse({
+          runId: run.runId, message, userTranscript: { mode: 'suppress', ...(personInput ? { personInput: true } : {}) },
+        }));
+        const stop = (streamId: string) => run.cancel(ExecutionRunTurnStreamCancelRequestSchema.parse({ runId: run.runId, streamId }).streamId);
+        async function readOutput(streamId: string) {
+          let cursor = 0;
+          const events: ReturnType<typeof ExecutionRunTurnStreamReadResponseSchema.parse>['events'] = [];
+          for (;;) {
+            const request = ExecutionRunTurnStreamReadRequestSchema.parse({ runId: run.runId, streamId, cursor, waitForEvents: true });
+            const page = ExecutionRunTurnStreamReadResponseSchema.parse(await run.read(request.streamId, request));
+            expect(page.streamId).toBe(streamId);
+            events.push(...page.events);
+            if (page.done) break;
+            cursor = page.nextCursor;
+          }
+          expect(events).not.toContainEqual(expect.objectContaining({ t: 'error' }));
+          return events.flatMap(event => event.t === 'voice_output' ? [event.output] : []);
+        }
+
+        const first = requireStream(await start('Send my requests to Cedar and Willow.', true));
+        const effects = (await readOutput(first)).filter(output => output.kind === 'side_effect');
+        expect(effects.map(({ action }) => action)).toEqual(actions.map(({ t, args }) => ({ t, args })));
+        expect(effects.every(({ turnId }) => turnId === first)).toBe(true);
+        expect(new Set(effects.map(({ effectId }) => effectId)).size).toBe(2);
+        // The App executes this batch. Return its distinct receipts against the effects emitted on the Run wire.
+        const toolResults = effects.map(({ action }, index) => ({ ...action, result: { ok: true, status: 'accepted', localId: actions[index].localId } }));
+        const nextInput = formatVoiceTurnContext(question, [formatVoiceToolResultsFollowUp({ toolResults, interruptedEffectId: effects[0].effectId })]);
+
+        if (boundary === 'during continuation preparation') {
+          holdPreparation = true;
+          const continuation = requireStream(await start(formatVoiceToolResultsFollowUp({ toolResults }), false));
+          await preparationStarted.promise;
+          await expect(start(nextInput, true)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
+          const stopped = stop(continuation);
+          holdPreparation = false;
+          releasePreparation.resolve();
+          await expect(stopped).resolves.toEqual({ ok: true });
+        } else {
+          await expect(stop(first)).resolves.toEqual({ ok: true });
+        }
+        const next = requireStream(await start(nextInput, true));
+        const recovered = await readOutput(next);
+
+        expect(next).not.toBe(first);
+        expect(bodies).toHaveLength(2);
+        expect(bodies[1].messages.filter(message => message.role === 'tool').map(message => ({
+          id: message.tool_call_id, result: JSON.parse(message.content),
+        }))).toEqual(actions.map(({ id, localId }) => ({ id, result: { ok: true, status: 'accepted', localId } })));
+        expect(bodies[1].messages.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining(question) });
+        expect(recovered.filter(output => output.kind === 'side_effect')).toEqual([]);
+        expect(recovered.filter(output => output.kind === 'turn_final')).toMatchObject([{ turnId: next, text: answer }]);
+      } finally {
+        releasePreparation.resolve();
+        try { await fixture?.dispose(); } finally {
+          upstream.closeAllConnections();
+          await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
+        }
+      }
+    },
+  );
 
   it('keeps persisted turn metadata keyed by the manager voiceAgentId rather than the execution run id', async () => {
     const fixture = await createTurnStreamFixture();

@@ -222,6 +222,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     return await streamVoiceAgentTurn({
       sessionId: params.sessionId,
       handle,
+      preserveLegacyEffectIdentity: false,
       userText: params.userText,
       picture: params.picture,
       displayUserText: typeof params.displayUserText === 'string' ? params.displayUserText : params.userText,

@@ -95,9 +95,7 @@ function projectVoiceOutputEventToExternalStream(
   if (output.kind === 'display_status') {
     return { t: 'voice_output', output: { ...output, turnId: externalStreamId, statusId: projectId(output.statusId) } };
   }
-  if (output.kind === 'side_effect') {
-    return { t: 'voice_output', output: { ...output, turnId: externalStreamId, effectId: projectId(output.effectId) } };
-  }
+  // Completed results use the producer's effect ID to find the original call batch.
   return { t: 'voice_output', output: { ...output, turnId: externalStreamId } };
 }
 

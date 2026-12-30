@@ -7,6 +7,7 @@ import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } fro
 import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import {
     attachVoiceAgentActionEffectId,
+    readVoiceAgentActionEffectId,
     type VoiceAgentHandle,
     type VoiceAgentSendTurnOptions,
 } from '@/voice/agent/types';
@@ -54,24 +55,20 @@ export function createVoiceTurnStreaming(args: Readonly<{
     ) => Promise<Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }>>;
 }> {
     /**
-     * The eager stream carries a per-effect call identity, and the local tool runner refuses to
-     * execute a non-read-only effect without one. The non-eager client turn has no stream, so this
-     * seam - the one producer of both turn shapes - stamps the same process-local identity from the
-     * RPC session plus a monotonic turn ordinal. Identity is stable for every action of one turn
-     * response and distinct across turns, exactly matching the streamed guarantee.
+     * Keep the daemon effect identity on buffered streams too. An older client
+     * response without one still needs a stable, turn-local identity.
      */
     let clientTurnOrdinal = 0;
     const withClientTurnEffectIdentity = (
         handle: VoiceAgentHandle,
         actions: readonly VoiceAssistantAction[],
     ): VoiceAssistantAction[] => {
-        if (actions.length === 0) return [];
-        clientTurnOrdinal += 1;
-        const turnOrdinal = clientTurnOrdinal;
-        return actions.map((action, index) => attachVoiceAgentActionEffectId(
-            action,
-            `${handle.rpcSessionId}:client:${turnOrdinal}:${index}`,
-        ));
+        let turnOrdinal: number | undefined;
+        return actions.map((action, index) => {
+            if (readVoiceAgentActionEffectId(action)) return action;
+            turnOrdinal ??= ++clientTurnOrdinal;
+            return attachVoiceAgentActionEffectId(action, `${handle.rpcSessionId}:client:${turnOrdinal}:${index}`);
+        });
     };
 
     /** What each Run last heard about the bound Session and the share, which can change while a tool runs. */
@@ -93,7 +90,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
         let preparedAttemptContext: readonly string[] = [];
         const preparePayloadText = async (handle: VoiceAgentHandle, pictureUnavailable: boolean): Promise<string> => {
             const buildPayloadText = (pendingContext: readonly string[]) => buildVoiceAgentTurnPayload({
-                sessionId, userText, pendingContext: pictureUnavailable
+                sessionId, voiceAgentId: handle.voiceAgentId, userText, pendingContext: pictureUnavailable
                     ? [...pendingContext, 'The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.']
                     : pendingContext,
             }).payloadText;

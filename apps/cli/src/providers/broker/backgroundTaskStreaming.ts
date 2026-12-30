@@ -14,14 +14,20 @@ type ToolResult = Readonly<{ id: string; output: string }>;
 type ToolCall = Readonly<{ id: string; name: string; args: JsonObject }>;
 type ToolArguments = Readonly<{ id: string; name: string; arguments: string }>;
 
-type StreamTurnInput = Readonly<{
-    signal: AbortSignal;
-    onTextDelta?: (delta: string) => void;
-}> & (Readonly<{ text: string; images?: readonly ExecutionRunVoiceTurnImage[] }> | Readonly<{
+type ToolResultsInput = Readonly<{
     toolResults: readonly ToolResult[];
     followUpInstruction?: string;
     repair?: true;
-}>);
+}>;
+
+type StreamTurnInput = Readonly<{
+    signal: AbortSignal;
+    onTextDelta?: (delta: string) => void;
+}> & (Readonly<{
+    text: string;
+    images?: readonly ExecutionRunVoiceTurnImage[];
+    priorToolResults?: readonly ToolResult[];
+}> | ToolResultsInput);
 
 export type StreamBackgroundTaskTurn = (turn: StreamTurnInput) => Promise<Readonly<{
     text: string;
@@ -139,7 +145,7 @@ async function* readEventData(response: Response, signal: AbortSignal): AsyncGen
     }
 }
 
-function projectTurnInput(protocol: GenerationProtocol, input: StreamTurnInput): JsonObject[] {
+function projectTurnInput(protocol: GenerationProtocol, input: Readonly<{ text: string }> | ToolResultsInput): JsonObject[] {
     if ('text' in input) return [{ role: 'user', content: input.text }];
     const { toolResults, followUpInstruction } = input;
     if (protocol === 'anthropic_messages') {
@@ -316,19 +322,23 @@ export function createBackgroundTaskStreaming(input: Readonly<{
     const tools = projectTools(protocol, input.tools);
     const history: JsonObject[] = [];
     let pendingTurn: { items: JsonObject[]; toolIds: Set<string>; completedResults?: JsonObject[] } | null = null;
+    const pairToolResults = (turn: ToolResultsInput) => {
+        const ids = new Set(turn.toolResults.map(result => result.id));
+        const pending = pendingTurn;
+        if (!pending || ids.size !== turn.toolResults.length || ids.size !== pending.toolIds.size
+            || [...ids].some(id => !pending.toolIds.has(id))) throw invalidStream();
+        const results = pending.completedResults ?? projectTurnInput(protocol, turn);
+        if (!turn.repair) pending.completedResults = results;
+        return [...pending.items, ...results];
+    };
     let sending = false;
     return async turn => {
         if (sending) throw invalidStream();
         let next: JsonObject[];
         if ('toolResults' in turn) {
-            const ids = new Set(turn.toolResults.map(result => result.id));
-            const pending = pendingTurn;
-            if (!pending || ids.size !== turn.toolResults.length || ids.size !== pending.toolIds.size
-                || [...ids].some(id => !pending.toolIds.has(id))) throw invalidStream();
-            const results = pending.completedResults ?? projectTurnInput(protocol, turn);
-            if (!turn.repair) pending.completedResults = results;
-            next = [...pending.items, ...results];
+            next = pairToolResults(turn);
         } else {
+            if (turn.priorToolResults) pairToolResults({ toolResults: turn.priorToolResults });
             turn.signal.throwIfAborted();
             if (pendingTurn?.completedResults) {
                 history.push(...pendingTurn.items, ...pendingTurn.completedResults);

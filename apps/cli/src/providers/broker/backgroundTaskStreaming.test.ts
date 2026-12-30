@@ -9,7 +9,7 @@ import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/proto
 
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
-import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { formatVoiceToolResultsFollowUp, formatVoiceTurnContext } from '@happier-dev/protocol/voice/toolResultsChannel';
 
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { createBackgroundTaskRuntime } from '@/agent/runtime/bridges/executionRun/runtime/backgroundTaskRuntime';
@@ -474,6 +474,122 @@ describe('Broker streaming generation', () => {
             expect(spawn).not.toHaveBeenCalled();
         });
     });
+
+    it.each(['before continuation', 'after daemon admission', 'after a failed POST'] as const)(
+        'answers the next Local Voice question with the completed Action %s',
+        async boundary => {
+            const finishPreparation = createDeferred<void>();
+            const preparationStarted = createDeferred<void>();
+            const action = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please run the tests' } };
+            const bodies: Array<{ messages: Array<Record<string, unknown>> }> = [];
+            let holdPreparation = false;
+            await withUpstream(async (req, res) => {
+                const bytes: Buffer[] = [];
+                for await (const chunk of req) bytes.push(chunk);
+                bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+                if (boundary === 'after a failed POST' && bodies.length === 2) {
+                    res.writeHead(503).end();
+                    return;
+                }
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                if (bodies.length === 1) {
+                    res.end([
+                        chat({ tool_calls: [{ index: 0, id: 'call_completed', type: 'function', function: {
+                            name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action),
+                        } }] }),
+                        chat({}, 'tool_calls'),
+                        '[DONE]' as const,
+                    ].map(sse).join(''));
+                } else {
+                    res.end(sse(chat({ content: 'I sent the test request.' }, 'stop')) + sse('[DONE]'));
+                }
+            }, async endpointUrl => {
+                const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                    route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                    modelId: 'selected-model',
+                    request: bindBackgroundTaskBrokerRequest({
+                        endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+                    }),
+                    tools,
+                }));
+                const manager = new VoiceAgentManager({
+                    createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                        throw new Error('Expected the direct Voice stream');
+                    }, direct),
+                    async resolvePromptPreparation() {
+                        if (holdPreparation) {
+                            preparationStarted.resolve();
+                            await finishPreparation.promise;
+                        }
+                        return { systemAppendBlocks: [], disabledActionIds: [] };
+                    },
+                });
+                try {
+                    const { voiceAgentId } = await manager.start({
+                        backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+                    });
+                    async function readTurn(streamId: string) {
+                        const events = [];
+                        let cursor = 0;
+                        for (;;) {
+                            const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                            events.push(...page.events);
+                            if (page.done) return events;
+                            cursor = page.nextCursor;
+                        }
+                    }
+                    const first = await manager.startTurnStream({ voiceAgentId, userText: 'Ask the Session to run the tests.' });
+                    const effects = (await readTurn(first.streamId)).flatMap(event =>
+                        event.t === 'voice_output' && event.output.kind === 'side_effect' ? [event.output] : []);
+                    expect(effects).toEqual([expect.objectContaining({ action })]);
+                    const result = { ok: true, status: 'accepted', localId: 'pending-tests' };
+                    const toolResults = [{ ...effects[0].action, result }];
+                    if (boundary !== 'before continuation') {
+                        holdPreparation = boundary === 'after daemon admission';
+                        const continuation = await manager.startTurnStream({
+                            voiceAgentId, userText: formatVoiceToolResultsFollowUp({ toolResults }),
+                        });
+                        if (holdPreparation) {
+                            await preparationStarted.promise;
+                            const cancelled = manager.cancelTurnStream({ voiceAgentId, streamId: continuation.streamId });
+                            const events = await readTurn(continuation.streamId);
+                            expect(events).toContainEqual(expect.objectContaining({ t: 'voice_output',
+                                output: expect.objectContaining({ kind: 'turn_cancelled' }) }));
+                            holdPreparation = false;
+                            finishPreparation.resolve();
+                            await cancelled;
+                        } else {
+                            const events = await readTurn(continuation.streamId);
+                            expect(events).toContainEqual(expect.objectContaining({ t: 'error', errorCode: 'provider_endpoint_unavailable' }));
+                        }
+                    }
+                    const recoveryContext = formatVoiceToolResultsFollowUp({ toolResults, interruptedEffectId: effects[0].effectId });
+                    const recovery = await manager.startTurnStream({
+                        voiceAgentId,
+                        userText: formatVoiceTurnContext('What did you do?', [recoveryContext, 'The sharing context has changed.']),
+                    });
+                    const recovered = await readTurn(recovery.streamId);
+                    expect(recovered).toContainEqual(expect.objectContaining({ t: 'voice_output',
+                        output: expect.objectContaining({ kind: 'turn_final', text: 'I sent the test request.' }) }));
+                    expect(recovered).not.toContainEqual(expect.objectContaining({ t: 'voice_output',
+                        output: expect.objectContaining({ kind: 'side_effect' }) }));
+                } finally {
+                    finishPreparation.resolve();
+                    await manager.dispose();
+                }
+            });
+            expect(bodies).toHaveLength(boundary === 'after a failed POST' ? 3 : 2);
+            const next = bodies.at(-1)!.messages;
+            expect(next.filter(message => message.role === 'tool')).toEqual([
+                { role: 'tool', tool_call_id: 'call_completed', content: '{"ok":true,"status":"accepted","localId":"pending-tests"}' },
+            ]);
+            expect(next.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('What did you do?') });
+            expect(next.at(-1)?.content).toContain('The sharing context has changed.');
+            expect(next.at(-1)?.content).not.toContain('VOICE_TOOL_RESULTS_JSON');
+        },
+    );
 
     it.each(fixtures.flatMap(fixture => [
         { fixture, stop: 'before dispatch' },

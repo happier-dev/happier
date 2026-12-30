@@ -24,8 +24,10 @@ import {
 
 type VoiceAgentTurnHandle = Pick<VoiceAgentHandle, 'client' | 'voiceAgentId' | 'rpcSessionId'>;
 
-/** The turn whose cancel did not reach the computer. It refuses the next turn until that cancel arrives. */
-const uncancelledStreams = new WeakMap<VoiceAgentTurnHandle['client'], Map<string, string>>();
+type TurnCancellation = { streamId: string; inFlight: Promise<void> | null };
+
+/** Keep the preceding stream until its cancellation or terminal read reaches the computer. */
+const turnCancellations = new WeakMap<VoiceAgentTurnHandle['client'], Map<string, TurnCancellation>>();
 
 async function cancelUnfinishedTurn(handle: VoiceAgentTurnHandle, streamId: string): Promise<void> {
     const turn = { sessionId: handle.rpcSessionId, voiceAgentId: handle.voiceAgentId, streamId };
@@ -42,12 +44,27 @@ async function cancelUnfinishedTurn(handle: VoiceAgentTurnHandle, streamId: stri
     }
 }
 
+function cancelTrackedTurn(
+    handle: VoiceAgentTurnHandle,
+    clientCancellations: Map<string, TurnCancellation>,
+    runKey: string,
+    cancellation: TurnCancellation,
+): Promise<void> {
+    return cancellation.inFlight ??= cancelUnfinishedTurn(handle, cancellation.streamId).then(
+        () => {
+            if (clientCancellations.get(runKey) === cancellation) clientCancellations.delete(runKey);
+        },
+        () => { cancellation.inFlight = null; },
+    );
+}
+
 export async function streamVoiceAgentTurn(params: Readonly<{
     sessionId: string;
     handle: VoiceAgentTurnHandle;
     userText: string;
     displayUserText: string;
     resume?: boolean;
+    preserveLegacyEffectIdentity?: false;
     picture?: VoiceAgentSpokenPicture;
     options?: VoiceAgentSendTurnOptions;
     onStreamStarted?: (streamId: string) => void | Promise<void>;
@@ -64,15 +81,14 @@ export async function streamVoiceAgentTurn(params: Readonly<{
     let terminalCancellationObserved = false;
     try {
         abort.throwIfAborted();
-        const clientStreams = uncancelledStreams.get(client);
-        const uncancelledStreamId = clientStreams?.get(runKey);
-        if (uncancelledStreamId) {
-            await abort.race(cancelUnfinishedTurn(params.handle, uncancelledStreamId).then(
-                () => {
-                    if (clientStreams?.get(runKey) === uncancelledStreamId) clientStreams.delete(runKey);
-                },
-                () => {}, // The start below says why the computer can't take the words.
-            ));
+        const clientCancellations = turnCancellations.get(client);
+        const predecessor = clientCancellations?.get(runKey);
+        if (clientCancellations && predecessor) {
+            if (predecessor.inFlight) await abort.race(predecessor.inFlight);
+            if (clientCancellations.get(runKey) === predecessor) {
+                // If cancellation still fails, the start below returns the computer's refusal.
+                await abort.race(cancelTrackedTurn(params.handle, clientCancellations, runKey, predecessor));
+            }
         }
         const picture = params.picture;
         const images = picture && !picture.source.signal.aborted && picture.source.isCurrent?.() !== false
@@ -150,7 +166,8 @@ export async function streamVoiceAgentTurn(params: Readonly<{
                         if (effect.kind === 'speak') {
                             mergedDeltaText += effect.text;
                         } else if (effect.kind === 'execute_side_effect') {
-                            doneActions.push(attachVoiceAgentActionEffectId(effect.action, effect.effectId));
+                            const keepEffectId = event.t === 'voice_output' || params.preserveLegacyEffectIdentity !== false;
+                            doneActions.push(keepEffectId ? attachVoiceAgentActionEffectId(effect.action, effect.effectId) : effect.action);
                         } else if (effect.kind === 'persist_final') {
                             doneAssistantText = effect.text;
                         } else if (effect.kind === 'cancel_turn') {
@@ -190,13 +207,11 @@ export async function streamVoiceAgentTurn(params: Readonly<{
             }
         }
         if (started && !terminalCancellationObserved) {
-            const { streamId } = started;
-            await abort.race(cancelUnfinishedTurn(params.handle, streamId)
-                .catch(() => {
-                    let clientStreams = uncancelledStreams.get(client);
-                    if (!clientStreams) uncancelledStreams.set(client, clientStreams = new Map());
-                    clientStreams.set(runKey, streamId);
-                })).catch(() => {});
+            let clientCancellations = turnCancellations.get(client);
+            if (!clientCancellations) turnCancellations.set(client, clientCancellations = new Map());
+            const cancellation = { streamId: started.streamId, inFlight: null };
+            clientCancellations.set(runKey, cancellation);
+            await abort.race(cancelTrackedTurn(params.handle, clientCancellations, runKey, cancellation)).catch(() => {});
         }
         throw error;
     } finally {

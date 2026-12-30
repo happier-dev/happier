@@ -8,6 +8,8 @@ import { VoiceAgentError } from './voiceAgentTypes';
 export type DirectVoiceTurn = ((input: Readonly<{
   userText: string;
   prompt: string;
+  firstEffectId?: string;
+  interruptedResults?: Readonly<{ effectId: string; results: unknown }>;
   images?: readonly ExecutionRunVoiceTurnImage[];
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
@@ -37,25 +39,30 @@ export function bindDirectVoiceTurn(
   const toolNames = new Set(tools.map(({ name }) => name));
   const repairInstruction = 'To correct an invalid Voice Action, use the returned input issues to retry that same function with corrected arguments. Do not repeat successful Actions. If you cannot complete the request, explain that plainly.';
   const stream = createStreaming(tools);
-  let pending: readonly PendingCall[] = [];
-  const send: DirectVoiceTurn = async ({ userText, prompt, signal, onTextDelta, images }) => {
+  let pending: Readonly<{ firstEffectId?: string; calls: readonly PendingCall[] }> | undefined;
+  const send: DirectVoiceTurn = async ({ userText, prompt, firstEffectId, interruptedResults, signal, onTextDelta, images }) => {
     let turn: Parameters<typeof stream>[0] = { text: prompt, signal, onTextDelta, ...(imageDestination ? { images } : {}) };
     const payload = parseVoiceToolResultsFollowUp(userText);
     // A new Run never made the call these results answer; it reads them as text.
-    if (payload !== null && pending.length) {
+    if (payload !== null && pending) {
       const results = typeof payload === 'object' && 'toolResults' in payload ? payload.toolResults : undefined;
-      const toolResults = correlateToolResults(pending, results);
+      const toolResults = correlateToolResults(pending.calls, results);
       const lines = userText.split('\n');
       const instructionLine = lines.findIndex(line => line.startsWith(VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX));
       const instruction = instructionLine < 0 ? undefined : lines.slice(instructionLine).join('\n').trimEnd();
       turn = { toolResults, followUpInstruction: instruction, signal, onTextDelta };
     } else {
-      pending = [];
+      // A receipt can be lost after the broker has taken these results. Only
+      // its still-open call may receive them, using the original call IDs.
+      if (pending && interruptedResults && pending.firstEffectId === interruptedResults.effectId) {
+        turn = { ...turn, priorToolResults: correlateToolResults(pending.calls, interruptedResults.results) };
+      }
+      pending = undefined;
     }
     const sentPreparedPrompt = 'text' in turn;
     while (true) {
       const result = await stream(turn).catch(error => {
-        if (signal.aborted) pending = [];
+        if (signal.aborted) pending = undefined;
         throw error;
       });
       const decoded = decodeVoiceAssistantActions(result.toolCalls.map(({ name, args }) => {
@@ -63,13 +70,16 @@ export function bindDirectVoiceTurn(
         return name === VOICE_ACTION_FUNCTION_NAME ? args : { t: name, args };
       }));
       if (!decoded.invalidActionBlock) {
-        pending = decoded.actions.map((action, index) => ({ id: result.toolCalls[index].id, action }));
+        pending = decoded.actions.length > 0 ? {
+          firstEffectId,
+          calls: decoded.actions.map((action, index) => ({ id: result.toolCalls[index].id, action })),
+        } : undefined;
         return { text: result.text, actions: decoded.actions, sentPreparedPrompt };
       }
 
       // No Action of a refused answer reaches the App. Reply to every provider
       // call before allowing the model to send a repaired answer.
-      pending = [];
+      pending = undefined;
       const toolResults = result.toolCalls.map(({ id }, index) => ({
         id,
         output: JSON.stringify(decoded.callFailures[index] ?? {

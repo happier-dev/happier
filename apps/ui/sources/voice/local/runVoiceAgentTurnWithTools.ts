@@ -1,9 +1,11 @@
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_INPUT_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ComputerInputResultV1Schema } from '@happier-dev/protocol/computer/v1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { segmentSentencesForSynthesis } from '@happier-dev/protocol/voice/speechText';
 import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
-import { isVoiceSendRecipientQuestion, readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
+import { isUnconfirmedVoiceSendResult, isVoiceSendRecipientQuestion, readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import { resolveSpokenApprovalAnswer, type SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
@@ -106,6 +108,13 @@ function readToolResultErrorCode(value: unknown): string | null {
   const record = value as Readonly<Record<string, unknown>>;
   if (record.ok !== false) return null;
   return typeof record.errorCode === 'string' ? record.errorCode : null;
+}
+
+function hasCompletedToolOutcome(entry: LocalVoiceAgentToolResultEntry): boolean {
+  if (readToolResultErrorCode(entry.result) !== 'tool_cancelled') return true;
+  if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id !== COMPUTER_INPUT_ACTION_ID) return false;
+  const nativeStep = ComputerInputResultV1Schema.safeParse(readRecord(readRecord(entry.result).details).inputResult);
+  return nativeStep.success && nativeStep.data.status !== 'interrupted';
 }
 
 function permitsNextEffect(value: unknown): boolean {
@@ -266,6 +275,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   };
 
   let unsubmittedToolResults: readonly LocalVoiceAgentToolResultEntry[] = [];
+  let interruptedTurn: Readonly<{ voiceAgentId: string; interruptedEffectId: string }> | undefined;
+  let retainUnsubmitted = false;
   const runActionsOnce = async (
     actions: ReadonlyArray<unknown>,
     turnOrigin: SpokenActionTurnOrigin,
@@ -325,6 +336,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   let endingReadout: string | null = null;
   let recipientReadout: string | null = null;
   let ownerPresentsOutcome = false;
+  let answerAfterUncertainSend = false;
 
   try {
     const answer = effectiveTurnOrigin === 'person' && params.speechTurnSeq !== undefined && params.speechTurnSeq === personTurnSeq
@@ -333,12 +345,12 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       `spoken-use:${params.durableLocalId}`) : null;
     for (let turnIndex = 0; ; turnIndex += 1) {
       throwIfAborted(params.signal);
-      unsubmittedToolResults = [];
 
       const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
       const summarizeOutcome = (entry: LocalVoiceAgentToolResultEntry) => ({
         result: entry.result,
         sendsMessage: resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        readOnly: resolveVoiceToolEffectClass(entry.t, entry.args) === 'read_only',
         outcome: resolveVoiceToolResultHumanSummary({
           toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
           shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
@@ -391,8 +403,13 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       );
 
       throwIfAborted(params.signal);
+      unsubmittedToolResults = [];
 
       const actions = Array.isArray(response.actions) ? response.actions : [];
+      const effectId = actions.length > 0 && !(turnIndex === 0 && spokenApproval)
+        ? readVoiceAgentActionEffectId(actions[0]) : null;
+      const voiceAgentId = effectId ? params.voiceAgentSessions.readVoiceAgentHandle?.(params.sessionId)?.voiceAgentId : undefined;
+      interruptedTurn = effectId && voiceAgentId ? { voiceAgentId, interruptedEffectId: effectId } : undefined;
       totalActions += actions.length;
       const finishTurn = async () => {
         const modelText = String(response.assistantText ?? '').trim();
@@ -402,6 +419,9 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           const question = /[?？؟]$/.test(lastSentence) ? lastSentence : recipientReadout;
           const leadingReadout = endingReadout?.replace(/[.!?。！？]?$/, '. ');
           endingReadout = (leadingReadout ?? '') + question;
+        } else if (answerAfterUncertainSend && endingReadout !== null && modelText && actions.length === 0) {
+          const separator = /[.!?。！？]$/.test(endingReadout) ? ' ' : '. ';
+          endingReadout += separator + modelText;
         }
         if (!ownerPresentsOutcome || endingReadout !== null) {
           const assistantText = endingReadout ?? modelText;
@@ -410,7 +430,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         }
         return { disposition: 'completed' as const, assistantTurns, toolResultBatches, totalActions };
       };
-      if (actions.length === 0 && nativeOutcomes.length === 0) return await finishTurn();
+      if (answerAfterUncertainSend || (actions.length === 0 && nativeOutcomes.length === 0)) return await finishTurn();
 
       // Tool-result rounds continue the initiating turn, including its approval authority.
       const actionRun = actions.length > 0 ? await runActionsOnce(actions, effectiveTurnOrigin) : null;
@@ -436,6 +456,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           && spokenOutcomes.length === 0 && outcomes.length > 0
           && delegatedReplyPositions.length === outcomes.length;
         if (actionRun.interruptedAfterRetainedOutcome || delegatedEntireReply || toolResults.length === 0) {
+          retainUnsubmitted = delegatedEntireReply;
           return { disposition: 'completed', assistantTurns, toolResultBatches, totalActions };
         }
       }
@@ -459,7 +480,11 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       }
 
       if (!actionRun) return await finishTurn();
-      nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs(), afterReadout);
+      answerAfterUncertainSend = endingReadout !== null && recipientReadout === null
+        && outcomes.every(({ sendsMessage, readOnly, outcome }) => readOnly || (sendsMessage && typeof outcome === 'string'))
+        && outcomes.some(({ result, sendsMessage }) => sendsMessage && isUnconfirmedVoiceSendResult(result));
+      nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs(),
+        answerAfterUncertainSend ? 'uncertain_send' : afterReadout);
       if (recipientReadout !== null) {
         nextPrompt += ' Ask the recipient question from the refusal in one short sentence and wait. Do not retry the send or report an approval.';
       }
@@ -469,12 +494,18 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         nextPrompt += ` The host handles the reply for tool result positions ${delegatedReplyPositions.join(', ')} (counting from 1). Do not announce or repeat those replies. Do not run those Actions again. Answer the other parts of the person's request.`;
       }
     }
+  } catch (error) {
+    retainUnsubmitted = true;
+    throw error;
   } finally {
-    if (isAbortRequested(params.signal)) {
-      const completed = unsubmittedToolResults.filter(entry => readToolResultErrorCode(entry.result) !== 'tool_cancelled');
+    if (retainUnsubmitted || isAbortRequested(params.signal)) {
+      const completed = unsubmittedToolResults.filter(hasCompletedToolOutcome);
       if (completed.length > 0) {
+        // Include typed cancellations when the original Run can correlate the batch.
+        const delivery = interruptedTurn ? unsubmittedToolResults : completed;
         params.voiceAgentSessions.appendAttemptContextUpdate?.(params.sessionId, formatVoiceToolResultsFollowUp({
-          toolResults: projectVoiceToolResultsForDelivery(completed, resolveVoiceToolResultPrivacyPrefs()),
+          ...interruptedTurn,
+          toolResults: projectVoiceToolResultsForDelivery(delivery, resolveVoiceToolResultPrivacyPrefs()),
         }));
       }
     }

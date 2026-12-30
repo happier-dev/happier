@@ -209,6 +209,22 @@ function describeSessionSend(
   }
 }
 
+function hasUnconfirmedSendOutcome(
+  envelope: ReturnType<typeof record>,
+  send: ReturnType<typeof readSendPresentation> | undefined,
+): boolean {
+  const message = send?.result;
+  return message && !('kind' in message) && message.status === 'outcomeUnknown'
+    || envelope?.ok === false && isActionOutcomeUnknownErrorCodeV1(envelope.errorCode ?? envelope.code);
+}
+
+/** The send readout owns uncertainty for both a Pending receipt and a failed dispatch. */
+export function isUnconfirmedVoiceSendResult(result: unknown): boolean {
+  const envelope = record(result);
+  return hasUnconfirmedSendOutcome(envelope,
+    envelope?.ok === true ? readSendPresentation(readOwnerOutput(envelope).body) : undefined);
+}
+
 type SendPresentationPrefs = Parameters<typeof resolveVoiceSessionLabel>[1];
 
 /** A recipient refusal with this recovery asks the person to identify the Session. */
@@ -250,11 +266,11 @@ export function resolveSpokenActionOutcome(
     }
     send = envelope?.ok === true ? readSendPresentation(readOwnerOutput(envelope).body) : undefined;
     const message = send?.result;
-    if (message && !('kind' in message) && (message.status === 'held' || message.status === 'outcomeUnknown')) {
+    if (message && !('kind' in message) && message.status === 'held') {
       return describeSessionSend(message, send?.title);
     }
-    if (envelope?.ok === false && isActionOutcomeUnknownErrorCodeV1(envelope.errorCode ?? envelope.code)) {
-      return describeUnconfirmedMessage();
+    if (hasUnconfirmedSendOutcome(envelope, send)) {
+      return message && !('kind' in message) ? describeSessionSend(message, send?.title) : describeUnconfirmedMessage();
     }
     const explanation = record(envelope?.details)?.explanation;
     if (envelope?.ok === false && typeof explanation === 'string') return explanation;

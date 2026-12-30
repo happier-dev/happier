@@ -16,6 +16,8 @@ import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunGetRequestSchema, E
 import { AgentRuntimeFacetsV1Schema } from '@happier-dev/protocol/sessions/metadata/agentRuntimeFacetsV1';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { COMPUTER_INPUT_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1';
 import { getVoiceActionFunctionTool, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { readVoiceAgentActionEffectId } from '@/voice/agent/types';
 import * as z from 'zod/v4-mini';
@@ -36,7 +38,7 @@ afterEach(async () => {
     finally { disposeStreamingFixture = undefined; }
 });
 
-async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; idleTtlSeconds?: number; staleRpc?: boolean; bootstrapReceipt?: boolean; beforePendingRequest?: (path: string, init?: RequestInit) => void; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>> }> = {}) {
+async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; idleTtlSeconds?: number; staleRpc?: boolean; bootstrapReceipt?: boolean; beforePendingRequest?: (path: string, init?: RequestInit) => void; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>>; handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null> }> = {}) {
     const starts: Array<ReturnType<typeof ExecutionRunTurnStreamStartRequestSchema.parse>> = [];
     const reads: Array<ReturnType<typeof ExecutionRunTurnStreamReadRequestSchema.parse>> = [];
     let events: ExecutionRunTurnStreamEvent[] = [{ t: 'done', assistantText: 'assistant reply', actions: [] }];
@@ -91,6 +93,8 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
             options.beforePendingRequest?.(path, init);
             const response = pending.handle(new URL(path, 'https://voice.test'), init);
             if (response) return response;
+            const additional = await options.handleRequest?.(path, init);
+            if (additional) return additional;
             const [, localId] = /^\/v2\/sessions\/voice-parent\/pending\/([^/]+)\/delivery\/handled$/.exec(path) ?? [];
             if (init?.method !== 'POST' || !localId || !pending.enqueued.has(localId)) return null;
             // The Home moves the words from the waiting line into the transcript here, not before.
@@ -672,6 +676,153 @@ describe('Voice streaming through retained initialization, execution transport a
         }
     });
 
+    it('gives the later Voice model the settled click when the person took the Computer back during native input', async () => {
+        const { createComputerCaptureSource } = await import('../../../../../cli/src/daemon/computer/source');
+        const { createComputerRoutes } = await import('../../../../../cli/src/daemon/computer/routes');
+        const { createMachineLiveStreamCaptureRegistry } = await import('../../../../../cli/src/daemon/peer/mediation/stream/captureRegistry');
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { getRegisteredVoiceVisualFeature, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const { runVoiceAgentTurnWithTools } = await import('@/voice/local/runVoiceAgentTurnWithTools');
+        const { setActionApprovalOverride } = await import('@happier-dev/protocol/actions/actionSettings');
+
+        const daemon = await createPictureTurnDaemon('unsupported');
+        let handleComputerRequest: ((path: string, init?: RequestInit) => Promise<Response | null>) | undefined;
+        const f = await createStreamingFixture({ daemon, async handleRequest(path, init) {
+            return await handleComputerRequest?.(path, init) ?? null;
+        } });
+        f.storage.getState().applySettingsLocal({ actionsSettingsV1: setActionApprovalOverride({
+            settings: f.storage.getState().settings.actionsSettingsV1, actionId: COMPUTER_INPUT_ACTION_ID, surface: 'voice', approvalRequired: false,
+        }) });
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const { accountId } = lifetime.scope;
+        const machineId = createSessionFixture().metadata?.machineId;
+        if (!machineId) throw new Error('Expected the retained Voice Machine');
+        const nativeStarted = createDeferred<void>();
+        const takeoverReachedNative = createDeferred<void>();
+        const nativeCanReturn = createDeferred<void>();
+        let clicks = 0;
+        const target = { kind: 'window', displayId: ':0', pid: 10, windowId: 20 } as const;
+        const computer = createComputerCaptureSource({
+            sourceIdentity: { kind: 'machine-person', personId: accountId }, target, access: 'use',
+            createDriver: async () => ({
+                checkPermissions: async () => ({ capture: 'granted', input: 'granted' }),
+                async capture() {
+                    return { captureId: 'native-picture', png: Buffer.from([1, 2, 3]),
+                        geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
+                            originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
+                        accessibility: { complete: true, nodes: [] } };
+                },
+                async input(_target, _captureId, operation, options) {
+                    expect(operation).toEqual({ kind: 'click', x: 23, y: 16 });
+                    clicks++;
+                    options?.signal?.addEventListener('abort', () => takeoverReachedNative.resolve(undefined), { once: true });
+                    nativeStarted.resolve(undefined);
+                    await nativeCanReturn.promise;
+                    return { status: 'dispatched' };
+                },
+                async listTargets() { return [{ target, title: 'Editor' }]; },
+                async captureFrame() { throw new Error('The test observes a still picture'); },
+                close: async () => {},
+            }),
+        });
+        computer.grantConsent();
+        const registry = createMachineLiveStreamCaptureRegistry();
+        registry.register({ sourceId: computer.sourceId, streamFamily: 'screen', computer, adapter: computer.adapter,
+            capabilities: { v: 1, sourceId: computer.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'],
+                inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
+        const routes = createComputerRoutes({ machineId, registry, executablePath: '/managed/provider',
+            resolveProviderSettings: () => ({ defaultProvider: 'cua', enabledProviders: ['cua'] }) });
+        const machineAdmission = { actorAccountId: accountId, custodianAccountId: accountId, role: 'manage' as const,
+            machineId, installationId: 'test-installation', encryptionMode: 'plain' as const };
+        const stopped = new AbortController();
+        const snapshot = { adapterId: 'local_conversation', sessionId: f.controlSessionId, status: 'connected', mode: 'listening', canStop: true } as const;
+        setVoiceSessionSnapshot(snapshot, f.binding, { accountScope: lifetime.scope, conversationScope: null });
+        const feature = await getRegisteredVoiceVisualFeature();
+        if (!feature?.available) throw new Error('Expected the installed visual feature');
+
+        let firstTurn: ReturnType<typeof runVoiceAgentTurnWithTools> | undefined;
+        let takeover: ReturnType<typeof routes.dispatch> | undefined;
+        try {
+            const account = await captureLazyActionAccountContext(lifetime.scope.serverId);
+            const machineResults: Array<ReturnType<typeof ComputerActionResultV1Schema.parse>> = [];
+            try {
+                const serverUrl = account.endpointUrl;
+                if (!account.serverIdentityId) throw new Error('Expected the Computer Action Home');
+                const home = { serverUrl, serverIdentityId: account.serverIdentityId, accountId, machineId, tokenEpoch: 0,
+                    requesterInvocation: 'optional' as const };
+                const selectedTarget = await createExternalActionAccountHttpBoundary({ ...home, actionId: 'computer.target.get',
+                    execute: input => routes.dispatch('computer.target.get', input,
+                        { surface: 'ui', authority: 'account_automation', machineAdmission }),
+                });
+                const computerInput = await createExternalActionAccountHttpBoundary({ ...home, actionId: COMPUTER_INPUT_ACTION_ID,
+                    async execute(input) {
+                        const result = ComputerActionResultV1Schema.parse(await routes.dispatch(COMPUTER_INPUT_ACTION_ID, input,
+                            { surface: 'voice', authority: 'account_automation', machineAdmission }));
+                        machineResults.push(result);
+                        return result;
+                    },
+                });
+                handleComputerRequest = async (path, init) => {
+                    const url = new URL(path, serverUrl);
+                    return await computerInput.handle(url, init) ?? await selectedTarget.handle(url, init);
+                };
+            } finally { account.dispose(); }
+            const share = await feature.reviewComputerShare({ access: 'use', processingDestination: 'Voice',
+                source: { machineId, target, provider: 'cua' } },
+            { sourceId: computer.sourceId, signal: new AbortController().signal, accountLifetime: lifetime }).share();
+            expect(share).toHaveProperty('marks');
+            const { captureId } = await computer.observe();
+            daemon.script.push(async () => ({
+                callId: 'click-before-stop',
+                action: { t: 'action_execute', args: { actionId: COMPUTER_INPUT_ACTION_ID,
+                    input: { captureId, operation: { kind: 'click', x: 23, y: 16 } } } },
+            }));
+
+            let appResult: unknown;
+            firstTurn = runVoiceAgentTurnWithTools({
+                sessionId: f.controlSessionId, voiceAgentSessions: f.transport, signal: stopped.signal,
+                userText: 'Click Save.', durableLocalId: 'click-before-stop',
+                async onToolResults({ toolResults }) {
+                    appResult = toolResults[0]?.result;
+                    stopped.abort();
+                },
+            });
+            const endedBeforeNative = () => {
+                throw new Error(`The first Voice reply ended before native input: ${JSON.stringify(appResult)}`);
+            };
+            await Promise.race([nativeStarted.promise, firstTurn.then(endedBeforeNative, endedBeforeNative)]);
+            takeover = routes.dispatch('computer.control.interrupt', { machineId, sourceId: computer.sourceId, provider: 'cua', target },
+                { surface: 'ui', authority: 'present_user', machineAdmission });
+            await takeoverReachedNative.promise;
+            nativeCanReturn.resolve(undefined);
+            await expect(takeover).resolves.toMatchObject({ status: 'interrupted' });
+            await expect(firstTurn).rejects.toMatchObject({ name: 'AbortError' });
+            expect(machineResults).toEqual([expect.objectContaining({ status: 'interrupted', completion: 'known', inputResult: { status: 'dispatched' } })]);
+            expect(machineResults[0]).not.toHaveProperty('code');
+            expect(appResult).toMatchObject({ ok: false, errorCode: 'tool_cancelled', details: { inputResult: { status: 'dispatched' } } });
+            expect(computer.status().controller).toBe('human');
+            expect(clicks).toBe(1);
+            expect(daemon.bodies).toHaveLength(1);
+
+            await runVoiceAgentTurnWithTools({ sessionId: f.controlSessionId, voiceAgentSessions: f.transport,
+                userText: 'What did the click do?', durableLocalId: 'ask-after-stop' });
+            expect(daemon.bodies).toHaveLength(2);
+            const outputs = daemon.bodies[1]!.input.filter(item => item.type === 'function_call_output' && item.call_id === 'click-before-stop');
+            expect(outputs).toHaveLength(1);
+            expect(JSON.parse(String(outputs[0]?.output))).toMatchObject({ details: { inputResult: { status: 'dispatched' } } });
+            expect(clicks).toBe(1);
+        } finally {
+            stopped.abort();
+            nativeCanReturn.resolve(undefined);
+            await Promise.allSettled([firstTurn, takeover]);
+            feature.stopSharing();
+            setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', mode: 'idle', canStop: false });
+            await routes.dispose();
+        }
+    });
+
     it('still gives a new Run the outcome when the Run that asked for the tool is gone', async () => {
         const f = await createSharedPictureFixture('unsupported', true, false);
         try {
@@ -689,6 +840,249 @@ describe('Voice streaming through retained initialization, execution transport a
         } finally {
             await f.close();
         }
+    });
+
+    it('gives the original Brief receipt to the next model input without a generation for the delegated reply', async () => {
+        const daemon = await createPictureTurnDaemon('unsupported');
+        const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const f = await createStreamingFixture({ daemon, async handleRequest(path, init) {
+            return path === '/v1/artifacts' || path.startsWith('/v1/artifacts/') ? await artifacts.handle(path, init) : null;
+        } });
+        const { useVoiceBriefHomeRequest } = await import('@/components/voice/brief/useVoiceBriefHomeRequest');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        const snapshot = { adapterId: 'local_conversation', sessionId: f.controlSessionId, status: 'connected', mode: 'listening', canStop: true } as const;
+        setVoiceSessionSnapshot(snapshot, f.binding, { accountScope: scope, conversationScope: null });
+        const open = vi.fn();
+        function BriefHome() { useVoiceBriefHomeRequest({ available: true, onOpen: open }); return null; }
+        const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);
+        if (!credentials) throw new Error('Missing restored Account credentials');
+        const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials, children: React.createElement(BriefHome) }));
+        const { runVoiceAgentTurnWithTools } = await import('@/voice/local/runVoiceAgentTurnWithTools');
+        const ask = (userText: string) => runVoiceAgentTurnWithTools({ sessionId: f.controlSessionId,
+            userText, durableLocalId: userText, voiceAgentSessions: f.transport,
+            playHostText: async () => ({ status: 'completed' }) });
+        try {
+            daemon.script.push(async () => ({ callId: 'actual-brief', action: { t: 'requestVoiceBrief', args: {} } }));
+            const brief = await ask('Brief me.');
+            expect(open, JSON.stringify(brief.toolResultBatches)).toHaveBeenCalledOnce();
+            expect(daemon.bodies).toHaveLength(1);
+            expect(brief.toolResultBatches[0]).toMatchObject([{ t: 'requestVoiceBrief' }]);
+
+            await ask('What did you set up?');
+            const input = daemon.bodies[1]!.input;
+            const receipt = input.filter(item => item.type === 'function_call_output');
+            expect(receipt).toMatchObject([{ call_id: 'actual-brief', output: expect.stringContaining('waiting') }]);
+            expect(input.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('What did you set up?') });
+            await ask('And now?');
+            expect(daemon.bodies[2]!.input.filter(item => item.type === 'function_call_output')).toEqual(receipt);
+            expect(open).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+            setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', mode: 'idle', canStop: false });
+        }
+    });
+
+    async function createSessionSendTurnFixture(loseReceipt: boolean) {
+        const daemon = await createPictureTurnDaemon('unsupported');
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { getActionSpec, SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+        const { SessionMessageSendResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const pending = createSessionPendingHttpBoundary('streaming-target');
+        const received: Array<{ localId: string; message: string }> = [];
+        let handleAction: ((path: string, init?: RequestInit) => Promise<Response | null>) | undefined;
+        const f = await createStreamingFixture({ daemon, target: true, async handleRequest(path, init) {
+            return await handleAction?.(path, init) ?? null;
+        } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(f.binding.targetSessionAddress!.serverId);
+        const { endpointUrl: serverUrl, serverIdentityId, accountId } = account;
+        account.dispose();
+        if (!serverIdentityId) throw new Error('Missing Voice Action Home identity');
+        const home = { serverUrl, serverIdentityId, accountId, machineId: 'machine-1', tokenEpoch: 0 };
+        const spec = await createExternalActionAccountHttpBoundary({ ...home, actionId: 'action.spec.get',
+            execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
+                surface: 'ui', includeOutputSchema: false,
+            }) }),
+        });
+        const action = await createExternalActionAccountHttpBoundary({ ...home, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+            async execute(input, { requestId }) {
+                const send = SessionSendMessageInputSchema.parse(input);
+                if (send.sessionId !== 'streaming-target' || !('message' in send)) throw new Error('Expected the authored input for the target Session');
+                const localId = send.localId ?? `action-request:${requestId}`;
+                received.push({ localId, message: send.message });
+                const response = pending.handle(new URL(`/v2/sessions/${send.sessionId}/pending`, serverUrl), {
+                    method: 'POST', body: JSON.stringify({ localId, requestedAction: send.requestedAction ?? { v: 1, kind: 'steer_if_active' },
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: send.message }, meta: send.messageMeta } },
+                    }),
+                });
+                if (!response?.ok) throw new Error('Expected the Home Pending response');
+                const receipt: { pending?: { localId?: string } } = loseReceipt ? {} : await response.json();
+                return SessionMessageSendResultV1Schema.parse(receipt.pending?.localId === localId
+                    ? { status: 'accepted', localId }
+                    : { status: 'outcomeUnknown', localId, code: 'session_input_pending' });
+            },
+        });
+        handleAction = async (path, init) => {
+            const url = new URL(path, serverUrl);
+            return await spec.handle(url, init) ?? await action.handle(url, init);
+        };
+        const { runVoiceAgentTurnWithTools } = await import('@/voice/local/runVoiceAgentTurnWithTools');
+        const run = (userText: string, options: Partial<Parameters<typeof runVoiceAgentTurnWithTools>[0]> = {}) =>
+            runVoiceAgentTurnWithTools({ sessionId: f.controlSessionId, userText, durableLocalId: userText,
+                voiceAgentSessions: f.transport, currentToolSessionAddress: f.binding.targetSessionAddress,
+                currentToolSessionId: f.binding.targetSessionAddress?.sessionId, ...options });
+        return { daemon, run, received, pending };
+    }
+
+    const sendCall = (id: string, message: string) => ({ id, action: { t: 'sendSessionMessage', args: {
+        sessionTitle: null, reply: 'none', message,
+    } } });
+    const providerSse = (...events: ReadonlyArray<Record<string, unknown>>) => new Response(events.map(event =>
+        `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    const proposeActions = (actions: readonly { id: string; action: unknown }[], speech?: string) => providerSse(
+        ...(speech ? [{ type: 'response.output_text.delta', delta: speech }] : []),
+        { type: 'response.completed', response: { output: actions.map(({ id, action }) => ({
+            type: 'function_call', call_id: id, name: getVoiceActionFunctionTool().name, arguments: JSON.stringify(action),
+        })) } },
+    );
+
+    it('receives both original send receipts after Stop before handoff and does not send either input again', async () => {
+        const { daemon, run, received, pending } = await createSessionSendTurnFixture(false);
+        const actions = [sendCall('send-checks', 'Run the checks.'), sendCall('send-build', 'Build the UI.')];
+        daemon.script.push(async () => proposeActions(actions));
+        const stop = new AbortController();
+        await expect(run('Ask for the checks and the build.', {
+            signal: stop.signal, onToolResults: () => { stop.abort(); },
+        })).rejects.toMatchObject({ name: 'AbortError' });
+        expect(daemon.bodies).toHaveLength(1);
+        expect(received.map(({ message }) => message)).toEqual(actions.map(({ action }) => action.args.message));
+        expect(pending.enqueued.size).toBe(2);
+
+        await run('What did you ask them to build?');
+        const results = daemon.bodies[1]!.input.filter(item => item.type === 'function_call_output');
+        expect(results.map(({ call_id, output }) => [call_id, JSON.parse(String(output)).localId]))
+            .toEqual(actions.map(({ id }, index) => [id, received[index]!.localId]));
+        await run('And what did you ask them to check?');
+        expect(daemon.bodies[2]!.input.filter(item => item.type === 'function_call_output')).toEqual(results);
+        expect(received).toHaveLength(2);
+        expect(pending.enqueued.size).toBe(2);
+    });
+
+    it('gives a replacement Run the completed send as conversation context after Stop', async () => {
+        const { daemon, run, received, pending } = await createSessionSendTurnFixture(false);
+        const send = sendCall('old-run-send', 'Run the checks.');
+        daemon.script.push(async () => proposeActions([send]));
+        daemon.loseRunBeforeNextTurn();
+        const stop = new AbortController();
+        await expect(run('Ask them to run the checks.', {
+            signal: stop.signal, onToolResults: () => { stop.abort(); },
+        })).rejects.toMatchObject({ name: 'AbortError' });
+        const firstRun = daemon.readRunId();
+        expect(daemon.bodies).toHaveLength(1);
+
+        await run('What did you ask for?');
+        expect(daemon.readRunId()).not.toBe(firstRun);
+        expect(daemon.bodies).toHaveLength(2);
+        const carried = daemon.bodies[1]!.input.at(-1);
+        expect(carried).toMatchObject({ role: 'user', content: expect.stringContaining('What did you ask for?') });
+        const payload = JSON.stringify(carried);
+        expect(payload.split(received[0]!.localId)).toHaveLength(2);
+        expect(payload).not.toContain('interruptedEffectId');
+        expect(payload).not.toContain(firstRun);
+        expect(daemon.bodies[1]!.input.some(item => item.type === 'function_call_output')).toBe(false);
+        expect(pending.enqueued.size).toBe(1);
+        expect(received).toHaveLength(1);
+    });
+
+    it('receives the prior send result when new input starts before the continuation cancel is refused', async () => {
+        const { daemon, run, received, pending } = await createSessionSendTurnFixture(false);
+        const send = sendCall('send-checks-before-restart', 'Run the checks.');
+        const continuationEntered = createDeferred<void>();
+        const releaseProvider = createDeferred<void>();
+        const cancelEntered = createDeferred<void>();
+        const refuseCancel = createDeferred<void>();
+        const dispatch = daemon.dispatch.bind(daemon);
+        let cancelAttempts = 0;
+        daemon.dispatch = async (method, input) => {
+            if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL && ++cancelAttempts === 1) {
+                cancelEntered.resolve(undefined);
+                await refuseCancel.promise;
+                return { ok: false, error: 'Socket not connected', errorCode: 'RPC_TRANSPORT_UNAVAILABLE' };
+            }
+            return await dispatch(method, input);
+        };
+        daemon.script.push(async () => proposeActions([send]), async signal => {
+            continuationEntered.resolve(undefined);
+            signal?.addEventListener('abort', () => releaseProvider.resolve(undefined), { once: true });
+            await releaseProvider.promise;
+            signal?.throwIfAborted();
+        });
+        const stop = new AbortController();
+        const first = run('Run the checks, please.', { signal: stop.signal });
+        let next: ReturnType<typeof run> | undefined;
+        try {
+            await Promise.race([continuationEntered.promise, first.then(() => { throw new Error('Expected the provider continuation'); })]);
+            stop.abort();
+            await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+            await cancelEntered.promise;
+            next = run('What did you ask for?');
+            void next.catch(() => {});
+            await new Promise<void>(resolve => setImmediate(resolve));
+            refuseCancel.resolve(undefined);
+            await next;
+
+            expect(cancelAttempts).toBe(2);
+            expect(daemon.bodies).toHaveLength(3);
+            const input = daemon.bodies[2]!.input;
+            expect(input.filter(item => item.type === 'function_call_output')).toMatchObject([
+                { call_id: send.id, output: expect.stringContaining(received[0]!.localId) },
+            ]);
+            expect(input.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('What did you ask for?') });
+            expect(received).toHaveLength(1);
+            expect(pending.enqueued.size).toBe(1);
+        } finally {
+            stop.abort();
+            refuseCancel.resolve(undefined);
+            releaseProvider.resolve(undefined);
+            await Promise.allSettled([first, next]);
+        }
+    });
+
+    it.each(['before', 'after'] as const)('reports an independent answer with a read %s an uncertain send through the Run', async readOrder => {
+        const { daemon, run, received, pending } = await createSessionSendTurnFixture(true);
+        const { t } = await import('@/text');
+        const send = sendCall('real-uncertain-send', 'Please run the checks.');
+        const read = { id: 'real-sibling-read', action: { t: 'listSessions', args: {} } };
+        const actions = readOrder === 'before' ? [read, send] : [send, read];
+        const premature = 'I sent the request.';
+        const answer = 'Seven plus five is twelve.';
+        daemon.script.push(async () => proposeActions(actions, premature), async () => providerSse({ type: 'response.output_text.delta', delta: answer }, {
+            type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: answer }] }] },
+        }));
+        const heard: string[] = [];
+        const result = await run('Ask the Session to run the checks, list my Sessions, and tell me what seven plus five is.', {
+            onOutputEvent: output => {
+                for (const effect of output.effects) if (effect.kind === 'speak') heard.push(effect.text);
+            },
+            onAssistantTurn: ({ assistantText }) => { heard.push(assistantText); },
+        });
+        expect(result.toolResultBatches[0]?.find(({ t }) => t === send.action.t)?.result)
+            .toMatchObject({ ok: true, status: 'outcomeUnknown' });
+        expect(received.map(({ message }) => message)).toEqual(['Please run the checks.']);
+        expect(pending.enqueued.size).toBe(1);
+        expect(daemon.bodies).toHaveLength(2);
+        expect(daemon.bodies[1]!.input.filter(item => item.type === 'function_call_output').map(item => item.call_id))
+            .toEqual(actions.map(({ id }) => id));
+        expect(heard.join(' ').split(t('session.askRecord.unsure'))).toHaveLength(2);
+        expect(heard.join(' ').split(answer)).toHaveLength(2);
     });
 
     it('answers the first words after the computer restarted once, on a new Run', async () => {
@@ -1335,8 +1729,8 @@ describe('Voice streaming through retained initialization, execution transport a
         expect(startMethods).toEqual([`${f.fixture.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START}`]);
     });
 
-    it('preserves process-local effect identity while normalizing the streamed turn response', async () => {
-        const f = await createStreamingFixture();
+    it.each([true, false])('preserves process-local effect identity when eager speech is %s', async streaming => {
+        const f = await createStreamingFixture({ streaming });
         f.setEvents([
             { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: 'streaming-turn', seq: 0,
                 effectId: 'effect-normalized', action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } } } },

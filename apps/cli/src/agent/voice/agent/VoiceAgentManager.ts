@@ -18,7 +18,7 @@ import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invo
 import { decodeVoiceActionRequest, decodeVoiceAssistantActions, getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { VoiceLocalConversationSchema } from '@happier-dev/protocol/voice/settings/localConversation';
-import { VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { readInterruptedVoiceTurnResults, VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { ExecutionRunTurnStreamEventErrorSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { createVoiceAgentOutputTurnV1, fitVoiceAgentOutputTextV1, ingestVoiceAgentOutputEventV1, VOICE_HISTORY_CONTEXT_FIT_STATUS_TEXT, VOICE_OUTPUT_INCOMPLETE_TEXT } from '@happier-dev/protocol/voice/outputEvents';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -110,6 +110,10 @@ function assertVoiceModelSelectionMatches(
       `${input.role} model selection does not match the Voice Agent target and model`,
     );
   }
+}
+
+function voiceTurnEffectId(streamId: string, index: number): string {
+  return `${streamId}:tool:${index}`;
 }
 
 export class VoiceAgentManager {
@@ -1349,8 +1353,11 @@ export class VoiceAgentManager {
 
     const run = (async () => {
       try {
+        const directTurn = voiceAgent.chatBackend.streamDirectVoiceTurn;
+        const interruptedResults = directTurn ? readInterruptedVoiceTurnResults(params.userText) : null;
+        const turnInput = interruptedResults ? { ...params, userText: interruptedResults.userText } : params;
         const { ensureCurrent, preparedInstructionsFor, prompt, omittedTurns, followContext } = await this.prepareChatTurn(
-          voiceAgent, params, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
+          voiceAgent, turnInput, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
         );
         // Follow hydration is an awaited network read, so a barge-in or explicit
         // cancel can land while it is pending. Delivery is the provider effect
@@ -1370,7 +1377,6 @@ export class VoiceAgentManager {
         const patchSpeech: Parameters<typeof ingestVoiceAgentStreamingDelta>[1] = (next) => {
           Object.assign(stream, next);
         };
-        const directTurn = voiceAgent.chatBackend.streamDirectVoiceTurn;
         let direct: Awaited<ReturnType<NonNullable<typeof directTurn>>> | undefined;
         try {
           if (directTurn) {
@@ -1381,7 +1387,9 @@ export class VoiceAgentManager {
             if (!authority.ok) throw Object.assign(new Error(authority.error), { code: authority.errorCode });
             trace?.({ phase: 'agent_dispatch' });
             direct = await directTurn({
-              userText: params.userText,
+              userText: turnInput.userText,
+              firstEffectId: voiceTurnEffectId(stream.id, 0),
+              ...(interruptedResults ? { interruptedResults } : {}),
               prompt: renderSessionInputContextPromptV1({
                 transformedUserText: prompt,
                 ...(followContext ? { sessionFollowUpdates: followContext.updates } : {}),
@@ -1457,7 +1465,7 @@ export class VoiceAgentManager {
         if (settleCancelled()) return;
         const sideEffects = direct?.actions.map((action, index) => {
           const seq = stream.outputSeq + index;
-          return { v: 1, kind: 'side_effect', turnId: stream.id, seq, effectId: `${stream.id}:tool:${index}`, action } as const;
+          return { v: 1, kind: 'side_effect', turnId: stream.id, seq, effectId: voiceTurnEffectId(stream.id, index), action } as const;
         }) ?? [];
         // Validate the action batch before publishing any part of it.
         const outputBudget = sideEffects.reduce((budget, output) => ingestVoiceAgentOutputEventV1(budget, output).state, stream.outputBudget);
@@ -1476,7 +1484,7 @@ export class VoiceAgentManager {
         if (stream.outputIncomplete) cleanText += VOICE_OUTPUT_INCOMPLETE_TEXT;
         if (settleCancelled()) return;
         appendVoiceAgentHistoryTurn(voiceAgent.history, {
-          userText: params.userText,
+          userText: turnInput.userText,
           assistantText: cleanText,
         });
         if (settleCancelled()) return;

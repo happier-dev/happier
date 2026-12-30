@@ -36,6 +36,7 @@ let turns: Turn[];
 let turnIndex = 0;
 const outputs = new Map<string, readonly ExecutionRunTurnStreamEvent[]>();
 let malformedReply = false;
+let refuseNextStart = false;
 const wireTurns: Array<ReturnType<typeof ExecutionRunTurnStreamStartV2RequestSchema.parse>> = [];
 
 function finalEvent(streamId: string, seq = 0, text = 'Done.'): ExecutionRunTurnStreamEvent {
@@ -63,12 +64,17 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
   registerLocalVoiceEngineHarnessHooks();
   beforeEach(() => {
     turns = []; turnIndex = 0; outputs.clear(); wireTurns.length = 0; malformedReply = false;
+    refuseNextStart = false;
     // Configure only daemon wire leaves; retained ensure/list/get/stop and every
     // other Session method still use the incumbent authenticated boundary.
     const incumbent = sessionRpcWithServerScope.getMockImplementation();
     sessionRpcWithServerScope.mockImplementation(async request => {
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
         wireTurns.push(ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload));
+        if (refuseNextStart) {
+          refuseNextStart = false;
+          return { ok: false, error: 'Test Run is busy', errorCode: 'execution_run_busy' };
+        }
         const streamId = 'canonical-turn-' + turnIndex++;
         const turn = turns.shift();
         if (!turn) throw new Error('Unexpected additional custody provider turn');
@@ -399,6 +405,38 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(targetPendingRequests()).toHaveLength(1);
   });
 
+  it('carries the completed send into the next input when Stop wins during continuation preparation', async () => {
+    await prepareSession();
+    const controller = new AbortController();
+    queueSend('effect-completed-before-continuation', 'Run the build once');
+    await expect(run('Start the build.', {
+      signal: controller.signal,
+      onToolResults: () => {
+        // The current turn can start preparing the continuation before the next
+        // microtask interrupts it. The stream-start request must never reach the Home.
+        queueMicrotask(() => queueMicrotask(() => controller.abort()));
+      },
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(wireTurns).toHaveLength(1);
+    expect(targetPendingRequests()).toHaveLength(1);
+
+    refuseNextStart = true;
+    await expect(run('What did you do?')).rejects.toThrow('Test Run is busy');
+
+    queueFinal('The build request was queued.');
+    await run('What did you do?');
+    for (const replay of wireTurns.slice(1, 3)) {
+      expect(replay.message.match(/"status":"accepted"/g)).toHaveLength(1);
+      expect(replay.message).toContain('"interruptedEffectId":"effect-completed-before-continuation"');
+      expect(replay.message).toContain('What did you do?');
+    }
+    queueFinal('Waiting for the build.');
+    await run('What is happening now?');
+    expect(wireTurns).toHaveLength(4);
+    expect(wireTurns[3]?.message).not.toContain('effect-completed-before-continuation');
+    expect(targetPendingRequests()).toHaveLength(1);
+  });
+
   it('executes one action when a canonical stable effect is replayed in the same stream', async () => {
     await prepareSession(); queueSend('effect-same-stream', 'Do it once', {}, 2); queueFinal();
     const result = await run();
@@ -468,15 +506,46 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       return Response.json({ requestedAction: request.body.requestedAction });
     });
     queueSend('effect-unknown', 'Maybe sent');
-    if (!abortAfterDispatch) queueFinal('I cannot confirm it.');
+    if (!abortAfterDispatch) queueFinal();
     const result = await run('send it', { signal: controller.signal });
     expect(targetPendingRequests()).toHaveLength(1);
     expect(result.toolResultBatches[0]?.[0]).toMatchObject({ t: 'sendSessionMessage',
       result: { ok: true, status: 'outcomeUnknown', code: 'session_input_pending', localId: expect.any(String) } });
-    queueSend('effect-unknown', 'Maybe sent'); queueFinal('No retry.');
+    queueSend('effect-unknown', 'Maybe sent'); queueFinal();
     const replay = await run('retry');
     expect(targetPendingRequests()).toHaveLength(1);
     expect(replay.toolResultBatches[0]).toEqual(result.toolResultBatches[0]);
+  });
+
+  it('presents the independent answer once beside an uncertain Session send', async () => {
+    await prepareSession();
+    localVoicePendingEnqueue.mockImplementation(async request => request.sessionId === 's1'
+      ? Response.json({ requestedAction: request.body.requestedAction })
+      : acknowledgeLocalVoicePendingEnqueue(request));
+    queueSend('mixed-uncertain-send', 'Run the tests and report the status.', { reply: 'none' });
+    const answer = 'Seven plus five is twelve.';
+    turns.push(streamId => [
+      { t: 'voice_output', output: { v: 1, kind: 'speech_segment', turnId: streamId, seq: 0,
+        segmentId: 'mixed-answer', text: answer } },
+      finalEvent(streamId, 1, answer),
+    ]);
+    const delivered: string[] = [];
+    const result = await run('Ask the Session to run the tests and tell me what seven plus five is.', {
+      onOutputEvent: ({ effects }) => {
+        for (const effect of effects) if (effect.kind === 'speak') delivered.push(effect.text);
+      },
+      onAssistantTurn: ({ assistantText }) => { delivered.push(assistantText); },
+    });
+    expect(targetPendingRequests()).toHaveLength(1);
+    expect(result.toolResultBatches[0]?.[0]).toMatchObject({
+      result: { ok: true, status: 'outcomeUnknown', code: 'session_input_pending' },
+    });
+    expect(delivered).toEqual(result.assistantTurns);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain(t('session.askRecord.unsure'));
+    expect(delivered[0]).toContain(answer);
+    expect(delivered[0]?.split(answer)).toHaveLength(2);
+    expect(wireTurns[1]?.message).toContain('Answer only questions independent of the send');
   });
 
   it('acknowledges a queued message without predicting approval', async () => {
