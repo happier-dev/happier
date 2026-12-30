@@ -5019,6 +5019,7 @@
 | `./ui` | `PluginUiDownloadFileRequestV1` | type | any |
 | `./ui` | `PluginUiEntityDragDropStateV1` | type | any |
 | `./ui` | `PluginUiEntityDropDestinationV1` | type | any |
+| `./ui` | `PluginUiHeldAction` | type | any |
 | `./ui` | `PluginUiHostApi` | type | any |
 | `./ui` | `PluginUiHostMethodV1` | type | any |
 | `./ui` | `PluginUiHostReadReference` | type | any |

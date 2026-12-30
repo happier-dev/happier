@@ -11951,6 +11951,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.noneLike'
     | 'plugins.triage.tasks.job.notMoved'
     | 'plugins.triage.tasks.job.notStarted'
+    | 'plugins.triage.tasks.job.notWaiting.one'
+    | 'plugins.triage.tasks.job.notWaiting.other'
     | 'plugins.triage.tasks.job.nothingChanged'
     | 'plugins.triage.tasks.job.nothingFree'
     | 'plugins.triage.tasks.job.nothingHere'
@@ -12121,12 +12123,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.applied'
     | 'plugins.triage.tasks.write.blockerAfterStart'
     | 'plugins.triage.tasks.write.checkAgain'
+    | 'plugins.triage.tasks.write.contentUnavailable'
     | 'plugins.triage.tasks.write.createdLinkUnknown'
     | 'plugins.triage.tasks.write.createdNotLinked'
     | 'plugins.triage.tasks.write.currentField'
     | 'plugins.triage.tasks.write.dependencyCycle'
     | 'plugins.triage.tasks.write.emptyField'
     | 'plugins.triage.tasks.write.failed'
+    | 'plugins.triage.tasks.write.graphChanged'
     | 'plugins.triage.tasks.write.jiraRichNotes'
     | 'plugins.triage.tasks.write.moving'
     | 'plugins.triage.tasks.write.openInSource'
@@ -24365,6 +24369,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.noneLike",
   "plugins.triage.tasks.job.notMoved",
   "plugins.triage.tasks.job.notStarted",
+  "plugins.triage.tasks.job.notWaiting.one",
+  "plugins.triage.tasks.job.notWaiting.other",
   "plugins.triage.tasks.job.nothingChanged",
   "plugins.triage.tasks.job.nothingFree",
   "plugins.triage.tasks.job.nothingHere",
@@ -24535,12 +24541,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.applied",
   "plugins.triage.tasks.write.blockerAfterStart",
   "plugins.triage.tasks.write.checkAgain",
+  "plugins.triage.tasks.write.contentUnavailable",
   "plugins.triage.tasks.write.createdLinkUnknown",
   "plugins.triage.tasks.write.createdNotLinked",
   "plugins.triage.tasks.write.currentField",
   "plugins.triage.tasks.write.dependencyCycle",
   "plugins.triage.tasks.write.emptyField",
   "plugins.triage.tasks.write.failed",
+  "plugins.triage.tasks.write.graphChanged",
   "plugins.triage.tasks.write.jiraRichNotes",
   "plugins.triage.tasks.write.moving",
   "plugins.triage.tasks.write.openInSource",
