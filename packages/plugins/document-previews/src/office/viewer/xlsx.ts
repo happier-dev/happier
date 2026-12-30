@@ -88,6 +88,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let selectionKey: string | undefined;
     let selectionCells: OfficeSelection['cells'];
     let edition: AbortController | undefined;
+    let viewWidth = container.clientWidth;
+    let phoneSheet: { index: number; width: Promise<number> } | undefined;
     let marks: readonly PlacedMark[] = [];
     let markBatch: object = {};
     let disposed = false;
@@ -241,22 +243,40 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (failure) throw new PluginError({ code: failure });
     }
 
-    /** On a phone the columns that hold something at the top of the sheet fit the page, down to a size that still reads. */
-    async function fitPhone(instance: XlsxAsyncEditorApi, index: number) {
-        if (container.clientWidth > PHONE_WIDTH) return;
+    async function readPhoneSheetWidth(instance: XlsxAsyncEditorApi, index: number) {
         const [filled, layout] = await Promise.all([
             exportXlsxRows(instance, index, PHONE_FIRST_VIEW),
             instance.readSheetLayout({ sheetId: sheets[index].sheetId, columns: 'A:Z' }),
         ]);
-        if (!filled.ok || !layout.ok) return;
+        if (!filled.ok || !layout.ok) return 0;
         const last = Math.max(-1, ...(filled.content.sheets[0]?.cells ?? []).map(cell => cell.anchor.kind !== 'cell'
             || (cell.value.kind === 'empty' && cell.formula === null) ? -1 : readCell(cell.anchor.a1).col));
-        const width = layout.columns.reduce((sum, column) => sum
+        return layout.columns.reduce((sum, column) => sum
             + (column.hidden || column.index > last ? 0 : column.width * COLUMN_UNIT_WIDTH), 0);
-        if (width === 0) return;
-        const scale = (container.clientWidth - ROW_HEADER_WIDTH) / width;
+    }
+
+    /** Fit the occupied columns, down to the smallest readable scale. */
+    async function fitPhone(instance: XlsxAsyncEditorApi, index: number, opening: AbortSignal) {
+        const width = viewWidth;
+        if (width <= 0 || width > PHONE_WIDTH) return;
+        if (phoneSheet?.index !== index) phoneSheet = { index, width: readPhoneSheetWidth(instance, index) };
+        const sheetWidth = await phoneSheet.width;
+        if (!sheetWidth || opening.aborted || width !== viewWidth || index !== current) return;
+        const scale = (width - ROW_HEADER_WIDTH) / sheetWidth;
         await instance.commands.execute('zoom', { scale: Math.min(1, Math.max(SMALLEST_PHONE_SCALE, scale)) });
     }
+
+    const resize = new ResizeObserver(() => {
+        const previousWidth = viewWidth;
+        viewWidth = container.clientWidth;
+        if (viewWidth === previousWidth || !api || !edition || !sheets[current]) return;
+        if (viewWidth <= PHONE_WIDTH) {
+            void fitPhone(api, current, edition.signal).catch(() => {});
+        } else if (previousWidth <= PHONE_WIDTH) {
+            void api.commands.execute('zoom', { scale: 1 }).catch(() => {});
+        }
+    });
+    resize.observe(container);
 
     function editor() {
         if (!api) throw new PluginError({ code: 'office_viewer_unavailable' });
@@ -276,6 +296,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (disposed) return;
         disposed = true;
         signal.removeEventListener('abort', dispose);
+        resize.disconnect();
         edition?.abort();
         typing.dispose();
         const mounted = root;
@@ -295,6 +316,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             if (disposed || signal.aborted) throw new DOMException('Office viewer closed', 'AbortError');
             edition?.abort();
             edition = new AbortController();
+            phoneSheet = undefined;
             clearFind();
             setPointed(false);
             // A picture can't be turned for a dark page; file names stand uncompressed in the package.
@@ -344,7 +366,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     }
                     if (context) update(context);
                     if (current === -1 && sheets.length) setParts(0);
-                    if (sheets[current]) await fitPhone(instance, current).catch(() => {});
+                    viewWidth = container.clientWidth;
+                    if (sheets[current]) await fitPhone(instance, current, opening).catch(() => {});
                     opening.throwIfAborted();
                     readMarkStyles();
                 };
