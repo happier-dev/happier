@@ -19,18 +19,20 @@ afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recur
 
 describe('readPluginManifest target route', () => {
   it('reloads a retained first-party npm generation using its acquired package identity', async () => {
+    const pluginId = 'happier.npm-registry-fixture';
+    const packageName = '@happier-dev/plugins-registry-fixture';
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-retained-npm-'));
     roots.push(rootPath);
-    await writeFile(join(rootPath, 'package.json'), JSON.stringify({ name: '@happier-dev/plugins-asciinema' }));
+    await writeFile(join(rootPath, 'package.json'), JSON.stringify({ name: packageName }));
     const manifestPath = join(rootPath, 'plugin.json');
-    await writeFile(manifestPath, JSON.stringify(createPluginManifestV2Fixture({ id: 'happier.asciinema' })));
-    const record = await createImmutablePluginGenerationRecordFromSource({ pluginId: 'happier.asciinema',
+    await writeFile(manifestPath, JSON.stringify(createPluginManifestV2Fixture({ id: pluginId })));
+    const record = await createImmutablePluginGenerationRecordFromSource({ pluginId,
       sourceRootPath: rootPath, manifestRelativePath: 'plugin.json',
-      distribution: { kind: 'npm', registryOrigin: 'https://registry.npmjs.org', packageName: '@happier-dev/plugins-asciinema' },
+      distribution: { kind: 'npm', registryOrigin: 'https://registry.npmjs.org', packageName },
       updatePolicy: 'allowed', createdAtMs: 1 });
     expect(await readPluginManifest({ manifestPath, sourceProvenance: record.sourceProvenance, purpose: 'installedRead',
       registryPackageName: await readAdmittedGenerationNpmPackageName({ rootPath, record }) }))
-      .toMatchObject({ ok: true, manifest: { id: 'happier.asciinema' } });
+      .toMatchObject({ ok: true, manifest: { id: pluginId } });
   });
 
   it('loads stored retired families at installed-file ingress while keeping authoring strict', async () => {
