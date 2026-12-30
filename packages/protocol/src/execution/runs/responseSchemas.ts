@@ -562,6 +562,7 @@ const ExecutionRunTranscriptPageSchema = lazyZodSchema(() => z.extend(SessionTra
 
 export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     run: typeof ExecutionRunPublicStateSchema;
+    terminalOccurrenceId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     transcript: z.ZodMiniOptional<typeof ExecutionRunTranscriptPageSchema>;
     usageLimitRecoveryTarget: z.ZodMiniOptional<typeof SessionUsageLimitRecoveryAuthSelectionV1Schema>;
     startEnvironmentReceipt: z.ZodMiniOptional<ReturnType<typeof z.base64>>;
@@ -576,6 +577,7 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     usage: z.ZodMiniOptional<typeof ExecutionRunUsageV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   run: ExecutionRunPublicStateSchema,
+  terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
   transcript: z.optional(ExecutionRunTranscriptPageSchema),
   /** The waiting Run's target, supplied only on exact Get to its admitted Account. */
   usageLimitRecoveryTarget: z.optional(SessionUsageLimitRecoveryAuthSelectionV1Schema),

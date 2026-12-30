@@ -4,13 +4,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import { SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1,
+import { ActionsSettingsV1Schema, SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1,
   createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   TranscriptRawAgentEventV1Schema, TranscriptRawRecordV1Schema, WorkerUpdateV1Schema,
   type SessionUpdatePostInputV1,
   type SessionRuntimeIssueV1,
   type SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol';
+import { projectExecutionRunGetResponse, projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { waitForSessionInputResult } from '@/session/services/sendSessionMessage';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createSessionScopedSocket } from '@/api/session/sockets';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
@@ -24,6 +31,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { findTranscriptMessagesQueryRejection } from '@/testkit/transcript/transcriptMessagesRouteContract';
 import { createSessionFollowContextReconciler } from './sessionFollowContextReconciler';
+import { createReturnedFollowAnswers } from './returnedFollowAnswers';
 import { createSessionFollowSourceHydrator } from './sessionFollowSourceHydrator';
 import { createSessionFollowSourceMaterialResolver } from './sessionFollowSourceMaterialResolver';
 import type { RawTranscriptRow } from '@/session/replay/fetchEncryptedTranscriptMessages';
@@ -37,14 +45,16 @@ import { isSessionFollowFrontierEqualV1 } from '@happier-dev/protocol/sessions/f
 import { SessionFollowAcknowledgeRequestV1Schema, SessionFollowObservePendingRequestV1Schema,
   type SessionFollowObservePendingRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { classifyWorkerUpdateEventV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { classifyWorkerUpdateEventV1, composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { SessionFollowInputV1Schema, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { SessionFollowInputV1Schema, resolveExecutionRunFollowOccurrenceV1, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 // Socket.IO and HTTP are network boundaries; all internal owners remain real.
 vi.mock('socket.io-client', () => ({ io: mockIo }));
 const workerId = 'cworker0000000000000000000';
+const waitedInputLocalId = 'worker-input';
+const sessionWaitInput = { actionId: 'session.message.send', input: { sessionId: workerId, message: 'Please answer', reply: 'wait' } };
 const origin = 'http://worker-producer.test';
 const cleanups: Array<() => Promise<void>> = [];
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 }))); });
@@ -77,6 +87,7 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     delivery: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
       original: { sourceSessionId: workerId, sourceTurn: terminalTurn }, event: resolveSessionFollowTurnEventV1(terminalTurn) }) } : null;
   const followDeliveries = admission ? [{ ...admission, userMessageSeq: 1 }] : [];
+  let followedRun: { delivery: ReturnType<typeof SessionFollowInputV1Schema.parse>; update: ReturnType<typeof composeExecutionRunWorkerUpdateV1> } | undefined;
   const workspaceMetadata = workspace ? createTestMetadata({ path: workspace, host: 'host', machineId: 'worker-machine' }) : undefined;
   const metadata = workspaceMetadata ?? { path: '/worker', host: 'host' };
   const row = createSessionRecordFixture({ id: workerId, seq: 1, encryptionMode,
@@ -99,8 +110,9 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     return url.pathname === '/v1/features' ? Response.json(features) : new Response('{}', { status: 404 });
   }));
   app.get('/v1/auth/ping', async () => ({ ok: true }));
+  const leadMessages: (RawTranscriptRow & { seq: number })[] = [];
   const finalText = { role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'Actual final result' } } };
-  const messages: (RawTranscriptRow & { seq: number })[] = [{ seq: 1, localId: null, createdAt: 1,
+  const messages: (RawTranscriptRow & { seq: number })[] = [{ id: 'worker-message-1', seq: 1, localId: null, createdAt: 1,
     content: encryptionMode === 'e2ee' ? { t: 'encrypted', c: encryptSessionPayload({ ctx, payload: finalText }) } : { t: 'plain', v: finalText } }];
   app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture(
     encryptionMode === 'e2ee' ? witness : { mode: 'plain' }));
@@ -109,6 +121,16 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
     return { session: row };
   });
+  const workerInputPath = `/v2/sessions/${workerId}/messages/by-local-id/${waitedInputLocalId}`;
+  app.get(workerInputPath, async () => ({ message: {
+    id: 'worker-input-message', seq: 1, createdAt: 1, updatedAt: 1, localId: waitedInputLocalId,
+    content: encryptionMode === 'e2ee' ? { t: 'encrypted', c: encryptSessionPayload({ ctx, payload: { role: 'user' } }) }
+      : { t: 'plain', v: { role: 'user' } },
+  } }));
+  app.get(`${workerInputPath}/reply`, async () => ({ v: 1, status: 'available', progress: {
+    v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'worker-turn',
+    outcome: { kind: 'answer', result: { sessionId: workerId, messageId: messages[0]!.id } },
+  } }));
   const artifactWrites: string[] = [];
   app.get('/v1/artifacts/:id', async (_request, reply) => reply.code(404).send({ error: 'artifact_not_found' }));
   app.post<{ Body: { id: string } }>('/v1/artifacts', async request => {
@@ -116,17 +138,20 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
     return { success: true, id: request.body.id, headerVersion: 1, bodyVersion: 1 };
   });
-  app.get('/v1/sessions/:id/messages', async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/v1/sessions/:id/messages', async (request, reply) => {
     const query = new URL(request.url, origin).searchParams;
     const rejected = findTranscriptMessagesQueryRejection(query);
     if (rejected) return reply.code(400).send({ error: rejected });
-    const limit = Number(query.get('limit'));
+    const messageId = query.get('messageId');
+    const limit = messageId === null ? Number(query.get('limit')) : 1;
     const after = query.get('afterSeq');
     const before = query.get('beforeSeq');
-    const selected = after !== null ? messages.filter(message => message.seq > Number(after))
-      : messages.filter(message => before === null || message.seq < Number(before)).reverse();
+    const transcript = (request.params.id === 'lead' ? leadMessages : messages)
+      .filter(message => messageId === null || message.id === messageId);
+    const selected = after !== null ? transcript.filter(message => message.seq > Number(after))
+      : transcript.filter(message => before === null || message.seq < Number(before)).reverse();
     const page = selected.slice(0, limit).map((message) => ({
-      ...message, id: `worker-message-${message.seq}`,
+      ...message, id: message.id ?? `worker-message-${message.seq}`,
     }));
     const hasMore = selected.length > limit;
     return SessionMessagesPageV1Schema.parse({ messages: page, hasMore,
@@ -151,7 +176,6 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
   const restore = installAxiosFastifyAdapter({ app, origin });
   const acknowledgements: unknown[] = [];
   const followObserveRequests: SessionFollowObservePendingRequestV1[] = [];
-  const leadMessages: (RawTranscriptRow & { seq: number })[] = [];
   const acknowledgementState: { accepted: boolean; failBeforeCommit: boolean; publisherGeneration: string;
     beforeAcknowledge?: (relation: 'manager' | 'follower') => Promise<void> } = {
       accepted: true, failBeforeCommit: false, publisherGeneration: '1',
@@ -188,7 +212,9 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
       followObserveRequests.push(request);
       return { ok: true, v: 1, sessionId: 'lead',
         publisherGeneration: acknowledgementState.publisherGeneration, currentSourceSessionIds: [workerId],
-        observations: observations.filter(entry => !isSessionFollowFrontierEqualV1(entry.delivered, entry.observed))
+        observations: followedRun ? [{ kind: 'admitted_run_input', destinationSessionId: 'lead', localInputId: 'run-follow-input',
+          delivery: followedRun.delivery, effectiveDelivery: 'wake', workerUpdate: followedRun.update }]
+          : observations.filter(entry => !isSessionFollowFrontierEqualV1(entry.delivered, entry.observed))
           .map(entry => admission ? { kind: 'admitted_input', ...admission,
             sourceSessionId: workerId, destinationSessionId: 'lead', effectiveDelivery: admission.delivery.delivery,
             delivered: entry.delivered, observed: entry.observed } : { ...entry }),
@@ -258,12 +284,27 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     }
     return workerSession;
   };
-  const makeReconciler = () => {
-    const reconcile = createSessionFollowContextReconciler({ session, hydrateObservation, maxFollowContextUtf8Bytes: 8192 });
-    return (options: Parameters<typeof reconcile>[0]) => reconcile({ ...options, followDeliveries });
+  const answers = createReturnedFollowAnswers();
+  const makeReconciler = (returnedFollowAnswers = answers) => {
+    const reconcile = createSessionFollowContextReconciler({ session, hydrateObservation, returnedFollowAnswers, maxFollowContextUtf8Bytes: 8192 });
+    return (options: Parameters<typeof reconcile>[0]) => reconcile({ ...options, followDeliveries: followedRun
+      ? [{ delivery: followedRun.delivery, localInputId: 'run-follow-input', userMessageSeq: 1 }] : followDeliveries });
   };
   return { observation, observations, admission, followDeliveries, acknowledgements, acknowledgementState, row, messages, leadMessages, session, makeReconciler,
     artifactWrites,
+    answers,
+    waitForWorker: (signal?: AbortSignal) => runWithServerHttpBaseUrl(origin, () => waitForSessionInputResult({
+      credentials, serverId: 'worker-home', idOrPrefix: workerId, localId: waitedInputLocalId, scope: 'user',
+      observeReply: true, observeThroughHomeReplyWait: true, timeoutMs: 2000, signal,
+      resolvedSessionTarget: { ok: true, sessionId: workerId, rawSession: row, accountEncryptionCurrentness: null,
+        ...(encryptionMode === 'e2ee' ? { mode: 'e2ee', ctx } as const : { mode: 'plain', ctx: null } as const) },
+    })),
+    followRun: (state: ExecutionRunState, terminalEventId: string) => {
+      const occurrence = resolveExecutionRunFollowOccurrenceV1({ sessionId: 'lead', runId: state.runId,
+        status: state.status, terminalEventId });
+      followedRun = { delivery: SessionFollowInputV1Schema.parse({ v: 1, ...occurrence, delivery: 'wake' }),
+        update: composeExecutionRunWorkerUpdateV1({ sessionId: 'lead', runId: state.runId, status: state.status, canInspect: false }) };
+    },
     commitEvent: (event: Parameters<ApiSessionClient['enqueueSessionEventCommitted']>[0]) => getWorkerSession().enqueueSessionEventCommitted(event),
     postViaRpc: (report: unknown, callerSessionId?: string, actionRequestId?: string) => getWorkerSession().rpcHandlerManager.invokeLocal('session.update.post', report, {
       localActionContext: { surface: 'ui', authority: 'present_user', actionRequestId },
@@ -430,6 +471,100 @@ describe('session WorkerUpdate producer through Follow', () => {
       expect(await f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' })).toBeNull();
     },
   );
+  it.each(['plain', 'e2ee'] as const)('retires only the exact answer returned to a %s waiting Agent', async mode => {
+    const f = await fixture('completed', 0, false, mode);
+    const reconcile = () => f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' });
+    const turn = { turnId: 'lead-turn' };
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const deliverWait = (signal?: AbortSignal, serverId?: string) => {
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        // The Home send has already committed the fixture's input. Observe its real wait result.
+        sessionSendMessage: async () => {
+          const waited = await f.waitForWorker(signal);
+          if (!waited.ok) return { status: 'accepted', localId: waitedInputLocalId };
+          if (waited.result.kind !== 'final_text') throw new Error('Expected the worker answer');
+          return { status: 'replied', localId: waited.localId, inputMessageRef: waited.inputMessageRef,
+            outcome: { kind: 'answer', text: waited.result.text, messageRef: serverId
+              ? { ...waited.result.messageRef, session: { ...waited.result.messageRef.session, serverId } }
+              : waited.result.messageRef } };
+        },
+      });
+      const { executeActionByToolName } = createActionToolExecutorBridge({
+        executor: f.answers.wrapActionExecutor(executor, () => turn), surface: 'mcp', actionsSettings,
+      });
+      return dispatchBuiltInHappierTool({ toolName: 'action_execute', args: sessionWaitInput, sessionId: 'lead', surface: 'mcp',
+        actionsSettings, signal, deps: { changeTitle: async () => ({ success: true }), executeActionByToolName } });
+    };
+    f.messages[0] = { ...f.messages[0]!, seq: 2, createdAt: 2 };
+    f.observation.observed = { ...f.observation.observed, transcriptSeq: 2 };
+    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+
+    await deliverWait(AbortSignal.abort());
+    f.answers.settleTurn(turn.turnId, true);
+    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+    await deliverWait(undefined, 'other-home');
+    f.answers.settleTurn(turn.turnId, true);
+    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+
+    const handedOver = await deliverWait();
+    expect(handedOver).toMatchObject({ ok: true, result: { status: 'replied', outcome: {
+      kind: 'answer', messageRef: { messageId: 'worker-message-1' },
+    } } });
+    f.answers.settleTurn(turn.turnId, false);
+    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+    // Completing a new attempt must not recover evidence from the interrupted one.
+    f.answers.settleTurn(turn.turnId, true);
+    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+
+    await deliverWait();
+    f.answers.settleTurn(turn.turnId, true);
+    f.answers.settleTurn('unrelated-lead-turn', true);
+    const returned = await reconcile();
+    expect(returned?.withdrawnFollowLocalInputIds).toEqual([f.admission!.localInputId]);
+    expect(returned?.workerUpdates ?? []).toEqual([]);
+    expect((await f.makeReconciler(createReturnedFollowAnswers())({
+      signal: new AbortController().signal, deliveryIntent: 'wake',
+    }))?.workerUpdates).toHaveLength(1);
+    f.messages[0] = { ...f.messages[0]!, id: 'independent-answer' };
+    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+  });
+
+  it('retires a waited Run completion only after its exact result is returned to the Agent', async () => {
+    const f = await fixture('completed');
+    const run = { runId: 'run-1', callId: 'run-call', sidechainId: 'run-call', sessionId: 'lead', depth: 0,
+      intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: '',
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true,
+      terminalOccurrenceId: 'run-completion', latestToolResult: { summary: 'The result' } } satisfies ExecutionRunState;
+    const result = await projectExecutionRunGetResponse(run, {}, { projectPublicState: projectExecutionRunPublicState,
+      projectReviewFindings: async () => null });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      executionRunStart: async () => ({ runId: run.runId, callId: run.callId, sidechainId: run.sidechainId }),
+      executionRunWait: async () => ({ ok: true, status: 'succeeded', result }),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+    });
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const turn = { turnId: 'lead-turn' };
+    const { executeActionByToolName } = createActionToolExecutorBridge({
+      executor: f.answers.wrapActionExecutor(executor, () => turn), surface: 'mcp', actionsSettings,
+    });
+    const args = { actionId: 'execution.run.start', input: { intent: run.intent, backendTarget: run.backendTarget,
+      instructions: 'Return the result.', permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy,
+      runClass: run.runClass, ioMode: run.ioMode, waitForCompletion: true } };
+    const returned = await dispatchBuiltInHappierTool({ toolName: 'action_execute', args, sessionId: 'lead', surface: 'mcp',
+      actionsSettings, deps: { changeTitle: async () => ({ success: true }), executeActionByToolName } });
+    expect(returned).toMatchObject({ ok: true, result: { wait: { ok: true, status: 'succeeded' } } });
+    f.followRun(run, run.terminalOccurrenceId);
+    const reconcile = () => f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' });
+    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+    f.answers.settleTurn(turn.turnId, true);
+    const prepared = await reconcile();
+    expect(prepared?.withdrawnFollowLocalInputIds).toEqual(['run-follow-input']);
+    expect(prepared?.workerUpdates ?? []).toEqual([]);
+    f.followRun(run, 'another-completion');
+    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+  });
+
   it.each([true, false])('carries a source-owned terminal issue to the real receiver (restricted=%s)', async restricted => {
     const runtimeIssueV1: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit',
       source: 'usage_limit', occurredAt: 1000, usageLimit: { v: 1, resetAtMs: 1_800_000, retryAfterMs: null,

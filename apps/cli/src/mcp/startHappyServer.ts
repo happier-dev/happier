@@ -111,6 +111,7 @@ export type HappyMcpSessionClient = {
     getActiveTurnPermissionWitness?(): RuntimeActiveTurnPermissionWitness | null | undefined;
     /** Full host admission identity for the existing authenticated daemon channel. */
     getActiveTurnAdmissionWitness?(): import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null;
+    returnedFollowAnswers?: Pick<import('@/agent/runtime/session/follow/returnedFollowAnswers').ReturnedFollowAnswers, 'wrapActionExecutor'>;
     getRuntimeLifetimeSignal?(): AbortSignal | null | undefined;
     /** Existing host prompt/turn cancellation scope; capture before asynchronous tool admission. */
     getHostTurnAbortSignal?(): AbortSignal | null | undefined;

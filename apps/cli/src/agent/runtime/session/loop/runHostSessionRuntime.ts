@@ -338,6 +338,7 @@ import {
 } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import { createWorkflowStepWithdrawal } from '@/agent/runtime/session/contextOnly/workflowStepWithdrawal';
 import { createSessionFollowContextReconciler } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
+import { createReturnedFollowAnswers } from '@/agent/runtime/session/follow/returnedFollowAnswers';
 import type { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
 import type { createSessionFollowSourceHydrator } from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
 import { createSessionFollowSourceMaterialResolver, type SessionFollowSourceMaterialController } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
@@ -2382,8 +2383,10 @@ async function runHostedSessionRuntime(
   } : followSource;
   let discussionIntake: ReturnType<typeof createDiscussionFollowInputIntake> | undefined;
   let hydrateFollowSource = deps.createSessionFollowSourceHydratorFn?.(hydrationSource);
+  const returnedFollowAnswers = createReturnedFollowAnswers();
   const defaultSessionFollowContextReconciler = createSessionFollowContextReconciler({
     session: currentLifecycleSession,
+    returnedFollowAnswers,
     intakeDiscussionObservation: async (request) => {
       if (!discussionIntake) {
         const { createDiscussionFollowInputIntake } = await import('@/agent/runtime/session/follow/discussionFollowInput');
@@ -3504,6 +3507,7 @@ async function runHostedSessionRuntime(
         };
       },
       getActiveTurnAdmissionWitness: () => runtimeForInFlightSteer?.readActiveTurnAdmissionWitness?.() ?? null,
+      returnedFollowAnswers,
       getRuntimeLifetimeSignal: () => runtimeForInFlightSteer?.getRuntimeLifetimeSignal?.() ?? null,
       getHostTurnAbortSignal: () => readHostTurnAbortSignal?.() ?? null,
       getBackendTarget: () => runtimeOpts.backendTarget ?? null,
@@ -5148,6 +5152,7 @@ async function runHostedSessionRuntime(
   recordStartupPhase('runtime_controls');
   try {
     return await runSessionLoopLifecycleFn({
+      settleFollowAnswers: returnedFollowAnswers.settleTurn,
       readConnectedServiceReplacement: runnerRestartAdmission.readConnectedServiceReplacement,
       readReferenceAction,
       ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),

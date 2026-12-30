@@ -219,6 +219,7 @@ async function observeAgentStreamTokenEvent(params: Readonly<{
 }
 
 export type SessionLoopLifecycleParams = Readonly<{
+  settleFollowAnswers?: (turnId: string, completed: boolean) => void;
   readReferenceAction?: StructuredInputCatalogReaders['readReferenceAction'];
   /** A protected runner's owner facts go to its daemon, which seals them with the person's key. */
   publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
@@ -739,6 +740,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               }
             : mutation;
         if (mutation.action !== 'cancel') await enqueueTerminalMutation(settledMutation);
+        if (mutation.action !== 'wait' && mutation.turnId !== undefined) {
+          params.settleFollowAnswers?.(mutation.turnId, mutation.action === 'complete');
+        }
         if (mutation.action !== 'wait' && !terminalStatusOverride) acceptHeldSessionTerminalTurn();
         const adoptedReady = turnState?.adoptedReadyCapture?.context;
         if (mutation.action === 'complete' && adoptedReady?.completedTurn && !terminalStatusOverride) {

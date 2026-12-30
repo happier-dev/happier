@@ -1059,7 +1059,9 @@ function createHappierMcpToolRuntime(
 
   const actionToolBridge = createActionToolExecutorBridge({
     prepareContributedToolInputAtExecution: true,
-    executor,
+    executor: toolSurface === 'agent'
+      ? client.returnedFollowAnswers?.wrapActionExecutor(executor, () => client.getActiveTurnAdmissionWitness?.(), readExecutionSignal) ?? executor
+      : executor,
     resolveSessionListAccess: () => {
       if (!credentials) return 'current_session';
       return toolSurface === 'voice' ? 'led_subtree' : undefined;

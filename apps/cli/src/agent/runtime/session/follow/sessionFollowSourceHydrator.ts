@@ -108,6 +108,8 @@ export type SessionFollowHydratorDeps = Readonly<{
 export type SessionFollowHydratedUpdate = SessionFollowUpdateEnvelopeV1 & Readonly<{
   /** Host-only ordering evidence from the canonical source Session row. */
   sourceRecencyMs: number;
+  /** Committed message identity of the admitted completed Turn's answer. */
+  terminalAnswerMessageId?: string;
   /**
    * Exact contiguous transcript frontier represented after keeping the first
    * N rendered summaries. Index 0 covers valid non-renderable rows before the
@@ -674,13 +676,14 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         // cannot choose another terminal meaning or consume transcript progress.
         const projection = runnerProjection ?? await fetchRunnerPage(0);
         if (!projection) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
-        let final: Readonly<{ text: string; seq: number; agentId?: string }> | undefined;
+        let final: Readonly<{ text: string; seq: number; id?: string; agentId?: string }> | undefined;
         for (const row of projection.messages) {
           const opened = openSessionFollowTranscriptRow({ mode, ctx, row });
           if (!opened.ok) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
           const decoded = decodeTranscriptBody({ role: opened.row.role, content: opened.row.content, meta: opened.row.meta });
           if (decoded?.semanticRole === 'assistant' && decoded.text && !decoded.sidechainId) {
-            final = { text: decoded.text, seq: row.seq, ...(decoded.provider ? { agentId: decoded.provider } : {}) };
+            final = { text: decoded.text, seq: row.seq, id: row.id,
+              ...(decoded.provider ? { agentId: decoded.provider } : {}) };
           }
         }
         const turn = observation.delivery.original.sourceTurn;
@@ -695,6 +698,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         }, reason: 'source_changed', deliveryIntent: 'context_only', observed: observation.observed,
           awareness: projectDisclosedAwareness(awareness), recentMessages: [], truncated: false, sourceRecencyMs,
           transcriptConsumedThroughByRenderedMessageCount: [observation.observed.transcriptSeq],
+          ...(turn.status === 'completed' && final?.id ? { terminalAnswerMessageId: final.id } : {}),
           workerUpdate: WorkerUpdateV1Schema.parse({ v: 1, workerKind: 'session', workerId: observation.sourceSessionId,
             ownerState, wake, headline: composeSessionWorkerUpdateHeadlineV1({ ownerState, wake }),
             ...(result ? { result } : {}),

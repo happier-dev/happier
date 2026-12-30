@@ -371,7 +371,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
     const terminalMessage = sourceTurn && finalAssistantMessageSeq != null
         ? decodeStoredSessionMessage(await tx.sessionMessage.findFirst({ where: {
             sessionId: source.id, seq: finalAssistantMessageSeq,
-        }, select: { ...messageSelect, sidechainId: true } })) : null;
+        }, select: { ...messageSelect, id: true, sidechainId: true } })) : null;
     if (terminalMessage) {
         const content = SessionStoredMessageContentSchema.safeParse(terminalMessage.content);
         if (!content.success || (source.encryptionMode === 'plain') !== (content.data.t === 'plain')) return null;
@@ -422,6 +422,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
             } : {}),
         },
         messages: page.map((message, index) => ({
+            ...(sourceTurn && terminalMessage ? { id: terminalMessage.id } : {}),
             seq: message.seq,
             localId: message.localId,
             content: message.content,

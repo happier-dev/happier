@@ -28,6 +28,7 @@ export type RunnerMcpSessionContextAccessors = Readonly<{
   getPermissionMode?: (() => PermissionMode | null | undefined) | null;
   getActiveTurnPermissionWitness?: (() => RuntimeActiveTurnPermissionWitness | null | undefined) | null;
   getActiveTurnAdmissionWitness?: (() => import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null) | null;
+  returnedFollowAnswers?: HappyMcpSessionClient['returnedFollowAnswers'];
   getRuntimeLifetimeSignal?: (() => AbortSignal | null | undefined) | null;
   getHostTurnAbortSignal?: (() => AbortSignal | null | undefined) | null;
   getBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
@@ -57,6 +58,7 @@ export type RunnerMcpSessionWithContext<TSession> = TSession & {
   getPermissionMode?: () => PermissionMode | null | undefined;
   getActiveTurnPermissionWitness?: () => RuntimeActiveTurnPermissionWitness | null | undefined;
   getActiveTurnAdmissionWitness?: () => import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null;
+  returnedFollowAnswers?: HappyMcpSessionClient['returnedFollowAnswers'];
   getRuntimeLifetimeSignal?: () => AbortSignal | null | undefined;
   getHostTurnAbortSignal?: () => AbortSignal | null | undefined;
   getBackendTarget?: () => PersistedBackendTargetRefV2 | null | undefined;
@@ -95,6 +97,7 @@ export function applyRunnerMcpSessionContext<TSession extends object>(
   if (accessors.getActiveTurnAdmissionWitness) {
     target.getActiveTurnAdmissionWitness = accessors.getActiveTurnAdmissionWitness;
   }
+  if (accessors.returnedFollowAnswers) target.returnedFollowAnswers = accessors.returnedFollowAnswers;
   if (accessors.getRuntimeLifetimeSignal) {
     target.getRuntimeLifetimeSignal = accessors.getRuntimeLifetimeSignal;
   }

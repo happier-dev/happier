@@ -60,6 +60,8 @@ export const SessionFollowSourceProjectionV1Schema = lazyZodSchema(() => z.stric
 }));
 
 export const SessionFollowSourceProjectionMessageV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Committed answer identity on an admitted terminal Turn projection. */
+  id: z.optional(z.string().check(z.minLength(1))),
   seq: z.number().check(z.int(), z.minimum(0)),
   localId: z.nullable(z.string()),
   content: SessionStoredMessageContentSchema,

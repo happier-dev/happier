@@ -136,6 +136,7 @@ export async function projectExecutionRunGetResponse(
   const receipt = run.launch?.startEnvironment?.receipt;
   return {
     run: projected,
+    ...(run.terminalOccurrenceId ? { terminalOccurrenceId: run.terminalOccurrenceId } : {}),
     ...(request.includeStartEnvironmentReceipt && receipt
       && (projected.lifecycle?.state === 'recoverable' || projected.lifecycle?.state === 'recoverable_with_input')
       ? { startEnvironmentReceipt: receipt } : {}),
