@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 
+import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { createFileHomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
@@ -14,6 +15,7 @@ import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt }
 import { withAuthenticatedTestApp, type createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
 import { db } from '@/storage/db';
 import { createConversionRecipientFixture } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -27,6 +29,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindManagedAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
@@ -36,7 +39,7 @@ import { readAccountIdFromToken } from '../../../../cli/src/cloud/decodeJwtPaylo
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { decryptStoredSessionPayload, openSessionForRead } from '../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import { postSessionCreationRequest } from '../../../../cli/src/session/transport/http/sessionCreation';
-import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, type TestAuth } from '../../../../../packages/tests/src/testkit/auth';
+import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth, type TestAuth } from '../../../../../packages/tests/src/testkit/auth';
 import { sendUserMessage } from '../../../../../packages/tests/src/testkit/sessionUserMessage';
 import { fetchAllMessages, fetchSessionV2 } from '../../../../../packages/tests/src/testkit/sessions';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
@@ -72,10 +75,18 @@ const funding = { kind: 'home', size: 'small' } as const;
 type App = ReturnType<typeof createAuthenticatedTestApp>;
 type Runtime = Awaited<ReturnType<typeof createHomeComputeJourneyRuntime>>;
 
-it('starts an encrypted Home computer, then a second device reads while it is stopped and wakes the same Session by replying', async () => {
+type Journey = (fixtures: { app: App; url: string; runtime: Runtime; web: ReturnType<typeof createE2bWeb>; workerErrors: unknown[] }) => Promise<void>;
+
+it('starts an encrypted Home computer, then a second device reads while it is stopped and wakes the same Session by replying',
+    () => withHomeComputeJourney('optional', runJourney), 420_000);
+
+it('starts a Run now on the guest the Home paid for, using the plain Account that pressed',
+    () => withHomeComputeJourney('plaintext_only', runPlainWorkflowJourney), 420_000);
+
+async function withHomeComputeJourney(storagePolicy: 'optional' | 'plaintext_only', journey: Journey) {
     const savedEnv = snapshotEnv();
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'home-compute-journey-', initAuth: true, initEncrypt: true,
-        env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: storagePolicy,
             HAPPIER_COMPUTE_PROVIDERS: JSON.stringify([{ id: 'first', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, state: 'active' }]),
             HAPPIER_COMPUTE_PROVIDER_KEYS: JSON.stringify({ first: 'provider-fixture-key' }) } });
     let journeyFailure: unknown;
@@ -93,6 +104,7 @@ it('starts an encrypted Home computer, then a second device reads while it is st
                 const [cert, key] = await Promise.all([readFile(tls.leafCertificatePath), readFile(tls.privateKeyPath)]);
                 await withAuthenticatedTestApp(async app => {
                     runtime.register(app);
+                    if (storagePolicy === 'plaintext_only') automationRoutes(app);
                     const terminalAuthPolicy = resolveTerminalAuthRequestPolicyFromEnv(process.env);
                     registerTerminalAuthRequestRoutes(app, { terminalAuthPolicy,
                         isTerminalAuthExpired: createdAt => terminalAuthRequestExpiresAt(createdAt, terminalAuthPolicy) <= Date.now() });
@@ -103,7 +115,7 @@ it('starts an encrypted Home computer, then a second device reads while it is st
                         const url = await app.listen({ host, port: 0 });
                         process.env.HAPPIER_CANONICAL_SERVER_URL = url;
                         process.env.HAPPIER_PUBLIC_SERVER_URL = url;
-                        await runJourney({ app, url, runtime, web, workerErrors });
+                        await journey({ app, url, runtime, web, workerErrors });
                     } catch (error) {
                         journeyFailure = error;
                         const daemon = await runtime.daemonDiagnostics();
@@ -133,7 +145,81 @@ it('starts an encrypted Home computer, then a second device reads while it is st
             throw error;
         } finally { restoreEnv(savedEnv); }
     }
-}, 420_000);
+}
+
+const runPlainWorkflowJourney: Journey = async ({ url, runtime, web, workerErrors }) => {
+    const requester = await createTestAuth(url, { allowPlain: true });
+    const other = await createTestAuth(url, { allowPlain: true });
+    const accountId = readAccountIdFromToken(requester.token);
+    const otherAccountId = readAccountIdFromToken(other.token);
+    if (!accountId || !otherAccountId) throw new Error('The plain Home did not provision both Accounts');
+    expect(otherAccountId).not.toBe(accountId);
+    expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } }))
+        .toEqual({ encryptionMode: 'plain' });
+
+    const presetId = randomUUID();
+    const runId = randomUUID();
+    const project = { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId } } as const;
+
+    // Run placement uses the same App producers as the button. Leave dispatch to the guest to prove its first start.
+    async function placeRun() {
+        const [
+            { resolveWorkflowRunPresetMachine }, { readWorkflowRunStartForNewComputer }, { captureActiveServerAccountScopeLifetime },
+        ] = await Promise.all([
+            import('../../../../ui/sources/components/workflows/run/resolveWorkflowRunPresetMachine'),
+            import('../../../../ui/sources/components/workflows/run/useWorkflowRunNowController'),
+            import('../../../../ui/sources/sync/domains/scope/activeServerAccountScope'),
+        ]);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('The App did not connect its active Account');
+        const workflowRun = readWorkflowRunStartForNewComputer({
+            runId,
+            source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                { kind: 'action', id: 'check-guest', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+                    input: { command: { kind: 'literal', value: 'printf home-workflow-guest' } } },
+            ] } },
+        });
+        return await resolveWorkflowRunPresetMachine(project, { runId, start: { workflowRun }, computers: new Map(), onRequest: () => {} }, lifetime);
+    }
+
+    const device = await connectJourneyApp({ url, homeId, token: requester.token });
+    try {
+        const { createMachinePresetCollectionClient } = await import('../../../../ui/sources/sync/ops/machines/machinePresetCollectionClient');
+        const saved = await createMachinePresetCollectionClient({ serverId: device.serverId, accountId }, homeId).saveDraft({
+            id: presetId, owner: { kind: 'account', accountId },
+            draft: { name: 'Plain Home Run computer', funding, workflowRunEndEffect: 'stop' },
+        });
+        expect(saved).toMatchObject({ kind: 'succeeded', value: { kind: 'saved' } });
+    } finally { await device.close(); }
+
+    const otherDevice = await connectJourneyApp({ url, homeId, token: other.token });
+    try {
+        await expect(placeRun()).rejects.toMatchObject({ rawCode: 'preset_not_found' });
+        expect(web.state.created).toBe(0);
+    } finally { await otherDevice.close(); }
+
+    const pressingDevice = await connectJourneyApp({ url, homeId, token: requester.token });
+    try {
+        const placed = await placeRun();
+        const managedId = placed.input?.managedCreation?.managedId;
+        const machineId = placed.project.machineId;
+        if (!managedId || !machineId) throw new Error('Run now did not return its guest Computer');
+        await vi.waitFor(async () => {
+            const started = await db.automationRun.findUnique({ where: { id: runId } });
+            const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId }, select: { admittedInput: true } });
+            const { homeCreation, workflowRunId } = readManagedAdmissionState(machine.admittedInput);
+            const diagnostic = JSON.stringify({ workerErrors: workerErrors.map(String), workflowRunId,
+                pending: homeCreation?.pending, errorCode: homeCreation?.errorCode });
+            expect(started, diagnostic).toMatchObject({
+                id: runId, accountId, managedCreationId: managedId, claimedByMachineId: machineId, startedAt: expect.any(Date),
+            });
+        }, { timeout: 60_000, interval: 500 });
+        const guest = await runtime.credentials(homeId);
+        expect(guest.token).not.toBe(requester.token);
+        expect(readAccountIdFromToken(guest.token)).toBe(accountId);
+        expect(web.state.created).toBe(1);
+    } finally { await pressingDevice.close(); }
+};
 
 async function runJourney({ app, url, runtime, web, workerErrors }: {
     app: App; url: string; runtime: Runtime; web: ReturnType<typeof createE2bWeb>; workerErrors: unknown[];

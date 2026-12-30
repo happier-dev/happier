@@ -299,6 +299,8 @@ function resolveSessionStartupFailureCause(
     if (requester) return t(`session.startFailure.cause.${requester}`);
     const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code) : null;
     if (managedRefusal) return managedRefusal;
+    // The bare code is shared across producers and does not identify a Team credential refusal.
+    if (code === 'invalid_request') return t('pluginRuntime.invalidParameters');
     const preparation = readSessionPreparationFailureCode(code);
     // Native vendor codes retain their producer's typed cause without implying Agent sign-in.
     if (!preparation) return failureCause?.failureReason === 'authentication_required'

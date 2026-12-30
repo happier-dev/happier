@@ -195,7 +195,8 @@ async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ p
     if (name && handed && !made.machine.homeCreation && isManagedMachineAsleep(made.machine)) run.onRequest({ requestId, keepOpenFor: name });
     const admittedStart: ManagedAcquireRunStartV1 = made.machine.workflowRunId === start.workflowRun.runId ? { ...start, ownComputer: true } : start;
     return {
-        ...bindManagedRunStartV1(admittedStart, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId }),
+        ...bindManagedRunStartV1(admittedStart, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId,
+            controller: made.machine.controller }),
         acquiredWorkflowComputer: true,
     };
 }

@@ -26,6 +26,10 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { registerAuthPingRoute } from '@/app/api/routes/auth/registerAuthPingRoute';
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
@@ -78,11 +82,37 @@ import { buildSessionMetadataEnvelopeFields } from '../../../../../cli/src/sessi
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '../../../../../cli/src/testkit/backends/apiSessionSocketHarness';
 import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx, issueHostedPresetControllerJobCapabilityInTx } from './hostedPresetController';
 import { projectManagedMachine } from './managedMachineProjection';
+import { readManagedAdmissionState } from './managedRows';
+import { connectJourneyApp } from '@/app/sandboxes/homeComputeJourney.composed.testkit';
+
 import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
 import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/externalAction.testkit';
+
+vi.mock('expo-updates', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
+vi.mock('react-native-unistyles', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@shopify/react-native-skia', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+// The server runner has no native App storage. Keep TokenStorage real over these platform boundaries.
+vi.mock('expo-secure-store', () => {
+    const stored = new Map<string, string>();
+    return {
+        getItemAsync: async (key: string) => stored.get(key) ?? null,
+        setItemAsync: async (key: string, value: string) => { stored.set(key, value); },
+        deleteItemAsync: async (key: string) => { stored.delete(key); },
+    };
+});
+vi.mock('@react-native-async-storage/async-storage', () => {
+    const stored = new Map<string, string>();
+    return { default: {
+        getItem: async (key: string) => stored.get(key) ?? null,
+        setItem: async (key: string, value: string) => { stored.set(key, value); },
+        removeItem: async (key: string) => { stored.delete(key); },
+        clear: async () => { stored.clear(); },
+        getAllKeys: async () => Array.from(stored.keys()),
+    } };
+});
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -144,6 +174,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         requestId: string;
         /** The App that pressed is still open and sends the Run's start itself, as soon as the computer is there. */
         startRunFromApp(): ReturnType<typeof dispatchOriginalAccountAction>;
+        startControllerRunFromApp(run: ReturnType<typeof pressedRun>): Promise<unknown>;
         stopWaitingRun(runId: string): Promise<number>;
         beforeRunAdmission(stop: () => Promise<void>): void;
         /** It reported while it ran; then nothing ran on it for a while, so the Home turned it off. */
@@ -218,6 +249,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             accessKeysRoutes(app);
             sessionPendingRoutes(app);
             accountRoutes(app);
+            registerAuthPingRoute(app);
+            changesRoutes(app);
             automationRoutes(app);
             artifactsRoutes(app);
             featuresRoutes(app);
@@ -447,6 +480,44 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                     ...(options.press && 'originSessionId' in options.press ? { invocation: { caller: { kind: 'host' }, surface: 'ui',
                                         authority: 'present_user', defaultSessionId: String(options.press.originSessionId) } } : {}),
                                     credentials: { token: appToken, encryption: null, credentialProvenance: 'stored_session' } });
+                            },
+                            startControllerRunFromApp: async run => {
+                                // The hosted fixture provisions the guest. Record the separate controller's completed allocation.
+                                const controllerAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+                                const installedController = await db.machine.create({ data: {
+                                    id: randomUUID(), accountId: controllerAccount.id, installationId: randomUUID(), metadata: '{}',
+                                } });
+                                const row = await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
+                                const { homeCreation: _held, ...admission } = readManagedAdmissionState(row.admittedInput);
+                                await db.managedMachine.update({ where: { id: row.id }, data: {
+                                    controllerMachineId: installedController.id, controllerInstallationId: installedController.installationId,
+                                    admittedInput: { ...admission, workflowRunId: run.workflowRun.runId },
+                                } });
+                                const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                                const device = await connectJourneyApp({ url: serverHttpBaseUrl, homeId, token });
+                                try {
+                                    const [{ resolveWorkflowRunPresetMachine }, { captureActiveServerAccountScopeLifetime }, { callWorkflowAction }] = await Promise.all([
+                                        import('../../../../../ui/sources/components/workflows/run/resolveWorkflowRunPresetMachine'),
+                                        import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope'),
+                                        import('../../../../../ui/sources/sync/domains/workflows/callWorkflowAction'),
+                                    ]);
+                                    const lifetime = captureActiveServerAccountScopeLifetime();
+                                    if (!lifetime) throw new Error('The App did not connect to its Account');
+                                    const place = { kind: 'preset' as const, homeId, presetId };
+                                    const runId = run.workflowRun.runId;
+                                    const start = ManagedAcquireRunStartV1Schema.parse(run);
+                                    const placed = await resolveWorkflowRunPresetMachine({ directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement: place }, {
+                                        runId, start, onRequest: () => {},
+                                        computers: new Map([[JSON.stringify(['preset', homeId, presetId]), { requestId, managedId: row.id }]]),
+                                    }, lifetime);
+                                    return await callWorkflowAction({
+                                        actionId: 'workflow.run.start', input: placed.input, accountLifetime: lifetime,
+                                        parseResult: value => WorkflowRunStartResultV1Schema.parse(value),
+                                        context: { acquiredWorkflowComputer: placed.acquiredWorkflowComputer, externalActionTarget: {
+                                            kind: 'machine', machineId: placed.project.machineId, project: placed.project,
+                                        } },
+                                    });
+                                } finally { await device.close(); }
                             },
                             stopWaitingRun: async runId => {
                                 const appToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
@@ -741,6 +812,19 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             await guest.finishPress();
             expect(await runsOf(guest.accountId)).toEqual(once);
         }, { press: run });
+    }, 120_000);
+
+    it('starts on the enrolled guest of a different Account’s controller', async () => {
+        const run = pressedRun();
+        const runId = run.workflowRun.runId;
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            expect(await runsOf(guest.accountId)).toEqual([]);
+            await expect(guest.startControllerRunFromApp(run)).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: {
+                accountId: true, managedCreationId: true, assignments: { select: { machineId: true } },
+            } })).toEqual({ accountId: guest.accountId, managedCreationId: guest.managedId, assignments: [{ machineId: guest.machineId }] });
+        }, { press: run, accountSignIn: true });
     }, 120_000);
 
     const commandRun = (command = 'echo tidy') => {

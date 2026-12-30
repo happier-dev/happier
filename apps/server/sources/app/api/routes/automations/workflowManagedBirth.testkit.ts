@@ -11,6 +11,58 @@ import { registerWorkflowRunStorageRoutes } from './registerWorkflowRunStorageRo
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
 
+export async function exerciseRefusedDedicatedWorkflowBirth() {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const custodian = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const controller = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id, installationId: randomUUID(), metadata: '{}' } });
+    const guest = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: randomUUID(), metadata: '{}' } });
+    const homeId = await getOrCreateServerIdentityId();
+    const runId = randomUUID();
+    const source = { kind: 'run', source: { kind: 'workflow_run', runId } };
+    const managed = await db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
+        controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+        admittedActionRequestId: randomUUID(), admittedInput: { workflowRunId: runId, enrollmentAccountId: account.id,
+            creationScopeRetention: { effect: 'delete', source } }, launch: {}, retention: {}, wakeOnAcceptedMessage: false,
+        allocation: 'bound', enrolledMachineId: guest.id } });
+    const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: 'wait', id: 'answer', document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } },
+        ] },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: guest.id, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: guest.id, directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId }, acceptedSnapshot }));
+    await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app, {
+        verifyPublisher: async () => ({ machineId: guest.id, installationId: guest.installationId!,
+            requestNonce: randomUUID(), proofExpiresAt: new Date(Date.now() + 60_000) }),
+    }), async app => {
+        const post = (actor: string, refusedRunId = runId, managedCreation: Record<string, unknown> = { homeId, managedId: managed.id }) =>
+            app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage', headers: { 'x-test-user-id': actor },
+                payload: { operation: 'admit', publisherMachineId: guest.id, runId: refusedRunId, origin: { kind: 'direct' }, machineId: guest.id,
+                    accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, acceptedEnvelope, managedCreation } });
+        const read = () => db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+        expect((await post(custodian.id)).statusCode).toBe(403);
+        expect((await post(account.id, randomUUID())).statusCode).toBe(403);
+        expect((await read()).intentRevision).toEqual(managed.intentRevision);
+        const refused = await post(account.id);
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toEqual({ error: 'run_access_denied' });
+        const ended = await read();
+        expect(ended.admittedInput).toMatchObject({ creationScopeRetention: { effect: 'delete', source, endedAt: expect.any(Number) } });
+        expect((await post(account.id)).json()).toEqual({ error: 'run_access_denied' });
+        expect((await read()).intentRevision).toEqual(ended.intentRevision);
+        const retry = await post(account.id, runId, { homeId, managedId: managed.id,
+            controller: { machineId: controller.id, installationId: controller.installationId! } });
+        expect(retry.statusCode, retry.body).toBe(403);
+        expect(await db.automationRun.count({ where: { id: runId } })).toBe(0);
+    });
+    await db.managedMachine.delete({ where: { id: managed.id } });
+    await db.machine.deleteMany({ where: { id: { in: [controller.id, guest.id] } } });
+    await db.account.deleteMany({ where: { id: { in: [account.id, custodian.id] } } });
+}
+
 /** Real HTTP admission and exact lookup, shared by disposable SQLite and PostgreSQL. */
 export async function exerciseManagedWorkflowBirth(options: Readonly<{
     measureLookup?: (read: () => Promise<void>) => Promise<void>;

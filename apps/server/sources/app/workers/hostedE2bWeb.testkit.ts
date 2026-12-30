@@ -130,14 +130,14 @@ export function createE2bWeb(homeId: string) {
         const shell: string = command.args.join(' ');
         let result: GuestCommandResult;
         // E2B wraps the guest's single-quoted CLI argv inside a second shell command.
-        const cliCommand = shell.replaceAll("'\\''", "'").match(/'(?:auth|machine)' '(?:prepare-hosted-managed-pairing|request|wait|installation-public-key)'(?: '[^']*')*/)?.[0];
+        const cliCommand = shell.replaceAll("'\\''", "'").match(/'(?:auth|machine)' '(?:prepare-hosted-managed-pairing|request|wait|enroll-remote|installation-public-key)'(?: '[^']*')*/)?.[0];
         const startsDaemon = /\bdaemon\b.*\b(?:re)?start\b/s.test(shell);
         if (state.sourceGuest && cliCommand) {
             sandbox.sourceGuestHome ??= await mkdtemp(join(state.sourceGuest.storageRoot, 'source-guest-'));
             const args = [...cliCommand.matchAll(/'([^']*)'/g)].map(([, value]) => value!);
             if (args[0] === 'auth' && args[1] === 'wait') state.sourceGuest.onAuthWait?.();
             result = await runSourceGuest(args, command.envs?.HAPPIER_E2B_STDIN_B64, sandbox.sourceGuestHome, state.sourceGuest, init?.signal);
-            if (result.exitCode === 0 && args[1] === 'wait') {
+            if (result.exitCode === 0 && args[0] === 'auth' && (args[1] === 'wait' || args[1] === 'enroll-remote')) {
                 const completion = JSON.parse(result.stdout);
                 if (completion.kind !== 'remote_home_enrollment_result' || typeof completion.machineId !== 'string') {
                     throw new Error('The local guest did not report a registered machine');

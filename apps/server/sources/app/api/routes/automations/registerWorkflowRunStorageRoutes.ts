@@ -16,6 +16,7 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 
 import {
     admitWorkflowRun,
+    endRefusedManagedWorkflowRunStart,
     admitWorkflowInvocations,
     reserveWorkflowRunObservation,
     readWorkflowPaidWorkMonth,
@@ -326,6 +327,17 @@ export function registerWorkflowRunStorageRoutes(
                 case "delete": return await deleteWorkflowRun({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision });
             }
         } catch (error) {
+            if (body.operation === 'admit' && body.managedCreation && signedPublisher
+                && (error instanceof WorkflowRunServiceError || error instanceof WorkflowRunAccessError || error instanceof WorkflowStoredContentError)) {
+                await endRefusedManagedWorkflowRunStart({
+                    accountId: request.userId, runId: body.runId,
+                    homeId: body.managedCreation.homeId, managedId: body.managedCreation.managedId,
+                    publisherMachineId: signedPublisher.machineId,
+                }).catch(cleanupError => {
+                    request.log.warn({ error: cleanupError instanceof Error ? cleanupError.name : undefined },
+                        'Could not end the computer for a refused Workflow start');
+                });
+            }
             if (error instanceof WorkflowRunAccessError) {
                 return reply.code(error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : error.code === "currentness_conflict" ? 409 : 422).send({ error: error.code });
             }

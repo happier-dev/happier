@@ -30,6 +30,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
     accountId: string;
     birth: SessionManagedCreationV1;
     executionMachineId?: string;
+    workflowRunId?: string;
     inPlace?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }> | null;
     signedCommitter?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }>;
 }>): Promise<StoredManagedMachine | false> {
@@ -54,6 +55,9 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
         || !sameManagedInput(readManagedController(resource), birth.controller)
         || resource.creationState !== 'active' || resource.allocation !== 'bound'
         || resource.archivedAt !== null) return false;
+    const admission = readManagedAdmissionState(resource.admittedInput);
+    if (input.workflowRunId !== undefined && admission.workflowRunId === input.workflowRunId
+        && admission.creationScopeRetention?.endedAt !== undefined) return false;
     if (input.inPlace !== undefined) {
         const installation = input.inPlace;
         if (!installation || resource.desired === 'delete' || resource.custodianAccountId !== installation.custodianAccountId
@@ -64,7 +68,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
         return resource;
     }
     const creator = isManagedMachineCreator(resource, input.accountId);
-    if (readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound') {
+    if (admission.acquisitionMode === 'resource-bound') {
         // Acquisition already admitted custody: a Can-use member's guest keeps the controller's Account
         // as custodian and records the member as its requester, so the birth belongs to that requester.
         if (!creator || !resource.controllerMachineId
@@ -81,7 +85,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
             || readManagedEnrollmentAccountId(resource) !== signedCommitter.custodianAccountId)) return false;
     // The scope choice belongs to the admitted creator's birth, never to a
     // controller recipient's broader ability to create an ordinary Session.
-    if (readManagedAdmissionState(resource.admittedInput).creationScopeRetention && !creator) return false;
+    if (admission.creationScopeRetention && !creator) return false;
     return creator || await resolveManagedMachineRoleInTx(tx, resource, input.accountId) ? resource : false;
 }
 
@@ -225,6 +229,7 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     cancelled?: boolean;
     onlyWorkflowBirth?: true;
     failedBeforeStart?: boolean;
+    refusedStart?: Readonly<{ homeId: string; publisherMachineId: string }>;
 }>): Promise<true | void> {
     if (!input.managedId) return;
     // Serialize the admission write with birth and merge in any earlier controller update.
@@ -239,6 +244,10 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     const ownsWorkflowBirth = input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
         && admission.workflowRunId === input.source.source.runId;
     if (input.onlyWorkflowBirth && !ownsWorkflowBirth) return;
+    // The guest may report a refusal even if its attempted birth carried an incomplete controller binding.
+    // Only the allocation's exact admitted Run, enrollment Account and signed guest can end this way.
+    if (input.refusedStart && (!ownsWorkflowBirth || row.homeId !== input.refusedStart.homeId
+        || row.enrolledMachineId !== input.refusedStart.publisherMachineId)) return;
     if (input.endedAt !== null && ownsWorkflowBirth) {
         if (input.cancelled && row.enrolledMachineId === null) {
             await cancelManagedCreationInTx(tx, row, input.accountId, row.intentRevision, {});

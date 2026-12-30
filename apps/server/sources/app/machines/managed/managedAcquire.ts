@@ -432,8 +432,8 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 const machinePoolId = request.input.selection.poolId;
                 const runStart = readManagedAcquireRunStartV1(params.homeCreation?.agentStart);
                 const handRunId = request.input.workflowRunId;
-                if (handRunId && (machinePoolId || keepReady || claim || request.continuationPresent
-                    || runStart && runStart.workflowRun.runId !== handRunId)) throw new ManagedMachineError('invalid_request');
+                if (handRunId && (machinePoolId || keepReady || claim
+                    || (runStart ? runStart.workflowRun.runId !== handRunId : request.continuationPresent))) throw new ManagedMachineError('invalid_request');
                 const workflowComputer = params.hostedPreset ? params.hostedWorkflowComputer
                     : resolveWorkflowRunPresetMachine(selected.preset, machinePoolId || keepReady || claim
                         ? undefined : scheduled ? request.requestId : handRunId ?? runStart?.workflowRun.runId);

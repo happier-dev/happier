@@ -37,7 +37,7 @@ async function makeGuestSkillDirectoriesWritable(directory: string): Promise<voi
     }));
 }
 
-export async function connectJourneyApp(params: { url: string; homeId: string; token: string; recoverySecret: Uint8Array }) {
+export async function connectJourneyApp(params: { url: string; homeId: string; token: string; recoverySecret?: Uint8Array }) {
     const { installVitestRnShim } = await import('../../../../ui/sources/dev/vitestRnShim');
     installVitestRnShim();
     const [
@@ -64,7 +64,10 @@ export async function connectJourneyApp(params: { url: string; homeId: string; t
     const restorePackagedDeclarations = installBundledPluginUiDeclarationsForTests([declaration]);
     const browserLocks = installWebLockManagerMock();
     const { dispose: disposeSyncBridge } = await loadSyncSingletonForTests();
-    const credentials = { token: params.token, secret: Buffer.from(params.recoverySecret).toString('base64url') };
+    const credentials = {
+        token: params.token,
+        ...(params.recoverySecret ? { secret: Buffer.from(params.recoverySecret).toString('base64url') } : {}),
+    };
     let credentialRollback: Awaited<ReturnType<typeof TokenStorage.setCredentialsForServerUrlWithRollback>>;
     let closed = false;
     async function close() {

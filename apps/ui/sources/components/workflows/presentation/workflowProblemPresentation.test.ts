@@ -242,6 +242,15 @@ describe('workflowProblemPresentation', () => {
         },
     );
 
+    it('preserves an invalid cloud computer request in Run now', () => {
+        const errorCode = 'invalid_request';
+        const problem = resolveWorkflowProblemPresentation(actionError(errorCode), 'start');
+        expect(problem).toMatchObject({
+            message: 'pluginRuntime.invalidParameters',
+            technicalDetails: [{ key: 'code', label: expect.any(String), value: errorCode }],
+        });
+    });
+
     it('preserves the missing Home sign-in address on an immediate refusal and a failed Run', () => {
         const code = 'home_sign_in_address_missing';
         const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(

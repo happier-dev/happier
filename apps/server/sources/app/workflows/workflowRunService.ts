@@ -550,14 +550,18 @@ async function markWorkflowRunChangedTx(
         && (isTerminal || finalDelivery === undefined || finalDelivery === null || finalDelivery.attention)) {
         await admitWorkflowRunLifecycleAutomationRunsTx(tx, runId, undefined, options?.lifecyclePoolSelections);
     }
-    if (run?.workflowCustodyState !== null && isTerminal) {
+    const isReleased = run !== null && isReleasedAutomationRunState(run.state);
+    // Interruption releases the computer to the preset's retention policy.
+    if (run?.workflowCustodyState !== null && isReleased) {
         await applyManagedCreationScopeEndInTx(tx, { managedId: run.managedCreationId, accountId,
             source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt: (run.finishedAt ?? new Date()).getTime(),
             cancelled: run.state === 'cancelled', failedBeforeStart: run.state === 'failed' && run.claimedByMachineId === null });
+    }
+    if (run?.workflowCustodyState !== null && isTerminal) {
         await invalidateRunFollowDestinationsInTx(tx, { kind: 'workflow_run', runId });
     }
     // The end of an Automation's Run does this for every kind of Run. A stopped one keeps the next waiting until its computer has ended it.
-    if (run?.managedCreationId && isReleasedAutomationRunState(run.state) && (run.state === 'interrupted' || run.originKind !== 'automation'
+    if (run?.managedCreationId && isReleased && (run.state === 'interrupted' || run.originKind !== 'automation'
         || run.state === 'cancelled' && run.workflowCustodyState === 'settled')) {
         await publishNextRunOfPresetComputerWakesInTx(tx, { accountId, runIds: [runId], cursor: ownerCursor });
     }
@@ -749,7 +753,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
         }
         const mode = await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness);
         const managedBirth = params.managedCreation ? await validateManagedCreationBirthInTx(tx, {
-            accountId: params.accountId, birth: params.managedCreation, executionMachineId: params.machineId,
+            accountId: params.accountId, birth: params.managedCreation, executionMachineId: params.machineId, workflowRunId: params.runId,
         }) : undefined;
         if (managedBirth === false) throw new WorkflowRunServiceError('run_access_denied');
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.acceptedEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: params.runId } });
@@ -997,6 +1001,22 @@ export async function admitWorkflowRun(params: AdmitWorkflowRunInput, homeEnv?: 
             transactionClass: "workflow-admit-run-rejoin",
         });
     }
+}
+
+/** A definitive first-start refusal ends the computer the acquisition dedicated to this Run. */
+export async function endRefusedManagedWorkflowRunStart(input: Readonly<{
+    accountId: string; runId: string; homeId: string; managedId: string; publisherMachineId: string;
+}>): Promise<void> {
+    await inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: input.accountId, runIds: [input.runId],
+            machineIds: [input.publisherMachineId] });
+        if (await tx.automationRun.findUnique({ where: { id: input.runId }, select: { id: true } })) return;
+        await applyManagedCreationScopeEndInTx(tx, {
+            managedId: input.managedId, accountId: input.accountId,
+            source: { kind: 'run', source: { kind: 'workflow_run', runId: input.runId } }, endedAt: Date.now(),
+            refusedStart: input,
+        });
+    }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-end-refused-start' });
 }
 
 /** Publishes the initial change cursor for a newly admitted Automation-origin Workflow Run. */
@@ -4788,7 +4808,9 @@ export async function cancelWorkflowRunTx(
     // input custody for the same recovery path as ordinary expired Stop.
     const settlesCustody = !cleanupOnline && (immediate || permanentTargetLoss);
     const settlesNow = settlesCustody || machineOffline || (!cleanupOnline && (expiredClaim || hasOwnComputer));
-    const terminalState = permanentTargetLoss && !immediate ? "outcome_uncertain" as const : "cancelled" as const;
+    const failedBeforeMachineLoss = permanentTargetLoss && current.state === "interrupted" && current.errorCode === "command_failed";
+    const endedInvocationLifecycle = permanentTargetLoss && !immediate ? "outcome_uncertain" as const : "cancelled" as const;
+    const terminalState = failedBeforeMachineLoss ? "failed" as const : endedInvocationLifecycle;
     const changed = await tx.automationRun.updateMany({
         where: {
             id: params.runId,
@@ -4805,7 +4827,8 @@ export async function cancelWorkflowRunTx(
         data: {
             state: settlesNow ? terminalState : requeueCleanup ? "queued" : current.state,
             ...(requeueCleanup ? { claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
-            ...(permanentTargetLoss ? { errorCode: params.machineEndCode ?? WORKFLOW_RUN_MACHINE_ENDED_V1 }
+            ...(permanentTargetLoss ? { errorCode: failedBeforeMachineLoss ? current.errorCode
+                : params.machineEndCode ?? WORKFLOW_RUN_MACHINE_ENDED_V1 }
                 : cleanupOffline ? { errorCode: WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 }
                 : params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
                 ? { errorCode: params.cause }
@@ -4830,7 +4853,7 @@ export async function cancelWorkflowRunTx(
         },
         data: {
             lifecycle: settlesCustody
-                ? terminalState
+                ? endedInvocationLifecycle
                 : "cancel_requested",
             contentRevision: { increment: 1 },
         },
@@ -4842,7 +4865,7 @@ export async function cancelWorkflowRunTx(
     let custodySettled = settlesCustody;
     if (settlesNow) {
         const ended = await tx.workflowRunInvocation.findMany({ select: { id: true },
-            where: { runId: params.runId, lifecycle: settlesCustody ? terminalState : "cancel_requested" } });
+            where: { runId: params.runId, lifecycle: settlesCustody ? endedInvocationLifecycle : "cancel_requested" } });
         const neverStarted = await withdrawWorkflowRunTasksInTx(tx, { accountId: params.accountId, runId: params.runId, invocationRecordIds: ended.map(({ id }) => id) });
         if (!settlesCustody && neverStarted.length > 0 && await settleNeverStartedInvocationsInTx(tx, params.runId, neverStarted)) {
             await tx.automationRun.update({ where: { id: params.runId }, data: { workflowCustodyState: "settled" } });
@@ -4860,9 +4883,10 @@ export async function cancelWorkflowRunTx(
             previousState: current.state,
             state: terminalState,
             now,
-            ...(permanentTargetLoss && !immediate
-                ? { eventPayload: { reason: "permanent_target_loss" } }
-                : {}),
+            ...(permanentTargetLoss && !immediate ? { eventPayload: {
+                reason: "permanent_target_loss",
+                ...(failedBeforeMachineLoss ? { errorCode: current.errorCode } : {}),
+            } } : {}),
         });
     } else if (settlesNow) {
         afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: "run.finished", accountId: params.accountId, runId: params.runId,

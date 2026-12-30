@@ -27,10 +27,19 @@ import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/r
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
+import { toAutomationRunV3DetailApiDto } from '@/app/automations/automationApiProjection';
+import { claimAutomationRun } from '@/app/automations/automationClaimService';
+import { getAutomationRun } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
-import { cancelWorkflowRunTx } from '@/app/workflows/workflowRunService';
+import { cancelWorkflowRunTx, getWorkflowRun, resolveAutomationWorkflowAcceptedSnapshot, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionIdSchema, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { findAndClaimStoppedHostedPresetMachineInTx } from '@/app/machines/managed/hostedPresetController';
@@ -123,7 +132,7 @@ async function createHomePreset(input: Readonly<{
     }
 }
 
-async function admitRunForPreset(accountId: string, presetId: string, invocation: 'manual' | 'schedule' = 'manual') {
+async function admitRunForPreset(accountId: string, presetId: string, invocation: 'manual' | 'schedule' = 'manual', definition?: WorkflowDefinitionV1) {
     const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
         v: 2,
         templateVersion: 1,
@@ -133,7 +142,7 @@ async function admitRunForPreset(accountId: string, presetId: string, invocation
             v: {
                 workspace: { directory: '/repo' },
                 executionTarget: { kind: 'session' },
-                inlineDefinition: {
+                inlineDefinition: definition ?? {
                     version: 1,
                     blocks: [{
                         kind: 'action',
@@ -1104,6 +1113,99 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }))
                 .toMatchObject(effect === 'delete' ? { allocation: 'confirmed-absent' }
                     : { allocation: 'bound', observation: { power: effect === 'stop' ? 'stopped' : 'running' } });
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it.each(['delete', 'stop', 'keep'] as const)('applies %s after a scheduled script fails on its Home-paid computer', async effect => {
+        process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{
+            ...homeProvider, provider: { pluginId: 'happier.machine.boat', localId: 'boat' },
+        }]);
+        process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify({ main: 'key-of-main' });
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true, ...automationAccountCurrentnessSelect } });
+        const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
+        if (!accountCurrentness) throw new Error('Expected the current Workflow Account');
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const preset = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...preset.launch as Record<string, Prisma.InputJsonValue>, workflowRunEndEffect: effect },
+            retentionOverride: { kind: 'until-delete' },
+        } });
+        const definition = { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'action', id: 'script', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+            input: { command: { kind: 'literal', value: 'exit 3' } },
+        }] } satisfies WorkflowDefinitionV1;
+        const { automation, run } = await admitRunForPreset(account.id, presetId, 'schedule', definition);
+        const web = createBoatWeb(homeId);
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request });
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const machineId = managed.enrolledMachineId!;
+            const [sandboxId, sandbox] = [...web.sandboxes.entries()][0]!;
+            expect(sandbox.state).toBe('ready');
+            await db.machine.update({ where: { id: machineId }, data: {
+                active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date(),
+            } });
+            const claimed = (await claimAutomationRun({ accountId: account.id, machineId, scope: 'workflow', leaseDurationMs: 30_000 })).run;
+            expect(claimed?.id).toBe(run.id);
+            const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition,
+                context: {
+                    source: { kind: 'automation', automationId: automation.id }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                    authorization: { principal: { kind: 'host' } },
+                },
+                effects: {
+                    readActionContract: async actionId => freezeWorkflowActionContractV1(
+                        actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId))),
+                    ),
+                },
+            });
+            const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId: run.id }, acceptedSnapshot,
+            }));
+            const { run: accepted } = await resolveAutomationWorkflowAcceptedSnapshot({
+                accountId: account.id, runId: run.id, automationId: automation.id, machineId,
+                expectedAttempt: claimed!.attempt, expectedRevision: claimed!.revision,
+                definitionEnvelope: claimed!.executionInputEnvelope!, acceptedEnvelope, accountCurrentness,
+            });
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: account.id, runId: run.id },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: randomUUID(), nextSequence: '0',
+                    frontier: { nextBlockOrdinal: 0, paused: false } },
+            }));
+            const failed = { state: 'interrupted', errorCode: 'command_failed' } as const;
+            await expect(transitionWorkflowRun({
+                ...failed, accountId: account.id, runId: run.id, machineId, parentAttempt: claimed!.attempt,
+                expectedRevision: accepted.revision, checkpointEnvelope, accountCurrentness,
+            })).resolves.toMatchObject(failed);
+
+            const ended = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            const scope = projectManagedMachine(ended).creationScopeRetention;
+            if (effect === 'keep') expect(scope).toBeUndefined();
+            else expect(scope).toMatchObject({ effect, endedAt: expect.any(Number) });
+            await vi.waitFor(async () => {
+                const current = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+                expect(current).toMatchObject(effect === 'delete' ? { allocation: 'confirmed-absent' }
+                    : { allocation: 'bound', observation: { power: effect === 'stop' ? 'stopped' : 'running' } });
+                expect(web.sandboxes.get(sandboxId)?.state).toBe(effect === 'delete' ? undefined : effect === 'stop' ? 'archived' : 'ready');
+            }, { timeout: 10_000 });
+            await expect(getWorkflowRun({ accountId: account.id, runId: run.id })).resolves.toMatchObject({
+                checkpointEnvelope, run: { ...failed, state: effect === 'delete' ? 'failed' : 'interrupted' },
+            });
+            if (effect === 'delete') {
+                const occurrence = await getAutomationRun({ accountId: account.id, automationId: automation.id, runId: run.id });
+                expect(occurrence).not.toBeNull();
+                expect(toAutomationRunV3DetailApiDto(occurrence!, 'plain').events).toContainEqual(expect.objectContaining({
+                    type: 'run_failed', errorCode: failed.errorCode, reason: 'permanent_target_loss',
+                }));
+            }
         } finally {
             await worker.stop();
         }

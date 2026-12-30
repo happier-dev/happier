@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { projectSessionSpawnNewActionAuthoringInputV2, refineCloudSessionSpawn, SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewTargetedAuthoringInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import type { SessionManagedCreationV1 } from '../../sessions/creation/sessionCreationCorrespondenceV1.js';
 import type { SessionExecutionTargetV1 } from '../../sessions/creation/sessionExecutionTargetV1.js';
 import { readSessionPlacementProjectFilesV1, type SessionProjectFilesV1 } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from '../../sessions/creation/sessionDirectoryIntentV1.js';
@@ -49,13 +50,13 @@ export function readManagedAcquireSessionStartV1(start: ManagedAcquireStartV1 | 
 }
 
 /** That Run's start on its enrolled computer. The computer and the App send this same one, so the second joins the first. */
-export function bindManagedRunStartV1(start: ManagedAcquireRunStartV1, enrolled: Readonly<{ homeId: string; managedId: string; machineId: string }>):
+export function bindManagedRunStartV1(start: ManagedAcquireRunStartV1, enrolled: Readonly<SessionManagedCreationV1 & { machineId: string }>):
   Readonly<{ input: WorkflowRunStartRequestV1; project: WorkflowProjectTargetV1 }> {
-  const { homeId, managedId, machineId } = enrolled;
+  const { homeId, managedId, machineId, controller } = enrolled;
   const project = placeWorkflowPoolRunV1({ serverId: homeId, machineId }, start);
   return {
     input: projectNativeJsonValueForTransport({ ...start.workflowRun,
-      ...(start.ownComputer ? { managedCreation: { homeId, managedId } } : {}) }) as WorkflowRunStartRequestV1,
+      ...(start.ownComputer ? { managedCreation: { homeId, managedId, ...(controller ? { controller } : {}) } } : {}) }) as WorkflowRunStartRequestV1,
     project: start.directory === undefined ? project : { ...project, directory: start.directory },
   };
 }
