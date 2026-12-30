@@ -1200,7 +1200,7 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     };
     try {
       const direct = session.rpcHandlerManager.handlers.get(frame.method)!(response, serverStampedPermissionContext(session.sessionId));
-      await Promise.race([started.promise, direct.then(() => { throw new Error('Direct answer did not reach provider'); })]);
+      await Promise.race([started.promise, Promise.resolve(direct).then(() => { throw new Error('Direct answer did not reach provider'); })]);
       const kept = session.pendingNativeAnswerReceiver!(frame, response);
       providerAck.resolve();
       await expect(direct).resolves.toBeUndefined();

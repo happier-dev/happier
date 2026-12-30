@@ -381,7 +381,7 @@ describe('ApiSessionClient kept answers to an Agent request', () => {
         };
         // The first request has no waiting Agent until it is asked again.
         let rejoined = !waiting;
-        client.bindPendingNativeAnswerHandler(async (answer, params) => {
+        client.bindPendingNativeAnswerHandler(async (answer: PendingNativeAnswerV1, params: unknown) => {
             if (!rejoined && (params as { id: string }).id === 'aa') return 'waiting';
             return await applyAnswer(answer, params);
         });
