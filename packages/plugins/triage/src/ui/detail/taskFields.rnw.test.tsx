@@ -1039,6 +1039,8 @@ it('lets a person leave out and put back Discussion quotes before saving them wi
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Leave out what Bob said' })); });
   expect(document.body.textContent).not.toContain('Second quote');
   expect(document.body.textContent).toContain('1 message left out');
+  // A tracker's own readers get the kept words with the task.
+  expect(document.body.textContent).toContain('Visible to everyone who can read');
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Put back' })); });
   expect(document.body.textContent).toContain('Second quote');
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Leave out what Bob said' })); });

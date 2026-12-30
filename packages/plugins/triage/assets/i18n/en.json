@@ -57,6 +57,8 @@
   "plugins.triage.surface.detail.noActiveConnection": "No active connection is available for this entry’s source. Configure or reconnect a source, then open the entry again.",
   "plugins.triage.tasks.draft.fromSession": "From {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Leave out what {author} said",
+  "plugins.triage.tasks.draft.visibleToYou": "Visible to only you",
+  "plugins.triage.tasks.draft.visibleInPlace": "Visible to everyone who can read {place}",
   "plugins.triage.tasks.draft.leftOut.one": "{count} message left out",
   "plugins.triage.tasks.draft.leftOut.other": "{count} messages left out",
   "plugins.triage.tasks.draft.putBack": "Put back",

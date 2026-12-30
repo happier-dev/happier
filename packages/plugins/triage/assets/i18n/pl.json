@@ -57,6 +57,8 @@
   "plugins.triage.surface.detail.noActiveConnection": "Brak aktywnego połączenia ze źródłem tego wpisu. Skonfiguruj źródło lub połącz je ponownie, a następnie jeszcze raz otwórz wpis.",
   "plugins.triage.tasks.draft.fromSession": "Z sesji {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Pomiń wiadomość od {author}",
+  "plugins.triage.tasks.draft.visibleToYou": "Widoczne tylko dla Ciebie",
+  "plugins.triage.tasks.draft.visibleInPlace": "Widoczne dla wszystkich, którzy mogą czytać {place}",
   "plugins.triage.tasks.draft.leftOut.one": "Pominięto wiadomości: {count}",
   "plugins.triage.tasks.draft.leftOut.few": "Pominięto wiadomości: {count}",
   "plugins.triage.tasks.draft.leftOut.many": "Pominięto wiadomości: {count}",

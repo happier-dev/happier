@@ -57,6 +57,8 @@
   "plugins.triage.surface.detail.noActiveConnection": "此項目的來源沒有可用的作用中連線。請設定或重新連接來源，然後再次開啟項目。",
   "plugins.triage.tasks.draft.fromSession": "來自 {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "不包含{author}的訊息",
+  "plugins.triage.tasks.draft.visibleToYou": "只有你可以看到",
+  "plugins.triage.tasks.draft.visibleInPlace": "所有能讀取 {place} 的人都可以看到",
   "plugins.triage.tasks.draft.leftOut.one": "已排除 {count} 則訊息",
   "plugins.triage.tasks.draft.leftOut.other": "已排除 {count} 則訊息",
   "plugins.triage.tasks.draft.putBack": "復原",

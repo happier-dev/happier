@@ -57,6 +57,8 @@
   "plugins.triage.surface.detail.noActiveConnection": "Для источника этой записи нет активного подключения. Настройте или повторно подключите источник, затем снова откройте запись.",
   "plugins.triage.tasks.draft.fromSession": "Из сессии {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Не включать сообщение от {author}",
+  "plugins.triage.tasks.draft.visibleToYou": "Видно только вам",
+  "plugins.triage.tasks.draft.visibleInPlace": "Видно всем, кто может читать {place}",
   "plugins.triage.tasks.draft.leftOut.one": "Не включено сообщений: {count}",
   "plugins.triage.tasks.draft.leftOut.few": "Не включено сообщений: {count}",
   "plugins.triage.tasks.draft.leftOut.many": "Не включено сообщений: {count}",

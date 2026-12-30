@@ -57,6 +57,8 @@
   "plugins.triage.surface.detail.noActiveConnection": "No hi ha cap connexió activa disponible per a la font d’aquesta entrada. Configura o torna a connectar una font i després torna a obrir l’entrada.",
   "plugins.triage.tasks.draft.fromSession": "De {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Deixa fora el missatge de {author}",
+  "plugins.triage.tasks.draft.visibleToYou": "Visible només per a tu",
+  "plugins.triage.tasks.draft.visibleInPlace": "Visible per a tothom que pot llegir {place}",
   "plugins.triage.tasks.draft.leftOut.one": "{count} missatge exclòs",
   "plugins.triage.tasks.draft.leftOut.other": "{count} missatges exclosos",
   "plugins.triage.tasks.draft.putBack": "Torna’l a posar",

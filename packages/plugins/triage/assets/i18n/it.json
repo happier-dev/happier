@@ -57,6 +57,8 @@
   "plugins.triage.surface.detail.noActiveConnection": "Non è disponibile alcuna connessione attiva per la fonte di questa voce. Configura o riconnetti una fonte, quindi apri di nuovo la voce.",
   "plugins.triage.tasks.draft.fromSession": "Da {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Escludi il messaggio di {author}",
+  "plugins.triage.tasks.draft.visibleToYou": "Visibile solo a te",
+  "plugins.triage.tasks.draft.visibleInPlace": "Visibile a chiunque possa leggere {place}",
   "plugins.triage.tasks.draft.leftOut.one": "{count} messaggio escluso",
   "plugins.triage.tasks.draft.leftOut.other": "{count} messaggi esclusi",
   "plugins.triage.tasks.draft.putBack": "Ripristina",

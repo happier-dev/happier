@@ -57,6 +57,8 @@
   "plugins.triage.surface.detail.noActiveConnection": "Não há nenhuma conexão ativa disponível para a origem desta entrada. Configure ou reconecte uma origem e abra a entrada novamente.",
   "plugins.triage.tasks.draft.fromSession": "De {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Deixar de fora a mensagem de {author}",
+  "plugins.triage.tasks.draft.visibleToYou": "Visível só para você",
+  "plugins.triage.tasks.draft.visibleInPlace": "Visível para todos que podem ler {place}",
   "plugins.triage.tasks.draft.leftOut.one": "{count} mensagem deixada de fora",
   "plugins.triage.tasks.draft.leftOut.other": "{count} mensagens deixadas de fora",
   "plugins.triage.tasks.draft.putBack": "Repor",

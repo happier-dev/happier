@@ -57,6 +57,8 @@
   "plugins.triage.surface.detail.noActiveConnection": "此条目的来源没有可用的活动连接。请配置或重新连接来源，然后再次打开条目。",
   "plugins.triage.tasks.draft.fromSession": "来自 {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "不包含{author}的消息",
+  "plugins.triage.tasks.draft.visibleToYou": "只有你可以看到",
+  "plugins.triage.tasks.draft.visibleInPlace": "所有能读取 {place} 的人都可以看到",
   "plugins.triage.tasks.draft.leftOut.one": "已排除 {count} 条消息",
   "plugins.triage.tasks.draft.leftOut.other": "已排除 {count} 条消息",
   "plugins.triage.tasks.draft.putBack": "恢复",

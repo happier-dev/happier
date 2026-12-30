@@ -768,6 +768,14 @@ export function TriageCreateTaskFields(props: Readonly<{
   const narrowerId = (place: TriageTaskCreationPlaceV1) => JSON.stringify([chosen.value, place.id]);
   const placeName = [chosen.family, ...(chosen.family === chosen.source.displayLabel || chosen.place !== undefined ? [] : [chosen.source.displayLabel]),
     ...(chosen.place === undefined ? [] : [chosen.place.label]), ...(narrower === undefined ? [] : [narrower.label])].join(' · ');
+  // Somebody's words go with the task: who can read them there stands under them, before Create.
+  const quoteReaders = keptQuotes.length === 0 || !fields.includes('body') ? null : <Row gap="small" align="center">
+    <Icon name="watch" size="small" tone="secondary" />
+    <Text variant="meta" tone="secondary" testID="triage-task-draft-quote-readers"
+      value={sameTriageSourceIdentity(chosen.source.configured.instance.source, INTERNAL_TASK_SOURCE_V1)
+        ? text('plugins.triage.tasks.draft.visibleToYou', 'Visible to only you')
+        : text('plugins.triage.tasks.draft.visibleInPlace', 'Visible to everyone who can read {place}', { place: placeName })} />
+  </Row>;
   const placeLocked = settled;
   // Beside the list the destination is the first crumb of the pane's band ("Happier tasks ▾ › New task"); pushed
   // (a phone) the band names the page, and the destination is a chip leading the draft, with no crumb arrow.
@@ -863,6 +871,7 @@ export function TriageCreateTaskFields(props: Readonly<{
             onChange={value => setDraft(previous => ({ ...previous, title: value }))} onSubmitEditing={() => undefined}
             testID={TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1} />
           {discussionQuotes}
+          {quoteReaders}
           {!fields.includes('body') ? null : <MarkdownEditor presentation="document" modeControl={notesMode} accessibilityLabel={text('plugins.triage.tasks.body', 'Notes')}
             placeholder={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes, or type / for blocks…')} disabled={locked}
             value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => setDraft(previous => ({ ...previous, body: value }))} />}
