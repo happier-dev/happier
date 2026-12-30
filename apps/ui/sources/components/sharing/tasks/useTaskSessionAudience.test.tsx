@@ -52,7 +52,7 @@ const transitions = { accessLevels: ['view', 'edit', 'admin'], canChangePermissi
 function directView(subject: Extract<SessionAccessGrantRowV1['grant']['subject'], { kind: 'account' }>, name: string): SessionAccessGrantRowV1 {
     return {
         grant: { subject, accessLevel: 'view', canApprovePermissions: false },
-        principal: { ...subject, firstName: name, lastName: null, username: subject.accountId, avatarUrl: null },
+        principal: { ...subject, name, firstName: name, lastName: null, username: subject.accountId, avatarUrl: null },
         allowedTransitions: { ...transitions, accessLevels: [...transitions.accessLevels] },
     };
 }

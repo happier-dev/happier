@@ -15,7 +15,7 @@ import { generateStoredContentPublicShareMaterialV1 } from '@happier-dev/protoco
 import { randomUUID } from '@/platform/randomUUID';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import type { SessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { createOperationAccountCurrentnessSource } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
@@ -97,7 +97,7 @@ export class SessionAccessApprovalPendingError extends Error {
 /** Preserve the Protocol-owned typed Session-access error at every HTTP consumer. */
 export type SessionAccessRequestOptions = Readonly<{
     scope: ServerAccountScope;
-    availability: SessionCollaborationAvailability;
+    availability: SessionCollaborationAvailabilityState;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
     /** Private delivery removes the capability from the returned Action result. */
@@ -375,7 +375,7 @@ function isSessionPublicLinkActionId(actionId: ActionId): boolean {
 }
 
 function isSessionAccessActionAvailable(
-    availability: SessionCollaborationAvailability,
+    availability: SessionCollaborationAvailabilityState,
     actionId: ActionId,
 ): boolean {
     return isSessionPublicLinkActionId(actionId) || availability === 'available';
@@ -603,6 +603,11 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
     });
 }
 
+type AccountSessionGrantIntent = Extract<SessionGrantIntentV1, { subject: { kind: 'account' } }>;
+type CollectiveSessionGrantIntent = Exclude<SessionGrantIntentV1, AccountSessionGrantIntent>;
+type SessionAccessSetInput = AccountSessionGrantIntent
+    | (Pick<CollectiveSessionGrantIntent, keyof CollectiveSessionGrantIntent> & { atLeastView?: never });
+
 /**
  * The mounted controller uses the normal Action executor with this exact
  * Account-bound family leaf, so every human Session-access and publication
@@ -656,7 +661,7 @@ export function createSessionAccessClient(options: SessionAccessRequestOptions &
         /** The family's one dispatch entry for callers that own their own typed projection. */
         execute,
         list: async () => SessionAccessGrantsListResponseV1Schema.parse(await execute('session.access.grants.list', { sessionId: options.sessionId })),
-        set: async (input: SessionGrantIntentV1) => SetSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.set', { sessionId: options.sessionId, ...input })),
+        set: async (input: SessionAccessSetInput) => SetSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.set', { sessionId: options.sessionId, ...input })),
         remove: async (subject: PrincipalRefV1, condition?: Pick<RemoveSessionAccessGrantRequestV1, 'onlyUnapprovedView'>) =>
             RemoveSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.remove', {
                 sessionId: options.sessionId, subject, ...condition,

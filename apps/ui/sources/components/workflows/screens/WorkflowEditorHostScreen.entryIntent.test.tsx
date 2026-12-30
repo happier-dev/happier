@@ -1009,7 +1009,8 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const recipe = fixture.executionRecipe;
         if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved recipe');
         const scheduled = { ...fixture, executionRecipe: { ...recipe, workflow: { t: 'plain' as const, v: {
-            ...recipe.workflow.v, workflowTarget: { workflowDefinitionId: created.definitionId, owner: { kind: 'account' as const, accountId: 'account-a' } },
+            ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v),
+            workflowTarget: { workflowDefinitionId: created.definitionId, owner: { kind: 'account' as const, accountId: 'account-a' } },
         } } } };
         automation.rows.set(automationId, scheduled);
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -1031,8 +1032,10 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         }
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const { listWorkflowTriggerPage } = await import('@/sync/domains/workflows/workflowTriggerActions');
-        const listed = await act(async () => listWorkflowTriggerPage({ scope: 'account_all' }, { accountLifetime: lifetime, retainFocusedSettlement: true }));
-        expect(listed.sets).toMatchObject([{ automationId, target: { kind: 'workflow', ref: created.definitionId } }]);
+        await act(async () => {
+            const listed = await listWorkflowTriggerPage({ scope: 'account_all' }, { accountLifetime: lifetime, retainFocusedSettlement: true });
+            expect(listed.sets).toMatchObject([{ automationId, target: { kind: 'workflow', ref: created.definitionId } }]);
+        });
         await details.rerender({ open: true, id: discussionId });
         await waitForHomeGovernance(() => expect(details.getCurrent().rows.map(row => row.definitionId)).toEqual([created.definitionId]));
         await details.rerender({ open: true, id: 'a-different-discussion' });

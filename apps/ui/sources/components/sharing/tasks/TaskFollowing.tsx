@@ -16,7 +16,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { readBlockedSessionContentAvailability, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -181,7 +181,7 @@ export function TaskFollowedLine(props: Readonly<{ followers: readonly TaskFollo
     const line = <><Icon name={shared || sharedWithOthers ? 'eye' : 'lock'} size={14} color={theme.colors.text.secondary} /><Text variant="meta" style={styles.lineWords}>{words}</Text></>;
     return <View testID="task-person:followed" style={styles.followed}>
         <View style={styles.line}>
-            {followers.length > 0 ? <HappierPressable testID="task-person:followers" accessibilityRole="button" accessibilityState={{ expanded: open }}
+            {followers.length > 0 ? <HappierPressable testID="task-person:followers" accessibilityRole="button" expanded={open}
                 accessibilityLabel={words} onPress={() => setOpen(value => !value)} style={styles.lineSaid}>{line}</HappierPressable>
                 : <View style={styles.lineSaid}>{line}</View>}
             {shared || sharedWithOthers ? <StopSharing pressed={pressed} byHand={props.losesView.length === 0} onStop={stop} onSharing={props.onSharing} />
@@ -237,8 +237,8 @@ export function TaskReadAlongLine({ locked }: Readonly<{ locked?: SessionAddress
 
 function LockedReason({ session: address }: Readonly<{ session: SessionAddress }>) {
     const { session } = useSessionAwareness(address.sessionId, address.serverId);
-    const availability = session ? readSessionContentAvailability(session) : 'ready';
-    if (availability === 'ready') return null;
+    const availability = session ? readBlockedSessionContentAvailability(readSessionContentAvailability(session)) : null;
+    if (availability === null) return null;
     return <Text variant="meta" style={styles.lineWords}>{`· ${projectSessionBlockedSurfacePresentation({ kind: 'content_blocked', availability }, { collaborationAvailable: false }).title}`}</Text>;
 }
 

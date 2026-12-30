@@ -113,9 +113,11 @@ it.each([
         },
     });
     const scope = { serverId: store.home.id, accountId: me };
-    const hook = await renderHook(({ opened, openedTask, query }: { opened: number; openedTask: string; query?: string }) =>
-        usePluginUiPeopleDirectory({ scope, enabled: true, ...(query === undefined ? {} : { query }), task: { taskId: openedTask, ownerAccountId: owner, opened } }),
-        { initialProps: { opened: 1, openedTask: taskId } });
+    const hook = await renderHook<ReturnType<typeof usePluginUiPeopleDirectory>, { opened: number; openedTask: string; query?: string }>(
+        ({ opened, openedTask, query }) =>
+            usePluginUiPeopleDirectory({ scope, enabled: true, ...(query === undefined ? {} : { query }), task: { taskId: openedTask, ownerAccountId: owner, opened } }),
+        { initialProps: { opened: 1, openedTask: taskId } },
+    );
     const person = () => hook.getCurrent().people.find(candidate => candidate.accountId === peer);
     const gainsAccess = 'expected' in scenario && scenario.expected !== 'cantOpenYet';
     const key = 'expected' in scenario && scenario.expected ? `sessionWork.cameBack.person.${scenario.expected}` as const : undefined;

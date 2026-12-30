@@ -7,8 +7,12 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { SessionStartPreview } from '@/components/sessions/new/resolveSessionStartPreview';
 import { Modal } from '@/modal';
+import { projectSessionBlockedSurfacePresentation } from '@/components/sessions/shell/sessionBlockedSurfaceState';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import type { PersonOnTask } from './personOnTask';
@@ -31,7 +35,7 @@ const NORA_VIEW = { principal: { kind: 'account' as const, accountId: 'nora' }, 
 const KIM: TaskFollower = { key: 'kim', name: 'Kim', face: null, shared: true, cannot: 'No key yet' };
 const SESSION = { serverId: 'home', sessionId: 'session-1' };
 const READY: Extract<OpenWorkState, { kind: 'ready' }> = { kind: 'ready',
-    preview: { recipients: [], leftOut: [], take: { kind: 'allowed' }, target: { kind: 'machine', machineId: 'laptop' } as never, computer: { id: 'laptop', name: 'Laptop' } },
+    preview: { startInput: {}, recipients: [], leftOut: [], take: { kind: 'allowed' }, target: { kind: 'agent', identity: { pluginId: 'happier-agent-claude', localId: 'claude' } }, computer: { id: 'laptop', name: 'Laptop' } },
     start: { runsOn: { kind: 'known', computerId: 'laptop', computerName: 'Laptop' }, account: null } };
 const OPEN: TaskPersonViewProps['open'] = { choose: async () => {}, take: async () => ({ kind: 'taken' }), state: READY };
 
@@ -155,6 +159,22 @@ it('shows somebody else’s work as read along, and as closed with the reason wh
     expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.person.onlyResult'));
 });
 
+it('names why their Session is closed to you only once that is known', async () => {
+    const availability = 'encrypted_access_pending' as const;
+    const reason = projectSessionBlockedSurfacePresentation({ kind: 'content_blocked', availability }, { collaborationAvailable: false }).title;
+    const locked = createSessionFixture({ id: SESSION.sessionId, serverId: SESSION.serverId, encryptionMode: 'e2ee', encryptedContentAvailability: availability });
+    const before = storage.getState().sessions;
+    onTestFinished(() => storage.setState({ sessions: before }));
+    publishAppliedActiveServerSnapshot({ serverId: SESSION.serverId, serverUrl: 'https://home.test', generation: 0 });
+    storage.setState({ sessions: { [locked.id]: locked } });
+    const screen = await renderScreen(<Page person={{ kind: 'working', accountId: 'sam', mine: false }} work={{ worker: { kind: 'locked', session: SESSION } }} />);
+    expect(screen.getTextContent()).toContain(reason);
+
+    await act(async () => storage.setState({ sessions: { [locked.id]: { ...locked, encryptedContentAvailability: undefined } } }));
+    expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.person.youCantYet'));
+    expect(screen.getTextContent()).not.toContain(reason);
+});
+
 it.each<Readonly<[string, readonly TaskFollower[], () => string]>>([
     ['everybody', [NORA], () => t('sessionWork.cameBack.person.everybodyHere')],
     ['some', [NORA, KIM], () => `${t('sessionWork.cameBack.person.canFollow', { count: 1, names: 'Nora' })} · ${t('sessionWork.cameBack.person.cantYet', { count: 1, names: 'Kim' })}`],
@@ -243,6 +263,14 @@ it('doesn’t say only they see it while a Session of theirs from before may sti
     expect(screen.getTextContent()).not.toContain(t('sessionWork.cameBack.person.onlyYouSee'));
     await screen.update(<Page person={{ kind: 'waiting', accountId: 'sam' }} former={<View testID="former-session" />} />);
     expect(screen.findAllByTestId('former-session')).toHaveLength(1);
+});
+
+it('says whether the list of who follows is open', async () => {
+    const screen = await renderScreen(<Page person={{ kind: 'working', accountId: 'sam', mine: true }} work={{ worker: { kind: 'unread', session: SESSION }, followers: [NORA] }} />);
+    const followers = () => screen.findHostByTestId('task-person:followers')!;
+    expect(followers().props['aria-expanded']).toBe(false);
+    await pressTestInstanceAsync(followers());
+    expect(followers().props['aria-expanded']).toBe(true);
 });
 
 it('names in the question before leaving only who can still follow', () => {
