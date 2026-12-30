@@ -1,11 +1,11 @@
 import { DiscussionInviteInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
 import { normalizeAuthoredExecutableParticipantSelectionV1, type AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { DiscussionCrewParticipantLaunchV1Schema, type DiscussionCrewParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { DiscussionCrewParticipantLaunchV1Schema, type DiscussionReservedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionAnswerPolicyV1 } from '@happier-dev/protocol/discussions/participants';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
-export type DiscussionInviteSelection = AuthoredExecutableParticipantSelectionV1
-    | Readonly<{ kind: 'model'; launch: DiscussionCrewParticipantLaunchV1 }>;
+export type DiscussionInviteSelection = Exclude<AuthoredExecutableParticipantSelectionV1, { kind: 'model' }>
+    | Readonly<{ kind: 'model'; launch: DiscussionReservedParticipantLaunchV1 }>;
 
 export function normalizeDiscussionInviteSelection(value: unknown): DiscussionInviteSelection | null {
     if (typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'model' && 'launch' in value) {

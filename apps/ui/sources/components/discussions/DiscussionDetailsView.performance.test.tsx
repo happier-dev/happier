@@ -3837,7 +3837,8 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
             serverId, serverIdentityId, accountId: 'alice', sessionId, machineId: 'review-machine',
             actionId: 'discussion.post', requestId: localId },
     });
-    const artifact = createPlainArtifactHttpFixture({ id: artifactId, header: buildApprovalRequestArtifactHeaderV1(request),
+    const header = buildApprovalRequestArtifactHeaderV1(request);
+    const artifact = createPlainArtifactHttpFixture({ id: artifactId, header,
         title: request.summary, body: JSON.stringify(request), isDecrypted: true,
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice');
     homes.artifacts(serverId).replaceStoredRow(artifact);
@@ -3883,7 +3884,7 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
         : inSession ? <SessionTranscriptSourceProvider source={createTestSessionTranscriptSource({ sessionId, serverId,
             interaction: { canSendMessages: true, canApprovePermissions: true },
             actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} } })}>
-            <ApprovalPromptCard artifact={{ ...artifact, sourceServerId: serverId }} approval={request} sessionId={sessionId}
+            <ApprovalPromptCard artifact={{ id: artifactId, header, sourceServerId: serverId }} approval={request} sessionId={sessionId}
                 canApprovePermissions chrome="inline" />
         </SessionTranscriptSourceProvider>
         : <ApprovalDetailScreen artifactId={artifactId} serverId={serverId} />}</AppPaneProvider>);
