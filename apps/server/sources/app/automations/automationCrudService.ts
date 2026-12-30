@@ -3776,9 +3776,8 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             table: "AutomationRunEvent",
             setTypes: { payload: "jsonb" },
             rows: events.flatMap(({ id, payload }) => {
-                if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return [];
+                if (payload === null || typeof payload !== "object" || Array.isArray(payload) || !("reading" in payload)) return [];
                 const { reading, ...rest } = payload;
-                if (reading === undefined) return [];
                 const parsed = WorkflowCheckReadingV1Schema.safeParse(reading);
                 if (parsed.success && parsed.data.value === undefined && parsed.data.reason === undefined) return [];
                 const projected = parsed.success
