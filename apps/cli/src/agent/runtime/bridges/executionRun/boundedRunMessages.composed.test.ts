@@ -11,6 +11,7 @@ vi.mock('node:fs', async importOriginal => {
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive, resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -385,16 +386,19 @@ it('applies editor controls to the admitted Session Run only', { timeout: 90_000
 it('stores an interrupted answer of a kept Run once when the Agent names it afterwards', { timeout: 90_000 }, async () => {
     await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Tell a long story.', intentInput: {} } }, async task => {
         await task.accepted(task.native.inputs[0]!.inputIds[0]!);
-        const record = readOwnRecord(task);
-        task.native.emit({ kind: 'message-delta', text: 'Once there was' });
+        const streamMessageId = 'claude-stream-m1';
+        task.native.emit({ kind: 'message-delta', text: 'Once there was', streamMessageId });
         await vi.waitFor(() => expect(task.stored('Once there was')).toBe(1), { timeout: 5_000 });
+        const { localId } = SessionTranscriptObservationInputSchema.parse(JSON.parse(task.sent('Once there was').at(-1)!));
         const { occurrenceId, current } = task.readRun()!.inputTurns!;
         await expect(task.fixture.bridge!.cancelCurrentTurn(task.runId, { occurrenceId: occurrenceId!, turnId: current!.turnId })).resolves.toMatchObject({ ok: true });
         await vi.waitFor(() => expect(task.readRun()?.inputTurns?.last).toMatchObject({ state: 'cancelled' }), { timeout: 10_000 });
-        await record('m1', 'Once there was');
-        await record('m1', 'Once there was');
+        const record = { kind: 'transcript-message-committed', role: 'assistant', messageId: 'm1', text: 'Once there was', streamMessageId } as const;
+        task.native.emit(record);
+        task.native.emit(record);
         // The row has the Agent's name for it now, so a later start finds the answer already told.
         await vi.waitFor(() => expect(task.sent('Once there was').at(-1)).toContain('"sourceMessageId":"m1"'), { timeout: 5_000 });
+        expect(SessionTranscriptObservationInputSchema.parse(JSON.parse(task.sent('Once there was').at(-1)!)).localId).toBe(localId);
         expect(task.stored('Once there was')).toBe(1);
     });
 });

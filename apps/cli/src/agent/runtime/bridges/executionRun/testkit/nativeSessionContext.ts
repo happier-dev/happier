@@ -29,9 +29,9 @@ export function createNativeSessionBoundary(
     reportedCancelCause?: 'providerCancelled',
 ) {
     type OutputLimit = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>['lengthStop'];
-    type Output = ({ kind: 'message-delta'; text: string }
+    type Output = ({ kind: 'message-delta'; text: string; streamMessageId?: string }
         /** The Agent names a finished message only now. */
-        | { kind: 'transcript-message-committed'; role: 'assistant'; text: string; messageId: string }
+        | { kind: 'transcript-message-committed'; role: 'assistant'; text: string; messageId: string; streamMessageId?: string }
         | { kind: 'tool-call'; path: string; toolCallId?: string }
         | { kind: 'tool-result'; toolCallId: string; output: Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>['output'] }
         | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>) & { sidechainId?: string };
@@ -74,7 +74,12 @@ export function createNativeSessionBoundary(
             readDisposed = () => disposed;
             disposal = new Promise<void>(resolve => { resolveDisposal = resolve; });
             emitCurrent = output => {
-                if (!currentInput) throw new Error('The external Agent has no admitted input');
+                if (!currentInput) {
+                    // The Agent can report its own record after the turn has ended.
+                    if (output.kind !== 'transcript-message-committed') throw new Error('The external Agent has no admitted input');
+                    listener?.({ ...base(), ...output });
+                    return;
+                }
                 const turnId = currentInput.delivery.turnId;
                 listener?.(output.kind === 'tool-call'
                     ? { ...base(), kind: 'tool-call', turnId, toolCallId: output.toolCallId ?? 'fixture-tool', toolName: 'Read', input: { path: output.path }, ...(output.sidechainId ? { sidechainId: output.sidechainId } : {}) }

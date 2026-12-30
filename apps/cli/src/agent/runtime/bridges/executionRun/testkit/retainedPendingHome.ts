@@ -31,7 +31,15 @@ import {
   type SessionMessageReplyProgressV1,
   type SessionMessageReplyReadResultV1,
 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { PendingMessageRequestedActionV1Schema, resolvePendingPriorityInvocation, type PendingForegroundState, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import {
+  SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1,
+  PendingMessageRequestedActionV1Schema,
+  PendingNativeAnswerReadRequestV1Schema,
+  resolvePendingPriorityInvocation,
+  type PendingForegroundState,
+  type PendingNativeAnswerReadResultV1,
+  type PendingRequestedActionV1,
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 
@@ -135,6 +143,10 @@ export function createRetainedPendingHome(options: Readonly<{
         recipient: { kind: 'execution_run', runId } };
     },
     answer(event: string, raw: unknown): unknown | null {
+      if (event === SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) {
+        PendingNativeAnswerReadRequestV1Schema.parse(raw);
+        return { ok: true, answer: null } satisfies PendingNativeAnswerReadResultV1;
+      }
       if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
         const request = SessionPendingExecutionRunMaterializeNextRequestV2Schema.parse(raw);
         assertSession(request.sessionId);
