@@ -33,6 +33,8 @@ export type McpOAuthConsentCopy = Readonly<{
     connect: string;
     deny: string;
     checking: string;
+    /** Signed out, before Welcome (lab r2 `a-signedout`). Home names the app only to an Account, so these words don't. */
+    signedOut: Readonly<{ title: string; body: string; you: string }>;
     refusals: Readonly<{ chooseAccess: string; encryptedContentUnavailable: string; other: string }>;
     problems: Readonly<{
         expiredTitle: string; expiredBody: string;

@@ -81,7 +81,9 @@ export function Home() {
     });
     const mcpConsentKind = mcpConsent.kind;
     const framedConsent = mcpConsent.kind === 'problem' && mcpConsent.cause.kind === 'framed';
-    const showMcpConsent = !framedConsent && (mcpConsent.kind === 'review' || mcpConsent.kind === 'loading' || mcpConsent.kind === 'problem');
+    // Signed out, the request's own sheet asks first; its Sign in opens Welcome.
+    const [signingInForConsent, setSigningInForConsent] = React.useState(false);
+    const showMcpConsent = !framedConsent && mcpConsent.kind !== 'idle' && !(mcpConsent.kind === 'sign_in' && signingInForConsent);
     useArrivalOnAnotherPage(isAuthenticated && showMcpConsent);
     const { start: startAskHappier, ready: askHappierReady } = useAskHappierStarter();
     const keepBootstrapShell = shouldKeepDesktopPersonalHomeShell({
@@ -194,7 +196,7 @@ export function Home() {
     }
     if (framedConsent) return null;
     if (showMcpConsent) {
-        return <McpOAuthConsentSheet state={mcpConsent} accountScope={scope} />;
+        return <McpOAuthConsentSheet state={mcpConsent} accountScope={scope} onSignIn={() => setSigningInForConsent(true)} />;
     }
     if (!keepBootstrapShell && (!isAuthenticated || !homeVisible)) {
         return isAuthenticated ? null : <WelcomeRoute shown={focused} />;

@@ -36,7 +36,8 @@ export type McpOAuthConsentChoice =
 export type McpOAuthConsentProblem =
     | Readonly<{ kind: 'framed' | 'other_home' | 'invalid_redirect' | 'invalid_response' }>
     | Readonly<{ kind: 'home_unreachable'; reason?: ReturnType<typeof readHomeTransportFailure> }>
-    | (Readonly<{ kind: 'oauth' }> & McpOAuthWebConsentRefusalV1);
+    /** `clientName`: the app's own name, once Home has given it. */
+    | (Readonly<{ kind: 'oauth'; clientName?: string }> & McpOAuthWebConsentRefusalV1);
 
 export type McpOAuthConsentState =
     | Readonly<{ kind: 'idle' | 'sign_in' | 'loading' }>
@@ -254,7 +255,7 @@ export function useMcpOAuthConsent(params: Readonly<{
                     }
                     settled = true;
                     if (decision.kind === 'refusal') {
-                        showProblem({ kind: 'oauth', ...decision.refusal });
+                        showProblem({ kind: 'oauth', ...decision.refusal, clientName: info.clientName });
                         return;
                     }
                     const result = McpOAuthWebConsentRedirectV1Schema.safeParse(decision.kind === 'ok' ? decision.body : undefined);

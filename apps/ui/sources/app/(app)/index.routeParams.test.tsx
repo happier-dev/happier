@@ -8,6 +8,7 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { WelcomeRoute } from '@/components/onboarding/preAuth/WelcomeHost';
 import { HomeHub } from '@/components/hub/HomeHub';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
@@ -70,7 +71,7 @@ function LaunchBodyProbe() {
     return null;
 }
 
-async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>, body: React.ReactNode = <Home />) {
+async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>, body: React.ReactNode = <Home />, signedOut = false) {
     const catalog = createPromptLibraryCatalogBoundary();
     const handleHomeRequest = async (url: URL, init?: RequestInit) => {
         if (handleMcpRequest && url.pathname === '/oauth/mcp/authorize') return handleMcpRequest(url, init);
@@ -92,7 +93,7 @@ async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => R
     await prepareSessionDraftPersistenceStorage();
     const credentials = await TokenStorage.getCredentialsForServerUrl(homeOrigin);
     if (!credentials) throw new Error('Expected fixture Home credentials');
-    return renderScreen(<InjectedAuthProvider credentials={credentials}>
+    return renderScreen(<InjectedAuthProvider credentials={signedOut ? null : credentials}>
         <MainAppTabStateProvider>{body}<LaunchBodyProbe /></MainAppTabStateProvider>
     </InjectedAuthProvider>);
 }
@@ -167,6 +168,21 @@ it('releases the Welcome cover into consent after signing in', async () => {
     const screen = await renderRoot(() => Response.json(resumedConsent));
     await vi.waitFor(() => expect(screen.findByTestId('mcp-oauth-consent-connect')).not.toBeNull());
     expect(readHomeArrival().phase).toBe('moving');
+});
+
+it('asks a signed-out person to sign in for the request before Welcome', async () => {
+    const authorize = `${homeOrigin}/oauth/mcp/authorize?response_type=code`;
+    await openBrowser(`${homeOrigin}/?returnTo=${encodeURIComponent(authorize)}`);
+    const request = vi.fn(() => Response.json(resumedConsent));
+    const screen = await renderRoot(request, undefined, <Home />, true);
+    expect(launchBody.mounted).toBe(true);
+    expect(screen.findAllByType(WelcomeRoute)).toHaveLength(0);
+
+    await screen.pressByTestIdAsync('mcp-oauth-consent-sign-in');
+    // Welcome takes over with the request still in the address, so signing in returns to it.
+    expect(screen.findAllByType(WelcomeRoute)).toHaveLength(1);
+    expect(new URL(resolveWizardAuthReturnToRoute(), homeOrigin).searchParams.get('returnTo')).toBe(authorize);
+    expect(request).not.toHaveBeenCalled();
 });
 
 it('drops the consent token when the Home retires its browser transport during the request', async () => {

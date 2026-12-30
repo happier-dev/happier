@@ -15,7 +15,7 @@ import type { McpOAuthConsentProblem, McpOAuthConsentState } from '@/auth/routin
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readMcpOAuthAuthorizeReturnUrl } from '@/auth/routing/mcpOAuthAuthorizeReturnUrl';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
+import { ConnectFamilyFrame, type ConnectFamilyFrameProps } from '@/components/connectFamily/ConnectFamilyFrame';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
@@ -33,6 +33,7 @@ import {
 import { API_TOKEN_LIMITED_GRANT_START_V1 } from '@/components/settings/apiTokens/grant/apiTokenGrantDraft';
 import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts, resolveApiTokenOperationErrorMessageKey } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FlowSurfaceActions } from '@/components/ui/flowSurface';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
@@ -97,13 +98,54 @@ const stylesheet = StyleSheet.create((theme) => ({
  * with you, Home and the app on one line, the app's answer as three choice rows, and every way the request can end in
  * the same frame. The hook owns the request; this sheet only draws its state and sends the person's choice.
  */
-export function McpOAuthConsentSheet(props: Readonly<{ state: McpOAuthConsentState; accountScope?: ServerAccountScope | null }>) {
+export function McpOAuthConsentSheet(props: Readonly<{
+    state: McpOAuthConsentState;
+    accountScope?: ServerAccountScope | null;
+    /** Signed out: opens Welcome, which keeps the request (`returnTo`). */
+    onSignIn?: () => void;
+}>) {
     const { state } = props;
     if (state.kind === 'review') return <McpOAuthConsentReview state={state} accountScope={props.accountScope} />;
     if (state.kind === 'problem') return <McpOAuthConsentProblem cause={state.cause} retry={state.retry} />;
     if (state.kind === 'loading') return <McpOAuthConsentChecking />;
-    // Signed out, Welcome asks first and keeps the request (`returnTo`); idle has nothing to show.
+    if (state.kind === 'sign_in') return <McpOAuthConsentSignIn onSignIn={props.onSignIn} />;
     return null;
+}
+
+/** Signed out, the request says why it asks before Welcome does (lab r2 `a-signedout`). */
+function McpOAuthConsentSignIn(props: Readonly<{ onSignIn?: () => void }>) {
+    const router = useRouter();
+    const home = useHomeLabels();
+    return <McpOAuthConsentSignInSheet homeName={home.name} homeHost={home.host} onSignIn={props.onSignIn} onClose={() => router.replace('/')} />;
+}
+
+export function McpOAuthConsentSignInSheet(props: Readonly<{ homeName: string; homeHost: string; onSignIn?: () => void; onClose: () => void }>) {
+    const { theme } = useUnistyles();
+    return (
+        <ConnectFamilyFrame
+            signedIn
+            end="link"
+            phase="ready"
+            testID={TEST_ID}
+            captions={[
+                { name: t('terminal.howYou'), facts: [t('mcpOAuthConsent.signedOut.you')] },
+                { name: props.homeName, facts: [props.homeHost] },
+                { name: t('approvalProfileConnections.assistant') },
+            ]}
+            title={t('mcpOAuthConsent.signedOut.title')}
+            subtitle={t('mcpOAuthConsent.signedOut.body')}
+            onBack={props.onClose}
+            footer={(
+                <RoundButton
+                    testID={`${TEST_ID}-sign-in`}
+                    title={t('settingsAccount.nativePassword.signIn')}
+                    trailing={<Icon name="arrow-right" size={16} color={theme.colors.button.primary.tint} />}
+                    size="large"
+                    onPress={props.onSignIn}
+                />
+            )}
+        />
+    );
 }
 
 /** What the sheet reads around the request: which Home and Account, its profiles, and the Account's storage mode. */
@@ -234,9 +276,11 @@ function McpOAuthConsentReview(props: Readonly<{
 function McpOAuthConsentProblem(props: Readonly<{ cause: McpOAuthConsentProblem; retry: () => void }>) {
     const router = useRouter();
     const home = useHomeLabels();
+    const account = useSignedInAccountIdentity();
     // The request names its Home in its own address; the reader that admitted it is the one place that parses it.
     const requestHost = readMcpOAuthAuthorizeReturnUrl()?.host ?? null;
-    return <McpOAuthConsentProblemSheet cause={props.cause} retry={props.retry} homeName={home.name} requestHost={requestHost}
+    return <McpOAuthConsentProblemSheet cause={props.cause} retry={props.retry} homeName={home.name} homeHost={home.host}
+        accountName={account.name} accountHint={account.hint} requestHost={requestHost}
         onGoHome={() => router.replace('/')} />;
 }
 
@@ -494,6 +538,9 @@ export function McpOAuthConsentProblemSheet(props: Readonly<{
     cause: McpOAuthConsentProblem;
     retry: () => void;
     homeName: string;
+    homeHost: string;
+    accountName: string;
+    accountHint: string;
     /** The Home the request names (`other_home`). */
     requestHost?: string | null;
     onGoHome: () => void;
@@ -502,7 +549,8 @@ export function McpOAuthConsentProblemSheet(props: Readonly<{
     const goHome = { testID: `${TEST_ID}-home`, label: t('mcpOAuthConsent.goHome'), onPress: props.onGoHome };
     const retry = { testID: `${TEST_ID}-retry`, label: t('mcpOAuthConsent.tryAgain'), onPress: props.retry };
     const { cause } = props;
-    const frame = (title: string, subtitle: string, primary?: typeof goHome, secondary?: typeof goHome) => (
+    const frame = (title: string, subtitle: string, primary?: typeof goHome, secondary?: typeof goHome,
+        lockup?: Pick<ConnectFamilyFrameProps, 'captions' | 'onBack'>) => (
         <ConnectFamilyFrame
             signedIn
             end="link"
@@ -514,6 +562,7 @@ export function McpOAuthConsentProblemSheet(props: Readonly<{
             subtitle={subtitle}
             primary={primary}
             secondary={secondary}
+            {...lockup}
         />
     );
     if (cause.kind === 'framed') {
@@ -533,7 +582,16 @@ export function McpOAuthConsentProblemSheet(props: Readonly<{
     }
     if (cause.kind === 'oauth' && cause.reason === 'consent_expired') {
         // Try again resumes from the request the app still holds (the hook's retry), so an ended consent is one press away.
-        return frame(t('mcpOAuthConsent.problems.expiredTitle'), t('mcpOAuthConsent.problems.expiredBody'), retry, goHome);
+        return frame(t('mcpOAuthConsent.problems.expiredTitle'), t('mcpOAuthConsent.problems.expiredBody'), retry, goHome, {
+            // Who, which Home and which app stay named, as while it was open (lab r2 `a-expired`).
+            captions: [
+                { name: props.accountName, facts: [props.accountHint] },
+                { name: props.homeName, facts: [props.homeHost] },
+                cause.clientName ? { name: cause.clientName, facts: [t('mcpOAuthConsent.nameFromApp')] }
+                    : { name: t('approvalProfileConnections.assistant') },
+            ],
+            onBack: props.onGoHome,
+        });
     }
     if (cause.kind === 'oauth' && cause.reason === 'client_metadata_timeout') {
         return frame(t('mcpOAuthConsent.problems.clientMetadataTimeoutTitle'), t('mcpOAuthConsent.problems.clientMetadataTimeoutBody'), retry, goHome);

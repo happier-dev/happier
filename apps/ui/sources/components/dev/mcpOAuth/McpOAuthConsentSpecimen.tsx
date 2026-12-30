@@ -14,6 +14,7 @@ import {
     McpOAuthConsentChecking,
     McpOAuthConsentProblemSheet,
     McpOAuthConsentReviewSheet,
+    McpOAuthConsentSignInSheet,
     MCP_OAUTH_CONSENT_INITIAL_DRAFT,
     type McpOAuthConsentContext,
     type McpOAuthConsentDraft,
@@ -181,10 +182,12 @@ export default function McpOAuthConsentSpecimen() {
     const hash = React.useSyncExternalStore(subscribeHash, readHash, () => '');
     const scene = hash || s || 'a-read';
     if (scene === 'checking') return <McpOAuthConsentChecking />;
+    if (scene === 'signed-out') return <McpOAuthConsentSignInSheet homeName={CONTEXT.homeName} homeHost={CONTEXT.homeHost} onSignIn={noop} onClose={noop} />;
     if (scene === 't-how') return <TerminalHowSpecimen />;
     const problem = PROBLEMS[scene];
     if (problem) {
-        return <McpOAuthConsentProblemSheet cause={problem} retry={noop} homeName={CONTEXT.homeName}
+        return <McpOAuthConsentProblemSheet cause={problem} retry={noop} homeName={CONTEXT.homeName} homeHost={CONTEXT.homeHost}
+            accountName={CONTEXT.accountName} accountHint={CONTEXT.accountHint}
             requestHost="home.kovac-studio.example.com" onGoHome={noop} />;
     }
     const review = REVIEW[scene] ?? REVIEW['a-read']!;
