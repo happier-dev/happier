@@ -21,6 +21,13 @@ export const en = {
     snapshotFailed: "The page couldn’t be copied. Try again once it has loaded.",
     snapshotPost: "Post it",
     snapshotKept: "Your snapshot is kept",
+    snapshotWhere: "Where",
+    snapshotEverybody: ({ title }: { title: string }) => `Everybody in ${title} sees it`,
+    snapshotInDiscussion: ({ title }: { title: string }) => `Your snapshot is in ${title}`,
+    snapshotCopyWaits: ({ title }: { title: string }) => `People in ${title} can open the copy already.`,
+    snapshotCopyMayWait: ({ title }: { title: string }) => `People in ${title} may be able to open the copy already.`,
+    snapshotOthersOpen: ({ title }: { title: string }) => `Others in ${title} can already open the copy.`,
+    snapshotGoesTo: ({ title }: { title: string }) => `It goes to ${title}`,
     arrange: "Arrange the page…",
     arrangeMenuHint: "Your own order, only for you",
     arrangeTitle: "Arrange the page",
@@ -30,4 +37,4 @@ export const en = {
     arrangeReset: "Back to the page’s own order",
 } as const;
 
-export type KeptPagesTranslations = Record<keyof typeof en, string>;
+export type KeptPagesTranslations = { readonly [K in keyof typeof en]: (typeof en)[K] extends string ? string : (typeof en)[K] };

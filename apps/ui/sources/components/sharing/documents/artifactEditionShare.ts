@@ -8,7 +8,7 @@ import {
     type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
-import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
@@ -20,10 +20,15 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
 
 export type EditionShareIntent = Readonly<{ recipients: readonly PrincipalRefV1[]; signedInLink: boolean }>;
-/** `copied`: the private copy exists already, so another Share only gives the access that is missing. */
+/** Whether some of the people can open the copy. `perhaps`: the answer about the first of them was lost. */
+export type EditionOpened = boolean | 'perhaps';
+/**
+ * `copied`: the private copy exists already, so another Share only gives the access that is missing.
+ * `opened`: the Home gave it to some of the people before it stopped, at `stoppedAt`.
+ */
 export type EditionShareResult =
     | Readonly<{ kind: 'shared'; shareUrl?: string }>
-    | Readonly<{ kind: 'refused' | 'unknown'; copied: boolean; failure: ActionExecuteFailure }>;
+    | Readonly<{ kind: 'refused' | 'unknown'; copied: boolean; opened: EditionOpened; stoppedAt?: PrincipalRefV1; failure: ActionExecuteFailure }>;
 
 /**
  * Shares one kept version as a new private document of the sharing Account: the copy first, then who may open it.
@@ -51,11 +56,13 @@ export function createArtifactEditionShare(edition: Readonly<{
     async function run(intent: EditionShareIntent, signal?: AbortSignal): Promise<EditionShareResult> {
         const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal } as const;
         let linking = false;
+        let granting = false;
         function fail(failure: ActionExecuteFailure): EditionShareResult {
             const linkMayExist = linking && failure.effectAttempted !== false
                 && (failure.effectAttempted === true || LINK_MAY_EXIST.has(failure.errorCode));
             const kind = isActionOutcomeUnknownErrorCodeV1(failure.errorCode) || linkMayExist ? 'unknown' : 'refused';
-            const result = { kind, copied, failure } as const;
+            const grantMayExist = granting && failure.effectAttempted !== false && (failure.effectAttempted === true || !isDefiniteRefusal(failure.errorCode));
+            const result = { kind, copied, opened: granted.size > 0 || grantMayExist && 'perhaps', failure } as const;
             // The copy's id and the grants repeat safely; a private link does not.
             if (linking && kind === 'unknown') unsettledLink = result;
             return result;
@@ -63,7 +70,8 @@ export function createArtifactEditionShare(edition: Readonly<{
         const refuse = (code: string) => fail({ ok: false, errorCode: code, error: code });
         function stopped(result: ActionExecuteResult): EditionShareResult | undefined {
             if (!result.ok) return fail(result);
-            return ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success ? refuse('approval_required') : undefined;
+            return ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success
+                ? fail({ ok: false, errorCode: 'approval_required', error: 'approval_required', effectAttempted: false }) : undefined;
         }
         try {
             if (!copied) {
@@ -97,10 +105,13 @@ export function createArtifactEditionShare(edition: Readonly<{
             for (const principal of intent.recipients) {
                 const key = sharePrincipalKey(principal);
                 if (granted.has(key)) continue;
+                granting = true;
                 const grant = await execute('artifact.access.grants.set', { artifactId: copyId, principal, accessLevel: 'view' }, context);
                 const stop = stopped(grant);
-                if (stop) return stop;
-                if (ArtifactAccessGrantMutationResponseV1Schema.parse(grant.ok && grant.result).access === null) return refuse('artifact_access_revoked');
+                if (stop) return stop.kind === 'shared' ? stop : { ...stop, stoppedAt: principal };
+                const { access } = ArtifactAccessGrantMutationResponseV1Schema.parse(grant.ok && grant.result);
+                granting = false;
+                if (access === null) return refuse('artifact_access_revoked');
                 granted.add(key);
             }
             if (intent.signedInLink && !shareUrl) {
@@ -126,6 +137,9 @@ export function createArtifactEditionShare(edition: Readonly<{
             inFlight ??= run(intent, signal).finally(() => { inFlight = undefined; }),
     };
 }
+
+/** The Home said no to this person. Everything else leaves open whether the access was written. */
+const isDefiniteRefusal = (code: string) => code !== 'artifact_access_failed' && ArtifactAccessErrorCodeV1Schema.safeParse(code).success;
 
 /** Refusals after which the link request may still have reached the Home. */
 const LINK_MAY_EXIST = new Set(['public_share_subject_mismatch', 'public_link_delivery_unavailable', 'action_failed',

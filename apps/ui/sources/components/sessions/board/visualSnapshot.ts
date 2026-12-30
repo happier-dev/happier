@@ -20,6 +20,8 @@ export type VisualSnapshotCapture =
     | Readonly<{ kind: 'hostedHtml'; read?: HostedHtmlVisualSnapshotReader }>
     | Readonly<{ kind: 'declarative'; read: () => WidgetSnapshotCapture | null }>;
 export type VisualSnapshotPreview = Readonly<{
+    /** The document it becomes once it is posted. */
+    artifactId: string;
     bundle: ArtifactHtmlBundleV1;
     words: ReturnType<typeof projectArtifactVisualSnapshotWordsV1>;
     asOf: string;
@@ -67,6 +69,7 @@ export async function openVisualSnapshot(input: Readonly<{
 
     const bundle = prepareArtifactVisualSnapshotV1(result.html);
     const preview: VisualSnapshotPreview = {
+        artifactId: randomUUID(),
         bundle,
         words: projectArtifactVisualSnapshotWordsV1(bundle),
         asOf: declarative?.asOf ?? new Date(now).toISOString(),
@@ -74,7 +77,7 @@ export async function openVisualSnapshot(input: Readonly<{
         ...(declarative ? { declarative } : {}),
     };
     const payload = {
-        artifactId: randomUUID(),
+        artifactId: preview.artifactId,
         header: { kind: 'html', title, mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
         visualSnapshot: { ...source, at: Date.parse(preview.asOf), unavailablePlaces: preview.unavailablePlaces },
         body: JSON.stringify(bundle),

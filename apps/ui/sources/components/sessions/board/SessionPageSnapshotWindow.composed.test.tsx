@@ -1,19 +1,26 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installHostedHtmlSandbox } from '@/dev/testkit/harness/hostedHtmlSandbox';
 import { getStorage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { projectSessionBoard } from '@/sync/domains/session/board';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SessionBoardSurface } from './SessionBoardSurface';
 import { useSessionBoardController } from './useSessionBoardController';
 import { SessionPageSnapshotWindow, type SessionPageSnapshotInput } from './SessionPageSnapshotWindow';
@@ -21,9 +28,9 @@ import { SessionPageSnapshotWindow, type SessionPageSnapshotInput } from './Sess
 const ignore = () => {};
 
 /** The card frame draws the footer the window publishes. */
-function SnapshotWindow(props: SessionPageSnapshotInput & Readonly<{ onClose: () => void }>) {
+function SnapshotWindow(props: SessionPageSnapshotInput & Readonly<{ onClose: () => void; onOpen?: (href: string) => void }>) {
     const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
-    return <><SessionPageSnapshotWindow {...props} setChrome={setChrome} onOpen={ignore} />{chrome?.kind === 'card' ? chrome.footer : null}</>;
+    return <><SessionPageSnapshotWindow {...props} setChrome={setChrome} onOpen={props.onOpen ?? ignore} />{chrome?.kind === 'card' ? chrome.footer : null}</>;
 }
 
 afterEach(() => { vi.unstubAllGlobals(); return standardCleanup(); });
@@ -64,6 +71,167 @@ it('shows both forms of the page as it was when the window opened, then keeps ex
         const { body } = decodePlainArtifactStoredContent(row!.body!) as { body: string };
         const keptPage = JSON.parse(body) as { files: Record<string, { contentBase64: string }> };
         expect(atob(keptPage.files['index.html']!.contentBase64)).toContain('2 bags left');
+    } finally { await home.dispose(); }
+});
+
+it('posts into a Discussion only with the people the window showed, as one copy beside the person\'s own snapshot', async () => {
+    const sandbox = installHostedHtmlSandbox();
+    const features = createRootLayoutFeaturesResponse();
+    if (!tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)) throw new Error('No Conversations feature');
+    let readers = ['sam'];
+    let archived = false;
+    let strangers = false;
+    let answerLost = false;
+    let answer = Promise.resolve();
+    let hangs: 'readers' | 'message' = 'message';
+    let olderHome = true;
+    const messages: Readonly<{ localId: string; content: unknown }>[] = [];
+    const discussion = { id: 'shop-crew', ownerAccountId: 'keeper', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+        creationLocalId: 'crew', titleContent: { t: 'plain', v: { v: 1, title: 'Shop crew' } },
+        latestMessage: { id: 'first', localId: 'first', seq: 1, authorAccountId: 'keeper', accountActor: { v: 1, accountId: 'keeper', profile: null },
+            producerV1: null, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Hello' }] } }, createdAt: 1 },
+        messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: ['keeper'], archivedAt: null,
+        capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: false, sendToSession: false, manageAccess: true, leave: false } };
+    const home = await createPlainArtifactHomeFixture('https://page-snapshot-discussion.test', { accountId: 'keeper', currentAccount: true, serverFeatures: features,
+        handleRequest: async (path, init) => {
+            const url = new URL(path, 'https://home.test');
+            if (strangers && init?.method === 'PUT' && url.pathname.endsWith('/access/grants') && String(init.body).includes('helena')) {
+                return Response.json({ error: 'artifact_subject_ineligible' }, { status: 403 });
+            }
+            if (answerLost && init?.method === 'PUT' && url.pathname.endsWith('/access/grants')) {
+                await home.boundary.handle(path, init);
+                throw new TypeError('Network request failed');
+            }
+            if (url.pathname === '/v1/discussions') return Response.json({ discussions: [discussion], nextCursor: null });
+            if (url.pathname === '/v1/discussions/shop-crew') return Response.json({ discussion });
+            if (url.pathname === '/v1/discussions/shop-crew/participants') {
+                const headers = new Headers(init?.headers);
+                const receipt = readers.join('+');
+                const reviewed = headers.get(DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1);
+                if (reviewed && hangs === 'readers') await answer;
+                return Response.json({ discussionId: 'shop-crew', ownerAccountId: 'keeper', access: 'owner', participants: [],
+                    grants: readers.map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper', display: { name: accountId } })),
+                    ...(!olderHome && headers.get('accept') === DISCUSSION_AUDIENCE_ACCEPT_V1 ? { audiencePreview: { reviewedAudience: receipt,
+                        ...(reviewed ? { matchesReviewedAudience: reviewed === receipt } : {}), homeReadable: true, hasUnnamedReaders: false, includesFutureTeamMembers: false,
+                        namedReaders: readers.map(accountId => ({ accountId, name: { sam: 'Sam', helena: 'Helena', tom: 'Tom' }[accountId]! })) } } : {}) });
+            }
+            if (url.pathname === '/v1/discussions/shop-crew/messages') {
+                if (init?.method !== 'POST') return Response.json({ messages: [], messageSeq: 1, hasMoreOlder: false });
+                if (hangs === 'message') await answer;
+                if (archived) return Response.json({ error: 'discussion_archived' }, { status: 409 });
+                const { localId, content } = JSON.parse(String(init.body)) as { localId: string; content: unknown };
+                messages.push({ localId, content });
+                return Response.json({ message: { ...discussion.latestMessage, id: 'posted', discussionId: 'shop-crew', seq: 2, localId, content, mentionedAccountIds: [] }, messageSeq: 2 });
+            }
+            return null;
+        } });
+    try {
+        getStorage().setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: home.home.id }) } });
+        const onClose = vi.fn();
+        const screen = await renderScreen(<SnapshotWindow account={{ serverId: home.home.id, accountId: 'keeper' }}
+            sessionId="lead" itemId="stock" revision="r1" item={item} onClose={onClose}
+            readPage={async () => ({ ok: true, unavailablePlaces: 0, html: '<h1>Stock</h1>' })} />, sandbox.renderOptions);
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.where')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Only you can see it');
+
+        await screen.pressByTestIdAsync('page-snapshot.where.trigger');
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'page-snapshot.where.menu')!;
+        await vi.waitFor(() => expect(menu().props.open).toBe(true));
+        expect(menu().props.items.map((row: { title: string }) => row.title)).toEqual(['Only you', 'Shop crew']);
+        await act(async () => menu().props.onSelect('shop-crew'));
+        // A Home that can't say who reads it: the window says so and offers another try instead of a silent button.
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.readers-unavailable')).not.toBeNull());
+        expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(true);
+        olderHome = false;
+        await screen.pressByTestIdAsync('page-snapshot.readers-retry');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible to Sam'));
+        expect(screen.getTextContent()).toContain('Everybody in Shop crew sees it');
+
+        // Helena joins while the window is open: nothing goes out, and the window shows her before the next press.
+        readers = ['sam', 'helena'];
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible to Sam and Helena'));
+        expect(screen.getTextContent()).toContain('Not sent. More people can read this now.');
+        expect(home.boundary.list()).toEqual([]);
+
+        // The Home gives Sam the copy, but its answer is lost: he may be able to open it, wherever the next one goes.
+        answerLost = true;
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('People in Shop crew may be able to open the copy already.'));
+        expect(home.boundary.list().flatMap(row => home.boundary.readGrants(row.id)).map(grant => grant.principal)).toEqual([{ kind: 'account', accountId: 'sam' }]);
+        await act(async () => menu().props.onSelect('only-you'));
+        expect(screen.getTextContent()).toContain('People in Shop crew may be able to open the copy already.');
+        expect(screen.getTextContent()).not.toContain('Only you can see it');
+        await act(async () => menu().props.onSelect('shop-crew'));
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(false));
+        answerLost = false;
+
+        // The Home gives the copy to Sam and not to Helena: the window says why, and that somebody has it.
+        strangers = true;
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Helena can’t be given access. You can share only with friends and teammates. Others in Shop crew can already open the copy.'));
+        // That stays true wherever the next one goes.
+        await act(async () => menu().props.onSelect('only-you'));
+        expect(screen.getTextContent()).toContain('People in Shop crew can open the copy already');
+        expect(screen.getTextContent()).not.toContain('Only you can see it');
+        await act(async () => menu().props.onSelect('shop-crew'));
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(false));
+        strangers = false;
+
+        archived = true;
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${t('session.collaboration.discussion.archivedNotice')} People in Shop crew can open the copy already`));
+        expect(onClose).not.toHaveBeenCalled();
+        archived = false;
+        // Tom joins after the copy went out: the window says both, and the next press goes on with that copy.
+        readers = ['sam', 'helena', 'tom'];
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('More people can read this now. People in Shop crew can open the copy already'));
+        expect(messages).toEqual([]);
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+
+        // The person's own snapshot says where it came from; the copy in the Discussion names only its day.
+        const rows = home.boundary.list().map(row => ({ id: row.id, header: decodePlainArtifactStoredContent(row.header) as { title: string; returned?: unknown } }));
+        expect(rows).toHaveLength(2);
+        const own = rows.find(row => row.header.returned)!;
+        const copy = rows.find(row => !row.header.returned)!;
+        expect(copy.header.title).toMatch(/^Stock list, /u);
+        expect(home.boundary.readGrants(own.id)).toEqual([]);
+        expect(home.boundary.readGrants(copy.id).map(grant => grant.principal)).toEqual([{ kind: 'account', accountId: 'sam' }, { kind: 'account', accountId: 'helena' }, { kind: 'account', accountId: 'tom' }]);
+        expect(messages).toHaveLength(1);
+        expect(JSON.stringify(messages)).toContain(copy.id);
+        expect(JSON.stringify(messages)).not.toContain(own.id);
+
+        // The connection hangs while a post is under way, before anything is made or at its last step: Cancel can't take
+        // it back, but the window can be closed. The post goes on, and either end of it is said outside.
+        await screen.unmount();
+        for (const [at, refused] of [['readers', true], ['readers', false], ['message', true], ['message', false]] as const) {
+            hangs = at;
+            const posted = messages.length;
+            retirePresentationNotice();
+            let settle = () => {};
+            answer = new Promise<void>(resolve => { settle = resolve; });
+            archived = refused;
+            const again = await renderScreen(<SnapshotWindow account={{ serverId: home.home.id, accountId: 'keeper' }}
+                sessionId="lead" itemId="stock" revision="r1" item={item} onClose={vi.fn()}
+                readPage={async () => ({ ok: true, unavailablePlaces: 0, html: '<h1>Stock</h1>' })} />, sandbox.renderOptions);
+            await vi.waitFor(() => expect(again.findByTestId('page-snapshot.where')).not.toBeNull());
+            await act(async () => again.findAllByType(DropdownMenu).find(node => node.props.testID === 'page-snapshot.where.menu')!.props.onSelect('shop-crew'));
+            await vi.waitFor(() => expect(again.findByTestId('page-snapshot.post')?.props.disabled).toBe(false));
+            const cancelDisabled = () => again.findAllByType(ModalCardFooterActions).at(-1)!.props.cancel.disabled;
+            expect(cancelDisabled()).toBe(false);
+            await again.pressByTestIdAsync('page-snapshot.post');
+            await vi.waitFor(() => expect(cancelDisabled()).toBe(true));
+            await again.unmount();
+            expect(readPresentationNotice()).toBeNull();
+            settle();
+            await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject(refused
+                ? { severity: 'error', message: expect.stringContaining('People in Shop crew can open the copy already.') }
+                : { severity: 'info', message: 'Your snapshot is in Shop crew' }));
+            expect(messages).toHaveLength(posted + (refused ? 0 : 1));
+        }
+        retirePresentationNotice();
     } finally { await home.dispose(); }
 });
 

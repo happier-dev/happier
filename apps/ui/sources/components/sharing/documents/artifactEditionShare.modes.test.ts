@@ -10,6 +10,7 @@ import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, type
 import { DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { MENTION_BOUNDS } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -30,6 +31,7 @@ import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { deriveContentPublicKey } from '@/sync/encryption/encryption';
+import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createArtifactEditionShare } from './artifactEditionShare';
@@ -55,6 +57,8 @@ it.each([
     { mode: 'plain', binary: true, scenario: 'share' },
     { mode: 'e2ee', binary: true, scenario: 'share' },
     { mode: 'e2ee', binary: false, scenario: 'approval' },
+    { mode: 'plain', binary: false, scenario: 'post' },
+    { mode: 'e2ee', binary: false, scenario: 'post' },
     { mode: 'e2ee', binary: false, scenario: 'return and archived refusal' },
     { mode: 'e2ee', binary: false, scenario: 'return after a grant failure' },
     { mode: 'e2ee', binary: false, scenario: 'return with a long title' },
@@ -107,6 +111,10 @@ it.each([
         provenanceDataEncryptionKey: null, body: head!.stored,
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3 });
 
+    // What the Home answers about the reader's key, and how often it was asked.
+    let readerKey: 'held' | 'none' | 'unknown' | 'unreachable' = 'held';
+    const keyQuestions: string[] = [];
+    const stranger = 'edition-stranger';
     const envelopes = new Map<string, ArtifactRecipientKeyEnvelopeCommitInputV1['recipientKeyEnvelopes'][number]>();
     const shareRecord = createAccountKvHttpFixture();
     const requests: string[] = [];
@@ -134,7 +142,19 @@ it.each([
             provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey ?? null,
             provenance: envelope.encryptedProvenanceDataKey ? artifact.provenance : null };
     }
-    const returning = scenario !== 'share' && scenario !== 'approval';
+    const returning = scenario !== 'share' && scenario !== 'approval' && scenario !== 'post';
+    const posting = { discussionId: 'shop-crew', response: 'archived' as 'archived' | 'lost',
+        messages: [] as Readonly<{ localId: string; content: unknown }>[] };
+    let openedId: string = copyId;
+    const crewKey = new Uint8Array(32).fill(9);
+    const crewContent = async (value: object) => {
+        const sealed = await sealSessionStoredContent(resourceStoredContentContext(mode === 'plain' ? { mode } : { mode, dataKey: crewKey }), value as never);
+        if (sealed.status !== 'ready') throw new Error('Discussion fixture content');
+        return sealed.content;
+    };
+    const crew = { titleContent: await crewContent({ v: 1, title: 'Shop crew' }), content: await crewContent({ v: 1, parts: [{ t: 'text', text: 'Hello' }] }),
+        dataEncryptionKey: mode === 'plain' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy',
+            dataKey: crewKey, recipientPublicKey: await deriveContentPublicKey(ownerSecret), randomBytes: length => new Uint8Array(length).fill(33) })) };
     const task = { ownerAccountId: reader, taskId: 'return-task' };
     let explicitOwner = scenario === 'return without Take it' ? owner : undefined;
     let ask: import('@happier-dev/protocol/todos/todoSessionLinkV1').TodoItemV1['ask'] =
@@ -163,9 +183,41 @@ it.each([
         if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 || path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)
             return Response.json(requestAccount === owner ? ownerMode : readerMode);
+        if (path.startsWith('/v1/user/')) {
+            const id = path.slice('/v1/user/'.length);
+            keyQuestions.push(id);
+            if (readerKey === 'unreachable') return Response.json({}, { status: 503 });
+            if (readerKey === 'unknown' || id === stranger) return Response.json({ error: 'not_found' }, { status: 404 });
+            return Response.json({ user: { id, firstName: 'Reader', lastName: null, avatar: null, username: id, bio: null, badges: [], status: 'friend', publicKey: null,
+                recipientEnvelopeReadiness: readerKey === 'held' ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' } } });
+        }
+        if (/\/access\/grants$/u.test(path) && String(init?.body).includes(stranger)) return Response.json({ error: 'artifact_subject_ineligible' }, { status: 403 });
         if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
         if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
 
+        if (scenario === 'post' && path.startsWith(`/v1/discussions/${posting.discussionId}`)) {
+            const messages = posting.messages.map((message, index) => ({ ...message, id: `posted-${index}`, discussionId: posting.discussionId, seq: index + 1,
+                authorAccountId: owner, accountActor: { v: 1, accountId: owner, profile: null }, producerV1: null, mentionedAccountIds: [], createdAt: 10 }));
+            if (path.endsWith('/messages') && method === 'POST') {
+                openedId = boundary.list().map(row => row.id).find(id => id !== sourceId)!;
+                // Whoever reads the message has to be able to open what it names.
+                expect(boundary.readGrants(openedId).map(grant => grant.principal)).toEqual([{ kind: 'account', accountId: reader }]);
+                if (posting.response === 'archived') return Response.json({ error: 'discussion_archived' }, { status: 409 });
+                const body = JSON.parse(String(init?.body)) as { localId: string; content: unknown };
+                posting.messages.push({ localId: body.localId, content: body.content });
+                throw new TypeError('response lost after commit');
+            }
+            const localId = target.searchParams.get('localId');
+            if (path.endsWith('/messages')) return Response.json({ messageSeq: messages.length, hasMoreOlder: false,
+                messages: messages.filter(message => !localId || message.localId === localId) });
+            const { discussionId: _discussion, mentionedAccountIds: _mentions, ...latestMessage } = messages[0]
+                ?? { id: 'first', discussionId: '', localId: 'first', seq: 1, authorAccountId: owner, accountActor: { v: 1, accountId: owner, profile: null },
+                    producerV1: null, content: crew.content, mentionedAccountIds: [], createdAt: 1 };
+            return Response.json({ discussion: { id: posting.discussionId, ownerAccountId: owner, encryptionMode: mode, anchor: null, access: 'owner',
+                keyReadiness: true, dataEncryptionKey: crew.dataEncryptionKey, creationLocalId: 'crew', titleContent: crew.titleContent, latestMessage, messageSeq: 1, lastReadSeq: 1,
+                unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [owner], archivedAt: null,
+                capabilities: { postMessages: true, rename: false, archive: false, restore: false, askAgent: false, sendToSession: false, manageAccess: false, leave: false } } });
+        }
         if (returning && path === `/v1/tasks/${reader}/${task.taskId}`) {
             if (method === 'PUT') {
                 expect(storedReturn).toBeDefined();
@@ -283,7 +335,7 @@ it.each([
 
     const actionContext = (accountId: string) => ({ surface: 'ui', authority: 'present_user', serverId: home.id, expectedAccountId: accountId } as const);
     const edition = { artifactId: sourceId, bodyVersion: 2, shown: { title: header.title, header } };
-    const scope = { serverId: home.id, accountId: owner };
+    const scope = { serverId: homeId, accountId: owner };
     const recipients = [{ kind: 'account', accountId: reader }] as const;
     if (scenario === 'approval') {
         const { createTaskReturnEditionApproval } = await import('@/sync/ops/discussions/returnTaskEdition');
@@ -292,14 +344,66 @@ it.each([
             grants: [{ principal: recipients[0], accessLevel: 'view' as const, createdAt: 1, createdByAccountId: owner, display: { name: reader } }],
             participants: [],
         };
-        expect(await createTaskReturnEditionApproval(scope)({
-            shown, reviewedAudience: 'shown', omitted: new Set(),
+        const share = createTaskReturnEditionApproval(scope);
+        const approve = (roster: Pick<typeof shown, 'grants'> = shown) => share({
+            shown: { ...shown, ...roster }, reviewedAudience: 'shown', omitted: new Set(),
             editions: [{ artifactId: sourceId, bodyVersion: 2, copyId, title, mime: header.mime }],
-            readCurrent: async () => ({ kind: 'succeeded', value: { ...shown, audiencePreview: {
+            readCurrent: async () => ({ kind: 'succeeded', value: { ...shown, ...roster, audiencePreview: {
                 reviewedAudience: 'next', matchesReviewedAudience: true, homeReadable: false,
-                namedReaders: [], hasUnnamedReaders: false, includesFutureTeamMembers: false,
+                namedReaders: [{ accountId: reader, name: 'Bob' }], hasUnnamedReaders: false, includesFutureTeamMembers: false,
             } } }),
-        })).toEqual({ narrowedInput: { reviewedAudience: 'shown' } });
+        });
+        // Bob holds no key, so the encrypted copy would be closed to him: refused by name before anything is made.
+        readerKey = 'none';
+        await expect(approve()).rejects.toMatchObject({ names: ['Bob'], failure: { errorCode: 'recipient_key_unavailable' } });
+        // No answer at all is a failed press, not an unknown person.
+        readerKey = 'unreachable';
+        await expect(approve()).rejects.toThrow();
+        expect(boundary.read(copyId)).toBeNull();
+        // The Home gives the copy to Bob and refuses the next person: the card can say that somebody has it already.
+        readerKey = 'held';
+        await expect(approve({ grants: [...shown.grants, { ...shown.grants[0]!, principal: { kind: 'account', accountId: stranger } as never, display: { name: 'Helena' } as never }] }))
+            .rejects.toMatchObject({ opened: true, reader: { name: 'Helena', person: true }, failure: { errorCode: 'artifact_subject_ineligible' } });
+        expect(boundary.readGrants(copyId).map(grant => grant.principal)).toEqual([recipients[0]]);
+        expect(await approve()).toEqual({ narrowedInput: { reviewedAudience: 'shown' } });
+    } else if (scenario === 'post') {
+        const { createDiscussionEditionPost } = await import('@/sync/ops/discussions/returnTaskEdition');
+        const roster = { discussionId: posting.discussionId, ownerAccountId: owner, access: 'owner' as const,
+            grants: [{ principal: recipients[0], accessLevel: 'view' as const, createdAt: 1, createdByAccountId: owner, display: { name: reader } }], participants: [] };
+        const prepare = vi.fn(async () => {});
+        const post = createDiscussionEditionPost({ scope, discussionId: posting.discussionId,
+            edition: { artifactId: sourceId, bodyVersion: 2, title, mime: header.mime } });
+        const press = (matchesReviewedAudience = true) => post({ shown: roster, reviewedAudience: 'shown', prepare,
+            readCurrent: async () => ({ kind: 'succeeded', value: { ...roster, audiencePreview: { reviewedAudience: 'now', matchesReviewedAudience,
+                homeReadable: false, namedReaders: [], hasUnnamedReaders: false, includesFutureTeamMembers: false } } }) });
+        const documents = () => boundary.list().map(row => row.id).filter(id => id !== sourceId);
+
+        // Somebody joined since the window showed who reads it: nothing is made, not even the person's own snapshot.
+        expect(await press(false)).toMatchObject({ kind: 'failed', shared: false, failure: { errorCode: 'discussion_audience_changed' } });
+        expect(prepare).not.toHaveBeenCalled();
+        expect(documents()).toEqual([]);
+
+        if (mode === 'e2ee') {
+            readerKey = 'none';
+            expect(await press()).toMatchObject({ kind: 'failed', shared: false, withoutKey: [reader], failure: { errorCode: 'recipient_key_unavailable' } });
+            expect(prepare).not.toHaveBeenCalled();
+            expect(documents()).toEqual([]);
+            // Somebody the Home says nothing about isn't refused.
+            readerKey = 'unknown';
+        }
+        const refused = await press();
+        expect(refused, JSON.stringify({ refused, requests })).toMatchObject({ kind: 'failed', shared: true, failure: { errorCode: 'discussion_archived' } });
+        expect(documents()).toHaveLength(1);
+        posting.response = 'lost';
+        expect(await press()).toMatchObject({ kind: 'failed', shared: true });
+        expect(await press()).toEqual({ kind: 'posted' });
+        // Four presses, one copy, one message.
+        expect(documents()).toEqual([openedId]);
+        expect(posting.messages).toHaveLength(1);
+        expect(JSON.stringify(posting.messages)).not.toContain(sourceId);
+        // Only an Account that encrypts asks about keys.
+        expect(new Set(keyQuestions)).toEqual(new Set(mode === 'e2ee' ? [reader] : []));
+        if (mode === 'e2ee') expect(JSON.stringify(posting.messages)).not.toContain(title);
     } else if (returning) {
         const { returnTaskEdition } = await import('@/sync/ops/discussions/returnTaskEdition');
         const submission = { scope, task, edition, text: 'Ready to review.', recipients, localId: 'return-selected-edition', copyId };
@@ -374,8 +478,8 @@ it.each([
         const result = await share.share({ recipients, signedInLink: false });
         expect(result, JSON.stringify({ result, requests })).toMatchObject({ kind: 'shared' });
     }
-    expect(boundary.read(copyId)).toMatchObject({ ownerAccountId: owner, encryptionMode: mode, bodyVersion: 1 });
-    if (mode === 'e2ee') expect(envelopes.has(copyId), JSON.stringify(requests)).toBe(true);
+    expect(boundary.read(openedId)).toMatchObject({ ownerAccountId: owner, encryptionMode: mode, bodyVersion: 1 });
+    if (mode === 'e2ee') expect(envelopes.has(openedId), JSON.stringify(requests)).toBe(true);
     if (binary) {
         expect(openedSourceBlobs).toEqual([selected!.blobId]);
         expect(uploadIds).toHaveLength(1);
@@ -399,7 +503,7 @@ it.each([
             ? `${title.slice(0, MENTION_BOUNDS.maxLabelChars - 1)}…` : title });
     }
     let openedBytes: Uint8Array | undefined;
-    const opened = await execute('artifact.get', { artifactId: copyId, revision: { bodyVersion: 1 } }, {
+    const opened = await execute('artifact.get', { artifactId: openedId, revision: { bodyVersion: 1 } }, {
         ...actionContext(reader), artifactBinaryTransfer: { opened: (_id, bytes) => { openedBytes = bytes; } },
     });
     expect(opened, JSON.stringify({ opened, requests })).toMatchObject({ ok: true, result: { artifact: { access: 'view', ownerAccountId: owner } } });

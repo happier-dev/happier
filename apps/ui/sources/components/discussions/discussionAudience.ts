@@ -27,6 +27,7 @@ export type DiscussionReviewedAudience =
     | Readonly<{ status: 'ready'; preview: DiscussionAudiencePreviewV1; receipt: string; roster: DiscussionParticipantsListResponseV1 }>;
 
 const NONE = { status: 'none' } as const;
+const LOADING = { status: 'loading' } as const;
 
 /**
  * Who a draft with an excerpt or files reaches, read once for what the person is about to send, and once more when
@@ -58,5 +59,5 @@ export function useDiscussionReviewedAudience(input: Readonly<{
         return () => controller.abort();
     }, [attempt, readAudience, subject]);
     const retry = React.useCallback(() => setAttempt(value => value + 1), []);
-    return { audience: subject === null ? NONE : read?.subject === subject ? read.audience : { status: 'loading' }, retry };
+    return { audience: subject === null ? NONE : read?.subject === subject ? read.audience : LOADING, retry };
 }

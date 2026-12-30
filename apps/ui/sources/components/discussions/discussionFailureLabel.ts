@@ -33,6 +33,12 @@ export function missingParticipantsLabel(accountIds: readonly string[], resolveA
         names: joinList(accountIds.map(id => resolveAccountLabel(id) ?? t('session.collaboration.unnamed'))) });
 }
 
+/** Who can't open what an encrypted Account would post, so it went to nobody. */
+export function readersWithoutKeyLabel(names: readonly (string | null)[]): string {
+    return t('session.collaboration.discussion.reviewedAudience.withoutKey', { count: names.length,
+        names: joinList(names.map(name => name ?? t('session.collaboration.unnamed'))) });
+}
+
 /**
  * One presenter for the typed refusal vocabulary the repository already
  * classifies: the reason a person can act on, not a generic "Failed".

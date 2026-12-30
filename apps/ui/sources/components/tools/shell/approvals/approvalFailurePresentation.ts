@@ -17,7 +17,9 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
-import { TaskReturnEditionShareError } from '@/sync/ops/discussions/taskReturnEditionShareError';
+import { documentShareRefusal } from '@/components/sharing/documents/documentShareRefusal';
+import { readersWithoutKeyLabel } from '@/components/discussions/discussionFailureLabel';
+import { EditionReadersWithoutKeyError, TaskReturnEditionShareError } from '@/sync/ops/discussions/taskReturnEditionShareError';
 
 /** Live errors and durable execution failures retain the same typed outcome. */
 export function isApprovalDecisionStale(error: unknown): boolean {
@@ -51,10 +53,13 @@ export function presentApprovalFailure(
     reason: string;
     code: string | null;
 }> {
+    if (error instanceof EditionReadersWithoutKeyError) return { reason: readersWithoutKeyLabel(error.names), code: null };
     if (error instanceof TaskReturnEditionShareError) {
         const title = error.title || t('artifacts.untitled');
-        const key = error.failure.errorCode === 'artifact_access_forbidden' ? 'documentOwnerOnly' : 'documentNotShared';
-        return { reason: t(`session.collaboration.discussion.reviewedAudience.${key}`, { title }), code: null };
+        const ownerOnly = error.failure.errorCode === 'artifact_access_forbidden';
+        return { reason: [ownerOnly ? null : documentShareRefusal(error.failure.errorCode, error.reader),
+            t(`session.collaboration.discussion.reviewedAudience.${ownerOnly ? 'documentOwnerOnly' : 'documentNotShared'}`, { title }),
+            error.opened ? t('session.collaboration.discussion.reviewedAudience.documentOpenAlready', { title }) : null].filter(Boolean).join(' '), code: null };
     }
     if (isApprovalDecisionStale(error)) {
         // The daemon reports Home's refusal of lowered or removed access as a stale approval; its typed cause says so.

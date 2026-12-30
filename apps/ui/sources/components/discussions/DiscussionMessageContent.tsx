@@ -113,7 +113,8 @@ export function DiscussionMessageContent(props: Readonly<{
             onClose={closePackListing} accountLifetime={lifetime} /> : null}
     </View> : markdown;
     if (!expressions.length && !returnedTask && !returned.length) return body;
-    const editions = returned.length ? <DiscussionReturnedEditions editions={returned} testID={testID} serverId={props.serverId} /> : null;
+    const editions = returned.length ? <DiscussionReturnedEditions editions={returned} testID={testID} serverId={props.serverId}
+        posted={Boolean(content && 'parts' in content && content.parts.length === 0)} /> : null;
     if (returnedTask) return <View style={{ gap: theme.space.s8 }}>
         <Text testID={`${testID}-task-title`} selectable style={props.textStyle}>{returnedTask.title}</Text>
         {body}
@@ -128,11 +129,12 @@ export function DiscussionMessageContent(props: Readonly<{
     </View>;
 }
 
-export function DiscussionReturnedEditions({ editions, testID, serverId }: {
+export function DiscussionReturnedEditions({ editions, testID, serverId, posted }: {
     editions: ReturnType<typeof readDiscussionReturnedEditions>;
     testID: string;
     serverId: string;
+    posted?: boolean;
 }) {
     return editions.map((edition, index) => <ReturnedEdition key={edition.artifactId}
-        testID={`${testID}-returned${index === 0 ? '' : `-${index}`}`} serverId={serverId} {...edition} />);
+        testID={`${testID}-returned${index === 0 ? '' : `-${index}`}`} serverId={serverId} posted={posted} {...edition} />);
 }

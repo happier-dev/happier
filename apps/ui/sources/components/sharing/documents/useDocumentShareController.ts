@@ -30,6 +30,7 @@ import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedSer
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { documentShareAccessLabel, documentShareOffersOnlyView, type createDocumentShareAdapter, type DocumentPrivateChoice,
     type DocumentShareKind } from './documentShareAdapter';
+import { documentShareRefusal } from './documentShareRefusal';
 import type {
     ShareGrantRowModel,
     ShareOperationModel,
@@ -90,26 +91,11 @@ function readFailureCode(result: unknown): string {
 
 /** One message per Artifact grant failure; codes stay the host's, words stay here. */
 export function presentDocumentShareFailure(code: string, failure?: unknown): ShareUiError {
-    switch (code) {
-        case 'artifact_kind_not_shareable':
-            return { code, message: resolveActionExecutionErrorMessage({ code }, t('shareSheet.documents.errors.failed')), retryable: false };
-        case 'unsupported_action':
-        case 'artifact_access_unavailable':
-        case 'not_authenticated':
-            return { code, message: t('shareSheet.documents.errors.unavailable'), retryable: false };
-        case 'artifact_access_forbidden':
-            return { code, message: t('shareSheet.documents.errors.ownerOnly'), retryable: false };
-        case 'artifact_not_found':
-            return { code, message: t('shareSheet.documents.errors.notFound'), retryable: false };
-        case 'artifact_access_revoked':
-            return { code, message: t('shareSheet.documents.errors.noAccess'), retryable: false };
-        case 'artifact_subject_not_found':
-        case 'artifact_subject_ineligible':
-        case 'artifact_owner_grant_invalid':
-            return { code, message: t('shareSheet.documents.errors.subjectUnavailable'), retryable: false };
-        default:
-            return { code, message: resolveActionExecutionErrorMessage(failure ?? { code }, t('shareSheet.documents.errors.failed'), { safeToRetry: true }), retryable: true };
-    }
+    const refusal = documentShareRefusal(code);
+    if (refusal) return { code, message: refusal, retryable: false };
+    return code === 'artifact_kind_not_shareable'
+        ? { code, message: resolveActionExecutionErrorMessage({ code }, t('shareSheet.documents.errors.failed')), retryable: false }
+        : { code, message: resolveActionExecutionErrorMessage(failure ?? { code }, t('shareSheet.documents.errors.failed'), { safeToRetry: true }), retryable: true };
 }
 
 export function presentDocumentShareActionFailure(result: unknown): DocumentShareIssue {

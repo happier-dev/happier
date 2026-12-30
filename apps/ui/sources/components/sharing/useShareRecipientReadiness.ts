@@ -2,12 +2,9 @@ import * as React from 'react';
 import type { AccountRecipientEnvelopeReadiness } from '@happier-dev/protocol/account/encryptionMode';
 import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
-import { readScopedAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
-import { getUserProfile } from '@/sync/api/social/apiFriends';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { serverFetch } from '@/sync/http/client';
-import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
+import { readShareRecipientReadiness } from './readShareRecipientReadiness';
 import type { SharePrincipalPresentation } from './shareSheetTypes';
 
 type Readiness = ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>;
@@ -24,7 +21,7 @@ function summary(readiness: AccountRecipientEnvelopeReadiness): ResourceRecipien
  * anybody: the Home's own answer per person, in the shape a roster gives later. Nothing is asked for an Account that
  * doesn't encrypt, and somebody the Home doesn't answer for stays unknown.
  */
-export function useShareRecipientReadiness(scope: ServerAccountScope, people: readonly SharePrincipalPresentation[]): Readiness {
+export function useShareRecipientReadiness(scope: ServerAccountScope, people: readonly Pick<SharePrincipalPresentation, 'key' | 'ref'>[]): Readiness {
     const { serverId, accountId } = scope;
     const [read, setRead] = React.useState<Readonly<{ serverId: string; accountId: string; readiness: Readiness }> | null>(null);
     const known = read?.serverId === serverId && read.accountId === accountId ? read.readiness : UNKNOWN;
@@ -36,13 +33,10 @@ export function useShareRecipientReadiness(scope: ServerAccountScope, people: re
         const abort = new AbortController();
         const own = { serverId, accountId };
         void (async () => {
-            if (await readScopedAccountEncryptionMode(own, abort.signal) !== 'e2ee') return;
-            const answers = await runWithServerRequestAuthorityForServerAccountScope({ scope: own, signal: abort.signal, activeRequest: serverFetch },
-                async authority => await Promise.allSettled(asked.map(([, personId]) =>
-                    getUserProfile(authority.context.credentials ?? { token: authority.context.token }, personId, { request: authority.request, retry: 'none' }))));
-            if (abort.signal.aborted) return;
-            const found = answers.flatMap((answer, index) => answer.status === 'fulfilled' && answer.value?.recipientEnvelopeReadiness
-                ? [[asked[index]![0], summary(answer.value.recipientEnvelopeReadiness)] as const] : []);
+            const answers = await readShareRecipientReadiness(own, asked.map(([, personId]) => personId), abort.signal);
+            if (!answers || abort.signal.aborted) return;
+            const found = answers.flatMap((answer, index) => answer.status === 'fulfilled' && answer.value
+                ? [[asked[index]![0], summary(answer.value)] as const] : []);
             if (found.length > 0) setRead(previous => ({ ...own, readiness: new Map([
                 ...(previous?.serverId === serverId && previous.accountId === accountId ? previous.readiness : []), ...found]) }));
         })().catch(() => {});

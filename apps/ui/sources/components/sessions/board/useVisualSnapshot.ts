@@ -45,7 +45,8 @@ export function useVisualSnapshot(input: Readonly<{
         outcome?: VisualSnapshotPostResult;
     }> | null>(null);
     React.useEffect(() => () => {
-        if (current.current?.owner !== owner) return;
+        // Closing ends a capture. What was opened can still be posted: a press goes on after its window is gone.
+        if (current.current?.owner !== owner || current.current.opened) return;
         current.current.controller.abort();
         current.current = null;
     }, [owner]);

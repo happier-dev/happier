@@ -270,3 +270,12 @@ it('draws a version returned to a Task under its sentence, and opens exactly tha
     await screen.pressByTestIdAsync('session-discussion-message-content-returned-returned');
     expect(routerPushSpy).toHaveBeenCalledWith(artifactViewRoute(artifactId, { serverId: 'srv-1', bodyVersion: 1 }));
 });
+
+it('says nothing about a report or a review where somebody posted a version by itself', async () => {
+    const screen = await renderScreen(<DiscussionMessageContent serverId="srv-1" message={{ id: 'snapshot', content: { v: 1, parts: [
+        { t: 'reference', reference: { kind: 'happier.artifactEdition',
+            ref: buildMentionRefV1('artifact-edition', '11111111-1111-4111-8111-111111111111/1'), token: 'Stock list', label: 'Stock list, Wednesday, December 30' } },
+    ] } }} />);
+    expect(screen.getTextContent()).toContain('Stock list, Wednesday, December 30');
+    expect(screen.getTextContent()).not.toContain(t('sessionWork.cameBack.toTask.reported'));
+});
