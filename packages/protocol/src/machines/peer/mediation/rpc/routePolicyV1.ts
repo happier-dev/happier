@@ -933,6 +933,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_SET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS, 'durable_session_write',
+    'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_CLEAR, 'durable_session_write',

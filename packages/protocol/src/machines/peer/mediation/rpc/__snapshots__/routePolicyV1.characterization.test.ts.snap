@@ -6507,6 +6507,21 @@ exports[`preserves every declared method and complete effective policy through d
   },
   {
     "agentMachineReach": "drive",
+    "method": "session.goal.setConditions",
+    "ownerPacket": "PMS-5",
+    "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
+    "routeClass": "server_required",
+    "rpcClassification": "advisory_unclassified",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "durable_session_write",
+    "sharedMachineAccess": "use",
+  },
+  {
+    "agentMachineReach": "drive",
     "method": "session.goal.setIfCurrent",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
