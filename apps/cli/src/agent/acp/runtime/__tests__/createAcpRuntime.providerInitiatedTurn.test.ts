@@ -1487,7 +1487,9 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     await expect.poll(() => completedReady).toEqual(['partial in-flight output + final answer']);
   });
 
-  it.each(['completed', 'failed', 'status error'] as const)('notifies Ready for a successor queued while the released turn settles as %s', async (outcome) => {
+  it.each([
+    'completed', 'failed', 'status error', 'failed successor', 'cancelled successor',
+  ] as const)('settles Ready for provider continuations queued behind a released turn (%s)', async (outcome) => {
     let providerTurnActive = false;
     const firstCommitStarted = createDeferred<void>();
     const firstCommit = createDeferred<void>();
@@ -1551,13 +1553,29 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     await firstCommitStarted.promise;
     backend.emit({ type: 'status', status: 'running' });
     backend.emit({ type: 'model-output', fullText: 'second continuation', fullTextScope: 'segment' });
+    const hasThirdTurn = outcome === 'failed successor' || outcome === 'cancelled successor';
+    if (hasThirdTurn) {
+      backend.emit({
+        type: 'status',
+        status: 'error',
+        error: outcome === 'cancelled successor'
+          ? new DOMException('Second continuation cancelled', 'AbortError')
+          : new Error('Second continuation failed'),
+      });
+      backend.emit({ type: 'status', status: 'running' });
+      backend.emit({ type: 'model-output', fullText: 'third continuation', fullTextScope: 'segment' });
+    }
     providerTurnActive = false;
     backend.emit({ type: 'status', status: 'idle' });
     firstCommit.resolve();
 
-    await expect.poll(() => completedReady).toEqual(['second continuation']);
-    expect(mutations.filter(mutation => mutation.action !== 'begin').map(mutation => mutation.action))
-      .toEqual([outcome === 'completed' ? 'complete' : 'fail', 'complete']);
+    const firstOutcome = outcome === 'failed' || outcome === 'status error' ? 'fail' : 'complete';
+    const secondOutcome = outcome === 'failed successor' ? 'fail' : 'cancel';
+    await expect.poll(() => mutations.filter(mutation => mutation.action !== 'begin').map(mutation => mutation.action))
+      .toEqual(hasThirdTurn ? [firstOutcome, secondOutcome, 'complete'] : [firstOutcome, 'complete']);
+    await expect.poll(() => completedReady).toEqual(
+      outcome === 'cancelled successor' ? [] : [hasThirdTurn ? 'third continuation' : 'second continuation'],
+    );
   });
 
   it('does not double-notify onProviderTurnCompleted if a released adopted turn is re-adopted and settled by the host', async () => {

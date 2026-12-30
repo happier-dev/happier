@@ -1588,7 +1588,7 @@ export function createAcpRuntime(params: {
 
   const settleProviderTurn = (
     turn: RuntimeTurnState,
-    successor: RuntimeTurnState,
+    successor: RuntimeTurnState | null,
     settle: () => Promise<void>,
   ): Promise<void> => enqueueTurnSettlement(async () => {
     try {
@@ -1596,13 +1596,14 @@ export function createAcpRuntime(params: {
     } finally {
       if (
         turn.notifyOnProviderTurnCompletion
+        && turn.pendingTurnOutcome?.kind !== 'aborted'
+        && successor
         && successor !== turn
         && successor.currentTurnId !== null
         && !successor.turnInFlight
         && !successor.adoptedProviderTurn
-        && !successor.turnAborted
       ) {
-        // A queued provider continuation owns Ready once its own settlement succeeds.
+        // A failed continuation may pass Ready onward; only a successful one can announce it.
         successor.notifyOnProviderTurnCompletion = true;
       }
     }
@@ -1921,7 +1922,7 @@ export function createAcpRuntime(params: {
           const shouldSurfaceFailure = !turn.turnAborted && !isTurnCancellationError(failureError);
           turn.turnAborted = true;
           if (!turn.turnInFlight) retireCurrentTurn();
-          void settleProviderTurn(turn, turnState, async () => {
+          void settleProviderTurn(turn, shouldSurfaceFailure ? turnState : null, async () => {
             const transcriptFlush = flushCapturedTurnTranscript(turn, { reason: 'abort', interruptedReason: 'status-error' });
             const statusErrorSettlement = shouldSurfaceFailure
               ? beginStatusErrorSurface(failureError, statusErrorTurn)
