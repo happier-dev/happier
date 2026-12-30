@@ -1,16 +1,19 @@
+import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import { useSessionWorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
+import { storage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
-import { useSessionWorkSourcesOwner } from './sessionWorkSources';
+import { SessionWorkSourcesProvider, useSessionWorkSources, useSessionWorkSourcesOwner } from './sessionWorkSources';
+import { useWorkStops } from './workStops';
 import { useSessionArchivedReports } from './useSessionArchivedReports';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -109,4 +112,56 @@ it('waits for the continuation and reports incomplete membership when that page 
         releasePage();
         await home.dispose();
     }
+});
+
+it('knows the helpers the ordinary list has not loaded, page by page, and says when it does not', async () => {
+    const home = await createSessionListQuerySourceHarness();
+    const serverId = home.serverIds[0]!;
+    let failPage = false;
+    const helper = (id: string) => ({
+        ...createPlainSessionCurrentProjectionRecordFixture({ id, active: true, manager: { sessionId: 'lead' } }),
+        viewer: createSessionOwnerViewerFixture(createSessionFixture({ id })),
+    });
+    const managedSessions = { total: 3, working: 3, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null };
+    try {
+        await home.http.selectHomes([serverId]);
+        home.http.answer(serverId, '/v2/sessions/query', { select(input) {
+            const cursor = input && typeof input === 'object' && 'cursor' in input && typeof input.cursor === 'string' ? input.cursor : null;
+            if (cursor && failPage) return { body: {}, status: 503 };
+            return { body: {
+                sessions: cursor ? [helper('codes'), helper('tests')] : [helper('page')],
+                nextCursor: cursor ? null : 'helpers-page-2', hasNext: cursor === null, attentionNextCursor: null, attentionHasNext: false,
+            } };
+        } });
+        storage.setState(state => ({ sessions: { ...state.sessions, lead: createSessionFixture({ id: 'lead', serverId, active: true, managedSessions }) } }));
+        const seen: { helpers: string; sessions: readonly string[] }[] = [];
+        function Seen() {
+            const sources = useSessionWorkSources();
+            const { helpers } = useWorkStops();
+            // Each of them carries what a Stop all needs.
+            const sessions = (sources?.projection.sessions ?? []).filter(item => item.stopAddress).map(item => item.key).sort();
+            React.useEffect(() => { seen.push({ helpers, sessions }); });
+            return null;
+        }
+        function Lead() {
+            const address = { serverId, sessionId: 'lead' };
+            const sources = useSessionWorkSourcesOwner({ ...address, accountScope: { serverId, accountId: home.accountId(serverId) },
+                agentActivity: useSessionAgentActivity(address), ownerMetadata: null });
+            return <SessionWorkSourcesProvider value={sources}><Seen /></SessionWorkSourcesProvider>;
+        }
+        failPage = true;
+        const failed = await renderScreen(<Lead />);
+        try {
+            await waitForSessionListQueryState(() => expect(seen.at(-1)).toEqual({ helpers: 'unknown', sessions: ['session:page'] }));
+        } finally { await failed.unmount(); }
+        failPage = false;
+        seen.length = 0;
+        const work = await renderScreen(<Lead />);
+        try {
+            const all = ['session:codes', 'session:page', 'session:tests'];
+            await waitForSessionListQueryState(() => expect(seen.at(-1)).toEqual({ helpers: 'known', sessions: all }));
+            // Said only once they are all here: a Stop all ends its wait for late ones then.
+            expect(seen.filter(({ helpers }) => helpers === 'known').every(({ sessions }) => sessions.length === all.length)).toBe(true);
+        } finally { await work.unmount(); }
+    } finally { await home.dispose(); }
 });

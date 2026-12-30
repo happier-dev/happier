@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
-import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -37,7 +37,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { readSessionCanStop } from '@/components/sessions/actions/sessionActionContext';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import {
-    createSessionListPresentationSource, readSessionListPresentationDisplay, readSessionListPresentationRuntime, readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
+    createSessionListPresentationSource, readSessionListPresentationDisplay, readSessionListPresentationRuntime, readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay, readSessionPresentationInputRelations,
     type SessionRelationRecord, type SessionPresentationRecord,
 } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionListRowsForServerId, resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -82,6 +82,7 @@ import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { readOwnTriggerRunIds } from './workflowRunTriggerScope';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
 import { WorkSelectionProvider } from './workSelection';
+import { useSessionLedReports, type SessionReportsMembership } from './useSessionArchivedReports';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import { WorkStopsProvider } from './workStops';
 import {
@@ -112,6 +113,8 @@ export type SessionWorkSources = Readonly<{
     operationBinding?: ServerAccountScopeLifetime;
     recordingPrivacyWithheld?: boolean;
     reportIds?: readonly string[];
+    /** Its Home says it leads Sessions, which the ordinary list may not hold yet. */
+    leadsSessions?: boolean;
     runningWorkCount?: number;
     leadStatus?: WorkStatusPresentation | null;
     workflowActivity: SessionWorkflowActivityState;
@@ -125,8 +128,22 @@ export type SessionWorkSources = Readonly<{
 
 const SessionWorkSourcesContext = React.createContext<SessionWorkSources | null>(null);
 
+/** Reads the helpers of an opened lead. It draws nothing and stands alone, so what the read hears redraws nobody else. */
+function LedSessions({ sessionId, serverId, onMembership }: Readonly<{
+    sessionId: string; serverId: string | null; onMembership: (membership: SessionReportsMembership) => void;
+}>) {
+    const presentation = useLayoutPresentationSignal();
+    const presented = React.useSyncExternalStore(presentation.subscribe, presentation.get, presentation.get);
+    const activeServerId = useActiveServerSnapshot(serverId === null).serverId;
+    const membership = useSessionLedReports({ sessionId, serverId: serverId ?? activeServerId, enabled: presented });
+    React.useEffect(() => onMembership(membership), [membership, onMembership]);
+    return null;
+}
+
 export function SessionWorkSourcesProvider(props: Readonly<{ value: SessionWorkSources | null; children: React.ReactNode }>) {
     const presentationRef = React.useRef<SessionWorkPresentationBinding | null>(null);
+    const [membership, setMembership] = React.useState<SessionReportsMembership>('reading');
+    const leadsSessions = props.value?.leadsSessions === true;
     const projection = props.value?.projection;
     const rows = React.useMemo(() => {
         const current = new Map<string, WorkItem>();
@@ -142,7 +159,9 @@ export function SessionWorkSourcesProvider(props: Readonly<{ value: SessionWorkS
     return (
         <SessionWorkSourcesContext.Provider value={props.value}>
             <SessionWorkPresentationContext.Provider value={presentationRef}>
-                <WorkStopsProvider sessionId={props.value?.sessionId} binding={props.value?.operationBinding} rows={rows} leadStatus={props.value?.leadStatus}>
+                <WorkStopsProvider sessionId={props.value?.sessionId} binding={props.value?.operationBinding} rows={rows} leadStatus={props.value?.leadStatus}
+                    helpers={leadsSessions ? membership : 'known'}>
+                    {leadsSessions && props.value ? <LedSessions key={`${props.value.serverId}:${props.value.sessionId}`} sessionId={props.value.sessionId} serverId={props.value.serverId} onMembership={setMembership} /> : null}
                     <PresentedSessionTaskItemsContext.Provider value={props.value?.taskItems ?? null}>
                         <WorkSelectionProvider rowKeys={rowKeys}>{props.children}</WorkSelectionProvider>
                     </PresentedSessionTaskItemsContext.Provider>
@@ -523,6 +542,10 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             .map(sessionId => ({ serverId: effectiveServerId, sessionId }))
         : [], [enabled, effectiveServerId, params.sessionId, relations, reportIds, workerUpdates]);
     const presentation = useLayoutPresentationSignal();
+    const leadsSessions = useStorage((state) => {
+        const input = readLead(state);
+        return input !== undefined && readSessionLiveManagedSessionCountV1(readSessionPresentationInputRelations(input).managedSessions) > 0;
+    }, leadSessionScope);
     const hasNamedSessions = namedSessions.length > 0;
     const getNamedSessionsDemandActive = React.useCallback(() => hasNamedSessions && presentation.get(), [hasNamedSessions, presentation]);
     const namedSessionsDemandActive = React.useSyncExternalStore(presentation.subscribe, getNamedSessionsDemandActive, getNamedSessionsDemandActive);
@@ -651,11 +674,12 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         recordingPrivacyWithheld,
         workLimit: workCapacity?.limit ?? null,
         reportIds,
+        leadsSessions,
         runningWorkCount: params.runningWorkCount,
         leadStatus,
         taskItems,
         projection,
-    }), [leadStatus, managedRuns, operationBinding, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, reportIds, taskItems, workCapacity, workflowActivity]);
+    }), [leadStatus, managedRuns, operationBinding, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, reportIds, leadsSessions, taskItems, workCapacity, workflowActivity]);
 }
 
 /**

@@ -16,7 +16,7 @@ import { useWorkStops, type WorkStandstill } from './workStops';
 
 type Note = Readonly<{ icon: IconName; attention?: true; title: string; body: string }>;
 
-function describeStandstill({ silent, standsStill, stoppedCount, waiting, failures }: WorkStandstill): Note {
+function describeStandstill({ silent, standsStill, stoppedCount, waiting, failures, helpers }: WorkStandstill): Note {
     const count = silent.length;
     if (count > 0) {
         const names = formatAgentNameListFolded(silent.map(agent => agent.name));
@@ -29,6 +29,8 @@ function describeStandstill({ silent, standsStill, stoppedCount, waiting, failur
                 body: asking ? t('stepIn.asking') : t('stepIn.othersWentOn', { count }) };
     }
     const failure = failures.length > 0 ? failures.join(' ') : null;
+    if (standsStill && helpers !== 'known') return { icon: 'stop', title: t('stepIn.line.stopped', { count: stoppedCount }),
+        body: failure ?? t(helpers === 'unknown' ? 'stepIn.othersUnknown' : 'stepIn.madeIsKept') };
     return standsStill ? { icon: 'stop', title: t('stepIn.standsStill'), body: failure ?? t('stepIn.standsStillBody') }
         : { icon: 'check-circle', title: t('stepIn.stoppedToo', { names: formatAgentNameListFolded(waiting.map(agent => agent.name)), count: waiting.length }),
             body: failure ?? t('stepIn.madeIsKept') };

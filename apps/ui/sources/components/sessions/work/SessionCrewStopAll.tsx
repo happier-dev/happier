@@ -63,7 +63,7 @@ export function SessionCrewStopAll(props: Readonly<{
     groups: WorkStateGroups;
 }>) {
     const { serverId, sessionId, groups } = props;
-    const { goOn, standstill, stopAll, stoppingAll } = useWorkStops();
+    const { goOn, helpers, standstill, stopAll, stoppingAll } = useWorkStops();
     const { sessions, runCount } = React.useMemo(() => readWorkUnderLead(groups), [groups]);
     const ids = React.useMemo(() => [sessionId, ...sessions.flatMap(item => item.open.kind === 'session' ? [item.open.sessionId] : [])],
         [sessionId, sessions]);
@@ -92,6 +92,7 @@ export function SessionCrewStopAll(props: Readonly<{
             !withLead ? t('crews.stopAllOthers', { count })
                 : props.leadsCrew ? t('crews.stopAllWithLead', under) : t('crews.stopAllWithMember', { name: props.title, ...under }),
             ...(keeps.length > 0 ? [t('crews.stopAllKeeps', { names: joinList(keeps.map(id => names.get(id)!)) })] : []),
+            ...(helpers === 'unknown' ? [t('stepIn.othersUnknown')] : []),
         ].join('\n\n');
         if (!await Modal.confirm(label, message, { confirmText: t('localServices.actions.stopConfirmCta'), destructive: true })) return;
         setAsked(label);
@@ -117,7 +118,7 @@ export function SessionCrewStandstillLine() {
     return <View testID="session-crew-standstill" accessible style={styles.line}>
         <View style={styles.icon}><Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /></View>
         <Text variant="body" style={styles.words}>
-            {[t('stepIn.stoppedByYou', { time: formatAsOfTime(standstill.stoppedAtMs) }), ...standstill.failures].join(' ')}
+            {[t('stepIn.stoppedByYou', { time: formatAsOfTime(standstill.stoppedAtMs) }), ...(standstill.helpers === 'unknown' ? [t('stepIn.othersUnknown')] : []), ...standstill.failures].join(' ')}
         </Text>
     </View>;
 }

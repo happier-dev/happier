@@ -65,20 +65,24 @@ afterEach(() => { storage.setState(initial, true); standardCleanup(); });
 const STOPPED: WorkItem['status'] = { state: 'stopped', bucket: 'finished', tone: 'neutral', attentionType: null, word: 'Stopped' };
 const WORKING: WorkItem['status'] = { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' };
 
-async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {}, branchRowId?: string, saveAsTasks: (() => void) | null = null) {
+async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {}, branchRowId?: string, saveAsTasks: (() => void) | null = null,
+    helpers: React.ComponentProps<typeof WorkStopsProvider>['helpers'] = 'known', late: readonly string[] = []) {
     const sessions = [{ id: 'lead', session: lead }, ...agents.filter(agent => !agent.run)];
     storage.setState({ sessions: Object.fromEntries(sessions.map(({ id, session }) =>
         [id, createSessionFixture({ id, serverId: 'home', active: true, ...session })])) });
     const rows: SessionCrewRowV1[] = agents.filter(agent => !agent.parent)
         .map(({ id }) => ({ rowId: `row-${id}`, as: 'session', label: id[0]!.toUpperCase() + id.slice(1), job: 'Do the work' }));
+    let membership = helpers;
+    let hidden: readonly string[] = late;
     const panel = (ended: readonly string[] = []) => {
         const shown = (agent: Agent): WorkItem => ended.includes(agent.id) ? { ...item({ ...agent, bucket: 'recent' }), status: STOPPED } : item(agent);
-        const items = agents.map(shown);
-        const of = (bucket: Bucket) => items.filter((_, index) => (ended.includes(agents[index]!.id) ? 'recent' : agents[index]!.bucket) === bucket);
+        const here = agents.filter(agent => !hidden.includes(agent.id));
+        const items = here.map(shown);
+        const of = (bucket: Bucket) => items.filter((_, index) => (ended.includes(here[index]!.id) ? 'recent' : here[index]!.bucket) === bucket);
         const groups = { needsYou: of('needsYou'), working: of('working'), recent: of('recent'), archived: [] };
         const tree = projectSessionCrewTree({ rows, groups, rowIdByItemKey: new Map(rows.map(row => [row.rowId.slice(4), row.rowId])) });
         const leadStatus = ended.includes('lead') ? STOPPED : WORKING;
-        return <WorkStopsProvider sessionId="lead" binding={binding} rows={new Map(items.map(row => [row.key, row]))} leadStatus={leadStatus}>
+        return <WorkStopsProvider sessionId="lead" binding={binding} rows={new Map(items.map(row => [row.key, row]))} leadStatus={leadStatus} helpers={membership}>
             <SaveWorkAsTasksContext.Provider value={saveAsTasks}>
             <SessionCrewTree inner={tree.roots} groups={groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead leadStatus={leadStatus}
                 roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows, ...(branchRowId ? { branchRowId } : {}) } })}
@@ -95,7 +99,13 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
                 : value.active ? value : { ...value, active: true, latestTurnStatus: 'in_progress' as const }])) })); });
         await screen.update(panel(ended));
     };
-    return { screen, end, control: () => screen.findHostByTestId('session-crew-stop-all'),
+    /** The later pages of its helpers arrive, or can't be read. */
+    const settle = async (next: typeof helpers, ended: readonly string[] = []) => {
+        membership = next;
+        if (next === 'known') hidden = [];
+        await screen.update(panel(ended));
+    };
+    return { screen, end, settle, control: () => screen.findHostByTestId('session-crew-stop-all'),
         press: () => act(async () => { screen.pressByTestId('session-crew-stop-all'); }) };
 }
 const stopped = () => boundary.stop.mock.calls.map(([action, id, options]) => [action, id, options]);
@@ -242,6 +252,47 @@ it('goes on with everyone a person stopped, also after the App was opened again'
     await crew.screen.pressByTestIdAsync('session-crew-go-on');
     // The lead itself stopped the writer, so whether it goes on stays the lead's decision.
     expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead']);
+});
+
+it('never says that everything stands still while a helper works', async () => {
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working' }], heldBy());
+    await crew.end(['lead', 'builder']);
+    expect(crew.screen.getTextContent()).not.toContain(t('stepIn.standsStill'));
+    await crew.end(['lead', 'builder', 'writer']);
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.standsStill'));
+});
+
+it('stops the known helpers at once and the late ones with the same press', async () => {
+    boundary.stop.mockResolvedValue({ success: true, stopped: true });
+    const helpers = ['builder', 'writer', 'codes', 'tests'];
+    const crew = await renderCrew(helpers.map(id => ({ id, bucket: 'working', session: RESUMABLE })), RESUMABLE, undefined, null, 'reading', ['codes', 'tests']);
+    await crew.press();
+    expect(stopped().map(([, id]) => id)).toEqual(['lead', 'builder', 'writer']);
+    await crew.end(['lead', 'builder', 'writer']);
+    const words = crew.screen.getTextContent();
+    expect(words).not.toContain(t('stepIn.standsStill'));
+    expect(words).toContain(t('stepIn.line.stopped', { count: 3 }));
+    await crew.settle('known', ['lead', 'builder', 'writer']);
+    expect(stopped().map(([, id]) => id)).toEqual(['lead', 'builder', 'writer', 'codes', 'tests']);
+    expect(crew.screen.getTextContent()).not.toContain(t('stepIn.standsStill'));
+    await crew.end(['lead', ...helpers]);
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.standsStill'));
+    // One press, one question, one line.
+    expect(boundary.confirm).toHaveBeenCalledOnce();
+    expect(lines()).toEqual([['lead', 'stopped_all']]);
+    // Whoever works again later was not meant by it.
+    await crew.end(['lead', 'builder', 'writer', 'codes']);
+    expect(stopped()).toHaveLength(5);
+});
+
+it('says that others may run when the Home could not name every helper', async () => {
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }], heldBy(), undefined, null, 'unknown');
+    await crew.press();
+    expect(boundary.confirm.mock.calls[0]![1]).toContain(t('stepIn.othersUnknown'));
+    await crew.end(['lead', 'builder']);
+    const words = crew.screen.getTextContent();
+    expect(words).not.toContain(t('stepIn.standsStill'));
+    expect(words).toContain(t('stepIn.othersUnknown'));
 });
 
 /** After a reload with only the chat open: the App holds the lead and one helper whole, the others by their list names. */
