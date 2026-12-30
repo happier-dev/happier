@@ -44,8 +44,16 @@ export function filteredEventOccurrenceId({ triggerId, occurrenceKey }: EventOcc
     return `filtered:${triggerId}:${occurrenceKey}`;
 }
 
-export function readWebhookOccurrenceDispositionsTx(tx: Tx, occurrences: readonly EventOccurrence[]): Promise<ReadonlyMap<string, string | null>> {
-    return readRecordedDispositionsTx(tx, occurrences.map(occurrence => eventOccurrenceDispositionId(occurrence)));
+export async function readEventOccurrenceDispositionsTx(tx: Tx, occurrences: readonly EventOccurrence[]): Promise<ReadonlyMap<string, string | null>> {
+    const ids = occurrences.map(occurrence => ({
+        id: eventOccurrenceDispositionId(occurrence),
+        filteredId: filteredEventOccurrenceId(occurrence),
+    }));
+    const recorded = await readRecordedDispositionsTx(tx, ids.flatMap(({ id, filteredId }) => [id, filteredId]));
+    for (const { id, filteredId } of ids) {
+        if (recorded.delete(filteredId)) recorded.set(id, "filtered");
+    }
+    return recorded;
 }
 
 async function readRecordedDispositionsTx(tx: Tx, dispositionIds: readonly string[]): Promise<Map<string, string | null>> {
@@ -65,19 +73,15 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     observedAt: Date;
     sourceMachineId?: string;
     entries: readonly AutomationTriggerDispositionWrite[];
-}>): Promise<ReadonlySet<string>> {
+}>): Promise<void> {
     const recorded = await readRecordedDispositionsTx(tx, params.entries.flatMap(entry => 'id' in entry && entry.id ? [entry.id] : []));
-    const replayed = new Set<string>();
     const newEntries = params.entries.filter(entry => {
         if (!('id' in entry) || !entry.id) return true;
-        if (recorded.has(entry.id)) {
-            replayed.add(entry.id);
-            return false;
-        }
+        if (recorded.has(entry.id)) return false;
         recorded.set(entry.id, entry.reasonCode ?? null);
         return true;
     });
-    if (newEntries.length === 0) return replayed;
+    if (newEntries.length === 0) return;
     // A linked evaluation uses its Run's audience. A bodyless one freezes
     // the same selected Team used for its existing invalidation.
     const nonRunEntries = newEntries.filter(entry => 'disposition' in entry);
@@ -120,7 +124,6 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     const changes = new Map(nonRunEntries.map(entry => [buildAutomationTriggerDispositionChangeEntityIdV1(entry.triggerId),
         audienceByAutomation.get(entry.automationId)?.recipients ?? [params.accountId]]));
     await markAccountProjectionChanges(tx, 'automation', changes);
-    return replayed;
 }
 
 /**

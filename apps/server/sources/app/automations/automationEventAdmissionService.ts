@@ -76,7 +76,7 @@ import {
     AutomationRunAdmissionFeatureDisabledError,
 } from "./automationRunAdmissionService";
 import {
-    appendAutomationTriggerDispositionsInTx, filteredEventOccurrenceId, readWebhookOccurrenceDispositionsTx, eventOccurrenceDispositionId,
+    appendAutomationTriggerDispositionsInTx, filteredEventOccurrenceId, readEventOccurrenceDispositionsTx, eventOccurrenceDispositionId,
     type AutomationTriggerDispositionWrite, type EventOccurrence,
 } from './automationTriggerDispositionStore';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
@@ -529,14 +529,12 @@ function assignGroupResult(
 }
 
 type EvaluatedTrigger = Readonly<{ id: string; automationId: string }>;
-type FilteredEventGroups = Map<string, Readonly<{ indexes: readonly number[] }>>;
 
 function collectFilteredEventDisposition(params: Readonly<{
     trigger: EvaluatedTrigger;
     occurrenceKey: AutomationOccurrenceKeyV1;
     group: Readonly<{ indexes: readonly number[] }>;
     evaluated: Map<number, EvaluatedTrigger>;
-    filteredGroups: FilteredEventGroups;
     entries: AutomationTriggerDispositionWrite[];
     subjectMismatch?: boolean;
     filterRuleIndex?: number;
@@ -544,7 +542,6 @@ function collectFilteredEventDisposition(params: Readonly<{
     const { trigger, group } = params;
     const id = filteredEventOccurrenceId({ triggerId: trigger.id, occurrenceKey: params.occurrenceKey });
     params.evaluated.delete(group.indexes[0]!);
-    params.filteredGroups.set(id, group);
     params.entries.push({
         id, triggerId: trigger.id, automationId: trigger.automationId,
         disposition: params.subjectMismatch ? "no_matching_event" : "filter_rejected",
@@ -617,12 +614,18 @@ function collectTriggerRunDisposition(
     }
 }
 
-async function readMissedBatchOccurrenceIdsTx(
-    tx: Tx, candidates: readonly EventOccurrence[], triggers: ReadonlyMap<string, CurrentEventAdmissionTrigger>,
-): Promise<ReadonlySet<string>> {
-    const dispositions = await readWebhookOccurrenceDispositionsTx(tx,
-        candidates.filter(({ triggerId }) => triggers.get(triggerId)?.observationTransport === "durablePush"));
-    return new Set([...dispositions].filter(([, reason]) => reason === "noEnabledAssignment").map(([id]) => id));
+function readMachineEventOccurrenceDispositionsTx(
+    tx: Tx, occurrences: readonly EventOccurrence[], triggers: ReadonlyMap<string, CurrentEventAdmissionTrigger>,
+): Promise<ReadonlyMap<string, string | null>> {
+    return readEventOccurrenceDispositionsTx(tx, occurrences.filter(({ triggerId }) => triggers.has(triggerId)));
+}
+
+function isMissedDurablePushOccurrence(
+    occurrence: EventOccurrence, dispositions: ReadonlyMap<string, string | null>,
+    triggers: ReadonlyMap<string, CurrentEventAdmissionTrigger>,
+): boolean {
+    return triggers.get(occurrence.triggerId)?.observationTransport === "durablePush"
+        && dispositions.get(eventOccurrenceDispositionId(occurrence)) === "noEnabledAssignment";
 }
 
 async function appendEvaluatedGroupDispositionsInTx(params: {
@@ -631,7 +634,6 @@ async function appendEvaluatedGroupDispositionsInTx(params: {
     observedAt: Date;
     evaluated: ReadonlyMap<number, EvaluatedTrigger>;
     results: Array<AutomationEventAdmitItemResultV1 | undefined>;
-    filteredGroups: FilteredEventGroups;
     sourceMachineId: string;
     entries: AutomationTriggerDispositionWrite[];
 }): Promise<void> {
@@ -639,14 +641,9 @@ async function appendEvaluatedGroupDispositionsInTx(params: {
     for (const [index, trigger] of params.evaluated) {
         collectTriggerDisposition(entries, trigger, params.results[index]!);
     }
-    const replayed = await appendAutomationTriggerDispositionsInTx(params.tx, {
+    await appendAutomationTriggerDispositionsInTx(params.tx, {
         accountId: params.accountId, observedAt: params.observedAt, sourceMachineId: params.sourceMachineId, entries,
     });
-    for (const id of replayed) {
-        const group = params.filteredGroups.get(id);
-        // The first rejection owns the skipped count as well as the History row.
-        if (group) assignGroupResult(params.results, group, { kind: "observed", checkpointSafe: true });
-    }
 }
 
 function assertAllResults(
@@ -947,6 +944,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             accountId: params.accountId,
             triggerIds: missing.map(({ definition }) => definition.triggerId),
         });
+        const recordedSkips = await readMachineEventOccurrenceDispositionsTx(tx, missing.map(({ definition }) => definition), currentTriggers);
         const durablePushCurrentness = params.hostEvidence.webhookInvocationReference
             ? createRequestLocalDurablePushCurrentnessReads({
                 validateInvocation: async () => await validateCurrentPluginWebhookInvocationReferenceTxV1({
@@ -969,7 +967,6 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         const candidates: EncryptedCandidate[] = [];
         const entries: AutomationTriggerDispositionWrite[] = [];
         const evaluated = new Map<number, EvaluatedTrigger>();
-        const filteredGroups: FilteredEventGroups = new Map();
         for (const group of missing) {
             const definition = group.definition;
             const trigger = currentTriggers.get(definition.triggerId);
@@ -1066,13 +1063,18 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 assignGroupResult(results, group, skipped("beforeObservationStart"));
                 continue;
             }
+            if (recordedSkips.get(eventOccurrenceDispositionId(definition)) === "filtered") {
+                evaluated.delete(group.indexes[0]!);
+                assignGroupResult(results, group, { kind: "observed", checkpointSafe: true });
+                continue;
+            }
             if (definition.outcome.kind === "skipped") {
                 const { reason } = definition.outcome;
                 const subjectMismatch = reason === "subjectMismatch";
                 assignGroupResult(results, group, skipped(subjectMismatch ? "filtered" : reason));
                 if (reason === "filtered" || subjectMismatch) {
                     collectFilteredEventDisposition({
-                        trigger, group, occurrenceKey: definition.occurrenceKey, evaluated, filteredGroups, entries, subjectMismatch,
+                        trigger, group, occurrenceKey: definition.occurrenceKey, evaluated, entries, subjectMismatch,
                     });
                 }
                 continue;
@@ -1129,9 +1131,8 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
         const distinctOccurrence = isIssueTransitionEvent(event);
-        const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
         const settledCandidates = candidates.filter((candidate) => {
-            if (!missedOccurrences.has(eventOccurrenceDispositionId(candidate))) return true;
+            if (!isMissedDurablePushOccurrence(candidate, recordedSkips, currentTriggers)) return true;
             evaluated.delete(candidate.group.indexes[0]!);
             assignGroupResult(results, candidate.group, skipped("occurrenceRejected"));
             return false;
@@ -1220,7 +1221,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         }
 
         await appendEvaluatedGroupDispositionsInTx({
-            tx, accountId: params.accountId, observedAt: now, evaluated, results, filteredGroups, sourceMachineId: params.caller.machineId, entries,
+            tx, accountId: params.accountId, observedAt: now, evaluated, results, sourceMachineId: params.caller.machineId, entries,
         });
         return assertAllResultsWithReadyContinuation({
             accountCurrentness: params.hostEvidence.accountCurrentness,
@@ -1377,7 +1378,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         });
     }
 
-    const recordedSkips = await readWebhookOccurrenceDispositionsTx(tx, prepared.filter(item =>
+    const recordedSkips = await readEventOccurrenceDispositionsTx(tx, prepared.filter(item =>
         !existingByOccurrence.has(occurrenceLookupKey(item.trigger.automationId, item.occurrenceKey))));
     let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
     for (const item of prepared) {
@@ -1407,7 +1408,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             firstIneligible = priorSkip;
             continue;
         }
-        if (priorSkip === "overlap_coalesced") {
+        if (priorSkip === "filtered" || priorSkip === "overlap_coalesced") {
             firstSkipReason ??= priorSkip;
             continue;
         }
@@ -1853,7 +1854,6 @@ async function admitPlainAutomationEventV1(params: Readonly<{
         ).fill(undefined);
         const candidates: Candidate[] = [];
         const evaluated = new Map<number, EvaluatedTrigger>();
-        const filteredGroups: FilteredEventGroups = new Map();
         const entries: AutomationTriggerDispositionWrite[] = [];
         const missingGroups: DefinitionGroup[] = [];
         const existingOccurrences = await findAutomationOccurrencesTx({
@@ -1978,6 +1978,9 @@ async function admitPlainAutomationEventV1(params: Readonly<{
             accountId: params.accountId,
             triggerIds: missingGroups.map(({ definition }) => definition.triggerId),
         });
+        const recordedSkips = await readMachineEventOccurrenceDispositionsTx(tx, missingGroups.map(group => ({
+            triggerId: group.definition.triggerId, occurrenceKey: occurrenceByGroupKey.get(group.key)!.occurrenceKey,
+        })), currentTriggers);
         const durablePushCurrentness = hostEvidence.webhookInvocationReference
             ? createRequestLocalDurablePushCurrentnessReads({
                 validateInvocation: async () => await validateCurrentPluginWebhookInvocationReferenceTxV1({
@@ -2104,13 +2107,16 @@ async function admitPlainAutomationEventV1(params: Readonly<{
                 assignGroupResult(results, group, skipped("beforeObservationStart"));
                 continue;
             }
+            const { evidence, occurrenceKey } = occurrenceByGroupKey.get(group.key)!;
+            if (recordedSkips.get(eventOccurrenceDispositionId({ triggerId: trigger.id, occurrenceKey })) === "filtered") {
+                evaluated.delete(group.indexes[0]!);
+                assignGroupResult(results, group, { kind: "observed", checkpointSafe: true });
+                continue;
+            }
             if (!payloadValid) {
                 assignGroupResult(results, group, skipped("occurrenceRejected"));
                 continue;
             }
-
-            const occurrence = occurrenceByGroupKey.get(group.key)!;
-            const { evidence, occurrenceKey } = occurrence;
 
             if (trigger.definitionEnvelope === null) {
                 assignGroupResult(results, group, blocked("temporarilyUnavailable"));
@@ -2182,7 +2188,7 @@ async function admitPlainAutomationEventV1(params: Readonly<{
             if (!filterResult?.matched) {
                 assignGroupResult(results, group, skipped("filtered"));
                 collectFilteredEventDisposition({
-                    trigger, group, occurrenceKey, evaluated, filteredGroups, entries,
+                    trigger, group, occurrenceKey, evaluated, entries,
                     subjectMismatch: !subjectMatches, filterRuleIndex: filterResult?.filterRuleIndex,
                 });
                 continue;
@@ -2227,9 +2233,8 @@ async function admitPlainAutomationEventV1(params: Readonly<{
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
         const distinctOccurrence = isIssueTransitionEvent(event);
         const admissibleCandidates: Array<Candidate & EventOverlapDecision> = [];
-        const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
         for (const candidate of candidates) {
-            if (missedOccurrences.has(eventOccurrenceDispositionId(candidate))) {
+            if (isMissedDurablePushOccurrence(candidate, recordedSkips, currentTriggers)) {
                 const group = groupsByKey.get(candidate.groupKey)!;
                 evaluated.delete(group.indexes[0]!);
                 assignGroupResult(results, group, skipped("occurrenceRejected"));
@@ -2309,7 +2314,7 @@ async function admitPlainAutomationEventV1(params: Readonly<{
         }
 
         await appendEvaluatedGroupDispositionsInTx({
-            tx, accountId: params.accountId, observedAt: now, evaluated, results, filteredGroups, sourceMachineId: params.caller.machineId, entries,
+            tx, accountId: params.accountId, observedAt: now, evaluated, results, sourceMachineId: params.caller.machineId, entries,
         });
         return assertAllResultsWithReadyContinuation({
             accountCurrentness: hostEvidence.accountCurrentness,

@@ -1834,7 +1834,7 @@ describe("Automation Event admission", () => {
             .resolves.toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
 
         const admitted = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
-            input: { ...input(), subjectContexts: [{ role: "operand", subject: {
+            input: { ...input({ occurrenceId: "opened-event" }), subjectContexts: [{ role: "operand", subject: {
                 ...selectedSubject, identity: "closed",
             } }] }, hostEvidence: await plainHostEvidence() });
         expect(admitted.results).toMatchObject([{ kind: "admitted" }]);
@@ -6525,6 +6525,7 @@ describe("Automation Event admission", () => {
             import("axios"), import("@modelcontextprotocol/client"),
             import("@modelcontextprotocol/server"), import("@modelcontextprotocol/server"),
         ]);
+        const settledReplayCursor = "counter-replay";
         const source = { serverId: "counter-server", eventName: "release.ready", input: {} };
         const descriptor = { name: source.eventName, delivery: ["poll"] } satisfies McpEventDefinitionV1;
         const declaration = mcp.declareMachineMcpEvents({ sources: [{ id: source.serverId, title: "Counter server", descriptors: [descriptor] }],
@@ -6552,7 +6553,9 @@ describe("Automation Event admission", () => {
             definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "plain",
                 binding: { v: 1, ...selector, triggerKind: "pluginEvent", eventRef }, definition: { v: 1,
                     sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source), sourceConfig: source, displayLabel: "Counters",
-                    filter: { v: 1, all: [{ op: "eq", field: "/data/id", value: 1 }] }, maximumObservationAgeMs: null },
+                    filter: { v: 1, all: [{ op: "eq", ...(repeatedFilter
+                        ? { field: "/cursor", value: settledReplayCursor }
+                        : { field: "/data/id", value: 1 }) }] }, maximumObservationAgeMs: null },
             })),
         } });
         if (observationOnly) {
@@ -6567,7 +6570,7 @@ describe("Automation Event admission", () => {
         const admissionKinds: string[] = [];
         let replayAfterRestart = false;
         const singleOccurrence = observationOnly || retryRefused;
-        const settledCursor = repeatedFilter ? "counter-replay" : singleOccurrence ? "counter-1" : "counter-2";
+        const settledCursor = repeatedFilter ? settledReplayCursor : singleOccurrence ? "counter-1" : "counter-2";
         const app = createAuthenticatedTestApp();
         const [{ registerAccountProfileRoute }, { registerAccountEncryptionRoutes }, { featuresRoutes }] = await Promise.all([
             import("@/app/api/routes/account/registerAccountProfileRoute"),
@@ -6583,11 +6586,10 @@ describe("Automation Event admission", () => {
         let polls = 0;
         let releaseEmptyPoll!: () => void;
         const emptyPollReleased = new Promise<void>(resolve => { releaseEmptyPoll = resolve; });
-        let emptyPollReturned = false;
         let completeFirstHealthReport!: () => void;
         const firstHealthReportCompleted = new Promise<void>(resolve => { completeFirstHealthReport = resolve; });
-        let completeEmptyHealthReport!: () => void;
-        const emptyHealthReportCompleted = new Promise<void>(resolve => { completeEmptyHealthReport = resolve; });
+        let completeEmptyPollObservation!: () => void;
+        const emptyPollObserved = new Promise<void>(resolve => { completeEmptyPollObservation = resolve; });
         const eventTimestamp = new Date().toISOString();
         const connectCounter = async () => {
             remote = new Server({ name: "Counter MCP", version: "1" },
@@ -6604,10 +6606,7 @@ describe("Automation Event admission", () => {
                         data: { id: 2 }, cursor }], cursor, hasMore: false, nextPollMs: cursor === settledCursor ? 1 : 60_000 };
                 }
                 const first = polls === 1 || (retryRefused && admissionKinds.length < 2);
-                if (!first) {
-                    await emptyPollReleased;
-                    emptyPollReturned = true;
-                }
+                if (!first) await emptyPollReleased;
                 return { events: first ? (singleOccurrence ? [1] : [1, 2]).map(id => ({ eventId: `counter-${id}`, name: source.eventName,
                     timestamp: eventTimestamp, data: { id }, cursor: `counter-${id}` })) : [],
                     cursor: first ? settledCursor : "counter-empty", hasMore: false, nextPollMs: first ? 1 : 60_000 };
@@ -6635,7 +6634,6 @@ describe("Automation Event admission", () => {
             const report = AutomationEventActionHttpRequestSchemasV1["automation.event.source.status.report"].safeParse(body);
             const isHealthReport = report.success && report.data.input.kind === "source"
                 && report.data.input.observedDelta === 0 && report.data.input.admittedDelta === 0 && report.data.input.skippedDelta === 0;
-            const isEmptyHealthReport = emptyPollReturned && isHealthReport;
             const response = await app.inject({ method: "POST", url: new URL(String(url)).pathname,
                 headers: { ...config?.headers, "x-test-user-id": ACCOUNT_ID }, payload: body });
             if (new URL(String(url)).pathname === AutomationEventActionHttpPathsV1["automation.event.admit"]) {
@@ -6647,8 +6645,7 @@ describe("Automation Event admission", () => {
                 }
             }
             if (response.statusCode !== 200) routeErrors.push(`${url}: ${response.statusCode} ${response.body}`);
-            if (isHealthReport && !isEmptyHealthReport && response.statusCode === 200) completeFirstHealthReport();
-            if (isEmptyHealthReport && response.statusCode === 200) completeEmptyHealthReport();
+            if (isHealthReport && response.statusCode === 200) completeFirstHealthReport();
             return { status: response.statusCode, data: response.json(), headers: response.headers };
         });
         const caller = { pluginId: eventRef.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
@@ -6665,7 +6662,13 @@ describe("Automation Event admission", () => {
             readPluginSourceCustody: () => ({ kind: "bundled_first_party", packagedRuntime: { kind: "source_declaration", packageName: manifest.id } }),
             resolveConsumerLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
             revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
-            mcpEvents: { resolveTransport: serverId => transports.get(serverId) ?? null, checkpointStore },
+            mcpEvents: {
+                resolveTransport: serverId => transports.get(serverId) ?? null, checkpointStore,
+                onStatus(status) {
+                    // The CLI coalesces unchanged health reports before they reach Home.
+                    if (status.state === "observing" && status.cursor === "counter-empty") completeEmptyPollObservation();
+                },
+            },
             mcpEventDemand: { connectServer: async () => ({ client }), bindCheckpointStore: () => checkpointStore,
                 registerTransport(serverId, transport) { transports.set(serverId, transport);
                     return () => { transports.delete(serverId); }; } },
@@ -6714,7 +6717,7 @@ describe("Automation Event admission", () => {
             }
             releaseEmptyPoll();
             await vi.waitFor(() => expect([...cursors.values()]).toContain("counter-empty"));
-            await emptyHealthReportCompleted;
+            await emptyPollObserved;
             expect(await readStatus()).toMatchObject({ observedCount: observed?.observedCount,
                 admittedCount: observed?.admittedCount, skippedCount: observed?.skippedCount,
                 lastObservedAt: observed?.lastObservedAt, lastDispositionAt: observed?.lastDispositionAt });

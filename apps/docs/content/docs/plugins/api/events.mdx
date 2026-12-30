@@ -77,6 +77,8 @@ stable `occurrenceId`; do not use the webhook attempt id as the Automation
 dedupe key. A durable delivery missed because a Workflow has no computer
 appears in Trigger History as skipped. Source status continues to show that
 the webhook is observing, and replay leaves the skipped History entry in place.
+A filter rejection also settles that occurrence for its trigger while the
+History entry is retained. A new provider occurrence uses the current filter.
 The host owns Event admission, trigger/run persistence, source
 status, and catalog reconciliation; the plugin owns only upstream observation
 and its provider cursor. Declaring the Event itself stays inside the

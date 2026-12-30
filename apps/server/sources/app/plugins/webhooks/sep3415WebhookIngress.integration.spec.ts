@@ -1102,7 +1102,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
     it("asks for an event again while one of its matching Workflows waits for a free Run place", async () => {
         const critical: AutomationEventFilterV1 = { v: 1, all: [{ field: "/data/severity", op: "eq", value: "critical" }] };
         // Automation ids grow with creation, so a Workflow that filters the event out stands before and after the two that match.
-        const filteredBefore = await seedOfflineAutomationTriggerFixture(critical);
+        const threshold = Date.parse("2026-12-30T12:00:00Z");
+        const filteredBefore = await seedOfflineAutomationTriggerFixture({
+            v: 1, all: [{ field: "/receivedAtMs", op: "gte", value: threshold }],
+        });
         const first = await seedOfflineAutomationTriggerFixture(null, filteredBefore.account);
         const second = await seedOfflineAutomationTriggerFixture(null, filteredBefore.account);
         const filteredAfter = await seedOfflineAutomationTriggerFixture(critical, filteredBefore.account);
@@ -1168,6 +1171,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         const readRuns = async () => await db.automationRun.findMany({ where: { accountId }, select: { id: true, automationId: true } });
         const savedPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(threshold - 1_000);
         try {
             // The Free plan runs three at once. The earlier event starts two and leaves one place.
             expect((await post(eventBody("earlier"))).statusCode).toBe(202);
@@ -1185,6 +1190,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             await db.automationRun.updateMany({
                 where: { id: { in: earlierRuns.map(({ id }) => id) } }, data: { state: "succeeded", finishedAt: new Date() },
             });
+            vi.setSystemTime(threshold + 1_000);
             const repeated = await post(contested);
             expect(repeated.statusCode, repeated.body).toBe(202);
             await expect(readCursor()).resolves.toHaveProperty("sep3415ReplayCursor", "cursor_contested");
@@ -1206,6 +1212,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 expect(dispositions?.map(entry => entry.disposition)).toEqual(["filter_rejected", "filter_rejected"]);
             }
         } finally {
+            vi.useRealTimers();
             if (savedPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = savedPlansConfig;
             await app.close();
@@ -1385,23 +1392,28 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         };
 
         const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        const threshold = Date.parse("2026-12-30T12:00:00Z");
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(threshold - 1_000);
         try {
             const filterFixture = await seedHttpEndpoint({
                 definitionOverrides: {
-                    filter: { v: 1, all: [{ field: "/data/severity", op: "eq", value: "critical" }] },
+                    filter: { v: 1, all: [{ field: "/receivedAtMs", op: "gte", value: threshold }] },
                 },
             });
-            const rejectResponse = await postEvent(filterFixture.opaqueRouteId, {
+            const event = {
                 eventId: "evt_filter_reject",
                 name: "issues.opened",
                 timestamp: new Date().toISOString(),
                 data: { severity: "low" },
-            });
-            expect(rejectResponse.statusCode, rejectResponse.body).toBe(202);
-            const response = await app.inject({
+            };
+            const rejected = await postEvent(filterFixture.opaqueRouteId, event, "filter-delivery");
+            expect(rejected.statusCode, rejected.body).toBe(202);
+            const readHistory = () => app.inject({
                 method: "GET", url: `/v3/automations/${filterFixture.automation.id}/runs`,
                 headers: { "x-test-user-id": filterFixture.account.id },
             });
+            const response = await readHistory();
             expect(response.statusCode, response.body).toBe(200);
             const { runs, dispositions } = AutomationV3RunListResponseSchema.parse(response.json());
             expect(runs).toEqual([]);
@@ -1413,14 +1425,18 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 && update.recipientFilter?.type === "machine-only");
             expect(machineWakes()).toEqual([]);
 
-            const matchResponse = await postEvent(filterFixture.opaqueRouteId, {
-                eventId: "evt_filter_match",
-                name: "issues.opened",
-                timestamp: new Date().toISOString(),
-                data: { severity: "critical" },
-            });
+            vi.setSystemTime(threshold + 1_000);
+            const replay = await postEvent(filterFixture.opaqueRouteId, event, "filter-redelivery");
+            expect(replay.statusCode, replay.body).toBe(202);
+            expect(machineWakes()).toEqual([]);
+            const afterReplay = await readHistory();
+            expect(afterReplay.statusCode, afterReplay.body).toBe(200);
+            expect(AutomationV3RunListResponseSchema.parse(afterReplay.json())).toMatchObject({ runs: [], dispositions });
+
+            const matchResponse = await postEvent(filterFixture.opaqueRouteId, { ...event, eventId: "evt_filter_match" });
             expect(matchResponse.statusCode, matchResponse.body).toBe(202);
             expect(await db.automationRun.count({ where: { automationId: filterFixture.automation.id, state: "queued" } })).toBe(1);
+            vi.useRealTimers();
 
             // 2. overlapPolicy skip_duplicate -> 2nd distinct event while 1st run is active admits 0 new runs
             const overlapFixture = await seedHttpEndpoint({
@@ -1731,6 +1747,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             expect(await db.automationRun.findMany({ where: { automationId: mismatchFixture.automation.id } })).toHaveLength(0);
         } finally {
+            vi.useRealTimers();
             emitUpdate.mockRestore();
             await app.close();
         }
