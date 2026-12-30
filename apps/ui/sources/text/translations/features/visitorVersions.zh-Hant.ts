@@ -658,4 +658,11 @@ export const visitorVersions = createVisitorVersionsTranslations({
     staysOnPurpose: "有意保留",
     canGoShort: "可以從程式碼中移除",
     unchangedShort: "幾個月沒人變更",
+    goesOn: "等我說了再繼續。",
+    backToShare: "退回到 100 人中的 {count} 人",
+    backToEverybody: "退回到所有人",
+    backToUs: "退回到僅我們自己",
+    backToChosen: "退回到選定的人",
+    backToNobody: "退回到沒有人看到",
+    histStepsEnded: "分步已結束",
 });

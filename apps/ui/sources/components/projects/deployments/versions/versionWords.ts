@@ -4,6 +4,7 @@ import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
+import { hasNames } from './flagPlaces';
 import { hasPicturePlace } from './versionPictureBinding';
 
 /** Two to twelve as a word, as prose writes them. */
@@ -70,6 +71,14 @@ export function whoWords(audience: DeploymentVersionView['audience']): string {
     if (audience.us && named === 0) return t('visitorVersions.onlyUs');
     if (!audience.us && audience.people.length === 0 && named > 0) return audience.groups.map((group) => group.name).join(', ');
     return t(named > 0 ? 'visitorVersions.byName' : 'visitorVersions.nobody');
+}
+
+/** Going back to an earlier audience, as the button and the history both say it. */
+export function backWords(audience: DeploymentVersionView['audience']): string {
+    if (audience.share >= 100) return t('visitorVersions.backToEverybody');
+    if (audience.share > 0) return t('visitorVersions.backToShare', { count: audience.share });
+    if (hasNames(audience)) return t('visitorVersions.backToChosen');
+    return t(audience.us ? 'visitorVersions.backToUs' : 'visitorVersions.backToNobody');
 }
 
 /** Who gets the changed version, in the fewest words. */

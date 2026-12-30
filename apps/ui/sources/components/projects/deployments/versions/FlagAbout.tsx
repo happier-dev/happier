@@ -12,14 +12,16 @@ import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import type { DeploymentVersionHistoryView } from './deploymentVersionViews';
-import { whoWords } from './versionWords';
+import { backWords, whoWords } from './versionWords';
 
 /** A change laid over the live page: what it changes, and the way back to the page to change it again. */
 export type FlagPageChange = Readonly<{ entries: readonly PageEditorEntry[]; onChange?: () => void; /** Shows the live page as different people get it. */ onLook?: () => void; onMakePartOfCode?: () => void; /** It couldn't be read; asks for it again. */ again?: () => void }>;
 
 export type FlagCodeLine = Readonly<{ path: string; line: number; text: string }>;
 
-function historyWords({ kind, audience }: DeploymentVersionHistoryView): string {
+function historyWords({ kind, stepKind, audience }: DeploymentVersionHistoryView): string {
+    if (stepKind === 'stepRestored' && audience) return backWords(audience);
+    if (stepKind === 'stepsEnded') return [...(audience ? [whoWords(audience)] : []), t('visitorVersions.histStepsEnded')].join(' · ');
     switch (kind) {
         case 'created': return t('visitorVersions.histCreated');
         case 'started': return t('visitorVersions.histStarted');

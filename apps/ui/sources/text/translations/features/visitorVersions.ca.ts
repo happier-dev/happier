@@ -658,4 +658,11 @@ export const visitorVersions = createVisitorVersionsTranslations({
     staysOnPurpose: "Es queda a propòsit",
     canGoShort: "Pot sortir del codi",
     unchangedShort: "Ningú no els ha canviat en mesos",
+    goesOn: "Continua quan jo ho digui.",
+    backToShare: "Tornada a {count} de 100",
+    backToEverybody: "Tornada a tothom",
+    backToUs: "Tornada a només nosaltres",
+    backToChosen: "Tornada a les persones triades",
+    backToNobody: "Tornada a ningú",
+    histStepsEnded: "Els passos han acabat",
 });

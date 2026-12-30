@@ -316,6 +316,13 @@ export type VisitorVersionsCopy = Readonly<{
     limitsBefore: string;
     limitVerdict: string;
     ofHundredVisitors: string;
+    goesOn: string;
+    backToShare: string;
+    backToEverybody: string;
+    backToUs: string;
+    backToChosen: string;
+    backToNobody: string;
+    histStepsEnded: string;
     asNow: string;
     newNumber: string;
     numberLess: string;
@@ -840,6 +847,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             asItIsSince: fillTranslation<{ when: string }>(copy.asItIsSince),
             hasItSince: fillTranslation<{ when: string }>(copy.hasItSince),
             showAllCount: fillTranslation<{ count: number }>(copy.showAllCount),
+            backToShare: fillTranslation<{ count: number }>(copy.backToShare),
             countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
             countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),
         },

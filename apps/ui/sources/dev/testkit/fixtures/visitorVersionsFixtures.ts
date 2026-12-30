@@ -43,6 +43,13 @@ function createBareVersion(input: Partial<DeploymentVersionView>): Omit<Deployme
         lastAskedOnDay: '2026-05-14', mayChange: true, ...input };
 }
 
+/** A flag whose last step went from `before` to where it stands now. */
+export function createVisitorSteps(version: DeploymentVersionView, before: NonNullable<DeploymentVersionView['steps']>['restore']): DeploymentVersionView {
+    const percents = [10, 50, 100];
+    const at = percents.indexOf(version.audience.share);
+    return { ...version, steps: { ruleId: 'share', versionId: version.choices[1]!.id, percents, advance: 'manual', activeIndex: at < 0 ? null : at, restore: before, hold: null } };
+}
+
 export function createVisitorTest(state: DeploymentVersionTestView['state'], versions: readonly DeploymentVersionChoiceView[] = BASKET_WORDS): DeploymentVersionTestView {
     const draft = state === 'draft';
     const percent = Math.floor(100 / versions.length);

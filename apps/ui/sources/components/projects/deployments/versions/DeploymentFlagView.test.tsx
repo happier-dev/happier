@@ -21,7 +21,7 @@ const { VersionPicture } = await import('./VersionPicture');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { SafeExpoImage } = await import('@/components/ui/media/SafeExpoImage');
 const { StyleSheet } = await import('react-native');
-const { createComingPictures, createVisitorTest, UNSEEN_PAGES } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
+const { createComingPictures, createVisitorSteps, createVisitorTest, UNSEEN_PAGES } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
 const { formatCalendarDate } = await import('@/utils/datetime/cachedIntlFormatters');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
@@ -31,7 +31,7 @@ it('says who sees the flag now, and after a lost answer never that nothing has c
     const failure = { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const;
     const screen = await renderScreen(<DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW}
         actions={{ ...createVisitorVersionActions(), setAudience: async () => ({ status: 'answerLost', code: failure.errorCode, failure }) }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />);
-    expect(screen.getTextContent(screen.findByTestId('visitor-flag.sentence')!)).toBe(t('visitorVersions.pullShare', { count: 10 }));
+    expect(screen.getTextContent(screen.findByTestId('visitor-flag.sentence')!)).toBe(t('visitorVersions.goesOn'));
     await screen.pressByTestIdAsync('visitor-flag.apply');
     expect(screen.getTextContent(screen.findByTestId('visitor-versions.effect')!)).toBe(t('visitorVersions.answerLost'));
 });
@@ -65,6 +65,44 @@ it('lets only us see it first, keeps us and the named at every share, and says w
         { steps: { percents: [10, 50, 100] }, rules: expect.arrayContaining([expect.objectContaining({ kind: 'share', percent: 10 })]) },
         { audience: { us: true, people: [], groups: [trade], share: 0 } },
     ]);
+});
+
+it('goes back to exactly what the Home kept from before the step, also in the history, and waits while a test decides', async () => {
+    const given: Parameters<DeploymentVersionActions['setAudience']>[0][] = [];
+    const some = { us: true, people: [], groups: [], share: 50 };
+    const page = (version: ReturnType<typeof createVisitorVersion>) => <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW}
+        history={[
+            { id: '3', atMs: VISITOR_VERSIONS_NOW, byName: 'Nora', kind: 'audience', stepKind: 'stepAdvanced', audience: some },
+            { id: '2', atMs: VISITOR_VERSIONS_NOW, byName: 'Nora', kind: 'audience', stepKind: 'stepRestored', audience: { ...some, share: 30 } },
+            { id: '1', atMs: VISITOR_VERSIONS_NOW, byName: 'Nora', kind: 'audience', stepKind: 'stepsEnded', audience: { ...some, share: 0 } },
+        ]}
+        actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { given.push(input); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+    const at = createVisitorVersion({ audience: some }), versionId = at.choices[1]!.id;
+    const screen = await renderScreen(page(createVisitorSteps(at, { kind: 'share', versionId, percent: 30 })));
+    const text = (id: string) => screen.getTextContent(screen.findByTestId(id)!);
+    // The line has no place for 30, so only this way leads there.
+    expect(text('visitor-flag.back-to')).toBe(t('visitorVersions.backToShare', { count: 30 }));
+    const history = text('visitor-flag.history');
+    expect(history).toContain(t('visitorVersions.backToShare', { count: 30 }));
+    expect(history).toContain(`${t('visitorVersions.onlyUs')} · ${t('visitorVersions.histStepsEnded')}`);
+    await screen.pressByTestIdAsync('visitor-flag.back-to');
+    expect(given).toHaveLength(1);
+    expect(given[0]).not.toHaveProperty('steps');
+    expect(given[0]!.rules).toEqual(at.serving.rules.map((rule) => rule.kind === 'share' ? { ...rule, percent: 30 } : rule));
+
+    // The first step goes back to whoever saw it before; from nobody that is Turn off.
+    await screen.update(page(createVisitorSteps({ ...at, revision: 2 }, { kind: 'off' })));
+    expect(text('visitor-flag.back-to')).toBe(t('visitorVersions.backToUs'));
+    await screen.update(page(createVisitorSteps(createVisitorVersion({ audience: { ...some, us: false }, revision: 3 }), { kind: 'off' })));
+    expect(screen.findByTestId('visitor-flag.back-to')).toBeNull();
+    expect(screen.findByTestId('visitor-flag.off')).not.toBeNull();
+
+    await screen.update(page(createVisitorSteps(createVisitorVersion({ audience: some, revision: 4, test: createVisitorTest('running') }), { kind: 'share', versionId, percent: 10 })));
+    expect(screen.findByTestId('visitor-flag.back-to')).toBeNull();
+    expect(screen.findByTestId('visitor-flag.apply')).toBeNull();
+    expect(screen.findByTestId('visitor-flag.line')).toBeNull();
+    expect(screen.findByTestId('visitor-flag.test')).not.toBeNull();
+    expect(screen.findByTestId('visitor-flag.off')).not.toBeNull();
 });
 
 it('shows us on the side we get, takes us out again, and offers the look as a visitor while only some get it', async () => {

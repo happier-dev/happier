@@ -658,4 +658,11 @@ export const visitorVersions = createVisitorVersionsTranslations({
     staysOnPurpose: "Resta apposta",
     canGoShort: "Può uscire dal codice",
     unchangedShort: "Nessuno li cambia da mesi",
+    goesOn: "Va avanti quando lo dico io.",
+    backToShare: "Ritorno a {count} su 100",
+    backToEverybody: "Ritorno a tutti",
+    backToUs: "Ritorno solo a noi",
+    backToChosen: "Ritorno alle persone scelte",
+    backToNobody: "Ritorno a nessuno",
+    histStepsEnded: "I passi sono finiti",
 });

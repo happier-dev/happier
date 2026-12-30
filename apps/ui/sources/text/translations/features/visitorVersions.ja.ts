@@ -658,4 +658,11 @@ export const visitorVersions = createVisitorVersionsTranslations({
     staysOnPurpose: "意図的に残しているもの",
     canGoShort: "コードから削除できます",
     unchangedShort: "何か月も変更されていません",
+    goesOn: "私が指示したら次へ進みます。",
+    backToShare: "100人中{count}人に戻す",
+    backToEverybody: "全員に戻す",
+    backToUs: "自分たちだけに戻す",
+    backToChosen: "選んだ人だけに戻す",
+    backToNobody: "誰にも見せない状態に戻す",
+    histStepsEnded: "段階は終了",
 });

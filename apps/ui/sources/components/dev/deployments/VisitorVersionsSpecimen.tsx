@@ -21,12 +21,12 @@ import { openFlagWhy } from '@/components/projects/deployments/versions/openFlag
 import type { PageEditorEntry } from '@/sync/domains/browser/pageEdits/types';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createVisitorEvents } from '@/dev/testkit/fixtures/visitorEventsFixtures';
-import { createComingPictures, createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorTestPart, createVisitorTestWay, createVisitorVersion, createVisitorVersionActions, createUnvisitedReading, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createComingPictures, createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorSteps, createVisitorTest, createVisitorTestDates, createVisitorTestPart, createVisitorTestWay, createVisitorVersion, createVisitorVersionActions, createUnvisitedReading, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 /** After the merge: how the release with the change is doing. */
 const ONLINE_STATES = ['draft-waits', 'draft-running', 'draft-failed', 'draft-unknown', 'draft-online', 'draft-online-page', 'draft-asks', 'draft-unread', 'flag-made-waits', 'flag-made-running', 'flag-made-failed', 'flag-made-unknown', 'flag-made-online', 'flag-made-newer', 'flag-made-unread'] as const;
 const VISITOR_ANSWERS = ['one-winner', 'several-winners', 'too-close', 'too-few', 'limit-uncertain', 'limit-exceeded', 'uneven', 'display-gap', 'missing-evidence', 'in-order'] as const;
-export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'nobody-came', 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', ...ONLINE_STATES, 'flag', 'flag-half', 'flag-old', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-page-coming', 'flag-page-unseen', 'start-coming', 'flag-try', 'flag-try-few', 'flag-try-uncounted', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
+export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'nobody-came', 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', ...ONLINE_STATES, 'flag', 'flag-half', 'flag-ten', 'flag-fifty', 'flag-from-thirty', 'flag-steps-tested', 'flag-old', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-page-coming', 'flag-page-unseen', 'start-coming', 'flag-try', 'flag-try-few', 'flag-try-uncounted', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
 export type VisitorVersionsSpecimenState = (typeof VISITOR_VERSIONS_STATES)[number];
 
 const NOOP = () => {};
@@ -65,6 +65,17 @@ const HISTORY = [
     { id: '2', atMs: VISITOR_VERSIONS_NOW - 90_000_000, byName: 'Sam', kind: 'turnedOff', audience: null },
     { id: '1', atMs: VISITOR_VERSIONS_NOW - 180_000_000, byName: 'Nora', kind: 'created', audience: null },
 ] as const;
+const STEP_HISTORY = [
+    { id: '7', atMs: VISITOR_VERSIONS_NOW - 3_600_000, byName: 'Nora', kind: 'audience', stepKind: 'stepAdvanced', audience: { us: true, people: [], groups: [], share: 50 } },
+    { id: '6', atMs: VISITOR_VERSIONS_NOW - 90_000_000, byName: 'Sam', kind: 'audience', stepKind: 'stepRestored', audience: { us: true, people: [], groups: [], share: 10 } },
+    { id: '5', atMs: VISITOR_VERSIONS_NOW - 120_000_000, byName: 'Sam', kind: 'audience', stepKind: 'stepsEnded', audience: { us: true, people: [], groups: [], share: 30 } },
+    ...HISTORY.slice(-1),
+] as const;
+const FLAG_STEPS: Readonly<Partial<Record<VisitorVersionsSpecimenState, readonly [share: number, before: number]>>> = { 'flag-ten': [10, 0], 'flag-fifty': [50, 10], 'flag-from-thirty': [50, 30], 'flag-steps-tested': [50, 10] };
+function stepsFlag(flag: DeploymentChangeView, [share, before]: readonly [number, number], tested: boolean): DeploymentChangeView {
+    return { ...flag, environments: flag.environments.map((version) => version.production ? createVisitorSteps(createVisitorVersion({ ...version, serving: undefined, off: false, audience: { us: true, people: [], groups: [], share },
+        ...(tested ? { test: { ...createVisitorTest('running', version.choices), ...createVisitorTestDates(false) } } : {}) }), before ? { kind: 'share', versionId: version.choices[1]!.id, percent: before } : { kind: 'off' }) : version) };
+}
 const answerWhy = (visitor: { personId: string | null }) => ({ status: 'ready' as const, retry: NOOP, value: { versionId: visitor.personId === 'nora' ? 'new' : 'original', reason: visitor.personId === 'nora' ? 'team' as const : 'noRule' as const, groupName: null, ranAtMs: VISITOR_VERSIONS_NOW } });
 
 const LINKS: TestMakingFacts['links'] = [
@@ -126,6 +137,7 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const [change, setChange] = React.useState(() => {
         const flag = createVisitorFlags()[state === 'flag-half' ? 1 : state === 'flag-number' ? 2 : 0]!;
         if (state.startsWith('flag-page')) return pageFlag(state);
+        if (FLAG_STEPS[state]) return stepsFlag(flag, FLAG_STEPS[state], state === 'flag-steps-tested');
         if (state === 'flag-old') return oldFlag(flag);
         if (state === 'flag-try-few') return { ...flag, environments: flag.environments.map((version) => version.production ? { ...version, audience: { us: true, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 0 } } : version) };
         if (state === 'flag-closed') return { ...flag, environments: flag.environments.slice(0, 1) };
@@ -141,12 +153,17 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const opens = React.useRef(state.startsWith('flag-try'));
     React.useEffect(() => { if (opens.current) tryIt(); opens.current = false; });
     return <DeploymentFlagView change={change} us={US} {...(state.startsWith('flag-made') ? { making: makingOf(state, tryIt) } : {})} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} {...(page ? { pageChange: { entries: PAGE_ENTRIES, onChange: NOOP, onLook: NOOP, onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} groups={[{ id: 'testers', name: 'Testers' }]}
-        {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: page ? HISTORY.slice(-1) : HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: answerWhy }) })}
+        {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: page ? HISTORY.slice(-1) : FLAG_STEPS[state] ? STEP_HISTORY : HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: answerWhy }) })}
         onTryWithVisitors={tryIt} {...(state === 'flag-old' ? { onRemoveFromCode: NOOP } : {})}
         onOpenPage={NOOP} onOpenTest={NOOP} onOpenApproval={NOOP} actions={{
             setAudience: async (input) => {
                 const result = await answer.setAudience(input);
-                if (result.status === 'done') update(input.environmentId, { off: false, audience: input.audience });
+                const version = change.environments.find((candidate) => candidate.environmentId === input.environmentId)!;
+                const broad = input.rules?.find((rule) => !rule.off && rule.versionId === version.choices[1]!.id && (rule.kind === 'share' || rule.kind === 'everyone'));
+                const audience = input.audience ?? { ...version.audience, us: true, share: broad?.kind === 'share' ? broad.percent : broad ? 100 : 0 };
+                const next = createVisitorVersion({ ...version, serving: undefined, off: false, audience });
+                const { share } = version.audience;
+                if (result.status === 'done') update(input.environmentId, { ...next, steps: input.steps ? createVisitorSteps(next, share > 0 ? { kind: 'share', versionId: version.choices[1]!.id, percent: share } : { kind: 'off' }).steps : null });
                 return result;
             },
             save: answer.save, keepOnPurpose: answer.keepOnPurpose,
