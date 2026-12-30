@@ -1560,6 +1560,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/ephemeralRunner/runnerPackageLayout': () => require('@happier-dev/protocol/ephemeralRunner/runnerPackageLayout'),
     '@happier-dev/protocol/ephemeralRunner/sealedPacketV1': () => require('@happier-dev/protocol/ephemeralRunner/sealedPacketV1'),
     '@happier-dev/protocol/execution/runs/activityV1': () => require('@happier-dev/protocol/execution/runs/activityV1'),
+    '@happier-dev/protocol/execution/runs/borrowedPoolModelV1': () => require('@happier-dev/protocol/execution/runs/borrowedPoolModelV1'),
     '@happier-dev/protocol/execution/runs/cancelTurn': () => require('@happier-dev/protocol/execution/runs/cancelTurn'),
     '@happier-dev/protocol/execution/runs/completionInputV1': () => require('@happier-dev/protocol/execution/runs/completionInputV1'),
     '@happier-dev/protocol/execution/runs/executionRunInteractionV1': () => require('@happier-dev/protocol/execution/runs/executionRunInteractionV1'),
