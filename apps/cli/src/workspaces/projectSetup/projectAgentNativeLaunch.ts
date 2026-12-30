@@ -6,7 +6,7 @@ import type { ProjectFiniteActionRuntime } from './projectFiniteAction';
 import { prepareProjectAgentLaunch, type ProjectAgentLaunchPreparation, type ProjectAgentLaunchPreparationInput } from './projectAgentLaunch';
 import { createProjectNativeInvocationCustody, createProjectNativeLaunchAdmission, executeProjectSetup,
     publishProjectFiniteAdmission, type ProjectSetupOperationContext, type ProjectSetupExecutionOutcome } from './projectSetupExecution';
-import { admitReviewedProjectSetup, type ProjectSetupPreparationInput, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
+import { admitReviewedProjectSetup, createHeldProjectSetupReview, type ProjectSetupPreparationInput, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
 import type { ActionOperationSetupDecision } from '@/daemon/actionOperations/actionOperationTypes';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -233,16 +233,17 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                                 if (current.kind === 'pendingApproval') {
                                     if (!operation.operationReview || startsWhenDue) return { kind, result: { ok: false, errorCode: current.code, error: current.code } };
                                     pendingPhase = 'setup_review';
-                                    await operation.operationReview.waitForResume(pending(current), { review: selected => (async () => {
-                                        const reviewed = await refresh();
-                                        if (reviewed.kind !== 'pendingApproval') return null;
-                                        if (selected?.reviewedEffectDigest === reviewed.plan.reviewedEffectDigest) {
-                                            decision = selected;
-                                            if (answerKey && selected.skipForInvocation) input.setupAnswers?.set(answerKey, selected);
-                                            return null;
+                                    const reviewHeldSetup = createHeldProjectSetupReview(current.plan.reviewedEffectDigest);
+                                    await operation.operationReview.waitForResume(pending(current), { review: async selected => {
+                                        const reviewed = reviewHeldSetup(await refresh(), selected);
+                                        if (reviewed.kind === 'refused') return fail(reviewed.code);
+                                        if (reviewed.kind === 'pendingApproval') return pending(reviewed);
+                                        if (reviewed.kind === 'confirmed') {
+                                            decision = reviewed.decision;
+                                            if (answerKey && decision.skipForInvocation) input.setupAnswers?.set(answerKey, decision);
                                         }
-                                        return pending(selected ? { ...reviewed, code: 'project_setup_effect_changed' } : reviewed);
-                                    })() });
+                                        return null;
+                                    } });
                                     current = await refresh();
                                     continue;
                                 }

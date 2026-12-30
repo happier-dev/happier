@@ -1,5 +1,7 @@
 import type { DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -68,7 +70,7 @@ import type { ProjectDotenvPreparation } from './projectDotenv';
 import { createProjectRuntimeDotenvPreparation, isProjectCheckoutReadAsMember, withProjectMemberWorkspaceSource } from './projectMemberWorkspaceSource';
 import { startProjectSetupAutostartServices } from './projectSetupAutostart';
 import { readLiteralCommandExecutedFiles } from './literalCommandFiles';
-import { prepareProjectSetup, resolveProjectSetupConfigEnvironment, type PreparedProjectSetupCommand, type PreparedProjectSetupPlan } from './projectSetupPreparation';
+import { createHeldProjectSetupReview, prepareProjectSetup, resolveProjectSetupConfigEnvironment, type PreparedProjectSetupCommand, type PreparedProjectSetupPlan } from './projectSetupPreparation';
 import { executeProjectSetup, executeProjectFiniteProcess, publishProjectFiniteAdmission, authorizePreparedProjectCommand, projectBaseEnvironment,
     createProjectNativeLaunchAdmission, createProjectNativeInvocationCustody, type ProjectSetupExecutionOutcome, type ProjectSetupOperationContext } from './projectSetupExecution';
 
@@ -336,7 +338,18 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         }
         const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[args.actionId].safeParse(args.input);
         if (!parsed.success) return failure('invalid_parameters');
-        const request = { actionId: args.actionId, input: parsed.data } as FiniteRequest;
+        const parsedRequest = { actionId: args.actionId, input: parsed.data } as FiniteRequest;
+        const setupAnswer = parsedRequest.actionId === 'projects.prepare'
+            && (parsedRequest.input.consentScope !== undefined || parsedRequest.input.heldOperationId !== undefined);
+        const personAnswered = setupAnswer && (hasPresentUserActionConsentV1(args.actionId, args.input, args.context)
+            || isTypedTerminalCommand(args.context, args.actionId));
+        // Inspection describes the effect. Only a person's answer can consent to it.
+        const request: FiniteRequest = parsedRequest.actionId === 'projects.prepare'
+            && !parsedRequest.input.heldOperationId && setupAnswer && !personAnswered
+            ? { actionId: parsedRequest.actionId, input: parsedRequest.input.skipForInvocation
+                ? { ...parsedRequest.input, consentScope: undefined }
+                : { workspace: parsedRequest.input.workspace, phase: parsedRequest.input.phase } }
+            : parsedRequest;
         const computeEnv = request.actionId === 'projects.compute.exec' ? request.input.env : undefined;
         const admittedTeardown = removal?.admittedTeardown;
         if (admittedTeardown && (request.actionId !== 'projects.prepare' || request.input.phase !== 'teardown'
@@ -348,7 +361,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         // Remembered consent is an approving-Account effect. Native preparation
         // cannot reinterpret it as This time or become a second Trust writer.
         // A computer that can't read what the person's own App saved gets that yes here, for the setup that waits.
-        if (request.actionId === 'projects.prepare' && request.input.consentScope === 'untilChanged'
+        if (personAnswered && request.actionId === 'projects.prepare' && request.input.consentScope === 'untilChanged'
             && !runtime.accountAuthorization?.requesterAccountProjection?.projectRequestRows) {
             return failure('project_setup_consent_invalid');
         }
@@ -444,13 +457,11 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         if (request.actionId === 'projects.prepare' && request.input.heldOperationId) {
             const refusal = await readProjectRuntimeAdmissionRefusal(authorityRuntime, { ...ingress, signal });
             if (refusal) return refusal;
-            // Action admission owns approval; retained automation context is
-            // not a second authority decision for this admitted response.
             await assertNotCancelled();
             const operation = await runtime.operationRuntime.decideSetupReview({ accountId: runtime.accountId, machineId: runtime.machineId },
-                request.input.heldOperationId, request.input.workspace, request.input.phase, {
+                request.input.heldOperationId, request.input.workspace, request.input.phase, personAnswered ? {
                     reviewedEffectDigest: request.input.expectedEffectDigest!, skipForInvocation: request.input.skipForInvocation === true,
-                });
+                } : undefined);
             await assertNotCancelled();
             return operation ? { operation } : failure('project_setup_review_unavailable');
         }
@@ -1194,6 +1205,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         const pending = readProjectSetupConsentFailureV1(withRequestedConsentScope(result));
                         if (kind !== 'no_launch' || !pending || !operation.operationReview || removal?.requireRememberedConsent) return false;
                         preparationPhase('setup');
+                        const reviewHeldSetup = createHeldProjectSetupReview(pending.details.reviewedEffectDigest);
                         const review = operation.operationReview.waitForResume(pending.details, { review: async decision => {
                             await assertNotCancelled();
                             association = await resolveAccepted();
@@ -1214,17 +1226,16 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                             await assertNotCancelled();
                             if (refreshed.kind === 'refused') throw coded(refreshed.code,
                                 refreshed.packageManagerVersion ? { packageManagerVersion: refreshed.packageManagerVersion } : undefined);
-                            if (refreshed.kind !== 'pendingApproval') return null;
-                            if (decision && decision.reviewedEffectDigest === refreshed.plan.reviewedEffectDigest) {
-                                // The retained producer, after current SOURCE/copy/target review,
-                                // admits this choice only for its original invocation.
-                                setupDecision = decision;
-                                return null;
+                            const held = reviewHeldSetup(refreshed, decision);
+                            if (held.kind === 'refused') throw coded(held.code);
+                            if (held.kind === 'confirmed') {
+                                // The retained producer admits this choice only for its original invocation.
+                                setupDecision = held.decision;
                             }
-                            const code = decision ? 'project_setup_effect_changed' : refreshed.code;
-                            const reviewed = readProjectSetupConsentFailureV1(withRequestedConsentScope(failure(code, {
-                                kind: 'pendingApproval', code, reviewedEffect: refreshed.plan.reviewedEffect,
-                                reviewedEffectDigest: refreshed.plan.reviewedEffectDigest,
+                            if (held.kind !== 'pendingApproval') return null;
+                            const reviewed = readProjectSetupConsentFailureV1(withRequestedConsentScope(failure(held.code, {
+                                kind: 'pendingApproval', code: held.code, reviewedEffect: held.plan.reviewedEffect,
+                                reviewedEffectDigest: held.plan.reviewedEffectDigest,
                             })));
                             if (!reviewed) throw coded('project_setup_effect_unavailable');
                             return reviewed.details;

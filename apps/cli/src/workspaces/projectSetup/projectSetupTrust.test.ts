@@ -127,7 +127,9 @@ describe('approving-Account Project setup trust', () => {
         expect(await client.approveReviewedEffect(decision)).toMatchObject({ status: 'updated', revision: 1 });
         expect(await client.read(project)).toEqual({ status: 'present', revision: 1, value: grant });
         expect(await client.resolveConsent(project, 'effect')).toEqual({ kind: 'trusted', reviewedEffectDigest: 'effect' });
-        expect(await client.resolveConsent(project, 'changed')).toEqual({ kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'changed' });
+        expect(await client.resolveConsent(project, 'changed')).toEqual({
+            kind: 'pendingApproval', code: 'project_setup_consent_required', reason: 'changed', reviewedEffectDigest: 'changed',
+        });
         const changed = { ...decision, reviewedEffectDigest: 'changed', currentEffectDigest: 'changed', expectedRevision: 1 };
         await client.approveReviewedEffect(changed);
         expect(await client.list(project)).toEqual([{ project, revision: 2, value: { ...grant, reviewedEffectDigest: 'changed' } }]);

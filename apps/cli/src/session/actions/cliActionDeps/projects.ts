@@ -282,18 +282,19 @@ export function createCliProjectActionDeps(
         const { rememberAdmittedProjectSetupConsentV1 } = await import('@happier-dev/protocol/workspaces/projectSetup/projectSetupConsent');
         const { createProjectSetupTrustClient } = await import('@/workspaces/projectSetup/projectSetupTrust');
         try {
-          const refresh = async () => {
+          const readOperation = async (refreshSetupReview?: true) => {
             const response = await actionOperationAction({ actionId: 'action.operations.get', input: {
               serverId: request.data.workspace.serverId, machineId: request.data.workspace.machineId,
-              operationId: request.data.heldOperationId!, refreshSetupReview: true,
+              operationId: request.data.heldOperationId!, ...(refreshSetupReview ? { refreshSetupReview } : {}),
             }, context, signal: context.signal });
             const failure = ActionExecuteFailureSchema.safeParse(response);
             if (failure.success) throw Object.assign(new Error(failure.data.errorCode), { code: failure.data.errorCode });
             return ActionOperationGetV1ResponseSchema.parse(response);
           };
-          const retained = readProjectSetupTrustRequestOperationV1(request.data, await refresh());
+          const retained = readProjectSetupTrustRequestOperationV1(request.data, await readOperation());
           const source = retained?.domainRef?.kind === 'projectCommand' ? retained.domainRef.sourceWorkspace : undefined;
           if (!retained || retained.scope.accountId !== homeAccountId || !source) return executionRunActionFailure('project_setup_review_unavailable');
+          if (retained.state === 'failed' && retained.error) return executionRunActionFailure(retained.error.errorCode);
           const rows = await readProjectRows({ key: { kind: 'workspace-ref', serverId: source.serverId, id: source.workspaceId } },
             context.signal, context, 'projects.prepare');
           const selected = resolveWorkspaceRefV1(rows.workspaceRefs, source);
@@ -303,7 +304,7 @@ export function createCliProjectActionDeps(
           const project = { serverId: source.serverId, projectId: selected.ref.projectKey };
           const result = await rememberAdmittedProjectSetupConsentV1({ scope: { serverId: source.serverId, accountId: homeAccountId },
             workspace: source, reviewedEffectDigest: request.data.expectedEffectDigest!, operation: retained, project,
-            refreshOperation: async () => { const response = await refresh(); return response.kind === 'found' ? response.operation : null; },
+            refreshOperation: async () => { const response = await readOperation(true); return response.kind === 'found' ? response.operation : null; },
             readTrust: () => client.read(project),
             rememberEffect: value => client.approveReviewedEffect({ ...value, authority: context.authority ?? 'account_automation' }),
           });

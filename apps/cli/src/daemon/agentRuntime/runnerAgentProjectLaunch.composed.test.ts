@@ -18,6 +18,7 @@ import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgent
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { prepareProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgentLaunch';
+import { rememberAdmittedProjectSetupConsentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupConsent';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createProjectSetupSuccessStore } from '@/workspaces/projectSetup/projectSetupSuccess';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
@@ -585,6 +586,8 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: cwd }, 'setup',
       { reviewedEffectDigest: digest, skipForInvocation }),
     cancel: () => operationRuntime.runner.cancel(scope, coldOperationId!),
+    initialReviewedEffect: plan.reviewedEffect,
+    initialReviewedEffectDigest: plan.reviewedEffectDigest,
     trustWrites: () => trustWrites,
     operations: () => operationRuntime.store.list(scope).items,
     completion: () => createProjectSetupSuccessStore({ homeDir: runtime.successHomeDir! }).read({
@@ -596,8 +599,23 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       await operationRuntime.handlers.getV2({ operationId: operationId!, refreshSetupReview: true }, ingress);
     },
     clearTrust: () => { trust = null; },
-    async changeSetup() { await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ ...manifest,
-      workspace: { setup: [{ kind: 'command', command: 'printf changed' }] } })); },
+    refreshReview: () => operationRuntime.handlers.getV2({ operationId: coldOperationId!, refreshSetupReview: true }, ingress),
+    async requestRemember(operation: NonNullable<ReturnType<typeof operationRuntime.store.get>>, digest: string) {
+      const source = operation.domainRef?.kind === 'projectCommand' ? operation.domainRef.sourceWorkspace : undefined;
+      if (!source) throw new Error('Expected the held setup Source');
+      const client = createProjectSetupTrustClient({ credentials: f.bootstrap.credentials, serverHttpBaseUrl: 'https://session-home.test' });
+      return rememberAdmittedProjectSetupConsentV1({ scope: { serverId: plan.project.serverId, accountId: scope.accountId },
+        workspace: source, reviewedEffectDigest: digest, operation, project: plan.project,
+        refreshOperation: async () => {
+          const response = await this.refreshReview();
+          return response.kind === 'found' ? response.operation : null;
+        },
+        readTrust: () => client.read(plan.project),
+        rememberEffect: value => client.approveReviewedEffect({ ...value, authority: 'present_user' }),
+      });
+    },
+    async changeSetup(command = 'printf changed') { await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ ...manifest,
+      workspace: { setup: [{ kind: 'command', command }] } })); },
     async changeAutostart(change: 'enable' | 'remove') {
       const services = change === 'enable' && manifest.services
         ? { web: { ...manifest.services.web, runtime: { autostart: true } } } : {};
@@ -1183,6 +1201,73 @@ it('executes trusted cold setup inside the original startup reservation before a
   const launch = await launching;
   try { expect(launch.env.NATIVE).toBe('active'); expect(h.spawned).toHaveLength(1); }
   finally { await launch.release(); }
+});
+
+it.each(['command', 'toolchain file'] as const)('asks again before a Session starts when Remember predates a changed %s', async change => {
+  const h = await harness({ setup: true });
+  if (change === 'command') await h.changeSetup();
+  else await writeFile(join(h.cwd, 'mise.toml'), '[env]\nNATIVE = "updated"\n');
+
+  const launching = h.launchWithOperation();
+  void launching.catch(() => {});
+  onTestFinished(() => { h.cancel(); });
+  await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  const retained = h.operation()!;
+  const review = retained.setupReview!;
+  expect(review.reviewedEffectDigest).not.toBe(h.initialReviewedEffectDigest);
+  if (change === 'command') {
+    expect(review.reviewedEffect).toMatchObject({ commands: [{ command: 'printf changed' }] });
+  } else {
+    const original = h.initialReviewedEffect.files.find(file => file.file === 'mise.toml');
+    expect(original?.digest).toEqual(expect.any(String));
+    expect(review.reviewedEffect).toMatchObject({
+      files: expect.arrayContaining([{ file: 'mise.toml', digest: expect.not.stringMatching(original!.digest) }]),
+    });
+  }
+  expect(h.spawned).toEqual([]);
+  expect(h.nativeEffects()).toBe(0);
+
+  if (change === 'command') await h.decide(review.reviewedEffectDigest);
+  else expect(await h.requestRemember(retained, review.reviewedEffectDigest)).toMatchObject({ kind: 'remembered' });
+  await expect.poll(() => h.spawned.length).toBe(1);
+  expect(h.spawned[0]!.launch.args).toContain(change === 'command' ? 'printf changed' : 'printf setup');
+  h.spawned[0]!.exit(0);
+  const launch = await launching;
+  try {
+    expect(h.spawned).toHaveLength(1);
+    expect(h.trustWrites()).toBe(change === 'command' ? 1 : 2);
+  } finally { await launch.release(); }
+});
+
+it.each(['This time', 'Remember'] as const)('refuses a stale %s answer when Session setup reverts to previously remembered bytes', async consent => {
+  const h = await harness({ setup: true });
+  await h.changeSetup();
+  const launching = h.launchWithOperation();
+  void launching.catch(() => {});
+  onTestFinished(() => { h.cancel(); });
+  await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  const retained = h.operation()!;
+  const unanswered = retained.setupReview!;
+  expect(unanswered.reviewedEffectDigest).not.toBe(h.initialReviewedEffectDigest);
+
+  await h.changeSetup('printf setup');
+  if (consent === 'This time') {
+    expect(await h.decide(unanswered.reviewedEffectDigest)).toMatchObject({
+      state: 'failed', error: { errorCode: 'project_setup_effect_changed' },
+    });
+  } else {
+    expect(await h.requestRemember(retained, unanswered.reviewedEffectDigest)).toEqual({
+      kind: 'unavailable', code: 'project_setup_effect_changed',
+    });
+  }
+
+  expect(await h.refreshReview()).toMatchObject({
+    kind: 'found', operation: { state: 'failed', error: { errorCode: 'project_setup_effect_changed' } },
+  });
+  await expect(launching).rejects.toMatchObject({ code: 'project_setup_effect_changed' });
+  expect(h.spawned).toEqual([]);
+  expect(h.nativeEffects()).toBe(0);
+  expect(h.trustWrites()).toBe(1);
 });
 
 it("lets the person whose start it is, and nobody else, read the setup's output", async () => {

@@ -186,7 +186,7 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
         || target.serverId !== workspace.serverId || target.machineId !== workspace.machineId || target.workspaceRefId !== workspace.workspaceId
         || normalizeWorkspaceRootPathV1(target.cwd) !== normalizeWorkspaceRootPathV1(workspace.rootPath)
         || (target.purpose === 'teardown' ? 'teardown' : 'setup') !== phase) return null;
-      await setup.decide(decision);
+      if (decision) await setup.decide(decision);
       return await snapshot(setup);
     },
     async waitForTerminal(scope, id, signal, options) {

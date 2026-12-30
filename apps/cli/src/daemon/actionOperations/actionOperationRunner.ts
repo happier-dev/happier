@@ -86,8 +86,8 @@ type ActiveInvocation = Readonly<{
   notifyCancellationRequested: () => void;
   prepareCancellation: (context: ActionOperationCancellationContext) => Promise<void>;
   resumeSetupReview: () => void;
-  refreshSetupReview: (fresh?: boolean) => Promise<void>;
-  decideSetupReview: (decision: ActionOperationSetupDecision) => Promise<void>;
+  refreshSetupReview: ReturnType<typeof createActionOperationSetupReview>['refresh'];
+  decideSetupReview: ReturnType<typeof createActionOperationSetupReview>['decide'];
   serviceMoveStart?: { claimed: boolean };
 }>;
 
@@ -987,11 +987,13 @@ export function createActionOperationRunner(deps: Readonly<{
     },
     async refreshSetupReview(scope: ActionOperationQueryScope, operationId: string, fresh?: boolean): Promise<void> {
       if (!deps.store.get(scope, operationId)?.setupReview) return;
-      await active.get(operationId)?.refreshSetupReview(fresh);
+      const invocation = active.get(operationId);
+      // A refused review settles on its original invocation, which owns the typed failure.
+      if (invocation && await invocation.refreshSetupReview(fresh) === 'refused') await invocation.result.catch(() => undefined);
     },
-    /** Called only by the admitted human projects.prepare path; retains original execution custody. */
+    /** With no person's decision, return the existing question and leave the invocation held. */
     async decideSetupReview(scope: ActionOperationQueryScope, operationId: string, workspace: WorkspaceAddressV1,
-      phase: 'setup' | 'teardown', decision: ActionOperationSetupDecision) {
+      phase: 'setup' | 'teardown', decision?: ActionOperationSetupDecision) {
       const snapshot = deps.store.get(scope, operationId);
       const invocation = active.get(operationId);
       const target = snapshot?.domainRef;
@@ -1000,7 +1002,7 @@ export function createActionOperationRunner(deps: Readonly<{
         || target.workspaceRefId !== workspace.workspaceId
         || normalizeWorkspaceRootPathV1(target.cwd) !== normalizeWorkspaceRootPathV1(workspace.rootPath)
         || (target.purpose === 'teardown' ? 'teardown' : 'setup') !== phase) return null;
-      await invocation.decideSetupReview(decision);
+      if (decision && await invocation.decideSetupReview(decision) === 'refused') await invocation.result.catch(() => undefined);
       return deps.store.get(scope, operationId);
     },
     /** Final ingress is already closed; every registration shares this one Stop pass and settlement wait. */

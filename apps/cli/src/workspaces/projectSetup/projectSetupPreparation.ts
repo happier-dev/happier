@@ -693,6 +693,24 @@ export async function prepareProjectSetup(input: ProjectSetupReviewInput & Reado
     return result;
 }
 
+/** Bind remeasurement to the effect shown by this retained setup question. */
+export function createHeldProjectSetupReview(reviewedEffectDigest: string) {
+    return function review<Decision extends Readonly<{ reviewedEffectDigest: string }>>(
+        outcome: Exclude<ProjectSetupPreparationOutcome, ProjectSetupPreparationRefusal>, decision?: Decision,
+    ) {
+        const expected = decision?.reviewedEffectDigest ?? reviewedEffectDigest;
+        if (expected !== outcome.plan.reviewedEffectDigest) {
+            // An existing grant for different bytes belongs to a fresh admission.
+            if (outcome.kind !== 'pendingApproval') return { kind: 'refused', code: 'project_setup_effect_changed' } as const;
+            reviewedEffectDigest = outcome.plan.reviewedEffectDigest;
+            return { ...outcome, code: 'project_setup_effect_changed' } as const;
+        }
+        if (outcome.kind !== 'pendingApproval') return { kind: 'ready' } as const;
+        if (decision) return { kind: 'confirmed', decision } as const;
+        return outcome;
+    };
+}
+
 /** Admit consent and compare target-local completion once per finite run. */
 export async function admitReviewedProjectSetup(input: ProjectSetupPreparationInput & Readonly<{ expectedEffectDigest?: string; skipForInvocation?: boolean }>,
     plan: PreparedProjectSetupPlan,
@@ -740,16 +758,17 @@ export async function admitReviewedProjectSetup(input: ProjectSetupPreparationIn
             consent = 'completed';
         } else {
             const settings = input.requireRememberedConsent ? null : readProjectActionApprovalSettings(input);
-            if (settings && !isApprovalRequiredByActionsSettings('projects.prepare', settings, input.approvalContext)) {
-                // The person's policy permits this invocation; it does not write a
-                // Project trust grant or turn an agent into an approving user.
+            const remembered = input.checkoutTeardownConsent
+                ? await input.checkoutTeardownConsent(plan.reviewedEffectDigest)
+                : await createProjectSetupTrustClient(input.requester).resolveConsent(plan.project, plan.reviewedEffectDigest);
+            if (remembered.kind === 'trusted') {
+                consent = 'trusted';
+            } else if (remembered.reason === 'absent' && settings
+                && !isApprovalRequiredByActionsSettings('projects.prepare', settings, input.approvalContext)) {
+                // The Action policy permits this invocation when there is no remembered review to renew.
                 consent = 'thisTime';
             } else {
-                const remembered = input.checkoutTeardownConsent
-                    ? await input.checkoutTeardownConsent(plan.reviewedEffectDigest)
-                    : await createProjectSetupTrustClient(input.requester).resolveConsent(plan.project, plan.reviewedEffectDigest);
-                if (remembered.kind === 'pendingApproval') return { kind: 'pendingApproval', code: remembered.code, plan };
-                consent = 'trusted';
+                return { kind: 'pendingApproval', code: remembered.code, plan };
             }
         }
         if (input.signal?.aborted) return refuse('project_setup_cancelled');

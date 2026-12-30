@@ -112,7 +112,7 @@ export interface ActionOperationDomainOwner {
   refreshSetupReview?(scope: ActionOperationQueryScope, operationId: string, fresh?: boolean): Promise<void>;
   decideSetupReview?(scope: ActionOperationQueryScope, operationId: string,
     workspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1,
-    phase: 'setup' | 'teardown', decision: ActionOperationSetupDecision): Promise<ActionOperationSnapshotV1 | null>;
+    phase: 'setup' | 'teardown', decision?: ActionOperationSetupDecision): Promise<ActionOperationSnapshotV1 | null>;
   waitForTerminal?(scope: ActionOperationQueryScope, operationId: string, signal?: AbortSignal,
     options?: Readonly<{ includeSetupReview?: true; includeManagedPrompt?: true; sinceRevision?: number }>): Promise<ActionOperationSnapshotV1 | null>;
   subscribe(input: Readonly<{

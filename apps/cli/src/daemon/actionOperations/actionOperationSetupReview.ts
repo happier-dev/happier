@@ -11,8 +11,9 @@ export function createActionOperationSetupReview(input: Readonly<{
   publish(details: ProjectSetupConsentFailureDetailsV1 | undefined): boolean | void;
 }>) {
   let resume = () => {};
-  let refresh: (fresh?: boolean) => Promise<void> = async () => {};
-  let decide = async (_decision: ActionOperationSetupDecision) => {};
+  type Inspection = void | 'refused';
+  let refresh: (fresh?: boolean) => Promise<Inspection> = async () => {};
+  let decide: (decision: ActionOperationSetupDecision) => Promise<Inspection> = async () => {};
   let retire = () => {};
   const operationReview: ActionOperationReviewContinuation = {
     async waitForResume(details, producer) {
@@ -23,7 +24,7 @@ export function createActionOperationSetupReview(input: Readonly<{
       const source = currentWorkspaceSource();
       await new Promise<void>((resolve, reject) => {
         let current = true;
-        let refreshing: Promise<void> | undefined;
+        let refreshing: Promise<Inspection> | undefined;
         const cleanup = () => {
           current = false;
           input.signal.removeEventListener('abort', abort);
@@ -45,10 +46,12 @@ export function createActionOperationSetupReview(input: Readonly<{
           if (refreshing) void refreshing.then(complete, () => undefined);
           else complete();
         };
-        const inspect = (decision?: ActionOperationSetupDecision): Promise<void> => {
+        const inspect = (decision?: ActionOperationSetupDecision): Promise<Inspection> => {
           if (!producer || !current) return Promise.resolve();
           // Reads join; a human choice remeasures after any in-flight read.
-          if (refreshing) return decision ? refreshing.then(() => inspect(decision)) : refreshing;
+          if (refreshing) return decision
+            ? refreshing.then(result => result === 'refused' ? result : inspect(decision))
+            : refreshing;
           refreshing = (async () => {
             const reviewed = await runWithWorkspaceSourceDemand(source, () => producer.review(decision));
             if (!current || input.signal.aborted) return;
@@ -59,14 +62,17 @@ export function createActionOperationSetupReview(input: Readonly<{
               if (input.publish(next) === false) retire();
             }
           })().catch(error => {
-            if (current) { cleanup(); reject(error); }
+            if (!current) return;
+            cleanup();
+            reject(error);
+            return 'refused' as const;
           }).finally(() => { refreshing = undefined; });
           return refreshing;
         };
         refresh = async fresh => {
           // A consent refresh must observe Trust after the caller's write.
-          if (fresh && refreshing) await refreshing;
-          await inspect();
+          if (fresh && refreshing && await refreshing === 'refused') return 'refused';
+          return inspect();
         };
         decide = decision => inspect(decision);
         input.signal.addEventListener('abort', abort, { once: true });

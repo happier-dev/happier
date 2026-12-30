@@ -10,6 +10,7 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/methodsV1';
+import { ActionOperationGetV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -29,7 +30,8 @@ import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
-it('approves exact held remembered consent without re-authoring its origin or issuing a second prepare', async () => {
+it.each(['unchanged', 'changed before Ask', 'changed before approval'] as const)(
+  'preserves the held remembered-consent outcome when setup is %s', async outcome => {
   const homeId = 'srv_consent_home';
   const workspace = { serverId: homeId, machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' };
   const workspaceRow = ProjectAccountRowPayloadV1Schema.parse({
@@ -51,7 +53,13 @@ it('approves exact held remembered consent without re-authoring its origin or is
       machineId: 'machine', workspaceRefId: 'checkout', cwd: '/repo', sourceWorkspace: workspace } };
   const artifacts = new Map<string, { header: Readonly<Record<string, unknown>>; body: string; access: string }>();
   let trust: unknown = null;
-  const currentOperation = () => {
+  let changed = false;
+  const currentOperation = (refresh = false) => {
+    if (changed && refresh) {
+      const { setupReview: _review, ...operation } = held;
+      return { ...operation, revision: 3, state: 'failed' as const, startedAt: 1, settledAt: 2,
+        error: { errorCode: 'project_setup_effect_changed', error: 'project_setup_effect_changed' } };
+    }
     if (!trust) return held;
     const { setupReview: _review, ...operation } = held;
     return { ...operation, revision: 3 };
@@ -134,12 +142,12 @@ it('approves exact held remembered consent without re-authoring its origin or is
       if (!material) throw new Error('Requester operation codec unavailable');
       const encrypted = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
       const binding = projectExternalActionEncryptionBindingV2(authorization.binding);
-      expect(openExternalActionRequestV2({ envelope: encrypted, binding, material,
-        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input).toEqual({
-        serverId: homeId, machineId: 'machine', operationId: 'held', refreshSetupReview: true,
-      });
+      const input = openExternalActionRequestV2({ envelope: encrypted, binding, material,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input;
+      expect(input).toMatchObject({ serverId: homeId, machineId: 'machine', operationId: 'held' });
+      const refresh = typeof input === 'object' && input !== null && 'refreshSetupReview' in input && input.refreshSetupReview === true;
       return reply(prepareExternalActionResponseV2({ binding, material, request: encrypted,
-        executedMachineId: 'machine', execution: { ok: true, result: { kind: 'found', operation: currentOperation() } },
+        executedMachineId: 'machine', execution: { ok: true, result: { kind: 'found', operation: currentOperation(refresh) } },
         randomBytes: nacl.randomBytes }).response);
     }
     if (url.endsWith(bindExternalActionExecutionAuthorizationHttpPathV1('projects.prepare'))) return reply(
@@ -156,9 +164,12 @@ it('approves exact held remembered consent without re-authoring its origin or is
       signedContext(plainEnvelope.input, plainEnvelope.requestId, request.executionAuthorization));
     return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.prepare', requestId: envelope.requestId, execution }));
   });
-  vi.spyOn(machineTransport, 'callExactMachineRpc').mockImplementation(async ({ method }) => {
+  vi.spyOn(machineTransport, 'callExactMachineRpc').mockImplementation(async ({ method, request, prepareRequest }) => {
     if (method === 'daemon.projects.inspect.v1') return inspection;
-    if (method === ACTION_OPERATION_RPC_METHODS_V2.get) return { kind: 'found', operation: currentOperation() };
+    if (method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+      const { refreshSetupReview } = ActionOperationGetV2RequestSchema.parse(request ?? prepareRequest?.());
+      return { kind: 'found', operation: currentOperation(refreshSetupReview) };
+    }
     if (method === 'daemon.projects.prepare.v1') return { operation: currentOperation() };
     throw new Error(`Unexpected Machine read ${method}`);
   });
@@ -172,7 +183,14 @@ it('approves exact held remembered consent without re-authoring its origin or is
   const firstDecision = await approve(first.artifactId);
   expect(firstDecision, JSON.stringify(firstDecision)).toMatchObject({ ok: true, result: { execution: { ok: true, result: { operation: { operationId: 'held', setupReview } } } } });
   const input = { workspace, phase: 'setup', consentScope: 'untilChanged', expectedEffectDigest: 'reviewed', heldOperationId: 'held' };
+  changed = outcome === 'changed before Ask';
   const replay = await owner.execute('projects.prepare', input, signedContext(input, 'consented'));
+  if (outcome === 'changed before Ask') {
+    expect(replay).toMatchObject({ ok: false, errorCode: 'project_setup_effect_changed' });
+    expect(trust).toBeNull();
+    expect(reauthoredPrepare).toBe(false);
+    return;
+  }
   expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true });
   if (!replay.ok) throw new Error('Consent request unavailable');
   const pending = ActionApprovalRequestCreatedResultSchema.parse(replay.result);
@@ -182,7 +200,14 @@ it('approves exact held remembered consent without re-authoring its origin or is
     serverIdentityId: homeId, actionCaller: { kind: 'host' }, actionRequestId: 'automation-decision',
   })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
   expect(trust).toBe(null);
+  changed = outcome === 'changed before approval';
   const result = await approve(pending.artifactId);
+  if (changed) {
+    expect(result).toMatchObject({ ok: true, result: { execution: { ok: false, errorCode: 'project_setup_effect_changed' } } });
+    expect(trust).toBeNull();
+    expect(reauthoredPrepare).toBe(false);
+    return;
+  }
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { execution: { ok: true, result: { operation: { operationId: 'held' } } } } });
   expect(trust).toMatchObject({ t: 'plain', v: { project: { serverId: homeId, projectId: 'project' }, reviewedEffectDigest: 'reviewed' } });
   expect(reauthoredPrepare).toBe(false);

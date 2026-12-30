@@ -4193,6 +4193,46 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(h.setupProcesses).toEqual([]);
     });
 
+    it('asks before starting a Workspace Service when Remember predates changed setup even under Direct policy', async () => {
+        const h = await fixture(true);
+        const initial = await h.starter.resolveStartTarget(h.request, h.ingress, h.context);
+        if (initial.ok || !initial.reviewedEffectDigest) throw new Error('Expected initial Setup review');
+        h.trustSetupDigest(initial.reviewedEffectDigest);
+        const command = 'echo changed setup';
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(ProjectManifestV1Schema.parse({
+            ...h.manifest, workspace: { setup: [{ kind: 'command', command }] },
+        })));
+        const context = { ...h.context, surface: 'rpc' as const, actionsSettings: normalizeActionsSettingsV1({
+            v: 1, actions: { 'projects.prepare': { approvalRequiredSurfaces: [] } },
+        }) };
+
+        const direct = h.routes.startTarget!(h.request, h.ingress, context);
+        const blocked = await Promise.race([direct, h.setupStarted.then(() => ({ status: 'setup_started' }))]);
+        if (blocked.status === 'setup_started') {
+            h.setupProcesses[0]?.pty.exit(0);
+            await direct;
+        }
+        expect(blocked).toMatchObject({
+            status: 'denied', reasonCode: 'project_setup_consent_required',
+            reviewedEffectDigest: expect.any(String), reviewedEffect: { commands: [{ command }] },
+        });
+        expect(h.setupProcesses).toEqual([]);
+        expect(h.owner.listProjectServices()).toEqual([]);
+
+        const approved = LocalServiceStartApprovalReviewV1Schema.parse(
+            await h.routes.prepareStartApproval!(h.request, h.ingress, context));
+        expect(approved.setup?.reviewedEffectDigest).not.toBe(initial.reviewedEffectDigest);
+        expect(approved.setup?.reviewedEffect).toMatchObject({ commands: [{ command }] });
+        expect(h.setupProcesses).toEqual([]);
+        const completion = h.routes.startTarget!(h.request, h.ingress, { ...context, nativeServiceStartApproval: approved });
+        await Promise.race([h.setupStarted, completion]);
+        expect(h.setupProcesses).toHaveLength(1);
+        expect(h.setupProcesses[0]?.params.args).toContain(command);
+        h.setupProcesses[0]!.pty.exit(0);
+        expect(await completion).toMatchObject({ status: 'succeeded' });
+        await h.owner.listProjectServices()[0]?.stop();
+    });
+
     it.each([
         { exit: [3] as const, ended: { exitCode: 3 } },
         // A PTY reports a placeholder code beside the signal that ended the command.

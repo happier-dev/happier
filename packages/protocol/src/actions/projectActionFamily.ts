@@ -117,14 +117,15 @@ export type ProjectPrepareInputV1 = z.infer<typeof ProjectPrepareInputV1Schema>;
 import { isProjectSetupTrustRequestV1 } from './presentUserApprovalAuthority.js';
 export { isProjectSetupTrustRequestV1 };
 
-/** The retained producer, not caller-provided effect facts, supplies remembered-consent review. */
+/** Read the matching producer's held review or typed refusal. */
 export function readProjectSetupTrustRequestOperationV1(input: ProjectPrepareInputV1, response: unknown): ActionOperationSnapshotV1 | null {
   const parsed = ActionOperationGetV1ResponseSchema.safeParse(response);
   if (!parsed.success || parsed.data.kind !== 'found') return null;
   const operation = parsed.data.operation;
   const target = operation.domainRef;
   return operation.operationId === input.heldOperationId && canRetainProjectSetupReviewV1(operation.actionId)
-    && (operation.state === 'accepted' || operation.state === 'running') && operation.setupReview
+    && ((operation.state === 'accepted' || operation.state === 'running') && operation.setupReview
+      || operation.state === 'failed' && operation.error)
     && target?.kind === 'projectCommand' && target.sourceWorkspace !== undefined
     && target.serverId === input.workspace.serverId && target.machineId === input.workspace.machineId
     && operation.scope.machineId === target.machineId && target.workspaceRefId === input.workspace.workspaceId

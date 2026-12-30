@@ -5497,6 +5497,15 @@ describe('ApprovalDetailScreen', () => {
         actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...operation, revision: 3 }] });
       });
       expect(decisionButton(screen, 'approvals.approve')?.props.disabled).toBe(false);
+      const failed = ActionOperationSnapshotV1Schema.parse({
+        ...operation, revision: 4, state: 'failed', startedAt: 1, settledAt: 2, setupReview: undefined,
+        error: { errorCode: 'project_setup_effect_changed', error: 'project_setup_effect_changed' },
+      });
+      await act(async () => {
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [failed] });
+      });
+      expect(decisionButton(screen, 'approvals.approve')?.props.disabled).toBe(true);
+      expect(readRenderedText(screen)).toContain(t('projects.authoring.effectChanged'));
       await act(async () => { actionOperationStore.reset(); });
       expect(decisionButton(screen, 'approvals.approve')?.props.disabled).toBe(true);
       expect(rpcRequests).toHaveLength(reads);

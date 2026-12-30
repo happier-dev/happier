@@ -228,6 +228,7 @@ export function buildActionExecutorContextForRpc(
         ...(params.actionId === 'session.handoff' && effectiveAuthorization?.binding.handoffAdmission?.recap
             && localActionContext?.continueHandoffRecap
             ? { continueHandoffRecap: localActionContext.continueHandoffRecap } : {}),
+        ...(localActionContext?.presentUserApproval ? { presentUserApproval: localActionContext.presentUserApproval } : {}),
         ...(localActionContext?.presentUserConfirmation
             ? { presentUserConfirmation: localActionContext.presentUserConfirmation } : {}),
         ...(params.signal ? { signal: params.signal } : {}),

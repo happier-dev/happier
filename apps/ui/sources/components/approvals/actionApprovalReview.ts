@@ -3,6 +3,7 @@ import * as React from 'react';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { ActionIdSchema, isWorkspaceSyncConflictResolveActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { isProjectSetupTrustRequestV1, PROJECT_ACTION_INPUT_SCHEMAS_V1, readProjectSetupTrustRequestOperationV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isSessionStartApprovalAfterPersonMessage, readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveApprovalRequestApproveAdmission, resolveApprovalVisualPreview } from './approvalFieldValues';
@@ -26,7 +27,7 @@ import { DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1
 
 /** Review reads protocol admission, executor availability and the retained setup fact used at decision time. */
 export type ActionApprovalReviewAdmission = ReturnType<typeof resolveApprovalRequestApproveAdmission>
-    | Readonly<{ status: 'unavailable'; reason: 'cannot_run'; cause: ApprovalExecutorUnavailableReason;
+    | Readonly<{ status: 'unavailable'; reason: 'cannot_run'; cause: ApprovalUnavailableCause;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
     /** The request buys a seat whose price this app may not show. */
     | Readonly<{ status: 'unavailable'; reason: 'price_not_shown'; message: string;
@@ -38,7 +39,8 @@ export type ActionApprovalReviewAdmission = ReturnType<typeof resolveApprovalReq
     | Readonly<{ status: 'unavailable'; reason: 'subject_unnamed'; message: string;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>;
 
-type ApprovalExecutorUnavailableReason = Extract<ApprovalExecutor, { kind: 'unavailable' }>['reason'] | 'project_setup_review_unavailable';
+type ApprovalUnavailableCause = Extract<ApprovalExecutor, { kind: 'unavailable' }>['reason']
+    | 'project_setup_review_unavailable' | ActionOperationFailureV1['errorCode'];
 
 /** The reason every review surface shows while the request cannot run. */
 export function readApprovalCannotRunReason(admission: ActionApprovalReviewAdmission | null | undefined): string | null {
@@ -52,6 +54,7 @@ export function readApprovalCannotRunReason(admission: ActionApprovalReviewAdmis
     }
     if (admission?.status === 'unavailable' && (admission.reason === 'subject_unnamed' || admission.reason === 'price_not_shown')) return admission.message;
     if (admission?.status !== 'unavailable' || admission.reason !== 'cannot_run') return null;
+    if (admission.cause === 'project_setup_effect_changed') return t('projects.authoring.effectChanged');
     return admission.cause === 'missing_machine' ? t('approvals.cannotRunNoMachine') : t('approvals.cannotRun');
 }
 
@@ -97,9 +100,15 @@ function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperati
     const executor = resolveApprovalExecutor(request);
     if (executor.kind === 'unavailable') return { status: 'unavailable', reason: 'cannot_run', cause: executor.reason, presentation: admission.presentation };
     const setup = readRetainedSetupRequest(request);
-    if (setup && (!retainedOperation || retainedOperation.isUnavailableProjection
-        || !readProjectSetupTrustRequestOperationV1(setup, { kind: 'found', operation: retainedOperation.snapshot }))) {
-        return { status: 'unavailable', reason: 'cannot_run', cause: 'project_setup_review_unavailable', presentation: admission.presentation };
+    if (setup) {
+        const operation = retainedOperation && !retainedOperation.isUnavailableProjection
+            ? readProjectSetupTrustRequestOperationV1(setup, { kind: 'found', operation: retainedOperation.snapshot })
+            : null;
+        if (operation?.state === 'failed' || !operation?.setupReview) return {
+            status: 'unavailable', reason: 'cannot_run',
+            cause: operation?.error?.errorCode ?? 'project_setup_review_unavailable',
+            presentation: admission.presentation,
+        };
     }
     return subjectResolving ? { status: 'unavailable', reason: 'subject_resolving', presentation: admission.presentation } : admission;
 }

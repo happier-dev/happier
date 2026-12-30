@@ -977,6 +977,9 @@ export async function prepareApprovalRequest(params: Readonly<{
   if (retainedSetupFailure) return retainedSetupFailure;
   const retainedSetup = setupInput?.success && setupInput.data.consentScope === 'untilChanged'
     ? readProjectSetupTrustRequestOperationV1(setupInput.data, retainedSetupResponse) : null;
+  if (retainedSetup?.state === 'failed' && retainedSetup.error) return {
+    ok: false, errorCode: retainedSetup.error.errorCode, error: retainedSetup.error.error,
+  };
   if (setupInput?.success && setupInput.data.consentScope === 'untilChanged' && !retainedSetup) return {
     ok: false, errorCode: 'project_setup_review_unavailable', error: 'project_setup_review_unavailable',
   };

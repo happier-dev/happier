@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createActionAutomationPortV1 } from '../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission';
 import { createEmptyActionAutomationPortV1 } from '../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { openProject } from '@/workspaces/activation/openProject';
@@ -17,7 +18,7 @@ import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { mkdtemp, mkdir, rm, writeFile, readFile, access, cp, chmod, realpath } from 'node:fs/promises';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveCodingToolDeliveryBlocks } from '@/agent/prompting/coding/toolDeliveryPromptRegistry';
 import { resolveSessionProjectComputeGuidance } from '@/agent/prompting/coding/resolveProjectComputeGuidance';
@@ -43,6 +44,7 @@ import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/inv
 import { readProjectTestInboxCode } from './testInbox';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { createProjectDefinitionAction } from '@/rpc/handlers/projectDefinitions';
+import type { ProjectCommandSourceV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { ProjectTrustMutationRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createProjectSetupTrustClient } from './projectSetupTrust';
 import { readProjectManifest } from './projectManifestFile';
@@ -59,6 +61,7 @@ import type { HostEventEnvelopeV1 } from '@happier-dev/protocol/plugins/events/h
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkspaceSyncAdmissionV1Schema, deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { ProjectWorkerStatusInputV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
@@ -316,7 +319,7 @@ describe('authenticated finite Project Action owner', () => {
         let setupApprovalWaived = false;
         const actionSettings = () => normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
             'projects.script.run': ['rpc', 'api', 'agent'], 'projects.compute.exec': ['rpc', 'api', 'agent'],
-            ...(setupApprovalWaived ? { 'projects.prepare': ['rpc', 'api', 'agent'] } : {}),
+            ...(setupApprovalWaived ? { 'projects.prepare': ['rpc', 'api', 'agent', 'ui'] } : {}),
         } });
         const invoke = (actionId: 'projects.prepare' | 'projects.script.run' | 'projects.compute.exec', input: unknown, ingress = context) =>
             createFiniteActionWithCapturedRequester(runtime, ingress)({ actionId, input, context: { authority: 'account_automation', surface: 'agent', actionsSettings: actionSettings(), actionRequestId: ingress.transportRequestId ?? 'request', serverId: homeId } });
@@ -849,7 +852,7 @@ describe('authenticated finite Project Action owner', () => {
             h.waiveSetupApproval();
             expect(await h.rpcInvoke('projects.prepare', { workspace: h.address, phase: 'setup', heldOperationId: 'operation',
                 expectedEffectDigest: review.reviewedEffectDigest, consentScope: 'thisTime' },
-            { ...h.context, callerAuthority: 'present_user', transportRequestId: 'approve-native-evaluation' }))
+            { ...h.context, callerAuthority: 'present_user', localActionContext: { surface: 'ui' }, transportRequestId: 'approve-native-evaluation' }))
                 .toMatchObject({ operation: { operationId: 'operation' } });
             await h.firstSpawn;
             expect(h.spawned).toHaveLength(1);
@@ -2238,9 +2241,16 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
     });
 
-    it.each([false, true])('runs a saved Agent setup approval against the reviewed effect when the setup changed: %s', async changed => {
+    it.each([
+        { surface: 'agent', changed: false }, { surface: 'agent', changed: true },
+        { surface: 'cli', changed: false }, { surface: 'cli', changed: true },
+    ] as const)('uses the saved $surface approval after Remember when the effect changes again: $changed', async ({ surface, changed }) => {
         const manifest = (command: string) => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
-        const h = await harness(manifest('echo original'));
+        const h = await harness(manifest('echo remembered'));
+        const remembered = await inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context, workspace: h.address, context: {} });
+        const rememberedDigest = remembered.setupReview!.reviewedEffectDigest;
+        expect(await h.rememberSetup(rememberedDigest)).toMatchObject({ status: 'updated' });
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo original')));
         const scope = { accountId: 'owner', machineId: 'machine' };
         const actor = { runtimeAccountId: 'owner', serverId: h.address.serverId, serverIdentityId: h.address.serverId };
         const projectDefinitionAction = createProjectDefinitionAction({
@@ -2265,15 +2275,22 @@ describe('authenticated finite Project Action owner', () => {
         });
         try {
             const proposed = await executor.execute('projects.prepare', { workspace: h.address, phase: 'setup' }, {
-                ...actor, surface: 'agent', authority: 'account_automation', actionRequestId: 'agent-setup',
-                defaultSessionId: 'origin-session', defaultSessionMachineId: h.address.machineId,
-                actionCaller: { kind: 'session', sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
+                ...actor, surface, actionRequestId: 'setup-request',
+                ...(surface === 'agent' ? {
+                    authority: 'account_automation' as const,
+                    defaultSessionId: 'origin-session', defaultSessionMachineId: h.address.machineId,
+                    actionCaller: { kind: 'session' as const, sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
+                } : { authority: 'present_user' as const, actionCaller: { kind: 'host' as const } }),
                 actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
-                    'projects.prepare': { approvalRequiredSurfaces: ['agent'] },
+                    'projects.prepare': { approvalRequiredSurfaces: [surface] },
                 } }),
             });
             expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-            expect(saved).toMatchObject({ preview: { setupReview: { reviewedEffectDigest: expect.any(String) } } });
+            expect(saved).toMatchObject({ preview: { setupReview: {
+                reviewedEffectDigest: expect.not.stringMatching(rememberedDigest),
+                reviewedEffect: { commands: [{ command: 'echo original' }] },
+            } } });
+            expect(h.spawned).toEqual([]);
             if (changed) await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo changed')));
 
             const decision = await executor.execute('approval.request.decide', { artifactId: 'setup-ask', decision: 'approve' }, {
@@ -2300,9 +2317,13 @@ describe('authenticated finite Project Action owner', () => {
     it.each([
         ['confirm', 'here'], ['cancel', 'here'], ['change', 'here'],
         ['confirm', 'on the computer'], ['cancel', 'on the computer'], ['change', 'on the computer'],
-    ] as const)('uses the setup review for the admitted invocation (%s, %s)', async (decision, place) => {
+    ] as const)('reviews the changed setup after Remember for a person’s own press (%s, %s)', async (decision, place) => {
         const manifest = (command: string) => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
-        const h = await harness(manifest('echo original'));
+        const h = await harness(manifest('echo remembered'));
+        const remembered = await inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context, workspace: h.address, context: {} });
+        const rememberedDigest = remembered.setupReview!.reviewedEffectDigest;
+        expect(await h.rememberSetup(rememberedDigest)).toMatchObject({ status: 'updated' });
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo original')));
         const scope = { accountId: 'owner', machineId: 'machine' };
         const actionsSettings = normalizeActionsSettingsV1({ v: 1, actions: {
             'projects.prepare': { approvalRequiredSurfaces: ['ui'] },
@@ -2333,7 +2354,11 @@ describe('authenticated finite Project Action owner', () => {
             },
             presentUserActionConfirmation: async ({ preview }) => {
                 reviews++;
-                expect(preview).toMatchObject({ setupReview: { reviewedEffectDigest: expect.any(String) } });
+                expect(preview).toMatchObject({ setupReview: {
+                    reviewedEffectDigest: expect.not.stringMatching(rememberedDigest),
+                    reviewedEffect: { commands: [{ command: 'echo original' }] },
+                } });
+                expect(h.spawned).toEqual([]);
                 if (decision === 'change') {
                     await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo changed')));
                 }
@@ -2357,7 +2382,7 @@ describe('authenticated finite Project Action owner', () => {
                 }).toBe(decision === 'confirm' ? 'launched' : 'project_setup_effect_changed');
             }
             expect(h.spawned).toHaveLength(decision === 'confirm' ? 1 : 0);
-            expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
+            expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toHaveLength(1);
             if (decision === 'confirm') {
                 h.spawned[0]!.pty.exit(0);
                 await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
@@ -2437,20 +2462,225 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
-    it.each([false, true])('accepts an admitted held decision without rechecking present-user authority (skip=%s)', async skipForInvocation => {
+    it.each([
+        { surface: 'agent', held: false }, { surface: 'agent', held: true },
+        { surface: 'api', held: false }, { surface: 'api', held: true },
+    ] as const)('holds changed setup after Remember when $surface supplies This time (held=$held)', async ({ surface, held }) => {
+        const manifest = (command: string) => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
+        const h = await harness(manifest('echo remembered'));
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const actor = {
+            runtimeAccountId: 'owner', serverId: h.address.serverId, serverIdentityId: h.address.serverId,
+            surface, authority: 'account_automation' as const,
+            actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'projects.prepare': [surface] } }),
+            ...(surface === 'agent' ? {
+                defaultSessionId: 'origin-session', defaultSessionMachineId: h.address.machineId,
+                actionCaller: { kind: 'session' as const, sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
+            } : {
+                actionCaller: { kind: 'host' as const },
+                externalActionCredential: {
+                    accountId: 'owner', principalId: 'setup-token', credentialId: 'setup-token', grant: API_TOKEN_FULL_GRANT_V1,
+                },
+            }),
+        };
+        const executor = createActionExecutor({
+            actionAutomations: createActionAutomationPortV1({ accountId: 'owner', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+            projectDefinitionAction: createProjectDefinitionAction({
+                serverId: h.address.serverId, machineId: h.address.machineId, workingDirectory: h.root,
+                accessPolicy: { kind: 'restrictedRoots', roots: [h.root] }, nativeIo: h.runtime.nativeIo,
+                inspectSetup: input => inspectProjectSetupFromRuntime({ ...input, runtime: h.runtime, ingress: h.context }),
+            }),
+            projectAction: (call) => createFiniteActionWithCapturedRequester(h.runtime, {
+                ...h.context, transportRequestId: call.context.actionRequestId!,
+            })(call),
+        });
+        const inspectDigest = async () => {
+            const inspected = await executor.execute('projects.inspect', { workspace: h.address }, actor);
+            if (!inspected.ok) throw new Error(JSON.stringify(inspected));
+            const { setupReadiness } = ProjectDefinitionInspectOutputSchema.parse(inspected.result);
+            if (!setupReadiness || !('reviewedEffectDigest' in setupReadiness)) throw new Error('Expected setup digest');
+            return setupReadiness.reviewedEffectDigest;
+        };
+        const input = { workspace: h.address, phase: 'setup' };
+        try {
+            const remembered = await inspectDigest();
+            expect(await h.rememberSetup(remembered)).toMatchObject({ status: 'updated' });
+            await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo changed')));
+            const first = await executor.execute('projects.prepare', input, { ...actor, actionRequestId: 'initial-setup' });
+            if (!first.ok) throw new Error(JSON.stringify(first));
+            const original = ProjectCommandActionOutputV1Schema.parse(first.result).operation.operationId;
+            await expect.poll(() => h.operationRuntime.store.get(scope, original)?.setupReview?.code)
+                .toBe('project_setup_consent_required');
+
+            const current = await inspectDigest();
+            expect(current).not.toBe(remembered);
+            const second = await executor.execute('projects.prepare', {
+                ...input, expectedEffectDigest: current, consentScope: 'thisTime', ...(held ? { heldOperationId: original } : {}),
+            }, { ...actor, actionRequestId: 'caller-answer' });
+            if (!second.ok) throw new Error(JSON.stringify(second));
+            const operationId = ProjectCommandActionOutputV1Schema.parse(second.result).operation.operationId;
+            await expect.poll(() => {
+                const operation = h.operationRuntime.store.get(scope, operationId);
+                return h.spawned.length > 0 ? 'launched' : operation?.setupReview?.code ?? operation?.error?.errorCode;
+            }).toBe('project_setup_consent_required');
+            if (held) expect(operationId).toBe(original);
+            expect(h.operationRuntime.store.get(scope, operationId)?.setupReview?.reviewedEffectDigest).toBe(current);
+            expect(h.operationRuntime.store.get(scope, original)?.setupReview?.reviewedEffectDigest).toBe(current);
+            expect(h.spawned).toEqual([]);
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
+    it('honors standalone Skip without running setup under Always allow', async () => {
         const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
         const scope = { accountId: 'owner', machineId: 'machine' };
-        const held = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', { workspace: h.address, phase: 'setup' }));
-        await expect.poll(() => h.operationRuntime.store.get(scope, held.operation.operationId)?.setupReview?.code)
-            .toBe('project_setup_consent_required');
-        const reviewed = ProjectSetupConsentFailureDetailsV1Schema.parse(h.operationRuntime.store.get(scope, held.operation.operationId)!.setupReview);
-        const decide = createFiniteActionWithCapturedRequester(h.runtime, h.context);
-        const result = await decide({ actionId: 'projects.prepare', input: {
-            workspace: h.address, phase: 'setup', heldOperationId: held.operation.operationId,
-            expectedEffectDigest: reviewed.reviewedEffectDigest,
-            ...(skipForInvocation ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
-        }, context: { ...h.context, authority: 'account_automation', surface: 'agent', actionRequestId: 'present-user-decision' } });
-        expect(result, JSON.stringify(result)).toMatchObject({ operation: { state: 'accepted' } });
+        h.waiveSetupApproval();
+        try {
+            const skipped = ProjectCommandActionOutputV1Schema.parse(await h.rpcInvoke('projects.prepare', {
+                workspace: h.address, phase: 'setup', skipForInvocation: true,
+            }));
+            await expect.poll(() => h.spawned.length ? 'launched' : h.operationRuntime.store.get(scope, skipped.operation.operationId)?.state)
+                .toBe('succeeded');
+            expect(h.spawned).toEqual([]);
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
+    it.each(['an approval without a setup review', 'a passing automatic check', 'a person overriding a failed check'] as const)(
+        'asks for changed setup after Remember and %s', async approval => {
+            const manifest = (command: string) => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
+            const h = await harness(manifest('echo original'));
+            const scope = { accountId: 'owner', machineId: 'machine' };
+            const actor = { runtimeAccountId: 'owner', serverId: h.address.serverId, serverIdentityId: h.address.serverId };
+            const actionId = 'projects.prepare';
+            const artifactId = 'setup-ask';
+            const automatic = approval !== 'an approval without a setup review';
+            const override = approval === 'a person overriding a failed check';
+            const inspectSetup = () => inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context, workspace: h.address, context: {} });
+            const original = await inspectSetup();
+            const remembered = original.setupReview?.reviewedEffectDigest;
+            if (!remembered) throw new Error('Expected the original setup review');
+            expect(await h.rememberSetup(remembered)).toMatchObject({ status: 'updated' });
+            const manifestPath = join(h.root, '.happier/project.json');
+            await writeFile(manifestPath, automatic ? JSON.stringify(manifest('echo changed')) : '{');
+
+            const check = { automationId: 'review', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow',
+                workflowRevision: 1, ownerAccountId: 'owner', actionIds: [actionId],
+                phase: 'before', mode: 'wait', onFailure: override ? 'ask' : 'refuse' } as const;
+            const port = createActionAutomationPortV1({
+                accountId: 'owner', seed: async () => ({ v: 1, rows: automatic ? [check] : [] }),
+                start: async () => ({ runs: [{ automationId: check.automationId, triggerId: check.triggerId, runId: 'check' }], notices: [] }),
+                settle: async () => {},
+            });
+            let saved: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+            const readApproval = () => saved;
+            const executor = createActionExecutor({
+                actionAutomations: { ...port, wait: async () => override ? { state: 'failed', errorCode: 'command_failed' } : { state: 'succeeded' } },
+                projectDefinitionAction: createProjectDefinitionAction({
+                    serverId: h.address.serverId, machineId: h.address.machineId, workingDirectory: h.root,
+                    accessPolicy: { kind: 'restrictedRoots', roots: [h.root] }, nativeIo: h.runtime.nativeIo,
+                    inspectSetup: input => inspectProjectSetupFromRuntime({ ...input, runtime: h.runtime, ingress: h.context }),
+                }),
+                projectAction: createFiniteActionWithCapturedRequester(h.runtime, h.context),
+                approvalsCreate: async ({ request, prepareNewRequest }) => {
+                    saved = ApprovalRequestV2Schema.parse(await prepareNewRequest?.(artifactId) ?? request);
+                    return { artifactId, request: saved };
+                },
+                approvalsGet: async () => saved,
+                approvalsUpdate: async ({ request }) => { saved = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+                isApprovalExecutionOriginCurrent: async () => true,
+                sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+            });
+            try {
+                const proposed = await executor.execute(actionId, { workspace: h.address, phase: 'setup' }, {
+                    ...actor, surface: 'agent', authority: 'account_automation', actionRequestId: 'agent-setup',
+                    defaultSessionId: 'origin-session', defaultSessionMachineId: h.address.machineId,
+                    actionCaller: { kind: 'session', sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
+                    actionsSettings: normalizeActionsSettingsV1(automatic
+                        ? { v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }
+                        : { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
+                });
+                if (automatic && !override) {
+                    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { operation: { operationId: 'operation' } } });
+                    expect(readApproval()).toMatchObject({ automaticChecks: { phase: 'passed', humanApprovalRequired: false } });
+                } else {
+                    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    expect(h.spawned).toHaveLength(0);
+                    if (override) {
+                        const reviewedEffectDigest = (await inspectSetup()).setupReview?.reviewedEffectDigest;
+                        expect(reviewedEffectDigest).toEqual(expect.any(String));
+                        expect(reviewedEffectDigest).not.toBe(remembered);
+                        expect(readApproval()).toMatchObject({
+                            automaticChecks: { phase: 'override', humanApprovalRequired: false },
+                            preview: { setupReview: { reviewedEffectDigest } },
+                        });
+                    } else {
+                        expect(readApproval()?.preview).not.toHaveProperty('setupReview');
+                        await writeFile(manifestPath, JSON.stringify(manifest('echo changed')));
+                    }
+                    const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+                        ...actor, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    });
+                    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+                }
+                const changed = await inspectSetup();
+                const current = changed.setupReview?.reviewedEffectDigest;
+                expect(current).toEqual(expect.any(String));
+                expect(current).not.toBe(remembered);
+                await expect.poll(() => {
+                    const snapshot = h.operationRuntime.store.get(scope, 'operation');
+                    return h.spawned.length ? 'launched' : snapshot?.setupReview?.code ?? snapshot?.error?.errorCode;
+                }).toBe(override ? 'launched' : 'project_setup_consent_required');
+                expect(h.spawned).toHaveLength(override ? 1 : 0);
+                if (override) {
+                    h.spawned[0]!.pty.exit(0);
+                    expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation')).toMatchObject({ state: 'succeeded' });
+                } else {
+                    expect(h.operationRuntime.store.get(scope, 'operation')?.setupReview?.reviewedEffectDigest).toBe(current);
+                }
+            } finally {
+                port.dispose();
+                for (const { pty } of h.spawned) pty.exit(0);
+                await h.operationRuntime.runner.retireProjectFiniteOperations();
+            }
+        },
+    );
+
+    it.each([false, true])('honors a person’s CLI answer to the existing setup question (skip=%s)', async skipForInvocation => {
+        const manifest = (command: string) => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
+        const h = await harness(manifest('echo remembered'));
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const remembered = await inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context, workspace: h.address, context: {} });
+        expect(await h.rememberSetup(remembered.setupReview!.reviewedEffectDigest)).toMatchObject({ status: 'updated' });
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo changed')));
+        const input = { workspace: h.address, phase: 'setup' };
+        const held = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', input));
+        try {
+            await expect.poll(() => h.operationRuntime.store.get(scope, held.operation.operationId)?.setupReview?.code)
+                .toBe('project_setup_consent_required');
+            const reviewed = ProjectSetupConsentFailureDetailsV1Schema.parse(h.operationRuntime.store.get(scope, held.operation.operationId)!.setupReview);
+            const executor = createActionExecutor({ projectAction: createFiniteActionWithCapturedRequester(h.runtime, h.context) });
+            const answer = await executor.execute('projects.prepare', {
+                ...input, heldOperationId: held.operation.operationId, expectedEffectDigest: reviewed.reviewedEffectDigest,
+                ...(skipForInvocation ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
+            }, { authority: 'present_user', surface: 'cli', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner',
+                serverId: h.address.serverId, serverIdentityId: h.address.serverId, actionRequestId: 'person-setup-answer',
+                actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'projects.prepare': ['cli'] } }) });
+            expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { operation: { operationId: held.operation.operationId } } });
+            if (!skipForInvocation) {
+                await expect.poll(() => h.spawned.length).toBe(1);
+                h.spawned[0]!.pty.exit(0);
+            }
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, held.operation.operationId)).toMatchObject({ state: 'succeeded' });
+            expect(h.spawned).toHaveLength(skipForInvocation ? 0 : 1);
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
     });
 
     it('consumes admitted direct This time once, releases the same digest, and leaves a different digest held', async () => {
@@ -2473,12 +2703,11 @@ describe('authenticated finite Project Action owner', () => {
         const differentReview = ProjectSetupConsentFailureDetailsV1Schema.parse(h.operationRuntime.store.get(scope, different.operation.operationId)!.setupReview);
         expect(differentReview.reviewedEffectDigest).not.toBe(reviewed.reviewedEffectDigest);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest));
-        // This owner receives an admitted request, including a person's approved
-        // agent request. It must consume that decision without asking again.
         try {
-            const oneTime = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', {
+            h.waiveSetupApproval();
+            const oneTime = ProjectCommandActionOutputV1Schema.parse(await h.rpcInvoke('projects.prepare', {
                 ...input, expectedEffectDigest: reviewed.reviewedEffectDigest, consentScope: 'thisTime',
-            }, { ...h.context, transportRequestId: 'this-time' }));
+            }, { ...h.context, callerAuthority: 'present_user', localActionContext: { surface: 'ui' }, transportRequestId: 'this-time' }));
             await expect.poll(() => h.spawned.length).toBe(1);
             expect(h.operationRuntime.store.get(scope, held.operation.operationId)).toHaveProperty('setupReview');
             h.spawned[0]!.pty.exit(0);
@@ -2517,7 +2746,7 @@ describe('authenticated finite Project Action owner', () => {
             const decide = (heldOperationId: string, reviewedEffectDigest: string, skipForInvocation = false) => h.rpcInvoke('projects.prepare', {
                 workspace, phase: 'setup', heldOperationId, expectedEffectDigest: reviewedEffectDigest,
                 ...(skipForInvocation ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
-            }, { ...h.context, callerAuthority: 'present_user', transportRequestId: `decide-${heldOperationId}` });
+            }, { ...h.context, callerAuthority: 'present_user', localActionContext: { surface: 'ui' }, transportRequestId: `decide-${heldOperationId}` });
             expect(await decide('operation', reviewed.reviewedEffectDigest)).toMatchObject({ operation: { operationId: 'operation' } });
             await expect.poll(() => h.spawned.length).toBe(1);
             expect(h.spawned[0]!.params.options.cwd).toBe(target.rootPath);
@@ -2570,7 +2799,7 @@ describe('authenticated finite Project Action owner', () => {
             await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...manifest,
                 workspace: { setup: [{ kind: 'command', command: 'echo changed setup' }] } }));
             h.waiveSetupApproval();
-            expect(await h.rpcInvoke('projects.prepare', decision, { ...h.context, callerAuthority: 'present_user', transportRequestId: 'stale-decision' }))
+            expect(await h.rpcInvoke('projects.prepare', decision, { ...h.context, callerAuthority: 'present_user', localActionContext: { surface: 'ui' }, transportRequestId: 'stale-decision' }))
                 .toMatchObject({ operation: { operationId: 'operation', setupReview: { code: 'project_setup_effect_changed' } } });
             expect(h.spawned).toEqual([]);
             expect(h.operationRuntime.store.list(scope).items).toHaveLength(1);
@@ -2578,7 +2807,7 @@ describe('authenticated finite Project Action owner', () => {
             expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation')).toMatchObject({ state: 'cancelled' });
             expect(await h.rpcInvoke('projects.prepare', { ...decision,
                 expectedEffectDigest: h.operationRuntime.store.get(scope, 'operation')?.setupReview?.reviewedEffectDigest ?? reviewed.reviewedEffectDigest,
-            }, { ...h.context, callerAuthority: 'present_user', transportRequestId: 'late-decision' })).toMatchObject({ ok: false, errorCode: 'project_setup_review_unavailable' });
+            }, { ...h.context, callerAuthority: 'present_user', localActionContext: { surface: 'ui' }, transportRequestId: 'late-decision' })).toMatchObject({ ok: false, errorCode: 'project_setup_review_unavailable' });
             expect(h.spawned).toEqual([]);
             expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
         } finally { await h.operationRuntime.runner.retireProjectFiniteOperations(); }
@@ -2606,8 +2835,76 @@ describe('authenticated finite Project Action owner', () => {
                 { ...h.context, transportRequestId: 'changed-setup' }));
             await expect.poll(() => h.operationRuntime.store.get(scope, changed.operation.operationId)?.setupReview?.code)
                 .toBe('project_setup_effect_changed');
+            h.waiveSetupApproval();
+            const waived = ProjectCommandActionOutputV1Schema.parse(await h.rpcInvoke('projects.prepare', {
+                workspace: h.address, phase: 'setup',
+            }));
+            await expect.poll(() => {
+                const operation = h.operationRuntime.store.get(scope, waived.operation.operationId);
+                return operation?.setupReview?.code ?? operation?.error?.errorCode
+                    ?? (h.spawned.length > 1 ? 'launched' : undefined);
+            }).toBe('project_setup_consent_required');
+            const review = h.operationRuntime.store.get(scope, waived.operation.operationId)?.setupReview;
+            expect(review).toMatchObject({
+                reviewedEffect: { commands: [{ command: 'echo changed setup' }] },
+            });
+            expect(review?.reviewedEffectDigest).not.toBe(expectedEffectDigest);
             expect(h.spawned).toHaveLength(1);
             expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toHaveLength(1);
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
+    it.skipIf(process.platform === 'win32').each<{
+        name: string;
+        setup: ProjectCommandSourceV1;
+        toolchain?: ProjectManifestV1['toolchain'];
+        files: Record<string, string>;
+        changedFile: string;
+    }>([
+        { name: 'shell script', setup: { kind: 'command', command: 'sh setup.sh' },
+            files: { 'setup.sh': 'echo original' }, changedFile: 'setup.sh' },
+        { name: 'script passed with interpreter flags', setup: { kind: 'command', command: 'bash -e setup.sh' },
+            files: { 'setup.sh': 'echo original' }, changedFile: 'setup.sh' },
+        { name: 'Node preload', setup: { kind: 'command', command: 'node --require ./preload.cjs main.cjs' },
+            files: { 'preload.cjs': '/* original */', 'main.cjs': '' }, changedFile: 'preload.cjs' },
+        { name: 'make recipe script', setup: { kind: 'native', tool: 'make', file: 'Makefile', target: 'setup' },
+            files: { Makefile: 'setup:\n\tsh setup.sh\n', 'setup.sh': 'echo original' }, changedFile: 'setup.sh' },
+        { name: 'folder operand entry point', setup: { kind: 'command', command: 'node server' },
+            files: { 'server/index.js': '/* original */' }, changedFile: 'server/index.js' },
+        { name: 'file in the changed directory', setup: { kind: 'command', command: 'cd scripts && ./x' },
+            files: { 'scripts/x': '#!/bin/sh\necho original' }, changedFile: 'scripts/x' },
+        { name: 'toolchain loaded file', setup: { kind: 'command', command: 'echo setup' },
+            toolchain: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
+            files: { 'mise.toml': '[env]\n_.source = ["./env.sh"]\n', 'env.sh': 'export INPUT=original\n' }, changedFile: 'env.sh' },
+    ])('holds the changed $name after Remember under an Action waiver', async ({ setup, toolchain, files, changedFile }) => {
+        const h = await harness({ version: 1, ...(toolchain ? { toolchain } : {}), workspace: { setup: [setup] } });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        for (const [file, content] of Object.entries(files)) {
+            const path = join(h.root, file);
+            await mkdir(dirname(path), { recursive: true });
+            await writeFile(path, content, { mode: 0o755 });
+        }
+        const inspect = () => inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context, workspace: h.address, context: {} });
+        const remembered = (await inspect()).setupReview!;
+        expect(await h.rememberSetup(remembered.reviewedEffectDigest)).toMatchObject({ status: 'updated' });
+        await writeFile(join(h.root, changedFile), files[changedFile]!.replace('original', 'changed'));
+        const changed = (await inspect()).setupReview!;
+        expect(changed.reviewedEffectDigest).not.toBe(remembered.reviewedEffectDigest);
+        expect(JSON.stringify(changed.reviewedEffect)).toContain(JSON.stringify(changedFile));
+        h.waiveSetupApproval();
+        try {
+            const { operation } = ProjectCommandActionOutputV1Schema.parse(await h.rpcInvoke('projects.prepare', {
+                workspace: h.address, phase: 'setup',
+            }));
+            await expect.poll(() => {
+                const snapshot = h.operationRuntime.store.get(scope, operation.operationId);
+                return snapshot?.setupReview?.code ?? snapshot?.error?.errorCode ?? (h.spawned.length ? 'launched' : undefined);
+            }).toBe('project_setup_consent_required');
+            expect(h.operationRuntime.store.get(scope, operation.operationId)?.setupReview).toMatchObject(changed);
+            expect(h.spawned).toEqual([]);
         } finally {
             for (const { pty } of h.spawned) pty.exit(0);
             await h.operationRuntime.runner.retireProjectFiniteOperations();
@@ -3087,7 +3384,7 @@ describe('authenticated finite Project Action owner', () => {
             h.waiveSetupApproval();
             expect(await h.rpcInvoke('projects.prepare', { ...input, heldOperationId: fresh.operationId,
                 expectedEffectDigest: observeFresh()!.setupReview!.reviewedEffectDigest, consentScope: 'thisTime',
-            }, { ...h.context, callerAuthority: 'present_user', transportRequestId: 'approve-run-again' }))
+            }, { ...h.context, callerAuthority: 'present_user', localActionContext: { surface: 'ui' }, transportRequestId: 'approve-run-again' }))
                 .toMatchObject({ operation: { operationId: fresh.operationId } });
             await expect.poll(() => h.spawned.length).toBe(2);
             h.spawned[1]!.pty.output(Buffer.from('second setup\r\n'));
@@ -3565,7 +3862,7 @@ describe('authenticated finite Project Action owner', () => {
         expect(await h.rpcInvoke('projects.prepare', {
             workspace: h.address, phase: 'teardown', heldOperationId: 'operation',
             expectedEffectDigest: review.reviewedEffectDigest, consentScope: 'thisTime',
-        }, { ...h.context, callerAuthority: 'present_user', transportRequestId: 'approve-sync-retirement' }))
+        }, { ...h.context, callerAuthority: 'present_user', localActionContext: { surface: 'ui' }, transportRequestId: 'approve-sync-retirement' }))
             .toMatchObject({ operation: { operationId: 'operation' } });
         await expect.poll(() => h.spawned.length).toBe(1);
         await expect(access(join(h.root, '.happier/project.json'))).resolves.toBeUndefined();
@@ -3892,7 +4189,7 @@ describe('authenticated finite Project Action owner', () => {
         expect(await h.rpcInvoke('projects.prepare', {
             workspace: h.address, phase: 'teardown', heldOperationId: 'operation',
             expectedEffectDigest: reviewed.reviewedEffectDigest, consentScope: 'thisTime',
-        }, { ...h.context, callerAuthority: 'present_user', transportRequestId: 'approve-worktree-teardown' }))
+        }, { ...h.context, callerAuthority: 'present_user', localActionContext: { surface: 'ui' }, transportRequestId: 'approve-worktree-teardown' }))
             .toMatchObject({ operation: { operationId: 'operation' } });
         await expect.poll(() => h.spawned.length).toBe(1);
         h.spawned[0]!.pty.exit(0);

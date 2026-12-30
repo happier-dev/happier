@@ -7,6 +7,8 @@ import { ACTION_IDS, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actio
 const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { PROJECT_PREPARE_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -243,6 +245,18 @@ function projectStorageRetryRefs(request: ApprovalRequestV2, execution: Approval
 export function resolveApprovalRequestExecutionInput(request: ApprovalRequest):
   | Readonly<{ ok: true; input: unknown }>
   | Readonly<{ ok: false; errorCode: 'invalid_parameters'; error: 'invalid_parameters' }> {
+  if (request.v === 2 && request.actionId === PROJECT_PREPARE_ACTION_ID_V1
+    && request.automaticChecks?.humanApprovalRequired === false
+    && !(request.decision?.kind === 'approve' && request.decision.authority === 'present_user')) {
+    const { consentScope, expectedEffectDigest, ...requestedSetupInput } = readRecord(request.actionArgs);
+    // The preview stages this-time consent for a possible person override. The
+    // request digest identifies any scope added by the preview, while keeping
+    // an exact setup consent that was already part of the admitted invocation.
+    if (consentScope === 'thisTime' && expectedEffectDigest !== undefined
+      && request.requestInputDigest === computeActionInputApprovalDigestV1(PROJECT_PREPARE_ACTION_ID_V1, requestedSetupInput)) {
+      return { ok: true, input: requestedSetupInput };
+    }
+  }
   if (request.v !== 2 || request.decision?.narrowedInput === undefined) return { ok: true, input: request.actionArgs };
   const spec = typeof request.actionId === 'string' && ACTION_ID_SET.has(request.actionId)
     ? getActionSpec(request.actionId as ActionId) : null;

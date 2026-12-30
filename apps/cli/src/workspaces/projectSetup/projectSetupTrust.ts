@@ -38,7 +38,12 @@ export type OpenedProjectTrustRead =
 
 type ProjectSetupRememberedConsent =
     | Readonly<{ kind: 'trusted'; reviewedEffectDigest: string }>
-    | Readonly<{ kind: 'pendingApproval'; code: 'project_setup_consent_required'; reviewedEffectDigest: string }>;
+    | Readonly<{
+        kind: 'pendingApproval';
+        code: 'project_setup_consent_required';
+        reason: 'absent' | 'changed';
+        reviewedEffectDigest: string;
+    }>;
 export type ProjectCheckoutTeardownConsent = (reviewedEffectDigest: string) => Promise<ProjectSetupRememberedConsent>;
 export type ProjectWorkflowTrustSnapshot = Readonly<{
     project: QualifiedProjectTrustProjectV1;
@@ -57,7 +62,7 @@ type ProjectTrustReviewedEffect = Readonly<ProjectTrustValueV1 & {
 export function resolveProjectTeardownConsent(trust: Pick<ProjectTrustValueV1, 'reviewedEffectDigest'> | null, reviewedEffectDigest: string): ProjectSetupRememberedConsent {
     return trust?.reviewedEffectDigest === reviewedEffectDigest
         ? { kind: 'trusted', reviewedEffectDigest }
-        : { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest };
+        : { kind: 'pendingApproval', code: 'project_setup_consent_required', reason: trust ? 'changed' : 'absent', reviewedEffectDigest };
 }
 
 function fail(code: string): never {
