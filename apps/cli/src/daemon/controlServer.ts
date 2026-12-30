@@ -1159,9 +1159,9 @@ export function createDaemonControlApp({
       });
       reply.code(503);
       return {
-        status: 'error' as const,
+        status: 'error',
         errorCode: SESSION_STARTUP_RECONCILIATION_FAILED,
-      };
+      } as const;
     }
     try {
       await readiness;
@@ -1172,9 +1172,9 @@ export function createDaemonControlApp({
       });
       reply.code(503);
       return {
-        status: 'error' as const,
+        status: 'error',
         errorCode: SESSION_STARTUP_RECONCILIATION_FAILED,
-      };
+      } as const;
     }
 
     return { status: 'ok' as const };

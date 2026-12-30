@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ConnectedServiceBindingsV1Schema } from '@happier-dev/protocol';
 
 import type { Metadata } from '@/api/types';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -2312,6 +2313,7 @@ describe('startDaemon automation wiring (integration)', () => {
       );
       const tracked = webhook.getTrackedSession();
       const spawnOptions = tracked.spawnOptions!;
+      const { bindingsByServiceId } = ConnectedServiceBindingsV1Schema.parse(spawnOptions.connectedServices);
       webhook.installTrackedSession({
         ...tracked,
         spawnOptions: {
@@ -2319,7 +2321,7 @@ describe('startDaemon automation wiring (integration)', () => {
           connectedServices: {
             v: 1,
             bindingsByServiceId: {
-              ...spawnOptions.connectedServices!.bindingsByServiceId,
+              ...bindingsByServiceId,
               anthropic: {
                 source: 'connected', selection: 'group', groupId: 'api-pool', profileId: 'api-key',
               },
