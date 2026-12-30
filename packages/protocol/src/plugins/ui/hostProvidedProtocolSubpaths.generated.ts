@@ -3857,6 +3857,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workflows/builtins/repositoryReview',
     '@happier-dev/protocol/workflows/builtins/reviewAndConverge',
     '@happier-dev/protocol/workflows/builtins/sessionLifecycleU2Templates',
+    '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion',
     '@happier-dev/protocol/workflows/builtins/starterActionsV1',
     '@happier-dev/protocol/workflows/builtins/taskWorkExamples',
     '@happier-dev/protocol/workflows/commandOutputV1',

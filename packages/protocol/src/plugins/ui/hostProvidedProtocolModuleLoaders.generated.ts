@@ -3858,6 +3858,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/builtins/repositoryReview': () => require('@happier-dev/protocol/workflows/builtins/repositoryReview'),
     '@happier-dev/protocol/workflows/builtins/reviewAndConverge': () => require('@happier-dev/protocol/workflows/builtins/reviewAndConverge'),
     '@happier-dev/protocol/workflows/builtins/sessionLifecycleU2Templates': () => require('@happier-dev/protocol/workflows/builtins/sessionLifecycleU2Templates'),
+    '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion': () => require('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion'),
     '@happier-dev/protocol/workflows/builtins/starterActionsV1': () => require('@happier-dev/protocol/workflows/builtins/starterActionsV1'),
     '@happier-dev/protocol/workflows/builtins/taskWorkExamples': () => require('@happier-dev/protocol/workflows/builtins/taskWorkExamples'),
     '@happier-dev/protocol/workflows/commandOutputV1': () => require('@happier-dev/protocol/workflows/commandOutputV1'),
