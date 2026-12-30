@@ -1,7 +1,8 @@
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AutomationRunCauseSchema, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import type { WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { openWorkflowProgressSnapshotV1, sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import { registerAccountEncryptionMigrateRoutes } from '@/app/api/routes/account/registerAccountEncryptionMigrateRoutes';
@@ -1829,8 +1830,8 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
     });
 
-    it('opens the shared Run copy after the recipient replaces their recovery key', async () => {
-        const { owner, viewer, team, membership, runId } = await fixture();
+    it('reopens the shared Run reading after the recipient replaces their recovery key', async () => {
+        const { owner, viewer, team, membership, runId, machine, acceptedEnvelope } = await fixture();
         const other = await db.account.create({ data: { encryptionMode: 'e2ee' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: other.id, role: 'member' } });
         const ownerKeys = tweetnacl.box.keyPair();
@@ -1842,6 +1843,38 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             dataKey: runDataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
         await db.workflowRunDataKeyEnvelope.create({ data: { runId, recipientAccountId: owner.id, encryptedDataKey: ownerWrap,
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey) } });
+
+        const invocationId = crypto.randomUUID();
+        const binding = { v: 1 as const, accountId: owner.id, runId };
+        const progressBinding = { ...binding, purpose: 'invocation_progress' as const,
+            recordId: invocationId, parentRecordId: null, sequence: '1', memberOrdinal: '0', attempt: '0' };
+        const reading = {
+            reading: { kind: 'value', measure: 'parcels', unit: 'count', subject: 'west depot',
+                value: 27, period: { from: 100, to: 200 }, coverage: 'complete' },
+            source: { invocation: { runId, invocationRecordId: invocationId, invocationAttempt: '0' },
+                revision: 'checked-revision', environment: 'linux-worker', runner: machine.id },
+        } as const satisfies WorkflowAddressedReadingV1;
+        const sealing = { mode: 'e2ee' as const, runDataKey, randomBytes: tweetnacl.randomBytes };
+        const snapshot = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' },
+            envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+        });
+        if (snapshot.kind !== 'available') throw new Error(snapshot.kind);
+        const retained = sealWorkflowRunAcceptedEnvelopesV1({
+            ...sealing, accountId: owner.id, runId, acceptedSnapshot: snapshot.content,
+        });
+        await db.automationRun.update({ where: { id: runId }, data: {
+            state: 'succeeded', finishedAt: new Date(), workflowCustodyState: 'settled',
+            workflowAcceptedSnapshotEnvelope: retained.acceptedEnvelope, workflowDisplaySummaryEnvelope: retained.displayEnvelope,
+        } });
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            ...sealing, binding: progressBinding,
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                invocationPath: { blockId: 'answer', scope: [] }, logicalInvocationRecordId: invocationId, reading },
+        }));
+        await db.workflowRunInvocation.create({ data: {
+            id: invocationId, runId, sequence: 1n, memberOrdinal: 0n, lifecycle: 'completed', contentEnvelope,
+        } });
 
         await withAuthenticatedTestApp(app => {
             registerWorkflowRunStorageRoutes(app);
@@ -1856,6 +1889,16 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 const response = await send(headers, 'run-key.census');
                 expect(response.statusCode).toBe(200);
                 return WorkflowRunRecipientCensusResponseV1Schema.parse(response.json());
+            };
+            const readInvocation = (headers: { authorization: string }) => send(headers, 'invocations.get', { invocationId });
+            const reopen = async (headers: { authorization: string }, key: Uint8Array) => {
+                const response = await readInvocation(headers);
+                expect(response.statusCode, response.body).toBe(200);
+                const envelope = parseWorkflowStoredContentEnvelopeV1(response.json().invocation.contentEnvelope);
+                const progress = openWorkflowProgressSnapshotV1({
+                    mode: 'e2ee', runDataKey: key, binding: progressBinding, envelope,
+                });
+                expect(progress).toMatchObject({ kind: 'available', content: { reading } });
             };
             const ownerHeaders = await signIn(owner.id);
             let wrappedKey: string | undefined;
@@ -1895,14 +1938,20 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                     accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
                 }),
             } });
-            expect(opened.kind === 'available' && opened.encryption.runCrypto.mode === 'e2ee'
-                && privacyKit.encodeBase64(opened.encryption.runCrypto.runDataKey) === privacyKit.encodeBase64(runDataKey)).toBe(true);
+            if (opened.kind !== 'available' || opened.encryption.runCrypto.mode !== 'e2ee') {
+                throw new Error('The rotated recipient could not open the retained Run key');
+            }
+            await reopen(viewerHeaders, opened.encryption.runCrypto.runDataKey);
 
             const otherCensus = await readCensus(await signIn(other.id));
             expect(otherCensus.callerDataEncryptionKey).toBeNull();
             expect(otherCensus.recipients.find(row => row.recipientAccountId === viewer.id)?.encryptedDataKey).toBeNull();
             await db.teamMembership.update({ where: { id: membership.id }, data: { status: 'suspended' } });
             expect((await send(viewerHeaders, 'run-key.census')).statusCode).toBe(404);
+            const refused = await readInvocation(viewerHeaders);
+            expect(refused.statusCode).toBe(404);
+            expect(refused.json()).toEqual({ error: 'run_not_found' });
+            await reopen(ownerHeaders, runDataKey);
         }, { authentication: 'real' });
     });
 

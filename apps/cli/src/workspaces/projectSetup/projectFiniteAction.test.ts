@@ -3134,22 +3134,24 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
-    it.each(['valid', 'missing', 'malformed', 'unreadable', 'failed', 'cancelled', 'ordinary'] as const)('settles a %s script report from the actual worker', async scenario => {
+    it.each(['valid', 'without revision', 'missing', 'malformed', 'unreadable', 'failed', 'cancelled', 'ordinary'] as const)('settles a %s script report from the actual worker', async scenario => {
         const h = await harness({ version: 1, scripts: { checked: {
             execution: 'portable', source: { kind: 'command', command: 'echo checked' },
             ...(scenario === 'ordinary' ? {} : { report: { kind: 'reading' } }),
         } } }, 1, 'source-machine');
         const target = await h.addWorkerTarget();
-        runScmExecutable(h.root, 'git', ['init', '--quiet']);
         const gitCommit = (root: string, label: string) => runScmExecutable(root, 'git', [
             '-c', 'user.name=Project test', '-c', 'user.email=project@example.test',
             'commit', '--quiet', '--allow-empty', '-m', label,
         ]);
-        gitCommit(h.root, 'primary');
+        if (scenario !== 'without revision') {
+            runScmExecutable(h.root, 'git', ['init', '--quiet']);
+            gitCommit(h.root, 'primary');
+        }
         const prepareDequeue = h.runtime.prepareDequeue;
         Object.assign(h.runtime, { prepareDequeue: async (...args: Parameters<NonNullable<typeof prepareDequeue>>) => {
             await prepareDequeue?.(...args);
-            gitCommit(target.rootPath, 'worker');
+            if (scenario !== 'without revision') gitCommit(target.rootPath, 'worker');
         } });
         const reading = {
             kind: 'value', measure: 'successful requests', unit: 'requests', subject: 'worker',
@@ -3189,13 +3191,15 @@ describe('authenticated finite Project Action owner', () => {
                 const reportRejection = { missing: 'missing_report', malformed: 'malformed_report', unreadable: 'report_unreadable' };
                 expect(terminal?.result).toMatchObject({
                     report: {
-                        reading: scenario === 'valid' ? reading : { kind: 'unavailable', reason: reportRejection[scenario] },
+                        reading: scenario === 'valid' || scenario === 'without revision' ? reading : { kind: 'unavailable', reason: reportRejection[scenario] },
                         runner: 'machine',
-                        revision: runScmExecutable(target.rootPath, 'git', ['rev-parse', 'HEAD']),
+                        ...(scenario === 'without revision' ? {}
+                            : { revision: runScmExecutable(target.rootPath, 'git', ['rev-parse', 'HEAD']) }),
                     },
                     ...(scenario === 'unreadable' ? { reportCleanup: 'failed' } : {}),
                 });
             }
+            if (scenario === 'without revision') expect(terminal?.result).not.toHaveProperty('report.revision');
             if (path && scenario !== 'unreadable') await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
         } finally {
             h.continueCopy();

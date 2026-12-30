@@ -143,12 +143,14 @@ async function startRun(owner: Owner, machineId: string, scenario: RunCase) {
     );
     const progress = (recordId: string, parentRecordId: string | null, sequence: number, ordinal: number,
         invocationPath: WorkflowInvocationPathV1, blockKind: WorkflowProgressEnvelopeV1["blockKind"],
-        result?: WorkflowProgressEnvelopeV1["result"]) => serializeWorkflowStoredContentEnvelopeV1(
+        result?: WorkflowProgressEnvelopeV1["result"],
+        reading?: WorkflowProgressEnvelopeV1["reading"]) => serializeWorkflowStoredContentEnvelopeV1(
         sealWorkflowProgressStoredEnvelopeV1({
             ...crypto, binding: { ...binding, purpose: "invocation_progress", recordId, parentRecordId,
                 sequence: String(sequence), memberOrdinal: String(ordinal), attempt: "0" },
             progress: { kind: "happier.workflow-progress.v1", invocationPath, blockKind,
-                attempt: "0", logicalInvocationRecordId: recordId, ...(result === undefined ? {} : { result }) },
+                attempt: "0", logicalInvocationRecordId: recordId, ...(result === undefined ? {} : { result }),
+                ...(reading === undefined ? {} : { reading }) },
         }),
     );
     const initialized = await initializeWorkflowRunExecution({
@@ -185,7 +187,14 @@ async function writeRun(owner: Owner, machineId: string, scenario: RunCase) {
             : scenario.state === "cancelled" ? "cancelled" : scenario.state === "waiting_for_review" ? "waiting_for_review"
             : scenario.state === "interrupted" ? "running" : "completed";
         const result: WorkflowProgressEnvelopeV1["result"] = skipped ? undefined : lifecycle === "waiting_for_review" ? { question: "Approve this verdict?" } : { verdict };
-        return { id, invocationPath, ordinal, sequence: ordinal + (groupId ? 2 : 1), result, lifecycle };
+        const reading = scenario.name === "saved verdicts" && ordinal === 0 ? {
+            reading: { kind: "value", measure: "duration", value: 3.4, unit: "seconds", subject: "worker checkout",
+                period: { from: 100, to: 200 }, coverage: "partial", workload: "checkout", harness: "bench",
+                samples: { observed: 3, expected: 4 } },
+            source: { invocation: { runId: run.runId, invocationRecordId: id, invocationAttempt: "0" },
+                revision: "worker-revision", environment: "linux", runner: machineId },
+        } as const satisfies WorkflowProgressEnvelopeV1["reading"] : undefined;
+        return { id, invocationPath, ordinal, sequence: ordinal + (groupId ? 2 : 1), result, reading, lifecycle };
     });
     const admitted = await admitWorkflowInvocations({
         ...run.publisher, expectedRevision: revision, checkpointEnvelope: run.checkpoint(nextSequence),
@@ -201,7 +210,7 @@ async function writeRun(owner: Owner, machineId: string, scenario: RunCase) {
         const committed = await commitWorkflowInvocationFact({
             ...run.publisher, invocationId: step.id, invocationAttempt: 0n, expectedContentRevision: 0n,
             expectedLifecycle: "admitting", lifecycle: step.lifecycle,
-            contentEnvelope: run.progress(step.id, stepParentId, step.sequence, step.ordinal, step.invocationPath, "wait", step.result),
+            contentEnvelope: run.progress(step.id, stepParentId, step.sequence, step.ordinal, step.invocationPath, "wait", step.result, step.reading),
         });
         revision = committed.parentRevision;
     }
@@ -260,6 +269,7 @@ describe("Account encryption migration of owner-written Workflow Runs (SQLite)",
             metadata: encryptedMetadata, dataEncryptionKey: decodeBase64(machineKey.encryptedDataKey),
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey),
         } });
+        const other = await createAccountPqMigrationRecipient("e2ee", 55);
         const runs: Awaited<ReturnType<typeof writeRun>>[] = [];
         for (const scenario of cases) runs.push(await writeRun(owner, machineId, scenario));
 
@@ -302,6 +312,10 @@ describe("Account encryption migration of owner-written Workflow Runs (SQLite)",
                     expect(visible.resultEnvelope, scenario.name).toBeNull();
                 }
                 for (const step of expected.steps) {
+                    if (step.reading) {
+                        await expect(getWorkflowRunInvocation({ accountId: other.id, runId, invocationId: step.id }))
+                            .rejects.toMatchObject({ code: "run_not_found" });
+                    }
                     const { invocation } = await getWorkflowRunInvocation({ accountId, runId, invocationId: step.id });
                     const { id, parentRecordId, sequence, memberOrdinal, attempt, lifecycle } = invocation.index;
                     expect(lifecycle, scenario.name).toBe(step.lifecycle);
@@ -314,6 +328,7 @@ describe("Account encryption migration of owner-written Workflow Runs (SQLite)",
                     if (progress.kind === "available") {
                         expect(progress.content.invocationPath, scenario.name).toEqual(step.invocationPath);
                         expect(progress.content.result, scenario.name).toEqual(step.result);
+                        expect(progress.content.reading, scenario.name).toEqual(step.reading);
                     }
                 }
             }

@@ -1451,8 +1451,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                                 }));
                                 if (reading) {
                                     const report: WorkflowRunnerReadingV1 = {
-                                        reading: revision || reading.kind === 'unavailable' ? reading : { kind: 'unavailable', reason: 'revision_unavailable' },
-                                        revision: revision ?? 'unavailable',
+                                        reading,
+                                        ...(revision === undefined ? {} : { revision }),
                                         environment: `${runtime.platform ?? process.platform}/${runtime.arch ?? process.arch}/${invocation.plan.executionEnvironmentEffectDigest}`,
                                         runner: runtime.machineId,
                                     };
