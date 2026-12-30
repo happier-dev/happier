@@ -42,7 +42,7 @@ async function harness() {
             }
             if (command.method === 'DOMSnapshot.captureSnapshot') return createSnapshotMaskingFixture([{ text: true, value: state.pageText }]);
             if (command.method === 'Accessibility.getFullAXTree') return { nodes: [] };
-            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame', url: 'https://example.test/' } } };
+            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame', loaderId: 'opened-document', url: 'https://example.test/' } } };
             if (command.method === 'Runtime.evaluate') {
                 if (command.params?.expression === browserContextSensitiveFieldsExpression) return { result: { value: false } };
                 if (String(command.params?.expression).includes('document.body')) return { result: { type: 'string', value: state.pageText } };

@@ -881,6 +881,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const selector = normalizeBrowserAutomationLocator(command.payload) ?? '';
     const pointerKey = browserViewKey(command);
     const pointerPhase = command.actionKind === 'drag' && typeof command.payload.phase === 'string' ? command.payload.phase : null;
+    // An input that looks for its element straight after Open waits for that page, as a read does.
+    if (selector || (command.actionKind === 'drag' && !pointerPhase)) {
+      const document = await contextCapture.awaitInitialDocument?.(command);
+      if (document && document !== 'committed') return { ok: false, errorCode: document };
+    }
     const priorPointer = pointerPhase ? viewerPointers.get(pointerKey) : undefined;
     // Await dispatched input across abort, retaining custody for all resulting commands.
     const { requester, sessionBrowserAccess, sessionBrowserPolicy, deadlineMs } = command;
@@ -933,13 +938,27 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       return result;
     };
 
+    /** An element can still be on its way while the page loads, so a missing one is looked for until loading ends. */
+    const lookWhileLoading = async (look: () => Promise<unknown>, missing: (value: unknown) => boolean): Promise<unknown> => {
+      for (let loaded = false; ; ) {
+        const value = await look();
+        if (!missing(value) || loaded || (command.deadlineMs === undefined && !command.signal)
+          || (command.deadlineMs !== undefined && Date.now() >= command.deadlineMs)) return value;
+        const readiness = evaluateValue(await readAndCheck('document.readyState'));
+        loaded = readiness !== 'loading' && readiness !== 'interactive';
+        if (!loaded) await delay(100, undefined, { signal: command.signal });
+      }
+    };
+
     const publishActiveTarget = (value: unknown) => {
       const target = BrowserActiveTargetV1Schema.safeParse(record(value)?.activeTarget);
       if (target.success) command.onActiveTarget?.(target.data);
     };
 
     const resolveTargetPoint = async (locator: string | ParsedLocator, prepareInput: boolean, requireFocus = false, visible = false, observeOperand = false) => {
-      const value = evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus, visible, observeOperand), prepareInput));
+      const value = await lookWhileLoading(
+        async () => evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus, visible, observeOperand), prepareInput)),
+        found => !readPoint(found) && record(found)?.errorCode !== 'selector_ambiguous');
       const point = readPoint(value);
       if (!point) return { ok: false, errorCode: record(value)?.errorCode === 'selector_ambiguous'
         ? 'selector_ambiguous' : 'selector_not_found' } as const;
@@ -1070,7 +1089,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         case 'select': {
           if (!selector) return { ok: false, errorCode: 'unsupported_action' };
           const value = typeof command.payload.value === 'string' ? command.payload.value : '';
-          const outcome = record(evaluateValue(await read(fieldEditExpression(selector, value, command.actionKind), true)));
+          const { actionKind } = command;
+          const outcome = record(await lookWhileLoading(
+            async () => evaluateValue(await read(fieldEditExpression(selector, value, actionKind), true)),
+            edited => record(edited)?.result === 'selector_not_found'));
           publishActiveTarget(outcome);
           const result = outcome?.result;
           const protection = outcome?.protectedOperand === true ? { protectedOperand: true as const } : {};

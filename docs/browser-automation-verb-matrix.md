@@ -344,6 +344,10 @@ the page, and a delivered entry's hold ends only when its page is destroyed.
 Handback cannot free a still-draining mutation. Agents must obtain a fresh successful snapshot after
 takeover or a document change before resuming mutations; stale navigation generations are refused.
 
+An input that names an element waits for the page that Open is loading, as a page reading does. A missing
+element is looked for again until that page has loaded or the action's deadline ends. On a loaded page it
+fails at once with `selector_not_found`; wait for content that arrives later with `browser.automation.waitFor`.
+
 Cancellation stops subsequent action phases, waits for issued CDP input and attempts to release held
 mouse buttons/keys before acknowledging. `completion: stopped` means the issued work and cleanup
 were acknowledged; `uncertain` means the host cannot prove that drain. Neither outcome promises to

@@ -671,8 +671,28 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
 it.skipIf(!executable)('reads the requested document on the first snapshot while its response is pending', async () => {
     const requestReceived = Promise.withResolvers<void>();
     const respond = Promise.withResolvers<void>();
+    const clicksReceived: string[] = [];
+    const clickRequested = Promise.withResolvers<void>();
+    const partSent = Promise.withResolvers<void>();
+    const finishPart = Promise.withResolvers<void>();
     const server = createServer(async (request, response) => {
         if (request.url === '/never') return;
+        if (request.url?.startsWith('/clicked')) { clicksReceived.push(request.url); response.end(); return; }
+        if (request.url === '/click') {
+            clickRequested.resolve();
+            await delay(250);
+            response.writeHead(200, { 'Content-Type': 'text/html' });
+            response.end(`<!doctype html><button id="save" onclick="fetch('/clicked/late-page')">Save</button>`);
+            return;
+        }
+        if (request.url === '/part') {
+            response.writeHead(200, { 'Content-Type': 'text/html' });
+            response.write(`<!doctype html><title>First part</title><p>${'First part '.repeat(400)}</p>`);
+            partSent.resolve();
+            await finishPart.promise;
+            response.end(`<button id="save" onclick="fetch('/clicked/late-part')">Save</button>`);
+            return;
+        }
         if (request.url === '/pending') {
             requestReceived.resolve();
             await respond.promise;
@@ -732,7 +752,27 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
                 navigationGenerationBefore: 0, navigationGenerationAfter: 0,
                 resultSummary: { visibleText: 'First document contents' } });
 
+            const click = (viewId: string, selector: string, timeoutMs = 15_000) => service.execute({
+                v: 1, ...view, viewId, automationRequestId: `click-${viewId}-${selector}`, actionKind: 'click', payload: { selector },
+                navigationGeneration: 0,
+                requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture' }, timeoutMs,
+            });
+            expect(await open('click', 'click')).toMatchObject({ status: 'dispatched' });
+            await clickRequested.promise;
+            expect(await click('click', '#save')).toMatchObject({ status: 'succeeded' });
+            await expect.poll(() => clicksReceived).toEqual(['/clicked/late-page']);
+            expect(await click('click', '#missing')).toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+
+            expect(await open('part', 'part')).toMatchObject({ status: 'dispatched' });
+            await partSent.promise;
+            const partClick = click('part', '#save');
+            await delay(250);
+            finishPart.resolve();
+            expect(await partClick).toMatchObject({ status: 'succeeded' });
+            await expect.poll(() => clicksReceived).toEqual(['/clicked/late-page', '/clicked/late-part']);
+
             expect(await open('never', 'never')).toMatchObject({ status: 'dispatched' });
+            expect(await click('never', '#save', 250)).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
             expect(await snapshot('never', 250)).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
         } finally {
             service.dispose();
