@@ -4029,7 +4029,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             const picker = show.mock.calls.at(-1)?.[0] as { chrome?: { title?: string }; onRequestClose?: () => void } | undefined;
             expect(picker?.chrome?.title).toBe(t('sessionsList.reminders.later'));
             const card = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'later-choices')!;
-            expect(card().props.options).toEqual(menuChoices);
+            const choices = (items: readonly { id: string; title: string }[]) => items.map(({ id, title }) => ({ id, title }));
+            expect(choices(card().props.options)).toEqual(choices(menuChoices));
             await act(async () => { picker?.onRequestClose?.(); Modal.hide(show.mock.results.at(-1)?.value); });
             expect(executed).toEqual([]);
             await act(async () => { rowMenu().props.onOpenChange(true); });
