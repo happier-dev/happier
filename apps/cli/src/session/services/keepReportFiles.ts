@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ArtifactReturnedV1, ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 
 const readErrorCode = (error: unknown): string | undefined => {
   const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
@@ -41,7 +43,10 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     } catch (error) {
       // Cancelling ends the whole return. Any other failure belongs to this file alone.
       params.signal?.throwIfAborted();
-      kept = readActionFailureEnvelope(error) ?? { ok: false, errorCode: readErrorCode(error) ?? 'artifact_action_failed' };
+      const failure = readActionFailureEnvelope(error);
+      const errorCode = readErrorCode(error);
+      if (!failure && !errorCode) logger.warnLocalFile('[KeepReportFiles] Unexpected failure', readUnexpectedActionErrorDiagnosticV1(error));
+      kept = failure ?? { ok: false, errorCode: errorCode ?? 'artifact_action_failed' };
     }
     const failure = readActionFailureEnvelope(kept);
     if (failure) return { ...file, notKept: { code: failure.errorCode } };

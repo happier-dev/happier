@@ -11,6 +11,7 @@ import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountA
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { logger } from '@/ui/logger';
 
 const sessionId = 'c123456789012345678901234';
 
@@ -96,6 +97,16 @@ describe('files a worker lists in its report', () => {
     await post(undefined, { actionRequestId: 'return-3' });
     expect(home.writes).not.toHaveBeenCalled();
     expect(committed.at(-1)?.report).toEqual({ summary: 'The sale page is ready.', deliverables: undefined });
+  });
+
+  it('leave the class of an unexpected failure in the log, never its message', async () => {
+    await writeFile(join(folder, 'notes.txt'), 'first');
+    home.writes.mockImplementation(async () => { throw new SyntaxError('private: first'); });
+    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+    await post([file('notes.txt')]);
+    expect(committed[0]?.report.deliverables).toEqual([{ ...file('notes.txt'), notKept: { code: 'artifact_action_failed' } }]);
+    expect(log.mock.calls).toEqual([[expect.any(String), expect.objectContaining({ actionId: 'artifact.publish_from_file', errorClass: 'SyntaxError' })]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private');
   });
 
   it('end with the return when it is cancelled', async () => {

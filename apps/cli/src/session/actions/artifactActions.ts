@@ -2,7 +2,7 @@ import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, Arti
 import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createHash } from 'node:crypto';
 import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
@@ -18,6 +18,7 @@ import type { ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions
 import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1, type LockedArtifactDocumentV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { ArtifactEncryptionMaterialUnavailableError, type createAccountArtifactStore, type ArtifactRequestAuthorizationHeaders, type ArtifactWriteContent } from '@/api/artifacts/accountArtifactStore';
 import { getRandomBytes } from '@/api/encryption';
+import { logger } from '@/ui/logger';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { checkArtifactWorkspaceDestination, publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile, writeArtifactWorkspaceFile,
   type ArtifactWorkspaceCaller } from './publishArtifactFromWorkspaceFile';
@@ -341,8 +342,9 @@ export function createCliArtifactActions(params: Readonly<{
       signal?.throwIfAborted();
       const failure = readActionFailureEnvelope(error);
       if (failure) return failure;
-      const code = error && typeof error === 'object' && typeof Reflect.get(error, 'code') === 'string'
-        ? String(Reflect.get(error, 'code')) : 'artifact_action_failed';
+      const known: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+      const code = typeof known === 'string' ? known : 'artifact_action_failed';
+      if (typeof known !== 'string') logger.warnLocalFile('[ArtifactActions] Unexpected failure', { actionId: args.actionId, ...readUnexpectedActionErrorDiagnosticV1(error) });
       return { ok: false, errorCode: code, error: code,
         ...(code === 'quota_exceeded' && error && typeof error === 'object' ? { details: Reflect.get(error, 'details') } : {}) };
     }
