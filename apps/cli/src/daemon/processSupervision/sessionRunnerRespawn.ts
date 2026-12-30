@@ -17,6 +17,7 @@ import {
   SPAWN_SESSION_ERROR_CODES,
   type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
+import { isInterruptedSessionStartupHomeRead } from '@/api/client/retryHomeOperation';
 import { startsOnlyByItsPerson } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { TrackedSession } from '@/daemon/types';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -29,7 +30,10 @@ import {
 } from '@/subprocess/supervision/restartController';
 import type { StopRequest, TerminationEvent } from '@/subprocess/supervision/types';
 
-export type DaemonChildExit = Readonly<{ reason: string; code: number | null; signal: string | null }>;
+export type DaemonChildExit = Readonly<{
+  reason: string; code: number | null; signal: string | null;
+  failureCause?: SessionRuntimeIssueV1['failureCause'];
+}>;
 export type SessionRunnerRespawnDisposition = 'ignored' | 'scheduled' | 'terminal';
 
 export type SessionRunnerRespawnManager = Readonly<{
@@ -755,6 +759,11 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       // The takeover owner decides whether and how to retry its provisional
       // runner. A normal resume would lose the attempt that admitted it.
       const failedTakeover = trackedSession.readTakeoverStartupOutcome?.()?.status === 'failed';
+      if (!failedTakeover && isInterruptedSessionStartupHomeRead(exit.failureCause)) {
+        endRespawnCycle(sessionId);
+        beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'no_restart' });
+        return 'terminal';
+      }
       if (trackedSession.projectSetupOperation || refusedBirth || failedTakeover) {
         endRespawnCycle(sessionId);
         params.logWarn(`[DAEMON RUN] Respawn suppressed for session ${sessionId} (original startup failed)`);

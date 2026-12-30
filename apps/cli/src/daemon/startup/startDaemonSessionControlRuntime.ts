@@ -1,3 +1,4 @@
+import { isInterruptedSessionStartupHomeRead } from '@/api/client/retryHomeOperation';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { isSignedInOnAnotherAccountsMachine } from '../sessionEncryption/ownMachineAccountKeys';
@@ -9132,6 +9133,7 @@ export async function startDaemonSessionControlRuntime(
     });
   }
   onChildExited = async (pid, exit) => {
+    const interruptedHomeRead = isInterruptedSessionStartupHomeRead(exit.failureCause);
     // A Session-addressed end (one Session of a session host) concerns only that Session.
     const hostedBeforeExit = trackedSessionsForProcess(params.trackedSessionsByKey, pid)
       .filter(tracked => exit.trackingKey === undefined || tracked.trackingKey === exit.trackingKey).map((tracked) => ({
@@ -9316,8 +9318,8 @@ export async function startDaemonSessionControlRuntime(
             const ownRequest = reopenedFor ?? spawnOptions?.executionAuthorization;
             void (async () => {
               if (!ownRequest) logger.infoFile('[DAEMON RUN] The ended runner was started for no message', { sessionId: ended });
-              else if (!isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
-              await params.recoverWaitingSessionStart?.(ended, reopenedFor);
+              else if (!interruptedHomeRead && !isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
+              await params.recoverWaitingSessionStart?.(ended, interruptedHomeRead ? undefined : reopenedFor);
             })().catch(error => logger.warn(
               '[DAEMON RUN] Messages waiting for a start could not be checked after a runner ended', {
                 sessionId: trackedBeforeExit.happySessionId, error: serializeAxiosErrorForLog(error) }));

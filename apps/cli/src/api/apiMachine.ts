@@ -1669,6 +1669,10 @@ export class ApiMachineClient {
         return this.actionOperationRuntime.runner.waitForCompletion(...args);
     }
 
+    observeSignedSessionStart(...args: Parameters<HostActionOperationRuntime['observeSignedSessionStart']>) {
+        return this.actionOperationRuntime.observeSignedSessionStart(...args);
+    }
+
     findActionOperationByRequestIdentity(...args: Parameters<HostActionOperationRuntime['store']['findByRequestIdentity']>) {
         return this.actionOperationRuntime.store.findByRequestIdentity(...args);
     }
@@ -5513,6 +5517,11 @@ export class ApiMachineClient {
             this.connectionStateListeners.delete(listener);
         };
     }
+
+    readonly homeReadConnection = {
+        read: () => this.currentConnectionState,
+        subscribe: (listener: (state: ManagedConnectionState) => void) => this.onConnectionStateChange(listener),
+    };
 
     /**
      * Whether this daemon can currently serve the machine-control RPCs the server dispatches

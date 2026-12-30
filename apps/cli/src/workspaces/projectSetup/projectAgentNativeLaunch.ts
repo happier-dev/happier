@@ -24,6 +24,7 @@ import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWor
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowActionAdmission';
 import { projectTerminalCustody } from '@/terminal/pty/custody';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 /** Setup each person chose to skip, by Session, Account and folder. A yes for "this time" is spent on the start it answers. */
 export const PROJECT_SETUP_LEFT_OUT_NOTICE = "This Session started without the project's setup steps. You can run them in Scripts.";
@@ -46,6 +47,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     /** Whether an existing Session comes back, or one of its Runs starts, with nobody to ask. Setup that would still have to be agreed to or run then stays out. */
     nobodyToAsk?(): boolean;
     resolveSecretInputs?: NonNullable<ProjectAgentLaunchPreparationInput['resolveSecretInputs']>;
+    homeConnection?: ProjectAgentLaunchPreparationInput['homeConnection'];
 }>) {
     const { runtime, ingress } = input;
     const custody = createProjectNativeInvocationCustody(input.operation ?? { signal: ingress.signal });
@@ -53,10 +55,12 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
         | 'currentness' | 'worker_admission' | 'setup_review' | 'setup_execution' = 'currentness';
     let launchSignal: AbortSignal | undefined;
     let preparationSignal: AbortSignal | undefined;
-    const fail = (code: string, details?: Readonly<Record<string, unknown>>, retryable?: true): never => {
+    const fail = (code: string, details?: Readonly<Record<string, unknown>>, retryable?: true, failureCause?: ActionFailureCauseV1): never => {
         throw new PluginError({ code, message: 'Project Agent launch preparation was refused',
-            ...(details ? { details: projectNativeJsonValueForTransport(details) } : {}), retryable });
+            ...(details ? { details: projectNativeJsonValueForTransport(details) } : {}), retryable, failureCause });
     };
+    const refusePreparation = (outcome: Extract<ProjectAgentLaunchPreparation, { kind: 'refused' }>): never =>
+        fail(outcome.code, undefined, outcome.retryable, outcome.failureCause);
     const assertCurrent = async (signal: AbortSignal) => {
         signal.throwIfAborted();
         pendingPhase = 'currentness';
@@ -109,6 +113,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             let setupLeftOut = false;
             const read = (presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>) => prepareProjectAgentLaunch({
                 onPhase: phase => { pendingPhase = phase; },
+                homeConnection: input.homeConnection,
                 cwd: input.cwd, machineId: runtime.machineId, serverId: runtime.serverId,
                 requesterIdentity: runtime.requesterIdentity,
                 serverHttpBaseUrl: runtime.serverHttpBaseUrl, account: projectRuntimeAccountRowsInput(runtime),
@@ -154,7 +159,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             }
             await assertCurrent(signal);
             if (prepared.kind === 'notAssociated') return undefined;
-            if (prepared.kind === 'refused') return fail(prepared.code, undefined, prepared.retryable);
+            if (prepared.kind === 'refused') return refusePreparation(prepared);
             const pending = (outcome: Extract<Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>['outcome'], { kind: 'pendingApproval' }>) => ProjectSetupConsentFailureDetailsV1Schema.parse({
                 kind: 'pendingApproval', code: outcome.code, reviewedEffectDigest: outcome.plan.reviewedEffectDigest,
                 reviewedEffect: outcome.plan.reviewedEffect });
@@ -170,7 +175,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             const refresh = async (presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>) => {
                 const current = await read(presentation);
                 await assertCurrent(signal);
-                if (current.kind === 'refused') return fail(current.code, undefined, current.retryable);
+                if (current.kind === 'refused') return refusePreparation(current);
                 if (current.kind !== 'prepared' || current.outcome.plan.workspace.id !== baseline.workspace.id
                     || current.outcome.plan.project.serverId !== baseline.project.serverId
                     || current.outcome.plan.project.projectId !== baseline.project.projectId) return fail('project_workspace_changed');
@@ -202,7 +207,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 const withoutSetup = await read();
                 await assertCurrent(signal);
                 if (withoutSetup.kind === 'notAssociated') return undefined;
-                if (withoutSetup.kind === 'refused') return fail(withoutSetup.code, undefined, withoutSetup.retryable);
+                if (withoutSetup.kind === 'refused') return refusePreparation(withoutSetup);
                 prepared = withoutSetup;
                 baseline = prepared.outcome.plan;
             }

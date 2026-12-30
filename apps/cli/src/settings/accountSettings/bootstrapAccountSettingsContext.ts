@@ -2,6 +2,7 @@ import { createExternalActionHeaderRefusalError } from '@/api/externalActionHead
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { HttpStatusError } from '@/api/client/httpStatusError';
+import { readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -575,6 +576,7 @@ export function resetInMemoryAccountSettingsContextForTests(): void {
 export async function bootstrapAccountSettingsContext(params: Readonly<{
   credentials: StoredCredentials;
   signal?: AbortSignal;
+  homeConnection?: HomeReadConnection | null;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET';
     path: string;
@@ -1020,8 +1022,8 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     const isCurrentInvocationCacheScope = () => !params.signal?.aborted && params.shouldCommit?.() !== false
       && requestOrigin === normalizeServerHttpBaseUrl(configuration.apiServerUrl)
       && deps.resolveCachePath(params.credentials) === cachePath;
-    const { settingsContent, settingsVersion, parsed } = await (params.publication === 'invocation'
-      ? readRequesterSettings() : fetchAndParse(params.signal));
+    const { settingsContent, settingsVersion, parsed } = await readAfterHomeReconnect(params.homeConnection, params.signal,
+      () => params.publication === 'invocation' ? readRequesterSettings() : fetchAndParse(params.signal));
     // Admit against this caller's custody after any shared requester read.
     if (settingsContent?.t === 'plain' && expectedAccountEncryptionMode === undefined) {
       await admitCliReportedAccountMode('plain', params.credentials);

@@ -201,14 +201,14 @@ export function bindHostedSessionStop(stop: () => Promise<void>, processLifecycl
     });
   } } satisfies SessionRegistration;
   scope.termination = registration;
-  if (scope.failureCause || scope.endRequested) registration.terminate();
+  if (scope.failureCause || scope.startupStop.signal.aborted) registration.terminate();
 }
 
 /** Request termination of the Session whose scope this is (a host's per-Session Stop); before its runtime bound a Stop, the scope keeps the request. */
 export function requestHostedSessionTermination(scope: HostedSessionScope, event: RunnerTerminationEvent): void {
   const registration = scope.termination as SessionRegistration | null;
   if (registration) registration.terminate(event);
-  else scope.endRequested = true;
+  else scope.startupStop.abort();
 }
 
 export function registerRunnerTerminationHandlers(params: Readonly<{

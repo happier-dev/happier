@@ -1,4 +1,6 @@
 import type { MachineWorkspaceRefV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { configuration } from '@/configuration';
 import { prepareProjectSetup, readProjectSetupNamespaceRefusal, type ProjectSetupPreparationInput, type ProjectSetupPreparationOutcome, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
@@ -44,10 +46,11 @@ export type ProjectAgentLaunchPreparationInput = Readonly<{
     allowMissingProjectInputsForAgent?: true;
     platform?: ProjectSetupPreparationInput['platform'];
     signal?: AbortSignal;
+    homeConnection?: HomeReadConnection;
 }>;
 
 export type ProjectAgentLaunchPreparation = Readonly<{ kind: 'notAssociated' }>
-    | Readonly<{ kind: 'refused'; code: string; retryable?: true }>
+    | Readonly<{ kind: 'refused'; code: string; retryable?: true; failureCause?: ActionFailureCauseV1 }>
     | Readonly<{ kind: 'prepared'; preparation: ProjectSetupPreparationInput;
         outcome: Exclude<ProjectSetupPreparationOutcome, { kind: 'refused' }> }>;
 
@@ -82,12 +85,12 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
         input.signal?.throwIfAborted();
         input.onPhase?.('association');
         const associationStartedAt = performance.now();
-        const association = await resolveProjectSetupAcceptedWorkspace({
+        const association = await readAfterHomeReconnect(input.homeConnection, input.signal, () => resolveProjectSetupAcceptedWorkspace({
             ...input.account, serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
             address: { serverId: input.serverId, machineId: input.machineId, rootPath: input.cwd,
                 ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}) },
             allowUnassociated: true, ...(input.signal ? { signal: input.signal } : {}),
-        });
+        }));
         logger.debug('[ProjectSetup] launch phase', { phase: 'association', durationMs: Math.round(performance.now() - associationStartedAt) });
         if (!association) return { kind: 'notAssociated' };
         const prepare = async (): Promise<ProjectAgentLaunchPreparation> => {
@@ -131,8 +134,9 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
         return await (input.withProjectWorkspaceSource?.(association.workspace, prepare) ?? prepare());
     } catch (error) {
         if (input.signal?.aborted) return { kind: 'refused', code: 'cancelled' };
-        if (error instanceof ProfileCatalogUnavailableError) return { kind: 'refused', code: error.code, retryable: true };
+        const failureCause = projectActionFailureCauseV1(error);
+        if (error instanceof ProfileCatalogUnavailableError) return { kind: 'refused', code: error.code, retryable: true, failureCause };
         return { kind: 'refused', code: error instanceof SavedSecretOperationAdmissionError ? 'project_environment_binding_unavailable'
-            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_workspace_unavailable' };
+            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_workspace_unavailable', failureCause };
     }
 }

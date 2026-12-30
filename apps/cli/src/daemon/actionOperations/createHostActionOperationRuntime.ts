@@ -10,6 +10,8 @@ import { MANAGED_EXEC_ACTION_ID_V1, isMachineSetupOperationActionIdV1, isOrdinar
 import type { ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import type { HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionOperationDomainRefV1, ActionOperationSnapshotV1, ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { logger } from '@/ui/logger';
@@ -183,6 +185,7 @@ export type HostActionOperationRuntime = Readonly<{
   runner: ActionOperationRunner;
   handlers: ActionOperationRpcHandlers;
   observeExecution: (request: HostActionExecutionRequest) => Promise<ActionExecuteResult>;
+  observeSignedSessionStart(binding: ExternalActionExecutionAuthorizationBindingV1, signal?: AbortSignal): Promise<ActionExecuteResult | null>;
   runActionOperation: (request: HostActionOperationRequest) => Promise<ActionExecuteResult>;
   observePluginExecution: (request: HostPluginActionExecutionRequest) => Promise<ActionExecuteResult>;
   attachOwner: (owner: ActionOperationDomainOwner) => () => void;
@@ -710,6 +713,16 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   const activity: LiveWorkProducerV1 = Object.freeze({ read: store.readLiveWork, subscribe: store.subscribe });
   return Object.freeze({ store, runner, handlers, observeExecution, runActionOperation, observePluginExecution, attachOwner, activity,
     preparePendingDeploymentObservation,
+    async observeSignedSessionStart(binding: ExternalActionExecutionAuthorizationBindingV1, signal?: AbortSignal) {
+      if (!isSessionSpawnNewActionIdV1(binding.actionId) || binding.machineId !== deps.machineId) return null;
+      const scope = { accountId: binding.accountId, machineId: binding.machineId };
+      const operation = store.findSignedSessionStart(scope, binding.requestId, binding.requestEnvelopeDigest);
+      if (!operation) return null;
+      // The signed reconnect observes the original launcher through its first input.
+      // Losing this observer only detaches its socket, just like the original caller.
+      const settled = await observeUntilCallerAbort(runner.waitForCompletion(scope, operation.operationId), signal);
+      return settled ? readActionOperationTerminalResultV1(settled) : null;
+    },
     async prepareStarterReceiptRetry(request: ProjectStarterReceiptRetryV1, context: ActionOperationRpcContext,
       accountId: string | null | undefined) {
       const scope = await resolveObservedScope(context);

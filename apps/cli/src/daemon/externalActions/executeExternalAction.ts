@@ -67,8 +67,8 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { HostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { completeActionResult, completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invokeAdmittedReviewedChild } from './managedReviewedChild';
 import { isApiTokenActionEffectWithinTargetV1, isApiTokenGrantRestrictedV1, projectApiTokenSessionSpawnAdmissionV1, readSessionPresetAcquisitionRouteV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -150,7 +150,7 @@ export type ExternalActionExecutor = Readonly<{
     context?: ActionExecutorContext,
   ) => Promise<ActionExecuteResult>;
   observeSessionBirth?: (actionInput: unknown, context: ActionExecutorContext) =>
-    Promise<SessionSpawnNewResultV1 | null>;
+    Promise<ActionExecuteResult | null>;
 }>;
 
 /**
@@ -301,7 +301,7 @@ type ExecuteExternalActionInput = Readonly<{
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
   resolveTarget: ResolveExternalActionTarget;
   executor: ExternalActionExecutor;
-  /** Only the authenticated Home transport may request this passive observation. */
+  /** Only the authenticated Home transport may ask to observe an earlier dispatch. A person's own start that was never born goes on from here. */
   observeSessionBirth?: true;
   /** The daemon's existing runtime lease owner, never chosen by the caller. */
   acquirePluginRuntimeRegistryLease?: () => Promise<PluginRuntimeRegistryLease>;
@@ -2024,11 +2024,21 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       if (input.observeSessionBirth) {
         // This request observes a previous daemon dispatch with a lost acknowledgement.
         effectMayHaveStarted = true;
-        const observed = actionId.data === 'session.spawn_new' && admittedAuthorization && originalRootCurrentness
+        const observed = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && admittedAuthorization && originalRootCurrentness
           && await originalRootCurrentness()
           ? await executor.observeSessionBirth?.(decodedInput, context) : null;
-        return observed ? completeSpawnActionResult(observed)
-          : projectUnexpectedActionFailureV1(null, envelope.data.requestId);
+        const binding = admittedAuthorization?.binding;
+        const start = readRecord(decodedInput);
+        const cause = observed?.ok === false ? observed.failureCause : undefined;
+        const canContinueBeforeBirth = cause && !('kind' in cause)
+          && cause.nativeErrorReason === SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH
+          && context.surface === 'cli' && context.authority === 'present_user'
+          && binding?.authentication.kind === 'account' && binding.accountId === binding.custodianAccountId
+          && projectPresentSessionSpawnFirstInputCreationTagV1(decodedInput, binding.requestId) !== undefined
+          && readRecord(start.directory).kind === 'path' && !readRecord(start.sessionPlacement).configuredSandbox;
+        if (!canContinueBeforeBirth) return observed ?? projectUnexpectedActionFailureV1(null, envelope.data.requestId);
+        // Settings preparation can lose its socket before action admission. Use the
+        // original signed input so the ordinary creation and send owners coalesce it.
       }
       if (!logsOperands.resourceContinuation) {
         const execute = (value: unknown, executionContext: ActionExecutorContext) => {

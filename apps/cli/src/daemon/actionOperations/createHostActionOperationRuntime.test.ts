@@ -1688,6 +1688,40 @@ describe('finite host operation custody', () => {
     expect(runtime.store.get({ accountId: 'requester', machineId: 'guest' }, 'settling-spawn-operation'))
       .toMatchObject({ state: 'succeeded', result: { type: 'success', sessionId: 'created-session' } });
   });
+  it('lets a reconnected Home observe the original signed start through first-input submission', async () => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester' });
+    const binding = { accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: 'home',
+      principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'plain',
+      installationId: 'installation', actionId: 'session.spawn_new', requestId: 'reconnecting-start',
+      target: { kind: 'machine', machineId: 'guest' }, machineId: 'guest', requestEnvelopeDigest: 'a'.repeat(43) } as const;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-proof', binding });
+    const admitted = createDeferred<void>();
+    const release = createDeferred<void>();
+    const originalSocket = new AbortController();
+    const finish = { ok: true as const, result: { type: 'success', disposition: 'created', sessionId: 'committed-session',
+      executionTarget: { serverId: 'home', machineId: 'guest' }, organizationPlacement: { sectionId: null, tagIds: [] },
+      initialInput: { status: 'accepted', localId: 'original-first-input' } } };
+    const launch = vi.fn(async () => { admitted.resolve(); await release.promise; return finish; });
+    const original = runtime.observeExecution({ actionId: 'session.spawn_new', actionRequestId: binding.requestId,
+      input: createPreparedSessionStart(binding.requestId), execute: launch,
+      rpcContext: { signal: originalSocket.signal, externalActionExecutionAuthorization: authorization } });
+    try {
+      await admitted.promise;
+      originalSocket.abort();
+      await expect(original).rejects.toHaveProperty('name', 'AbortError');
+      expect(await runtime.observeSignedSessionStart({ ...binding, requestEnvelopeDigest: 'b'.repeat(43) })).toBeNull();
+      expect(await runtime.observeSignedSessionStart({ ...binding, accountId: 'other-person' })).toBeNull();
+      const newSocket = new AbortController();
+      const detached = runtime.observeSignedSessionStart(binding, newSocket.signal);
+      newSocket.abort();
+      await expect(detached).rejects.toHaveProperty('name', 'AbortError');
+      const observer = runtime.observeSignedSessionStart(binding);
+      release.resolve();
+      await expect(observer).resolves.toEqual(finish);
+      await expect(runtime.observeSignedSessionStart(binding)).resolves.toEqual(finish);
+      expect(launch).toHaveBeenCalledTimes(1);
+    } finally { release.resolve(); await original.catch(() => undefined); }
+  });
   it('propagates a terminal-only pre-acceptance failure without creating an orphan rejected observer', async () => {
     const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester',
       generateOperationId: () => 'precommit-failure' });

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -88,6 +89,39 @@ describe('bootstrapAccountSettingsContext', () => {
 
   beforeEach(() => {
     resetInMemoryAccountSettingsContextForTests();
+  });
+
+  it('keeps a hosted Session waiting for its admitted Settings version across Home reconnect', async () => {
+    let state: ManagedConnectionState = { phase: 'online', reason: null, attempt: 0, nextRetryAt: null,
+      lastConnectedAt: 1, lastDisconnectedAt: null, lastErrorMessage: null };
+    const listeners = new Set<(value: ManagedConnectionState) => void>();
+    const controller = new AbortController();
+    const disconnected = Promise.withResolvers<void>();
+    const fetchFromServer = vi.fn(async () => ({ settingsContent: { t: 'plain' as const, v: { themePreference: 'dark' } }, settingsVersion: 4 }));
+    fetchFromServer.mockImplementationOnce(async () => {
+      state = { ...state, phase: 'offline', reason: 'transport_disconnect', lastDisconnectedAt: 2 };
+      for (const listener of listeners) listener(state);
+      disconnected.resolve();
+      throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    });
+    const input = { credentials: createTokenOnlyCredentialsStub('startup-outage'), publication: 'invocation' as const,
+      minSettingsVersion: 4, refresh: 'force' as const, honorAccountSettingsModeEnv: false,
+      expectedAccountEncryptionMode: 'plain' as const, signal: controller.signal,
+      homeConnection: { read: () => state, subscribe(listener: (value: ManagedConnectionState) => void) {
+        listeners.add(listener);
+        listener(state);
+        return () => { listeners.delete(listener); };
+      } },
+      deps: { resolveCachePath: () => '/tmp/startup-settings-outage.cache', readCache: async () => null,
+        writeCache: async () => {}, fetchFromServer } };
+    const starting = bootstrapAccountSettingsContext(input);
+    try {
+      await Promise.race([disconnected.promise, starting.then(() => { throw new Error('The required Settings read never started'); })]);
+      state = { ...state, phase: 'online', reason: null, lastConnectedAt: 3 };
+      for (const listener of listeners) listener(state);
+      await expect(starting).resolves.toMatchObject({ source: 'network', settingsVersion: 4, settings: { themePreference: 'dark' } });
+      expect(fetchFromServer).toHaveBeenCalledTimes(2);
+    } finally { controller.abort(); }
   });
 
   it('uses each hosted Session bootstrap mode instead of the host mode', async () => {

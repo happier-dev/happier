@@ -18,6 +18,8 @@ import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExi
 import { appendBoundedChildStderr, buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { logger } from '@/ui/logger';
+import { readAfterHomeReconnect } from '@/api/client/retryHomeOperation';
+import { classifyPendingActivationSpawnResult } from '@/daemon/sessions/activatePendingInactiveSession';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
 describe('native startup failure cause retention', () => {
@@ -273,4 +275,28 @@ it('keeps ordinary MCP runtime failures and retryable Home preparation on their 
     expect(readSessionPreparationFailureDiagnostic(new McpServerCatalogUnavailableError('redaction-sentinel'))).toEqual({
         originalCode: 'mcp_catalog_unavailable', contextSource: 'unknown', reason: 'unknown',
     });
+});
+
+it('leaves the first input waiting when the admitted runner loses its Home before registration', async () => {
+    const home = { read: () => ({ phase: 'online' } as const), subscribe: (listener: (state: { phase: 'shutting_down' }) => void) => {
+        listener({ phase: 'shutting_down' });
+        return () => {};
+    } };
+    const reset = Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+    const error = await readAfterHomeReconnect(home, new AbortController().signal, async () => { throw reset; })
+        .catch((cause: unknown) => cause);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const file = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+    try {
+        const exitCode = reportSessionRunnerFailure(error);
+        const capture = appendBoundedChildStderr({ head: '', tail: '' }, consoleError.mock.calls.flat().join('\n'));
+        const launch = buildChildExitBeforeWebhookFailure({ pid: 1234, code: exitCode, signal: null, failureCause: capture.failureCause });
+        expect(classifyPendingActivationSpawnResult(launch, 'session')).toEqual({ status: 'not-needed', reason: 'spawn-retryable' });
+        expect(launch.errorDetail.failureCause?.actionCause?.errorCode).toBe('ECONNRESET');
+    } finally {
+        consoleError.mockRestore();
+        file.mockRestore();
+        fatal.mockRestore();
+    }
 });

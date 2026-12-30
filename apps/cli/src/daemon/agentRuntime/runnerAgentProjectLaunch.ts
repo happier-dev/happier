@@ -130,6 +130,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     /** The native invocation's already-qualified installed Account Agent.
      * This is not a substitute for unknown or unrecovered private birth. */
     resolveInstalledAccountRuntime?: (signal: AbortSignal) => Promise<ProjectFiniteActionRuntime | null>;
+    readInstalledHomeConnection?: () => Parameters<typeof createProjectAgentNativeLaunchOwner>[0]['homeConnection'];
 }>) {
     let owner: ReturnType<typeof createProjectAgentNativeLaunchOwner> | undefined;
     let readGitIdentity: (() => Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>) | undefined;
@@ -247,12 +248,14 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             if (!input.operation && input.executionRun) runSetup = retainRunSetup({ runId: input.executionRun.runId,
                 control: input.executionRun, signal: input.signal, runtime, ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
             const operation = input.operation ?? runSetup?.context;
+            const homeConnection = installedAccount && input.followsSessionTurns ? input.readInstalledHomeConnection?.() : undefined;
             owner = createProjectAgentNativeLaunchOwner({ runtime: { ...runtime, isCurrent: async () => {
                 await assertCurrent();
                 const current = !runtime.isCurrent || await observe('runtime_currentness', () => runtime.isCurrent!());
                 await assertCurrent();
                 return current;
             } }, ingress, cwd: input.cwd,
+                homeConnection,
                 ...(input.followsSessionTurns ? { allowMissingProjectInputsForAgent: true } : {}),
                 ...(input.setupAutostart ? { setupAutostart: input.setupAutostart } : {}),
                 ...(operation ? { operation } : {}),
@@ -272,7 +275,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                         // ambient settings source, or manufacture Session birth.
                         installedSecretOperation ??= runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, async () => {
                             const credentials = installedCredentials;
-                            const snapshot = await bootstrapAccountSettingsContext({ credentials, signal,
+                            const snapshot = await bootstrapAccountSettingsContext({ credentials, signal, homeConnection,
                                 mode: 'blocking', publication: 'invocation', honorAccountSettingsModeEnv: false });
                             await assertCurrent();
                             if (runtime.isCurrent && !await runtime.isCurrent()) return unavailable('project_requester_credentials_unavailable', 'requester_not_current');

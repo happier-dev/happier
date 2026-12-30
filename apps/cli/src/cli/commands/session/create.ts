@@ -7,6 +7,7 @@ import {
   readSessionSpawnNewActionResultV1,
   type SessionSpawnNewInitialInputDispositionV1,
   SessionSpawnNewMachineActionResultV1Schema,
+  SessionSpawnNewResultV1Schema,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invalidCommandArguments, hasFlag } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, writeJsonStdout, writeLineAndWaitForStdout } from '@/cli/output/jsonEnvelope';
@@ -29,6 +30,8 @@ import {
 import { cmd, fail } from '@happier-dev/cli-common/output';
 import { logger } from '@/ui/logger';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
+import { formatUnsentSessionMessage } from '@/cli/sendTypedSessionInput';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 
 const SESSION_CREATE_USAGE = `Usage: ${SESSION_HELP_LINES.create}`;
 
@@ -235,7 +238,17 @@ export async function cmdSessionCreate(
   const result = normalizeActionExecuteResult(actionRes, { modelId: spawnRequest.modelId });
   if (!result.ok) {
     const isAmbiguousSpawn = hasSpawnNonce(result.details);
-    const failure = projectCliActionFailure(result);
+    const spawnFailure = SessionSpawnNewResultV1Schema.safeParse(result.details).data;
+    const launchError = spawnFailure?.type === 'error' && 'launchError' in spawnFailure
+      ? spawnFailure.launchError : undefined;
+    const committedSession = spawnRequest.initialInput && launchError?.code === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+      && spawnFailure && 'sessionId' in spawnFailure ? spawnFailure.sessionId : undefined;
+    const projectedFailure = projectCliActionFailure(result);
+    const failure = committedSession && launchError ? {
+      ...projectedFailure,
+      sessionId: committedSession,
+      message: formatUnsentSessionMessage(committedSession, launchError.message),
+    } : projectedFailure;
     if (structuredCreationOutput) {
       await printJsonEnvelope({
         ok: false,

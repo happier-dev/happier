@@ -407,6 +407,9 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           ...(profileAgentId ? { agentId: profileAgentId } : {}),
           credentials,
           mode: accountSettingsBootstrapMode,
+          ...(hostedScope?.end && startedBy === 'daemon' && !requester
+            ? { homeConnection: hostedScope.installedHomeConnection ?? null, signal: hostedScope.startupStop.signal }
+            : {}),
           refresh: resolveSessionStartAccountSettingsRefreshMode({
             mode: accountSettingsBootstrapMode,
             refreshRequested: parsed.refreshSettings,
@@ -1212,6 +1215,10 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       }
     } catch (error) {
       if (error === foregroundHandoffComplete) return;
+      if (hostedScope?.end && hostedScope.startupStop.signal.aborted && !hostedScope.failureCause) {
+        endSessionCommand(0);
+        return;
+      }
       const { reportSessionRunnerFailure } = await import('./resolveSessionRunnerFailureExitCode');
       const exitCode = reportSessionRunnerFailure(error);
       let rawLines: readonly string[];

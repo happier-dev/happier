@@ -11,6 +11,7 @@ import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -269,7 +270,7 @@ describe('executeExternalAction', () => {
     }
   });
 
-  it.each(['committed', 'missing', 'rotated', 'current'] as const)('uses the managed start birth observation without running the original Action again (%s)', async birth => {
+  it.each(['committed', 'missing', 'rotated', 'current', 'cli-before-birth', 'cli-committed'] as const)('settles a reconnected start against the original creation (%s)', async birth => {
     const actionId = 'session.spawn_new';
     const target = { kind: 'machine', machineId: 'managed-guest' } as const;
     const authentication = { kind: 'account', tokenEpoch: 1 } as const;
@@ -279,8 +280,10 @@ describe('executeExternalAction', () => {
     const material = { type: 'dataKey', machineKey: new Uint8Array(32).fill(17) } as const;
     const currentMaterial = { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(58) } as const;
     const requestMaterial = birth === 'current' ? currentMaterial : material;
-    const spawn = { executionTarget: { serverId: binding.serverIdentityId, machineId: target.machineId },
-      directory: { kind: 'managed' as const }, agentTarget: { kind: 'agent' as const,
+    const cliStart = birth === 'cli-before-birth' || birth === 'cli-committed';
+    const spawn = { ...(cliStart ? { initialInput: { text: 'send once' } } : {}),
+      executionTarget: { serverId: binding.serverIdentityId, machineId: target.machineId },
+      directory: cliStart ? { kind: 'path' as const, path: '/work' } : { kind: 'managed' as const }, agentTarget: { kind: 'agent' as const,
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
     const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: birth === 'current' ? 1 : null }),
       binding, material: requestMaterial, input: spawn, randomBytes: tweetnacl.randomBytes,
@@ -292,15 +295,16 @@ describe('executeExternalAction', () => {
       installationId: 'installation', admittedMachineRole: 'manage', accountEncryptionMode: 'e2ee',
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } });
-    const effects = vi.fn(async () => ({ ok: true as const, result: SESSION_SPAWN_PENDING_RESULT }));
     const persistedResult = { type: 'success', disposition: 'rejoined', sessionId: 'committed-session',
       executionTarget: spawn.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
       initialInput: { status: 'notRequested' } } satisfies SessionSpawnNewResultV1;
+    const startResult = { ...persistedResult, initialInput: { status: 'accepted', localId: 'first-input' } } satisfies SessionSpawnNewResultV1;
+    const effects = vi.fn(async () => completeSpawnActionResult(startResult));
     const missing = { type: 'error', code: 'spawn_failed', retryable: true,
       failureCause: { phase: 'session.creation', errorClass: 'Error', errorCode: 'spawn_failed',
         nativeErrorReason: 'daemon_reconnected_before_session_birth_confirmed', httpStatus: null } } satisfies SessionSpawnNewResultV1;
-    const committed = birth === 'committed' || birth === 'current';
-    const observeSessionBirth = vi.fn(async () => committed ? persistedResult : missing);
+    const committed = birth === 'committed' || birth === 'current' || birth === 'cli-committed';
+    const observeSessionBirth = vi.fn(async () => completeSpawnActionResult(committed ? persistedResult : missing));
     const executor = { execute: effects, observeSessionBirth };
     const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, principal: account,
       currentMachineId: target.machineId, currentAccountId: account.accountId, currentInstallationId: 'installation',
@@ -311,8 +315,16 @@ describe('executeExternalAction', () => {
         material: birth === 'rotated'
           ? { ...material, predecessorReadOnly: true, contentRoot: currentMaterial.contentRoot } : requestMaterial }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
-      observeSessionBirth: true,
+      observeSessionBirth: true, ...(cliStart ? { surface: 'cli' as const } : {}),
     });
+    if (birth === 'cli-before-birth') {
+      expect(effects).toHaveBeenCalledTimes(1);
+      expect(effects).toHaveBeenCalledWith(actionId, expect.objectContaining({ initialInput: { text: 'send once' } }),
+        expect.objectContaining({ actionRequestId: binding.requestId }));
+      expect(result.kind === 'response' && openExternalActionResponseV2({ envelope: result.response,
+        request: envelope, binding, material: requestMaterial })).toMatchObject(completeSpawnActionResult(startResult));
+      return;
+    }
     expect(effects).not.toHaveBeenCalled();
     if (birth === 'rotated') {
       expect(observeSessionBirth).not.toHaveBeenCalled();

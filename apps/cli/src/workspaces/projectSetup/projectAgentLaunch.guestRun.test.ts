@@ -1,5 +1,7 @@
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openProjectRequestSetupsV1, readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
@@ -11,6 +13,70 @@ import { prepareProjectAgentLaunch } from './projectAgentLaunch';
 afterEach(() => { vi.restoreAllMocks(); });
 
 const row = (id: string, machineId: string, rootPath: string) => ({ id, serverId: 'home-a', machineId, rootPath, createdAtMs: 1, projectKey: `project-${id}` });
+
+function startupHome(token: string) {
+  const rows = mockProjectAccountRowsHttpBoundary([]);
+  let state: ManagedConnectionState = { phase: 'online', reason: null, attempt: 0, nextRetryAt: null,
+    lastConnectedAt: 1, lastDisconnectedAt: null, lastErrorMessage: null };
+  const listeners = new Set<(value: ManagedConnectionState) => void>();
+  const setState = (next: ManagedConnectionState) => {
+    state = next;
+    for (const listener of listeners) listener(next);
+  };
+  const controller = new AbortController();
+  const input = { cwd: '/work/start', machineId: 'machine-a', serverId: 'home-a', serverHttpBaseUrl: 'https://home.example',
+    account: { credentials: { token, encryption: null } }, signal: controller.signal,
+    homeConnection: {
+      read: () => state,
+      subscribe(listener: (value: ManagedConnectionState) => void) {
+        listeners.add(listener);
+        listener(state);
+        return () => { listeners.delete(listener); };
+      },
+    } };
+  return { rows, input, controller,
+    disconnect: () => setState({ ...state, phase: 'offline', reason: 'transport_disconnect', lastDisconnectedAt: 2 }),
+    reconnect: () => setState({ ...state, phase: 'online', reason: null, lastConnectedAt: 3 }),
+  };
+}
+
+it.each(['Project rows', 'Account encryption mode'] as const)('continues a start after losing Home during %s', async cut => {
+  const home = startupHome(`startup-${cut}`);
+  const disconnected = Promise.withResolvers<void>();
+  const request = cut === 'Project rows' ? home.rows : vi.mocked(axios.get);
+  request.mockImplementationOnce(async () => {
+    home.disconnect();
+    disconnected.resolve();
+    throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+  });
+  const launched = prepareProjectAgentLaunch(home.input);
+  await Promise.race([disconnected.promise, launched.then(outcome => { throw new Error(JSON.stringify(outcome)); })]);
+  home.reconnect();
+  await expect(launched).resolves.toEqual({ kind: 'notAssociated' });
+});
+
+it('returns the original Home refusal when Project rows are denied', async () => {
+  const home = startupHome('startup-refusal');
+  home.rows.mockResolvedValueOnce({ status: 403, data: { error: 'credential_scope_denied', authorizationRefusal: 'verification_purpose' } });
+  await expect(prepareProjectAgentLaunch(home.input)).resolves.toMatchObject({ kind: 'refused', code: 'credential_scope_denied',
+    failureCause: { phase: 'project_rows.read', httpStatus: 403, errorCode: 'credential_scope_denied', nativeErrorReason: 'verification_purpose' } });
+});
+
+it('keeps the start pending while Home is away and settles on Stop', async () => {
+  const home = startupHome('startup-stopped');
+  const disconnected = Promise.withResolvers<void>();
+  home.rows.mockImplementationOnce(async () => {
+    home.disconnect();
+    disconnected.resolve();
+    throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+  });
+  const launched = prepareProjectAgentLaunch(home.input);
+  await Promise.race([disconnected.promise, launched.then(outcome => { throw new Error(JSON.stringify(outcome)); })]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  home.controller.abort();
+  await expect(launched).resolves.toEqual({ kind: 'refused', code: 'cancelled' });
+  expect(home.rows).toHaveBeenCalledTimes(1);
+});
 
 it.each(['a folder of its own', 'a folder they set up themselves', 'a folder whose setup their device couldn\'t open', 'a folder that is no Project of theirs'] as const)('starts a background Run of an encrypted guest on a shared computer in %s', async folder => {
   await withTempDir('guest-run-project-', async rootPath => {

@@ -2064,10 +2064,15 @@ resolveServerFeaturesSnapshot?: () =>
         return prepared ?? { kind: 'settled', result };
       },
       observeSessionBirth: async (actionInput, context) => {
+        const authorization = context.externalActionExecutionAuthorization;
+        const observed = authorization && await params.getApiMachineForSessions()
+          ?.observeSignedSessionStart(authorization.binding, context.signal);
+        if (observed) return observed;
         const { observeExternalSessionBirth } = await import('@/session/creation/observeExternalSessionBirth');
-        return runWithServerHttpBaseUrl(requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
+        const birth = await runWithServerHttpBaseUrl(requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
           () => observeExternalSessionBirth({ credentials: projectInstalledCredentialsForCall(custodyCredentials,
-            context?.externalActionExecutionAuthorization), actionInput, context }));
+            authorization), actionInput, context }));
+        return birth ? completeSpawnActionResult(birth) : null;
       },
       // Keep the private operand on its existing continuation owner, with the same
       // captured Home, native dependencies and requester lifetime as ordinary admission.

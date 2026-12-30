@@ -1,8 +1,11 @@
-import { setTimeout as delay } from 'node:timers/promises';
+import { DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionState } from '@happier-dev/connection-supervisor';
 
-import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 
 import { classifyServerEndpointError, type ServerEndpointErrorClassification } from '@/api/client/classifyServerEndpointError';
+import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 
 export type HomeOperationRetry = Readonly<{
   deadlineMs: number;
@@ -17,6 +20,95 @@ export const TERMINAL_AUTH_POLL_INTERVAL_MS = 1000;
 export function isRetryableHomeOperationError(error: unknown): boolean {
   const failure = classifyServerEndpointError(error);
   return failure.retryable && failure.kind !== 'generation_conflict';
+}
+
+type HomeReadConnectionState = Pick<ManagedConnectionState, 'phase' | 'failure'> & Readonly<{
+  lastConnectedAt?: unknown;
+}>;
+
+export type HomeReadConnection = Readonly<{
+  read(): HomeReadConnectionState;
+  subscribe(listener: (state: HomeReadConnectionState) => void): () => void;
+}>;
+
+const STARTUP_HOME_READ_PHASE = 'session.home.read';
+
+export class SessionStartupHomeReadInterruptedError extends Error {
+  readonly failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']>;
+
+  constructor(cause: unknown) {
+    super('Agent startup transport failed', { cause });
+    this.failureCause = {
+      code: 'agent_startup_transport_failed',
+      phase: 'client_start',
+      failureReason: 'unknown',
+      retryable: true,
+      actionCause: projectActionFailureCauseV1(cause, STARTUP_HOME_READ_PHASE),
+    };
+  }
+}
+
+export function isInterruptedSessionStartupHomeRead(cause: SessionRuntimeIssueV1['failureCause']): boolean {
+  return cause?.actionCause?.phase === STARTUP_HOME_READ_PHASE && cause.retryable === true;
+}
+
+async function waitForHomeRetry(waitMs: number, signal?: AbortSignal): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const elapsed = new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs); });
+  try {
+    await (signal ? waitForObservation(elapsed, signal) : elapsed);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A repeatable startup read follows its Home connection, with backoff for HTTP-only interruptions. */
+export async function readAfterHomeReconnect<T>(home: HomeReadConnection | null | undefined, signal: AbortSignal | undefined,
+  operation: () => Promise<T>): Promise<T> {
+  if (home === undefined || !signal) return await operation();
+  while (true) {
+    signal.throwIfAborted();
+    const observed = home?.read();
+    try {
+      return await operation();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof SavedHttpHomeUnavailableError) {
+        if (error.readiness.status !== 'server_unreachable' || error.readiness.failure?.retryable === false) throw error;
+      } else {
+        const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+        if (kind !== 'network' && kind !== 'timeout') throw error;
+      }
+      if (!home || !observed) throw new SessionStartupHomeReadInterruptedError(error);
+      const reconnect = Promise.withResolvers<void>();
+      const onlineBackoff = new AbortController();
+      const onSameConnection = (state: HomeReadConnectionState) => state.phase === 'online'
+        && observed.phase === 'online' && state.lastConnectedAt === observed.lastConnectedAt;
+      const unsubscribe = home.subscribe(state => {
+        if (!onSameConnection(state)) onlineBackoff.abort();
+        if (state.phase === 'auth_failed' || state.phase === 'shutting_down' || state.phase === 'idle'
+          || (state.phase === 'offline' && state.failure?.retryable === false)) {
+          reconnect.reject(state.failure?.retryable === false || state.phase === 'auth_failed'
+            ? (state.failure ? Object.assign(new Error(state.failure.code), state.failure) : error)
+            : new SessionStartupHomeReadInterruptedError(error));
+        } else if (state.phase === 'online' && onlineBackoff.signal.aborted) {
+          reconnect.resolve();
+        }
+      });
+      try {
+        if (!onlineBackoff.signal.aborted && onSameConnection(home.read())) {
+          void waitForHomeRetry(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs, onlineBackoff.signal).then(
+            () => { if (!onlineBackoff.signal.aborted) reconnect.resolve(); },
+            error => { if (!onlineBackoff.signal.aborted) reconnect.reject(error); },
+          );
+        }
+        await waitForObservation(reconnect.promise, signal);
+      } finally {
+        onlineBackoff.abort();
+        unsubscribe();
+      }
+    }
+  }
 }
 
 /** Only repeatable Home work belongs here; never replay a one-shot claim or native effect. */
@@ -43,13 +135,7 @@ export async function retryHomeOperation<T>(
       const waitMs = failure.kind === 'rate_limited' && failure.retryAfterMs !== undefined
         ? retryDelayMs + Math.floor(retryDelayMs * DEFAULT_MANAGED_CONNECTION_POLICY.jitterRatio * Math.random())
         : retryDelayMs;
-      try {
-        await delay(remainingMs === undefined ? waitMs : Math.min(waitMs, remainingMs), undefined,
-          { signal: lifetime.signal });
-      } catch (waitError) {
-        lifetime.signal?.throwIfAborted();
-        throw waitError;
-      }
+      await waitForHomeRetry(remainingMs === undefined ? waitMs : Math.min(waitMs, remainingMs), lifetime.signal);
       lifetime.signal?.throwIfAborted();
       // Preserve the last Home failure when its existing lifetime runs out.
       if (lifetime.deadlineMs !== undefined && Date.now() >= lifetime.deadlineMs) throw error;

@@ -1,9 +1,84 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
-import { retryHomeOperation } from './retryHomeOperation';
+import { readAfterHomeReconnect, retryHomeOperation, type HomeReadConnection } from './retryHomeOperation';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function homeConnection() {
+  type State = ReturnType<HomeReadConnection['read']>;
+  let state: State = { phase: 'online', lastConnectedAt: 1 };
+  const listeners = new Set<(state: State) => void>();
+  const connection: HomeReadConnection = {
+    read: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      listener(state);
+      return () => listeners.delete(listener);
+    },
+  };
+  return {
+    connection,
+    change(next: State) {
+      state = next;
+      for (const listener of listeners) listener(next);
+    },
+  };
+}
+
+describe('startup Home read recovery', () => {
+  const backoffMs = DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs;
+  const reset = Object.assign(new Error('HTTP connection reset'), { code: 'ECONNRESET' });
+
+  it('retries a reset after the existing backoff when the socket stays online', async () => {
+    vi.useFakeTimers();
+    const home = homeConnection();
+    const controller = new AbortController();
+    const read = vi.fn().mockRejectedValueOnce(reset).mockResolvedValue('ready');
+    const result = readAfterHomeReconnect(home.connection, controller.signal, read);
+    void result.catch(() => {});
+    try {
+      await vi.advanceTimersByTimeAsync(backoffMs - 1);
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledTimes(2);
+      await expect(result).resolves.toBe('ready');
+    } finally {
+      controller.abort();
+      await result.catch(() => {});
+    }
+  });
+
+  it('backs off persistent HTTP resets, waits through an offline transition, and stops on cancellation', async () => {
+    vi.useFakeTimers();
+    const home = homeConnection();
+    const controller = new AbortController();
+    const read = vi.fn().mockRejectedValue(reset);
+    const result = readAfterHomeReconnect(home.connection, controller.signal, read);
+    void result.catch(() => {});
+    try {
+      await vi.advanceTimersByTimeAsync(backoffMs * 2);
+      expect(read).toHaveBeenCalledTimes(3);
+      home.change({ phase: 'offline' });
+      await vi.advanceTimersByTimeAsync(backoffMs * 2);
+      expect(read).toHaveBeenCalledTimes(3);
+      home.change({ phase: 'online', lastConnectedAt: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(4);
+      controller.abort();
+      await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(backoffMs * 2);
+      expect(read).toHaveBeenCalledTimes(4);
+    } finally {
+      controller.abort();
+      await result.catch(() => {});
+    }
+  });
+});
 
 describe('post-claim Home recovery', () => {
   it('redelivers repeatable work until success within a cancellable operation without a separate deadline', async () => {

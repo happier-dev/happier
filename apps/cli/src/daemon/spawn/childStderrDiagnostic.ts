@@ -2,6 +2,7 @@ import { trimBugReportTextHeadToMaxBytes, trimBugReportTextToMaxBytes } from '@h
 import { projectProviderSessionFailureCause, readSessionPreparationFailureCode, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isSessionSpawnBrokerUnavailable, SESSION_SPAWN_CHILD_STDERR_MAX_BYTES, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { sanitizeConnectedServiceDiagnosticString } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
+import { isInterruptedSessionStartupHomeRead } from '@/api/client/retryHomeOperation';
 import { omitSessionRunnerFailureCauseRecords, readSessionRunnerFailureCause, SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import type { ChildExit } from '../sessions/onChildExited';
 
@@ -77,7 +78,7 @@ export function buildChildExitBeforeWebhookFailure(
     ...(cause ? { cause } : {}),
   };
   let failureCause = input.failureCause;
-  if ((input.code === null ? input.signal !== null : input.code !== 0)
+  if (!isInterruptedSessionStartupHomeRead(failureCause) && (input.code === null ? input.signal !== null : input.code !== 0)
     && !failureCause?.providerErrorMessage
     && (!failureCause || failureCause.phase === 'client_start' || failureCause.phase === 'authentication')) {
     const tail = sanitizeChildStderrTail(omitSessionRunnerFailureCauseRecords(input.stderrTail ?? ''), sanitizeDiagnosticText);
@@ -102,6 +103,10 @@ export function buildChildExitBeforeWebhookFailure(
     message, childExit,
     ...(failureCause ? { failureCause } : {}),
   } satisfies SessionSpawnLaunchErrorV1;
+  if (isInterruptedSessionStartupHomeRead(failureCause)) {
+    return { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      runtimeFailureReason: 'transport_unavailable' as const, errorMessage: message, errorDetail };
+  }
   const failureWithTypedCause = { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
     errorMessage: message, errorDetail: { ...errorDetail, code: input.failureCause?.code ?? errorDetail.code } };
   // Keep the existing broker classifier authoritative for Pending recovery,

@@ -1795,6 +1795,16 @@ async function createSpawnedSessionInTransportScope(
   const directSessionId = typeof spawnResponseRecord?.sessionId === 'string'
     ? spawnResponseRecord.sessionId.trim()
     : '';
+  if (spawnResponseRecord?.type === 'error'
+    && spawnResponseRecord.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT && directSessionId) {
+    // The launcher has already confirmed birth and the ready wait has ended.
+    // First input belongs to this caller and has not been submitted yet.
+    const settled = await awaitSpawnedSessionId({ result: spawnResponse, spawnNonce, resolveSpawnSessionByNonce });
+    if (settled.type === 'error') {
+      throw createCodedError(settled.errorMessage, settled.errorCode,
+        { sessionId: directSessionId, spawnResponse: settled });
+    }
+  }
   const acceptedWithoutSessionId = isAcceptedPendingSpawn(spawnResponse)
     || isTransientSpawnFailure(spawnResponse)
     || (spawnResponseRecord?.type === 'success' && !directSessionId);

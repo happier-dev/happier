@@ -1697,6 +1697,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   throw new PluginError({ code: 'project_requester_credentials_unavailable', message: 'Run controller custody is unavailable' });
                 }
                 let installedAccountRuntime: Awaited<ReturnType<ApiMachineClient['resolveProjectFiniteRuntime']>> = null;
+                let installedHomeConnection: ApiMachineClient['homeReadConnection'] | undefined;
                 const scoped = tracked.scopedSessionRequester;
                 const callRunControl = async (method: string) => {
                   if (requester && !await requester.isCurrent()) throw new PluginError({
@@ -1767,6 +1768,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     ...(invocationContext.secretReferenceOverlay ? { secretReferenceOverlay: invocationContext.secretReferenceOverlay } : {}),
                   },
                   isCurrent: () => authorizeOperation(undefined, { recordRefusal: true }),
+                  readInstalledHomeConnection: () => installedHomeConnection,
                   ...(!requester ? { resolveInstalledAccountRuntime: async (requestSignal: AbortSignal) => {
                     const refuse = (reason: 'requester_unknown' | 'requester_separated' | 'machine_client_unavailable'
                       | 'finite_runtime_unavailable' | 'account_mismatch' | 'machine_mismatch'): null => {
@@ -1784,6 +1786,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     if (runtime.accountId !== identity.requester.accountId) return refuse('account_mismatch');
                     if (runtime.machineId !== identity.requester.machineId) return refuse('machine_mismatch');
                     installedAccountRuntime = { ...runtime, requesterIdentity: identity };
+                    installedHomeConnection = machine.homeReadConnection;
                     return installedAccountRuntime;
                   } } : {}),
                   resolveRuntime: async ingress => {

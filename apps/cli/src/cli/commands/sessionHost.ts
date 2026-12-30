@@ -74,6 +74,10 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
           if (!sessionStart || bindInstalledAccountContact(sessionStart.credentials.token)) await dispatch(sessionStart);
         };
         const release = launch.account && credentials ? accountCurrentness.attach(launch.account, credentials) : undefined;
+        const scope = readHostedSessionScope();
+        if (scope && launch.account && credentials && release) {
+          scope.installedHomeConnection = accountCurrentness.installedHomeConnection(launch.account, credentials);
+        }
         try {
           await homeFeatures.run(configuration.activeServerId, resolveServerHttpBaseUrl(), () =>
             accountCurrentness.withProtectedCustody(async () => {

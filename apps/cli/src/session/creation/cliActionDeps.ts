@@ -2056,6 +2056,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (code === 'creation_conflict' || hasSessionCreationCorrespondenceConflictDetail(error)) {
           return { type: 'error', code: 'creation_conflict', retryable: false };
         }
+        if (code === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+          && spawnResponse.type === 'error' && spawnResponse.errorCode === code && typeof sessionId === 'string') {
+          // The launcher settled after birth and before handing off the first input.
+          return projectSessionSpawnFailure({ errorCode: code, errorMessage: readRecord(error).message, sessionId });
+        }
         if (launchUncertain) {
           return {
             type: 'pending',
