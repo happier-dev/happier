@@ -12,6 +12,11 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { buildViewCheckCondition, type CheckPreview, type CheckSource, type NumericCheckSource, type QualifiedCheckSource, type ViewCheckSource } from './viewCheck';
 
+type CheckPreviewUnavailableReason = Extract<
+    ReturnType<typeof WorkflowAnomalyBacktestResultV1Schema.parse>,
+    { kind: 'unavailable' }
+>['reason'];
+
 /** What the window knows of a View: where its numbers come from, and the numbers themselves once they are read. */
 export type CheckPreviewRead<Source extends CheckSource = CheckSource> = Readonly<{
     source: Source | null;
@@ -23,7 +28,7 @@ export type CheckPreviewRead<Source extends CheckSource = CheckSource> = Readonl
     | Readonly<{ kind: 'ready'; preview: CheckPreview }>
     /** The View has no number over time: no retry changes that. */
     | Readonly<{ kind: 'no_numbers' }>
-    | Readonly<{ kind: 'failed'; message: string | null }>);
+    | Readonly<{ kind: 'failed'; message: string | null; reason?: CheckPreviewUnavailableReason }>);
 
 const LOADING = { kind: 'loading', source: null, machineId: null, homeCanLook: false } as const;
 /** A View whose saved query names no period and number to follow. */
@@ -81,7 +86,9 @@ export function useCheckPreview(selection: string | QualifiedCheckSource, lifeti
                 known.homeCanLook = await homeCanLook;
                 settle(result.kind === 'available'
                     ? { ...known, kind: 'ready', preview: { series: result.source, previewRange: result.previewRange } }
-                    : { ...known, ...(WITHOUT_NUMBERS.has(result.reason) ? { kind: 'no_numbers' } : { kind: 'failed', message: null }) });
+                    : { ...known, ...(WITHOUT_NUMBERS.has(result.reason)
+                        ? { kind: 'no_numbers' }
+                        : { kind: 'failed', message: null, reason: result.reason }) });
             } catch (error) {
                 known.homeCanLook = await homeCanLook;
                 settle({ ...known, ...(error instanceof WorkflowActionError && error.code && WITHOUT_NUMBERS.has(error.code)

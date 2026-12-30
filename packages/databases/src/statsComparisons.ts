@@ -1,9 +1,52 @@
 import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
-import type { DatabaseStatsCounterSampleV1, DatabaseStatsCounterComparisonV1, DatabaseStatsReasonV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseStatsCounterSampleV1, DatabaseStatsCounterComparisonV1, DatabaseStatsObservationV1, DatabaseStatsReasonV1 } from '@happier-dev/plugin-sdk/database';
+
+/** Retain only the counters and reset evidence of the statements the person selected. */
+export function projectDatabaseStatsCounterSampleV1(
+    observation: Extract<DatabaseStatsObservationV1, { status: 'available'; group: 'statements' }>,
+    statementKeys: readonly string[],
+): DatabaseStatsCounterSampleV1 {
+    const selected = new Set(statementKeys);
+    const { rowResetMarkers } = observation.intervalBasis;
+    return {
+        engineId: observation.engineId,
+        observedAtMs: observation.observedAtMs,
+        coverage: observation.coverage,
+        intervalBasis: {
+            ...observation.intervalBasis,
+            ...(rowResetMarkers ? {
+                rowResetMarkers: Object.fromEntries(Object.entries(rowResetMarkers).filter(([key]) => selected.has(key))),
+            } : {}),
+        },
+        rows: observation.data.filter(row => selected.has(row.key))
+            .map(({ key, calls, totalTimeMs, rows }) => ({ key, calls, totalTimeMs, rows })),
+    };
+}
 
 /** A reset still shows as counters going down, so an engine without a per-statement reset time stays comparable. */
 export function isDatabaseStatsCoverageComparableV1(coverage: DatabaseStatsCounterSampleV1['coverage']): boolean {
     return coverage.status === 'complete' || coverage.reasons.every(reason => reason === 'reset_marker_unavailable');
+}
+
+function counterBasisRefusal(previous: DatabaseStatsCounterSampleV1, current: DatabaseStatsCounterSampleV1) {
+    const before = previous.intervalBasis;
+    const after = current.intervalBasis;
+    if (previous.engineId !== current.engineId || before.bindingKey !== after.bindingKey
+        || before.databaseIdentity !== after.databaseIdentity || before.selectionKey !== after.selectionKey
+        || before.extensionVersion !== after.extensionVersion) return 'comparison_unavailable';
+    if (before.statsResetAt !== after.statsResetAt) return 'counter_reset';
+    if (before.engineStartedAt !== after.engineStartedAt || before.deallocated !== after.deallocated) return 'comparison_unavailable';
+    return undefined;
+}
+
+function hasSameRowResetMarker(previous: DatabaseStatsCounterSampleV1, current: DatabaseStatsCounterSampleV1, key: string): boolean {
+    return previous.intervalBasis.rowResetMarkers?.[key] === current.intervalBasis.rowResetMarkers?.[key];
+}
+
+/** A rejected look can preserve the last reliable sample only on the same counter basis. */
+export function canRetainDatabaseStatsCounterSampleV1(previous: DatabaseStatsCounterSampleV1, current: DatabaseStatsCounterSampleV1): boolean {
+    return isDatabaseStatsCoverageComparableV1(previous.coverage) && counterBasisRefusal(previous, current) === undefined
+        && previous.rows.every(row => hasSameRowResetMarker(previous, current, row.key));
 }
 
 /** Compares only displayed keys. Page disappearance is never negative workload. */
@@ -14,23 +57,15 @@ export function compareDatabaseStatsCountersV1(previous: DatabaseStatsCounterSam
         return { status: 'unavailable', reason: visibilityRestricted ? 'visibility_restricted' : 'partial_observation' };
     }
     if (!previous) return { status: 'unavailable', reason: 'previous_sample_required' };
-    const before = previous.intervalBasis;
-    const after = current.intervalBasis;
-    if (previous.engineId !== current.engineId || previous.observedAtMs >= current.observedAtMs
-        || before.bindingKey !== after.bindingKey || before.databaseIdentity !== after.databaseIdentity
-        || before.selectionKey !== after.selectionKey || before.extensionVersion !== after.extensionVersion) {
-        return { status: 'unavailable', reason: 'comparison_unavailable' };
-    }
-    if (before.statsResetAt !== after.statsResetAt) return { status: 'unavailable', reason: 'counter_reset' };
-    if (before.engineStartedAt !== after.engineStartedAt || before.deallocated !== after.deallocated) {
-        return { status: 'unavailable', reason: 'comparison_unavailable' };
-    }
+    if (previous.observedAtMs >= current.observedAtMs) return { status: 'unavailable', reason: 'comparison_unavailable' };
+    const basisRefusal = counterBasisRefusal(previous, current);
+    if (basisRefusal) return { status: 'unavailable', reason: basisRefusal };
     const prior = new Map(previous.rows.map(row => [row.key, row]));
     const rows: Extract<DatabaseStatsCounterComparisonV1, { status: 'available' }>['rows'][number][] = [];
     for (const row of current.rows) {
         const old = prior.get(row.key);
         if (!old) continue;
-        if (before.rowResetMarkers?.[row.key] !== after.rowResetMarkers?.[row.key]) return { status: 'unavailable', reason: 'comparison_unavailable' };
+        if (!hasSameRowResetMarker(previous, current, row.key)) return { status: 'unavailable', reason: 'comparison_unavailable' };
         prior.delete(row.key);
         const calls = BigInt(row.calls) - BigInt(old.calls);
         const count = BigInt(row.rows) - BigInt(old.rows);

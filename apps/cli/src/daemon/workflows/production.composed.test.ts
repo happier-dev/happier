@@ -1612,6 +1612,162 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
   }),
 });
 
+it('continues a chosen counter reading only from the same trigger and operands', async () => {
+  const { randomUUID } = await import('node:crypto');
+  const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/invokeActionIdV1');
+  const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+  const { StatementMeanTimeInput } = await import('../../../../../packages/plugins/database-workbench/src/insights/statementCheck');
+  const { createDatabaseActions } = await import('../../../../../packages/plugins/database-workbench/src/actions');
+  const { savedQueryInputTypes, savedQueryOptionResources } = await import('../../../../../packages/plugins/database-workbench/src/savedCatalogue');
+  const { definePlugin } = await import('@happier-dev/plugin-sdk');
+  const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+  const { DATABASE_PLUGIN_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');
+  const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
+  const { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } =
+    await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+  const target = { kind: 'connection', ownerAccountId: accountId, connectionId: 'warehouse' } as const;
+  const intervalBasis = { bindingKey: 'warehouse', databaseIdentity: '16483', selectionKey: 'statements:chosen' } as const;
+  type Prior = { observedAtMs: number; calls: number; totalTimeMs: number };
+  let look: { at: number; calls: number; totalTime: number; statementKey: string; expectedPrior?: Prior } | undefined;
+  const plugin = definePlugin({ id: DATABASE_PLUGIN_ID_V1, version: '0.0.0', inputTypes: savedQueryInputTypes,
+    resources: savedQueryOptionResources, actions: createDatabaseActions({ async executeOperation(operation) {
+      if (!look) throw new Error('No current database look');
+      const { at, calls, totalTime, statementKey } = look;
+      expect(operation).toMatchObject({ operation: 'stats.read', target, request: { selection: { statementKey } } });
+      return { ok: true, operation: 'stats.read', observation: {
+        v: 1, status: 'available', group: 'statements', engineId: 'postgresql', observedAtMs: at,
+        scope: { database: 'example' }, coverage: { status: 'complete' }, completeness: { complete: true },
+        intervalBasis, data: [{ key: statementKey, database: 'example', shape: 'select id from example',
+          calls: String(calls), totalTimeMs: totalTime, rows: String(calls), nativeTimeUnit: 'milliseconds' }],
+      } };
+    } }) });
+  const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+  const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+  const localId = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
+  const selected = manifest.contributes.actions.find(action => action.id === localId);
+  if (!selected) throw new Error('Expected the Workbench statement Action');
+  const listActions = () => [projectDaemonContributedActionDefinition(manifest, selected)];
+  const firstTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+  const secondTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+  const automationId = 'statement-automation';
+  const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+  const history: { trigger: string; storage: ReturnType<typeof createWorkflowRunStorageTestkit> }[] = [];
+  const notifications = vi.fn(async () => ({ attemptedChannels: 1, deliveredChannels: 1 }));
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    listContributedActionDefinitions: listActions,
+    readContributedActionSchemas: createCommittedContributedActionSchemaReader(listActions),
+    notificationsNotifyMe: notifications,
+    invokeContributedAction: async request => {
+      const current = look;
+      if (!current) throw new Error('No current database look');
+      const { statementKey, expectedPrior } = current;
+      const input = StatementMeanTimeInput.parse(request.input);
+      expect(input).toMatchObject({ operation: 'statement.mean_time', target, statementKey });
+      if (expectedPrior) {
+        expect(input.previousSample).toMatchObject({ observedAtMs: expectedPrior.observedAtMs,
+          rows: [{ key: statementKey, calls: String(expectedPrior.calls), totalTimeMs: expectedPrior.totalTimeMs }] });
+      } else {
+        expect(input.previousSample).toBeUndefined();
+      }
+      return { ok: true, result: StrictJsonValueSchema.parse(await kit.invokeAction(localId, input)) };
+    },
+  });
+  const runAt = async (trigger: typeof firstTrigger, due: number, statementKey: string, counters: [number, number], expectedPrior?: Prior) => {
+    const runId = randomUUID();
+    const [calls, totalTime] = counters;
+    look = { at: due, calls, totalTime, statementKey, expectedPrior };
+    const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: trigger,
+      triggerRevision: 1, occurredAt: due, evidence: { scheduledFor: due },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger, evidence: { v: 1, kind: 'schedule', scheduledFor: due } }) });
+    const runStorage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+      origin: { kind: 'automation', automationId, cause: automationCause } });
+    const historyOwner = createWorkflowAccountRunActionOwner({
+      resolveAccountId: async () => accountId, resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      definitions: { get: async () => { throw new Error('History must use retained Runs'); } },
+      normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account requires no key'); },
+      storage: {
+        observeChanges: quietStorageChanges,
+        async execute(operation, options) {
+          if (operation.operation === 'list') return { projection: 'membership', runs: history
+            .filter(item => item.trigger === operation.request.triggerId)
+            .map(item => item.storage.run()).filter(run => operation.request.states?.includes(run.state)) };
+          if (operation.operation !== 'invocations.list') throw new Error(`Unexpected history operation: ${operation.operation}`);
+          const prior = history.find(item => item.storage.run().id === operation.runId);
+          if (!prior) throw new Error('Requested Run was not retained');
+          return prior.storage.execute(operation, options);
+        },
+      },
+    });
+    const readHistory: WorkflowProductionExecutionDeps['detachedRun']['actionExecutor']['execute'] = async (actionId, input) => {
+      if (actionId === 'workflow.run.list' || actionId === 'workflow.run.invocations.list') {
+        return { ok: true, result: await historyOwner.execute({ actionId, input: getActionSpec(actionId).inputSchema.parse(input), context: {} }) };
+      }
+      throw new Error(`Unexpected history Action: ${actionId}`);
+    };
+    const definition: WorkflowDefinitionV1 = { version: 1, blocks: [
+      { kind: 'action', id: 'look', actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading', previousSampleInput: 'previousSample' },
+        input: { action: { kind: 'literal', value: { pluginId: manifest.id, localId } },
+          requiredReadOnly: { kind: 'literal', value: true },
+          input: { kind: 'literal', value: { operation: 'statement.mean_time', target, statementKey,
+            previousSample: { fabricated: true } } } } },
+      { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+        input: { title: { kind: 'literal', value: 'Slow statement' }, message: { kind: 'literal', value: 'Duration crossed' } },
+        onlyWhen: { kind: 'threshold', direction: 'above', threshold: 35, seasonality: 'none', cooldownMs: 0,
+          series: { kind: 'result', producer: { blockId: 'look', scope: { kind: 'current' } }, path: ['reading'] } } },
+    ] };
+    const execution = productionExecution();
+    await createProductionWorkflowRunCoordinator({
+      token: execution.credentials.token, accountId, machineId, storage: runStorage,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: {
+        project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationHost: async input => {
+        const host = await productionMaterializationHost(input);
+        return { ...host, effects: { ...host.effects, readActionContract: async id =>
+          freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } };
+      },
+      execution: { ...execution, detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readHistory } },
+        action: { executor, buildContext: async source => ({ ...buildWorkflowActionContext(source), runtimeAccountId: accountId, serverId: 'server-1' }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } } },
+    })({ runId, attempt: 0, expectedRevision: 0, automationId, automationCause, accountCurrentness,
+      causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      } }) });
+    history.unshift({ trigger, storage: runStorage });
+    const root = runStorage.rows().find(row => row.index.parentRecordId === null);
+    if (!root) throw new Error('Workflow did not retain the root');
+    const { index, contentEnvelope } = root;
+    return openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id, sequence: index.sequence,
+        parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
+  };
+  const first = Date.UTC(2026, 11, 1);
+  const hour = 3_600_000;
+  try {
+    await expect(runAt(firstTrigger, first, 'chosen', [10, 100])).resolves.toMatchObject({ kind: 'available', content: {
+      checkReading: { outcome: 'failed', reason: 'previous_sample_required' },
+    } });
+    await expect(runAt(secondTrigger, first + hour, 'chosen', [90, 900])).resolves.toMatchObject({ kind: 'available', content: {
+      checkReading: { outcome: 'failed', reason: 'previous_sample_required' },
+    } });
+    // A later occurrence can complete before this delayed Run of the same trigger.
+    await expect(runAt(firstTrigger, first + 5 * hour, 'chosen', [11, 110], { observedAtMs: first, calls: 10, totalTimeMs: 100 }))
+      .resolves.toMatchObject({ kind: 'available', content: { checkReading: { outcome: 'good', value: 10 } } });
+    await expect(runAt(firstTrigger, first + 2 * hour, 'chosen', [12, 180], { observedAtMs: first, calls: 10, totalTimeMs: 100 }))
+      .resolves.toMatchObject({ kind: 'available', content: { checkReading: { outcome: 'crossed', value: 40 } } });
+    await expect(runAt(firstTrigger, first + 3 * hour, 'chosen', [1, 5], { observedAtMs: first + 2 * hour, calls: 12, totalTimeMs: 180 }))
+      .resolves.toMatchObject({ kind: 'available', content: { checkReading: { outcome: 'failed', reason: 'counter_reset' } } });
+    await expect(runAt(firstTrigger, first + 4 * hour, 'other', [14, 75])).resolves.toMatchObject({ kind: 'available', content: {
+      checkReading: { outcome: 'failed', reason: 'previous_sample_required' },
+    } });
+    expect(notifications).toHaveBeenCalledTimes(1);
+  } finally { await kit.dispose(); }
+});
+
 it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed',
   'partial delivery', 'partial delivery with removed recipient', 'partial delivery with added recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
   'threshold above', 'threshold below', 'check now', 'skipped anomaly', 'skipped percentage change', 'skipped threshold',

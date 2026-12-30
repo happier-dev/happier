@@ -426,15 +426,15 @@ describe('workflow coordinator', () => {
     const delivered: unknown[] = [];
     const coordinator = createWorkflowCoordinator({
       store, resolveWorkspace, executeStep: async () => { throw new Error('No step expected'); },
-      readPriorWorkflowListReading: (blockId, actionId, input) => {
+      readPriorWorkflowActionLook: (blockId, actionId, input) => {
         if (blockId !== 'requests' || actionId !== DISCUSSION_READ_ACTION_ID_V1) return;
         expect(input).toMatchObject(sourceInput);
-        return {
+        return { listReading: {
           reading: read([seen]).askedRequests,
           source: { kind: 'discussion', discussion: { discussionId, serverId }, invocation: {
             runId: 'older-list-run', invocationRecordId: 'older-source', invocationAttempt: '0',
           } },
-        };
+        } };
       },
       action: {
         executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),

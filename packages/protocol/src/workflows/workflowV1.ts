@@ -549,7 +549,10 @@ export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
 export const WorkflowAgentLeafV1Schema = WorkflowStepSchema;
 export type WorkflowAgentLeafV1 = WorkflowStep;
 const workflowLeafFields = { id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema, execution: zMini.optional(WorkflowStepSelectionV1Schema), onlyWhen: zMini.optional(WorkflowConditionSchema), runWhen: zMini.optional(WorkflowRunWhenV1Schema) };
-function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown; report?: unknown }>, context: z.core.$RefinementCtx) {
+function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown; report?: { previousSampleInput?: string } }>, context: z.core.$RefinementCtx) {
+  if (value.report?.previousSampleInput !== undefined && value.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
+    context.addIssue({ code: 'custom', path: ['report', 'previousSampleInput'], message: 'A previous sample requires a catalog reading Action' });
+  }
   if (value.report !== undefined && !isWorkflowReadingReportActionV1(value.actionId)) {
     const readOnly = value.input.requiredReadOnly;
     if (value.actionId !== ACTION_INVOKE_ACTION_ID_V1 || readOnly?.kind !== 'literal' || readOnly.value !== true) {

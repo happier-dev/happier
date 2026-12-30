@@ -13,15 +13,28 @@ const measurement = { measure: name, unit: name, subject: name };
 export const WorkflowReadingBasisV1Schema = lazyZodSchema(() => z.strictObject(measurement));
 export type WorkflowReadingBasisV1 = z.infer<typeof WorkflowReadingBasisV1Schema>;
 
-/** Saved source operands, including connection references in the Action's declared input fields. */
-export const WorkflowReadingBindingV1Schema = lazyZodSchema(() => z.strictObject({
+const bindingFields = () => ({
   action: asProtocolZod(PluginContributionIdentityV1Schema),
   inputs: z.record(z.string(), StrictJsonValueSchema),
   ...measurement,
   granularity: WorkflowMetricGranularityV1Schema,
-  rangeInput: name,
+});
+
+/** A source which can read an explicit historical range. */
+export const WorkflowRangedReadingBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  ...bindingFields(), rangeInput: name,
 }).check(z.refine(binding => !Object.hasOwn(binding.inputs, binding.rangeInput),
   { path: ['rangeInput'], message: 'A requested range must have its own Action input' })));
+type WorkflowRangedReadingBindingV1 = z.infer<typeof WorkflowRangedReadingBindingV1Schema>;
+
+/** Saved source operands which can be replayed for each look. */
+export const WorkflowReadingBindingV1Schema = lazyZodSchema(() => z.union([
+  WorkflowRangedReadingBindingV1Schema,
+  z.strictObject({ ...bindingFields(), previousSampleInput: name })
+    .check(z.refine(binding => !Object.hasOwn(binding.inputs, binding.previousSampleInput), {
+      path: ['previousSampleInput'], message: 'The previous sample comes from Workflow history',
+    })),
+]));
 export type WorkflowReadingBindingV1 = z.infer<typeof WorkflowReadingBindingV1Schema>;
 
 const readingMetadata = { ...measurement, period: WorkflowMetricPeriodV1Schema };
@@ -30,7 +43,8 @@ export const WorkflowReadingMetadataV1Schema = lazyZodSchema(() => z.strictObjec
 export const WorkflowReadingUnavailableReasonV1Schema = lazyZodSchema(() => z.union([
   WorkflowMetricSeriesUnavailableReasonV1Schema,
   z.enum(['unit_changed', 'measure_changed', 'subject_changed', 'estimate', 'missing_report',
-    'malformed_report', 'truncated_report', 'command_failed', 'revision_unavailable', 'report_unreadable']),
+    'malformed_report', 'truncated_report', 'command_failed', 'revision_unavailable', 'report_unreadable',
+    'previous_sample_required', 'comparison_unavailable', 'counter_reset', 'no_calls']),
 ]));
 
 const sampleCount = z.number().check(z.int(), z.nonnegative());
@@ -43,11 +57,13 @@ const reportedContext = {
 };
 
 /** A producer reports its measurement. The containing invocation owns custody and execution facts. */
+const nextLook = { nextSample: z.optional(StrictJsonValueSchema) };
+
 export const WorkflowReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('value'), ...readingMetadata, ...reportedContext, value: z.number(),
     coverage: z.enum(['complete', 'partial']) }),
-  z.strictObject({ kind: z.literal('series'), ...readingMetadata, ...reportedContext, series: WorkflowMetricSeriesV1Schema }),
-  z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowReadingUnavailableReasonV1Schema }),
+  z.strictObject({ kind: z.literal('series'), ...readingMetadata, ...reportedContext, ...nextLook, series: WorkflowMetricSeriesV1Schema }),
+  z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowReadingUnavailableReasonV1Schema, ...nextLook }),
 ]));
 export type WorkflowReadingV1 = z.infer<typeof WorkflowReadingV1Schema>;
 export const WorkflowReadingV1ProtocolSchema = projectZodProtocolSchema(WorkflowReadingV1Schema);
@@ -76,7 +92,7 @@ export const WorkflowAddressedReadingV1Schema = lazyZodSchema(() => z.extend(Wor
 export type WorkflowAddressedReadingV1 = z.infer<typeof WorkflowAddressedReadingV1Schema>;
 
 export function prepareWorkflowReadingInvocationV1(
-  binding: WorkflowReadingBindingV1,
+  binding: WorkflowRangedReadingBindingV1,
   range: z.infer<typeof WorkflowMetricPeriodV1Schema>,
 ) {
   return {

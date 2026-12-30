@@ -5,16 +5,18 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
-import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import { createDatabaseStatementCheckSource } from '@happier-dev/plugins-database-workbench/statement-check';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -353,4 +355,33 @@ it('sets a check from the one number a script reported, and opens that same chec
     await app.type('view-check.limit-field', '30');
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+});
+
+it('carries the statement preview reason from the Workflow Action to the caller', async () => {
+    const { serverId, accountId } = await account.restore({
+        accountId: 'statement-reader',
+        currentAccount: true,
+        waivedActions: [WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1],
+    });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the reader Account to be current');
+    const source = createDatabaseStatementCheckSource({
+        target: { kind: 'connection', ownerAccountId: 'statement-owner', connectionId: 'orders' },
+        placement: { serverId, accountId, machineId: MACHINE, installationId: 'statement-installation' },
+    }, 'selected-statement');
+    if (!source) throw new Error('Expected the saved connection to offer a statement check');
+    const { useCheckPreview } = await import('./useCheckPreview');
+    const hook = await renderHook(() => useCheckPreview(source, lifetime));
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().read.kind).toBe('failed'));
+        expect(hook.getCurrent().read).toMatchObject({
+            kind: 'failed',
+            message: null,
+            reason: 'previous_sample_required',
+            source,
+            machineId: MACHINE,
+        });
+    } finally {
+        await hook.unmount();
+    }
 });

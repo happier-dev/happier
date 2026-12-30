@@ -4226,7 +4226,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID && block.onlyWhen?.kind === 'list_changed'
       ? [block.onlyWhen.producer.blockId] : []));
     const sampledActions = new Map(topLevel.flatMap((block, ordinal) =>
-      block.kind === 'action' && block.actionId === DISCUSSION_READ_ACTION_ID_V1 && listProducers.has(block.id)
+      block.kind === 'action' && ((block.actionId === ACTION_INVOKE_ACTION_ID_V1 && block.report?.previousSampleInput)
+        || (block.actionId === DISCUSSION_READ_ACTION_ID_V1 && listProducers.has(block.id)))
         ? [[block.id, String(ordinal)] as const] : []));
     const carriesAlertState = startsOnInitialize
       && [accepted.authoredDefinition, ...Object.values(accepted.frozenChildren)].some(definition =>
@@ -4768,11 +4769,22 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         },
       } : {}),
       store: durableStore,
-      readPriorWorkflowListReading: async (blockId, actionId, current) => {
-        const execution = (await readPriorLook(blockId))?.progress.execution;
-        if (execution?.kind !== 'action' || execution.actionId !== actionId) return undefined;
-        if (!sameStrictJsonValue(execution.input, current)) return undefined;
-        return execution.listReading;
+      readPriorWorkflowActionLook: async (blockId, actionId, current, previousSampleInput) => {
+        const prior = await readPriorLook(blockId);
+        const execution = prior?.progress.execution;
+        if (!prior || execution?.kind !== 'action' || execution.actionId !== actionId) return undefined;
+        let priorInput = execution.input;
+        if (previousSampleInput !== undefined) {
+          if (actionId !== ACTION_INVOKE_ACTION_ID_V1 || priorInput.requiredReadOnly !== true
+            || !isWorkflowJsonObject(priorInput.input)) return undefined;
+          const { [previousSampleInput]: _sample, ...operands } = priorInput.input;
+          priorInput = { ...priorInput, input: operands };
+        }
+        if (!sameStrictJsonValue(priorInput, current)) return undefined;
+        return {
+          result: prior.progress.result,
+          listReading: execution.listReading,
+        };
       },
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),

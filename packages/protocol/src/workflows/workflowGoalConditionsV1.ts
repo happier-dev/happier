@@ -5,13 +5,13 @@ import { z } from '../zodRuntimePolicy.js';
 import { WorkflowMeasurementDecimalV1Schema } from './workflowDecimalV1.js';
 import { WorkflowMetricPeriodV1Schema } from './workflowMetricSeriesV1.js';
 import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
-import { WorkflowReadingBindingV1Schema, WorkflowReadingUnavailableReasonV1Schema } from './workflowReadingV1.js';
+import { WorkflowRangedReadingBindingV1Schema, WorkflowReadingUnavailableReasonV1Schema } from './workflowReadingV1.js';
 import { WorkflowReadingReportDeclarationV1Schema } from './workflowReportDeclarationV1.js';
 import { WorkflowMachineCommandInputV1Schema } from './workflowMachineCommandInputV1.js';
 
 const catalogReadingSource = lazyZodSchema(() => z.strictObject({
   kind: z.literal('reading'),
-  binding: WorkflowReadingBindingV1Schema,
+  binding: WorkflowRangedReadingBindingV1Schema,
   range: WorkflowMetricPeriodV1Schema,
 }));
 const commandSource = lazyZodSchema(() => z.strictObject({

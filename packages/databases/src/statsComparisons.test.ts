@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { compareDatabaseEvidenceWindowsV1, compareDatabaseStatsCountersV1, compareDatabaseStatsSizeV1 } from './statsComparisons.js';
+import { compareDatabaseEvidenceWindowsV1, compareDatabaseStatsCountersV1, compareDatabaseStatsSizeV1, projectDatabaseStatsCounterSampleV1 } from './statsComparisons.js';
 import type { DatabaseMeasuredWindowV1 } from './statsComparisons.js';
-import type { DatabaseStatsCounterSampleV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseStatsCounterSampleV1, DatabaseStatsObservationV1 } from '@happier-dev/plugin-sdk/database';
 
 const sample = (rows: DatabaseStatsCounterSampleV1['rows'], observedAtMs: number): DatabaseStatsCounterSampleV1 => ({
     engineId: 'postgresql', observedAtMs, coverage: { status: 'complete' }, rows,
@@ -42,6 +42,26 @@ describe('database stats comparisons', () => {
             { previousMs: 20_000, currentMs: 40_000 })).toEqual({ status: 'inconclusive', reasons: ['incompatible_windows'] });
         expect(compareDatabaseEvidenceWindowsV1(before, after, { previousMs: undefined, currentMs: 20_000 }))
             .toEqual({ status: 'inconclusive', reasons: ['incompatible_windows'] });
+    });
+    it('retains only the selected statement counters and reset evidence from a native look', () => {
+        const observation = {
+            v: 1, status: 'available', group: 'statements', engineId: 'postgresql', observedAtMs: 2000,
+            scope: { database: 'example' }, coverage: { status: 'complete' }, completeness: { complete: true },
+            intervalBasis: { bindingKey: 'deployment:one', databaseIdentity: '16384', selectionKey: 'statements:selected',
+                rowResetMarkers: { selected: 'start', another: 'old' } },
+            data: [
+                { key: 'another', database: 'example', shape: 'select user_id from example', calls: '30',
+                    totalTimeMs: 590, rows: '30', nativeTimeUnit: 'milliseconds' },
+                { key: 'selected', database: 'example', shape: 'select id from example', calls: '20',
+                    totalTimeMs: 200, rows: '20', nativeTimeUnit: 'milliseconds' },
+            ],
+        } satisfies DatabaseStatsObservationV1;
+        expect(projectDatabaseStatsCounterSampleV1(observation, ['selected'])).toEqual({
+            engineId: 'postgresql', observedAtMs: 2000, coverage: { status: 'complete' },
+            intervalBasis: { bindingKey: 'deployment:one', databaseIdentity: '16384', selectionKey: 'statements:selected',
+                rowResetMarkers: { selected: 'start' } },
+            rows: [{ key: 'selected', calls: '20', totalTimeMs: 200, rows: '20' }],
+        });
     });
     it('compares common keys with lossless deltas and computes mean from total time rather than subtracting means', () => {
         const before = sample([{ key: 'db:user:query:top', calls: '9007199254740993', totalTimeMs: 100, rows: '9007199254740998' },

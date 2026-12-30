@@ -1,11 +1,9 @@
 import type {
     DatabaseStatsCounterComparisonV1,
     DatabaseStatsObservationV1,
-    DatabaseStatsReadV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
-import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../pageSize.js';
-import { databaseMeanTimeMs, projectDatabaseStatementMetrics, selectDatabaseStatement } from '../../../insights/presentation.js';
+import { databaseMeanTimeMs, projectDatabaseStatementMetrics } from '../../../insights/presentation.js';
 
 export type StatementsObservation = Extract<
   DatabaseStatsObservationV1,
@@ -17,25 +15,7 @@ export type StatementChange = Extract<
   { status: 'available' }
 >['rows'][number];
 
-/** The producer ranks by total time; this view shows one display window of it. */
-export const STATEMENTS_BY_TOTAL_TIME: Extract<
-  DatabaseStatsReadV1,
-  { group: 'statements' }
-> = {
-  kind: 'stats.read',
-  group: 'statements',
-  selection: {
-    page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS, offset: 0 },
-    order: 'totalTime',
-  },
-};
-
-/** The details tab rereads one statement by its key through the same producer. */
-export function statementByKey(
-  statementKey: string,
-): Extract<DatabaseStatsReadV1, { group: 'statements' }> {
-  return selectDatabaseStatement(STATEMENTS_BY_TOTAL_TIME, statementKey);
-}
+export { STATEMENTS_BY_TOTAL_TIME, statementByKey } from '../../../insights/presentation.js';
 
 export function statementExplainHint(t: PluginTranslate) {
   return t('plugins.database.insights.explainHint', 'In the Console, replace masked values shown as ? before choosing Explain.');

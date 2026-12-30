@@ -8,6 +8,7 @@ import {
     DATABASE_ROWS_EXPORT_ACTION_ID_V1,
     DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    DATABASE_STATS_READ_ACTION_ID_V1,
     DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
     DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
     DATABASE_TARGETS_FORGET_ACTION_ID_V1,
@@ -26,6 +27,8 @@ import {
     DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1,
     DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
     type DatabaseDescriptorV1,
+    DatabaseStatsCounterSampleV1Schema,
+    type DatabaseStatsObservationV1,
     type DatabaseInsightBriefBuildInputV1,
     type DatabaseFindingBriefBuildResultV1,
     DatabaseEditsApplyInputV1Schema,
@@ -45,6 +48,7 @@ import { savedQueryInputTypes, savedQueryOptionResources } from './savedCatalogu
 import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
 import { executePostgresqlOperation, type PostgresqlQuery } from '@happier-dev/databases/postgresql';
 import { buildDatabaseFindingBriefV1 } from './insights/brief.js';
+import { createDatabaseRuntime } from './runtime.js';
 
 const target = {
     kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
@@ -63,6 +67,76 @@ function declarations() {
 }
 
 describe('producer-backed database Action declarations', () => {
+    it('reads one selected statement, keeps its sample, and reports the mean only between comparable looks', async () => {
+        const descriptor = { target, label: 'Database', engine: 'postgresql', origin: { label: 'Service' }, capabilities: [],
+            placement: { serverId: 'home', accountId: 'account', machineId: 'machine', installationId: 'installation' },
+        } satisfies DatabaseDescriptorV1;
+        let observedAtMs = 1000;
+        let calls = '20';
+        let totalTimeMs = 200;
+        let statsResetAt = 'original';
+        let complete = true;
+        const runtime = createDatabaseRuntime({
+            async admit() { throw new Error('Expected a finite read'); },
+            async resolve() {
+                return { descriptor, connection: { async close() {}, async execute(input) {
+                    expect(input).toMatchObject({ operation: 'stats.read', target, request: { kind: 'stats.read', group: 'statements',
+                        selection: { statementKey: 'chosen', page: { offset: 0 } } } });
+                    const observation = {
+                        v: 1, status: 'available', group: 'statements', engineId: 'postgresql', observedAtMs,
+                        scope: { database: 'example' }, coverage: { status: 'complete' },
+                        completeness: complete ? { complete: true } : { complete: false, reason: 'page', continuation: { kind: 'stats', offset: 1 } },
+                        intervalBasis: { bindingKey: 'deployment:one', databaseIdentity: '16384', selectionKey: 'statements:chosen', statsResetAt },
+                        data: [{ key: 'chosen', database: 'example', shape: 'select id from example', calls, totalTimeMs,
+                            rows: calls, nativeTimeUnit: 'milliseconds' }],
+                    } satisfies DatabaseStatsObservationV1;
+                    return { ok: true, operation: 'stats.read', observation };
+                } } };
+            },
+        });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes,
+            resources: savedQueryOptionResources, actions: createDatabaseActions(runtime) });
+        const unusedEvent = (): never => { throw new Error('No Event is adopted in the database fixture'); };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+            events: {
+                plugin: { emit: unusedEvent, subscribe: unusedEvent },
+                host: { subscribe: unusedEvent },
+                readCheckpointedSourceAutomation: () => false,
+            },
+        } });
+        const input = { operation: 'statement.mean_time', target, statementKey: 'chosen' };
+        const look = (previousSample?: ReturnType<typeof DatabaseStatsCounterSampleV1Schema.parse>) =>
+            kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
+                { ...input, ...(previousSample === undefined ? {} : { previousSample }) });
+        const sampleOf = (value: unknown) => DatabaseStatsCounterSampleV1Schema.parse(
+            value && typeof value === 'object' && 'nextSample' in value ? value.nextSample : undefined);
+        try {
+            const first = await look();
+            expect(first).toMatchObject({ kind: 'unavailable', reason: 'previous_sample_required' });
+            expect(JSON.stringify(first)).not.toContain('select id');
+            observedAtMs = 2000; calls = '22'; totalTimeMs = 280;
+            const second = await look(sampleOf(first));
+            expect(second).toMatchObject({ kind: 'series', subject: 'chosen', unit: 'ms',
+                period: { from: 1000, to: 2000 }, series: { periods: [{ value: 40, sampleCount: 2 }] } });
+            observedAtMs = 2500; calls = '23'; totalTimeMs = 400; complete = false;
+            const incomplete = await look(sampleOf(second));
+            expect(incomplete).toMatchObject({ kind: 'unavailable', reason: 'truncated_report' });
+            expect(sampleOf(incomplete)).toEqual(sampleOf(second));
+            observedAtMs = 1750; calls = '21'; totalTimeMs = 250; complete = true;
+            const stale = await look(sampleOf(incomplete));
+            expect(stale).toMatchObject({ kind: 'unavailable', reason: 'comparison_unavailable' });
+            expect(sampleOf(stale)).toEqual(sampleOf(second));
+            observedAtMs = 3000; calls = '21'; totalTimeMs = 300;
+            const reset = await look(sampleOf(stale));
+            expect(reset).toMatchObject({ kind: 'unavailable', reason: 'counter_reset' });
+            observedAtMs = 4000; statsResetAt = 'changed'; calls = '24'; totalTimeMs = 320;
+            const marked = await look(sampleOf(reset));
+            expect(marked).toMatchObject({ kind: 'unavailable', reason: 'counter_reset' });
+            observedAtMs = 5000;
+            expect(await look(sampleOf(marked))).toMatchObject({ kind: 'unavailable', reason: 'no_calls' });
+        } finally { await kit.dispose(); }
+    });
+
     it('offers every Agent Action to MCP and keeps file download person-only', () => {
         const actions = workbenchPlugin.manifest.contributes.actions ?? [];
         expect(actions.filter(action => action.surfaces.includes('agent') && !action.surfaces.includes('mcp'))

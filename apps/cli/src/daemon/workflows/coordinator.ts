@@ -59,7 +59,7 @@ import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation,
   foldWorkflowMetricAlertObservations, formatWorkflowMetricMissingUpdatesNotice, formatWorkflowMetricNotice,
   observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
   type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
-import { compareWorkflowListReadingsV1, WorkflowAddressedListReadingV1Schema, type WorkflowAddressedListReadingV1, type WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { compareWorkflowListReadingsV1, WorkflowAddressedListReadingV1Schema, WorkflowReadingV1Schema, type WorkflowAddressedListReadingV1, type WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowAuthoredResultReference, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -930,7 +930,7 @@ async function readWorkflowListChangeItems(
   }
   const { actionId, input, listReading: current } = source.execution;
   if (!current) throw new WorkflowInputResolutionError('invalid_condition');
-  const prior = await context.holds.track(() => context.deps.readPriorWorkflowListReading?.(source.blockId, actionId, input));
+  const prior = (await context.holds.track(() => context.deps.readPriorWorkflowActionLook?.(source.blockId, actionId, input)))?.listReading;
   if (!prior) return [];
   const comparison = compareWorkflowListReadingsV1(prior, current);
   if (comparison.kind !== 'compared') return [];
@@ -1490,8 +1490,9 @@ export type WorkflowCoordinatorDependencies = Readonly<{
   }>) => Promise<string | undefined>;
   action?: WorkflowActionExecutor;
   /** Opens this top-level source's newest completed look at the same Automation trigger. */
-  readPriorWorkflowListReading?: (blockId: string, actionId: string, input: Readonly<Record<string, WorkflowJsonValue>>,
-  ) => WorkflowAddressedListReadingV1 | Promise<WorkflowAddressedListReadingV1 | undefined> | undefined;
+  readPriorWorkflowActionLook?: (blockId: string, actionId: string, input: Readonly<Record<string, WorkflowJsonValue>>,
+    previousSampleInput?: string) => Readonly<{ result?: WorkflowJsonValue; listReading?: WorkflowAddressedListReadingV1 }> | undefined
+      | Promise<Readonly<{ result?: WorkflowJsonValue; listReading?: WorkflowAddressedListReadingV1 }> | undefined>;
   createReviewPermissionRequestStore?: (invocationKey: string) => ActionExecutorContext['executionRunPermissionRequestStore'];
   settleActionObservation?: (execution: Extract<NonNullable<WorkflowCoordinatorInvocation['execution']>, { kind: 'action' }>,
     result: WorkflowJsonValue) => Promise<void>;
@@ -4930,7 +4931,21 @@ async function executeActionBlock(
       }
     }
     if (!isWorkflowJsonObject(schema)) return await fail('invalid_input', 'failed', true);
-    if (!heldInput) input = completeActionSchemaConditionalInput(schema, projectWorkflowReadingReportInputV1(leaf, input));
+    if (!heldInput) {
+      const field = leaf.report?.previousSampleInput;
+      if (field && actionId === ACTION_INVOKE_ACTION_ID_V1 && input.requiredReadOnly === true && isWorkflowJsonObject(input.input)) {
+        const { [field]: _authoredSample, ...operands } = input.input;
+        input = { ...input, input: operands };
+        const sampleInput = input;
+        const prior = scope.length === 0 && context.automationCause?.kind === 'trigger'
+          ? await context.holds.track(() => context.deps.readPriorWorkflowActionLook?.(leaf.id, actionId, sampleInput, field)) : undefined;
+        const reading = WorkflowReadingV1Schema.safeParse(prior?.result);
+        if (reading.success && 'nextSample' in reading.data && reading.data.nextSample !== undefined) {
+          input.input = { ...operands, [field]: reading.data.nextSample };
+        }
+      }
+      input = completeActionSchemaConditionalInput(schema, projectWorkflowReadingReportInputV1(leaf, input));
+    }
     const validation = validateExecutionRunProfileResult(input, { kind: 'json', schema });
     if (!validation.ok) {
       await ensurePersisted();

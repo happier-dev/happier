@@ -61,17 +61,23 @@ export async function executeWorkflowAnomalyBacktestV1(
   input: WorkflowAnomalyBacktestInputV1,
   invoke: (invocation: ActionInvokeInput) => Promise<ActionExecuteResult>,
 ): Promise<ActionExecuteResult> {
+  const unavailable = (reason: z.infer<typeof WorkflowReadingUnavailableReasonV1Schema>) =>
+    ({ ok: true, result: { kind: 'unavailable', reason } } as const);
   const previewRange = { from: input.previewTo - 30 * 86_400_000, to: input.previewTo };
   const range = deriveMetricSeriesRange(input.previewTo,
     'source' in input ? input.source.granularity : input.granularity, input.seasonality);
-  const invocation = 'source' in input ? prepareWorkflowReadingInvocationV1(input.source, range)
-    : { action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, input: { viewRef: input.viewRef, range } };
+  let invocation: ActionInvokeInput;
+  if ('source' in input) {
+    const { source } = input;
+    if (!('rangeInput' in source)) return unavailable('previous_sample_required');
+    invocation = prepareWorkflowReadingInvocationV1(source, range);
+  } else {
+    invocation = { action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, input: { viewRef: input.viewRef, range } };
+  }
   const response = await invoke(invocation);
   if (!response.ok) return response;
 
   const invalid = { ok: false, errorCode: 'invalid_action_result', error: 'invalid_action_result' } as const;
-  const unavailable = (reason: z.infer<typeof WorkflowReadingUnavailableReasonV1Schema>) =>
-    ({ ok: true, result: { kind: 'unavailable', reason } } as const);
   if ('source' in input) {
     const parsed = WorkflowReadingV1Schema.safeParse(response.result);
     if (!parsed.success) return invalid;

@@ -227,15 +227,18 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
     const range = { kind: 'metric_series_range', granularity: 'kind' in source ? source.binding.granularity : source.granularity,
         seasonality: 'none', previewDays: PREVIEW_DAYS } as const;
     if ('kind' in source) return buildMachineCheckWrite(value.when, machineId, [
-        { kind: 'action', id: SERIES_STEP_ID, actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading' }, input: {
-            action: { kind: 'literal', value: source.binding.action },
-            requiredReadOnly: { kind: 'literal', value: true },
-            input: { kind: 'object', fields: {
-                ...Object.fromEntries(Object.entries(source.binding.inputs).map(([field, operand]) =>
-                    [field, { kind: 'literal', value: operand } satisfies WorkflowActionFieldBindingV1])),
-                [source.binding.rangeInput]: range,
-            } },
-        } },
+        { kind: 'action', id: SERIES_STEP_ID, actionId: ACTION_INVOKE_ACTION_ID_V1,
+            report: { kind: 'reading', ...('previousSampleInput' in source.binding ? { previousSampleInput: source.binding.previousSampleInput } : {}) },
+            input: {
+                action: { kind: 'literal', value: source.binding.action },
+                requiredReadOnly: { kind: 'literal', value: true },
+                input: { kind: 'object', fields: {
+                    ...Object.fromEntries(Object.entries(source.binding.inputs).map(([field, operand]) =>
+                        [field, { kind: 'literal', value: operand } satisfies WorkflowActionFieldBindingV1])),
+                    ...('rangeInput' in source.binding ? { [source.binding.rangeInput]: range } : {}),
+                } },
+            },
+        },
         buildNoticeStep(value, { ...condition, series: seriesResult([WORKFLOW_READING_RESULT_FIELD_V1]) }),
     ]);
     return buildMachineCheckWrite(value.when, machineId, [

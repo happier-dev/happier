@@ -308,12 +308,19 @@ export function projectSettledActionReadingV1(
     const selected = PluginContributionIdentityV1Schema.safeParse(context.input.action);
     if (!selected.success) return { result: value };
     const parsed = WorkflowReadingV1Schema.safeParse(value);
+    let reading: WorkflowAddressedReadingV1['reading'] = { kind: 'unavailable',
+      reason: value === undefined ? 'missing_report' : 'malformed_report' };
+    if (parsed.success) {
+      if (parsed.data.kind === 'value') reading = parsed.data;
+      else {
+        const { nextSample: _sample, ...measured } = parsed.data;
+        reading = measured;
+      }
+    }
     return {
       result: value,
       reading: {
-        reading: parsed.success ? parsed.data : {
-          kind: 'unavailable', reason: value === undefined ? 'missing_report' : 'malformed_report',
-        },
+        reading,
         source: { kind: 'catalog', invocation: context.invocation, action: selected.data },
       },
     };
