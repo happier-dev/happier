@@ -119,7 +119,7 @@ it.each(['control', 'typed'] as const)('publishes native Claude Goal evidence wh
     ].map(row => JSON.stringify(row)).join('\n') + '\n');
     await exec.emit({ type: 'result', subtype: 'success', session_id: providerSessionId });
     const result = await command;
-    if (ingress === 'control') expect(result).toBeUndefined();
+    if (ingress === 'control') expect(result).toEqual({ status: 'applied', revision: 'goal-test:1' });
     else expect(result).toEqual({ kind: 'accepted' });
     await operations.waitForProviderTurnCompletion();
     await vi.waitFor(() => expect(readSessionWorkStateV1FromMetadata(metadata)?.items).toEqual([
