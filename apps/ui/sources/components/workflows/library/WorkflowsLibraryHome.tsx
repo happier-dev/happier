@@ -86,7 +86,7 @@ import { useAccountWorkflowEditor } from '../triggers/useAccountWorkflowEditor';
 import { AddressedAccountTriggers } from '../triggers/AddressedAccountTriggers';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { AccountWorkflowRowAnchor, type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
-import { isWorkflowLibraryTriggerSetOff } from './workflowLibraryCollection';
+import { readDefinitionToggle } from './workflowDefinitionToggle';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { useWorkflowLibraryView, workflowLibraryRowTitle as rowTitle, type WorkflowLibraryRow } from './useWorkflowLibraryView';
 import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, useSessionFolderProjectDisplay } from '@/components/sessions/organization/sessionFolderSelectionOptions';
@@ -743,21 +743,6 @@ function useLibraryRowActions(row: LibraryRow): CollectionRowActions {
     };
 }
 
-/**
- * Switches a saved Workflow on or off as a whole, so its triggers keep their own switches. A single trigger that is off
- * by its own switch goes on itself; which of several to switch on is chosen in the editor, so nothing is offered then.
- */
-function readDefinitionToggle(sets: readonly WorkflowTriggerSetV1[]) {
-    const switchable = sets.filter(set => set.triggers.length > 0 && !set.turnOffPending && !set.contentLost
-        && set.legacy?.lockedReason !== 'review_required');
-    const off = switchable.every(isWorkflowLibraryTriggerSetOff);
-    const targets = switchable.filter(set => isWorkflowLibraryTriggerSetOff(set) === off).flatMap((set): { automationId: string; triggerId: typeof set.triggers[number]['id'] | null }[] => {
-        if (set.triggers.some(trigger => trigger.enabled)) return [{ automationId: set.automationId, triggerId: null }];
-        return set.triggers.length === 1 ? [{ automationId: set.automationId, triggerId: set.triggers[0]!.id }] : [];
-    });
-    return targets.length === 0 ? null : { off, targets };
-}
-
 /** A saved, shared or plugin row's own menu: Run now, Turn on or off, Export JSON, and Delete for workflows you own. */
 function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibraryRow> | null): CollectionRowActions | null {
     const mention = useEntityComposerMention();
@@ -780,7 +765,7 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             { id: 'run', label: t('workflows.destination.rowMenu.runNow'), disabled: unavailable },
             ...(row.group !== 'fromPlugins' && row.definition.purpose === 'suite' && !unavailable
                 ? [{ id: 'chooseTests', label: t('workflows.start.tests.choose') }] : []),
-            ...(toggle ? [{ id: 'toggle', label: t(toggle.off ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff') }] : []),
+            ...(toggle ? [{ id: 'toggle', label: t(toggle.labelKey) }] : []),
             ...(owned ? [{ id: 'share', label: t('workflows.destination.rowMenu.share') }] : []),
             ...(row.group === 'fromPlugins' ? [] : [{ id: 'export', label: t('workflows.exportJson') }]),
             ...(row.group !== 'fromPlugins' && !unavailable && commands

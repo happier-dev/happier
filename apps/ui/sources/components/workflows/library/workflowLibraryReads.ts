@@ -617,6 +617,7 @@ export type WorkflowDefinitionLibrary = Readonly<{
     deletedDefinitionId: string | null;
     deletedDefinitionTitle: string | null;
     hasMore: boolean;
+    hasMoreSavedDefinitions: boolean;
     loadingMore: boolean;
     loadMoreFailed: boolean;
     retry: () => void;
@@ -635,7 +636,7 @@ const readInactiveDefinitions = () => INITIAL_DEFINITIONS;
 const INACTIVE_DEFINITION_LIBRARY: WorkflowDefinitionLibrary = Object.freeze({
     status: 'loading', failure: null,
     definitions: INITIAL_DEFINITIONS.definitions, pluginWorkflows: INITIAL_DEFINITIONS.pluginWorkflows,
-    hasMore: false, loadingMore: false, loadMoreFailed: false,
+    hasMore: false, hasMoreSavedDefinitions: false, loadingMore: false, loadMoreFailed: false,
     deletedDefinitionId: null,
     deletedDefinitionTitle: null,
     retry: retryDefinitions, loadMore: requestMoreDefinitions,
@@ -692,6 +693,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
     const deletedDefinitionId = owned ? state.deletedDefinitionId : null;
     const deletedDefinitionTitle = owned ? state.deletedDefinitionTitle : null;
     const hasMore = owned && state.nextCursor !== null;
+    const hasMoreSavedDefinitions = hasMore && workflowDefinitionListCursorPhaseV1(state.nextCursor) === 'artifacts';
     const loadingMore = owned && state.loadingMore;
     const loadMoreFailed = owned && state.loadMoreFailed;
     const library = React.useMemo((): WorkflowDefinitionLibrary => ({
@@ -702,6 +704,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
         deletedDefinitionId,
         deletedDefinitionTitle,
         hasMore,
+        hasMoreSavedDefinitions,
         loadingMore,
         loadMoreFailed,
         retry: reader.retry,
@@ -712,6 +715,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
         failure,
         filteredDefinitions,
         hasMore,
+        hasMoreSavedDefinitions,
         loadMoreFailed,
         loadingMore,
         pluginWorkflows,

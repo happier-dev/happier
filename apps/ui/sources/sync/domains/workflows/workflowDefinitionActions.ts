@@ -262,6 +262,15 @@ export async function updateWorkflowDefinition(params: Readonly<{
     return saved;
 }
 
+/** Take the saved link to its Discussion away. Everything else about the Workflow is saved as it stands. */
+export async function unlinkWorkflowDefinitionDiscussion(params: Readonly<{
+    definitionId: string;
+    accountLifetime: ServerAccountScopeLifetime;
+}>): Promise<void> {
+    const { definition, revision, metadata: { captureProvenance: _link, ...metadata } } = await getWorkflowDefinition(params);
+    await updateWorkflowDefinition({ ...params, expectedRevision: revision, definition, metadata });
+}
+
 /**
  * Remove a definition and its attached triggers. Admitted Runs are unaffected;
  * that contract is the Action owner's, not this client's.

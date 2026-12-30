@@ -11,7 +11,7 @@ import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, useWorkflo
 import { projectWorkflowLibraryRecords, readHostedViewTitleArtifactId, type WorkflowLibraryRecordRow } from './workflowLibraryCollection';
 import { useWorkflowSections } from './useWorkflowSections';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
-import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
+import { groupAccountWorkflowTriggerSets } from './workflowDefinitionToggle';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { splitLibraryDefinitions } from '../column/workflowsColumnModel';
 import type { WorkflowLibraryView } from '@happier-dev/protocol/actions/scopeActionFamily';
@@ -228,16 +228,7 @@ export function useWorkflowLibraryView(presented: boolean, observesSummaries = t
         }
         return result;
     }, [enabled, projectGrouping, lifetime, census, placements, projectDisplay, records]);
-    const setsByDefinition = React.useMemo(() => {
-        const byDefinition = new Map<string, WorkflowTriggerSetV1[]>();
-        for (const set of accountWorkflowTriggerSets(accountWorkflows.sets)) {
-            if (set.target?.kind !== 'workflow') continue;
-            const existing = byDefinition.get(set.target.ref);
-            if (existing) existing.push(set);
-            else byDefinition.set(set.target.ref, [set]);
-        }
-        return byDefinition;
-    }, [accountWorkflows.sets]);
+    const setsByDefinition = React.useMemo(() => groupAccountWorkflowTriggerSets(accountWorkflows.sets), [accountWorkflows.sets]);
     const accountTriggersReady = accountWorkflows.status === 'ready';
     const rows = React.useMemo((): readonly WorkflowLibraryRow[] => enabled ? [
         ...records,

@@ -1910,13 +1910,14 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 canManage={canManageParticipants}
             />,
             discussionDetails: storageSource ? <DiscussionDetailsPanel actions={lifecycleActions} storage={storageSource} defaultResponder={responderSetting}
-                work={<DiscussionWorkGroups serverId={props.scope.serverId} work={work} messages={messages} resolveTaskSource={taskSources.resolve}
+                work={<DiscussionWorkGroups serverId={props.scope.serverId} discussionId={storageSource.discussionId} accountLifetime={props.accountLifetime}
+                    open={props.detailsPresented} work={work} messages={messages} resolveTaskSource={taskSources.resolve}
                     onOpenTaskSource={openTaskSource} onOpenMessage={openQuotedMessage} />} /> : null,
         } : railHosted ? draftSidebarPanels : null
     ), [
         canManageParticipants, closeSurface, discussionId, discussionTitle, draftSidebarPanels, hasDiscussion,
         internalComposer, leaveDiscussion, lifecycleActions, inviteManagement, participantProfiles.accounts,
-        presentAccountIds, props.accountLifetime, props.scope, props.target.address.serverId, railHosted,
+        presentAccountIds, props.accountLifetime, props.detailsPresented, props.scope, props.target.address.serverId, railHosted,
         refreshRoster, resolveAccountLabel, roster, storageSource, messages, openQuotedMessage, openTaskSource, taskSources.resolve, work,
     ]);
     usePublishDiscussionRightSidebarPanels(rightSidebarPanels);
