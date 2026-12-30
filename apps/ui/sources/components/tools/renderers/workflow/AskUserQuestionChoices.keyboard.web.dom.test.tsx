@@ -53,7 +53,6 @@ async function renderQuestion(
           selected={selected}
           recommendedIndex={1}
           canInteract
-          inTray
           onToggle={(index) =>
             setSelected((current) => {
               if (!input.multiSelect) return new Set([index]);
