@@ -137,7 +137,7 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
   const theme = useHappierWorkTheme(props.theme);
   const { Text } = resolveHappierWorkHost(props.host);
   const metrics = METRICS[props.size];
-  const items = useMemo(() => orderItems(timeline, live), [live, timeline]);
+  const items = useMemo(() => orderItems<TOpen>(timeline, live), [live, timeline]);
   // The picture leaves the words the larger part of the width, and never less than half however many lines run at once.
   const fit = props.width * (timeline.columnCount >= MANY_COLUMNS ? 0.5 : 0.4) / timeline.columnCount;
   const column = Math.min(
