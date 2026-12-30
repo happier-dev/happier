@@ -60,6 +60,7 @@ describe('Artifact HTML bundle V1', () => {
     });
     expect(saved).toContain(SESSION_WORK_OUTSIDE_SESSION_MESSAGE);
     expect(saved).not.toContain('native-work-row');
+    expect(saved, 'readable on a dark page').toContain('<meta name="color-scheme" content="light dark">');
   });
   it('admits blob workers only in a verified plugin document that ships a worker', () => {
     const input = artifactHtmlBundleFromBodyV1('<main id="viewer"></main>');

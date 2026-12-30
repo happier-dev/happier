@@ -136,7 +136,9 @@ function inspectArtifactHtmlDocumentV1(
   if (bundle.inert) return discovery ? '' : buildInertArtifactHtmlDocumentV1(bundle);
   if (!discovery && options.bootstrapConfig === undefined && !options.refuseMissingAssets
     && declaresSessionWork(options.requestedCapabilities?.resources ?? bundle.requestedCapabilities?.resources)) {
-    return snapshotDocument(`<p>${SESSION_WORK_OUTSIDE_SESSION_MESSAGE}</p>`, true);
+    return snapshotDocument('<meta name="color-scheme" content="light dark">'
+      + '<style>body{margin:24px;font:15px/1.5 system-ui,sans-serif}</style>'
+      + `<p>${SESSION_WORK_OUTSIDE_SESSION_MESSAGE}</p>`, true);
   }
   // The trusted generated document gets blob-worker capability when it ships
   // a worker entry. The list resolves local URLs to the verified graph.
