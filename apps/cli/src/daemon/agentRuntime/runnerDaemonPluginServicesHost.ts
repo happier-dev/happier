@@ -19,6 +19,8 @@ import { logger } from '@/ui/logger';
 import { classifyServerEndpointError } from '../../api/client/classifyServerEndpointError';
 import { closeFilesystemEffectAfterResult } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { withExternalSessionFollowRequestId } from '@/session/external/followFailureDiagnostic';
+import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
+import { RetainedAgentManifestError } from '@/plugins/runtime/retainedPluginSourceAttestation';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
 
@@ -186,12 +188,18 @@ export function projectRunnerDaemonPluginServiceOperationFailure(
     });
 }
 
+function readRetainedAgentManifestCause(error: unknown): RetainedAgentManifestError | undefined {
+    return isPluginError(error) && error.cause instanceof RetainedAgentManifestError ? error.cause : undefined;
+}
+
 export function createRunnerDaemonPluginServicesPreparationError(
     error: unknown,
     stage: RunnerDaemonPluginServicesPreparationCauseV1['stage'],
     options?: Readonly<{ preserveProviderError?: boolean }>,
 ): PluginError {
+    if (isAbortLikeError(error)) throw error;
     const failure = projectRunnerDaemonPluginServicesFailure(error, stage, options);
+    const manifestCause = readRetainedAgentManifestCause(error);
     return new PluginError({
         code: failure.code,
         message: failure.message,
@@ -200,16 +208,20 @@ export function createRunnerDaemonPluginServicesPreparationError(
             ...(failure.providerError ? { providerError: failure.providerError } : {}),
             ...readManagedProviderAuthorityRefusalSite(error) },
         failureCause: failure.failureCause,
-    });
+    }, manifestCause ? { cause: manifestCause } : undefined);
 }
 
 /** File-only projection; the strict runner response keeps the public failure above. */
 export function projectRunnerDaemonPluginServicesFailureDiagnostic(error: unknown) {
+    const { cause, failureCause } = projectRunnerDaemonPluginServicesFailure(error);
+    const manifestCause = readRetainedAgentManifestCause(error);
     return {
-        cause: projectRunnerDaemonPluginServicesFailure(error).cause,
+        cause,
         ...readManagedProviderAuthorityRefusalSite(error),
         ...readAccountConnectionProviderBrokerFailureDiagnostic(error),
-        ...readNativeStartupFailureDetail(error),
+        ...(manifestCause
+            ? { failureCause, manifestFields: manifestCause.manifestFields }
+            : readNativeStartupFailureDetail(error)),
     };
 }
 

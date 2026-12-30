@@ -689,7 +689,7 @@ it.each([
         const cliRoot = resolve(__dirname, '../../..');
         const pluginRoot = await resolveRetainedFirstPartyDevelopmentRoot({ pluginId, repoRoot: resolve(cliRoot, '../..') });
         if (!pluginRoot) throw new Error('Expected bundled Provider source');
-        const manifest = readRetainedFirstPartyDevelopmentManifest({ pluginId, runtimeRoot: cliRoot });
+        const { manifest } = readRetainedFirstPartyDevelopmentManifest({ pluginId, runtimeRoot: cliRoot });
         const provider = manifest.contributes.providers.find(candidate => candidate.managedRuntime?.kind === 'managed');
         const endpoint = provider?.endpointTemplates.find(candidate => candidate.protocol === 'openai-responses');
         if (provider?.managedRuntime?.kind !== 'managed' || !endpoint) throw new Error('Expected bundled managed Responses Provider');

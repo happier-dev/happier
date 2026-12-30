@@ -1,6 +1,7 @@
 import { basename, dirname, join } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
     type BundledFirstPartyPluginSourceCustodyV1,
@@ -17,7 +18,8 @@ import { ingestCanonicalPluginManifest } from '../manifest/ingest';
 import { resolveInstalledPluginSource } from '../discovery/sources/resolve';
 import { readBundledPluginManifestInput } from '../projection/registry/builtIn/manifestFile';
 import { createBundledActivationSourceResolver } from './bundledActivationSource';
-import type { CanonicalPluginManifest } from '../manifest/types';
+import { projectPluginManifestCompatibilityDiagnostic } from '../manifest/diagnostics';
+import type { PluginCompatibilityDiagnostic } from '../validation/diagnostics/types';
 import type { PluginStorePaths } from '../store/paths';
 import type { AgentExecutionRunRunnerBindingV1, AgentSessionRunnerBindingV1 } from './runner/agentSessionRunnerFactoryBinding';
 import { createAgentSessionRunnerFactoryBinding } from './runner/agentSessionRunnerFactoryBinding';
@@ -57,7 +59,7 @@ export async function readRetainedExternalDevelopmentSource(params: Readonly<{
 }
 
 /** Source-mode first-party declarations belong to the runner's tracked CLI assets. */
-export function readRetainedFirstPartyDevelopmentManifest(params: Readonly<{ pluginId: string; runtimeRoot?: string }>): CanonicalPluginManifest {
+export function readRetainedFirstPartyDevelopmentManifest(params: Readonly<{ pluginId: string; runtimeRoot?: string }>) {
     const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === params.pluginId);
     if (!locator) throw new Error('Retained first-party development declaration is unavailable');
     const ingestion = ingestCanonicalPluginManifest(readBundledPluginManifestInput(locator, params.runtimeRoot), {
@@ -67,7 +69,32 @@ export function readRetainedFirstPartyDevelopmentManifest(params: Readonly<{ plu
     if (!ingestion.ok || ingestion.manifest.id !== params.pluginId) {
         throw new Error('Retained first-party development declaration does not match its admitted plugin');
     }
-    return ingestion.manifest;
+    return {
+        manifest: ingestion.manifest,
+        diagnostics: ingestion.diagnostics?.map(projectPluginManifestCompatibilityDiagnostic),
+    };
+}
+
+/** A retained Agent was withdrawn by the manifest validator. Keep only its field paths. */
+export class RetainedAgentManifestError extends PluginError {
+    constructor(readonly manifestFields: (string | number)[][]) {
+        super({ code: 'plugin_manifest_invalid', message: 'Retained Agent manifest validation failed' });
+    }
+}
+
+export function readRetainedAgentManifestError(
+    diagnostics: readonly PluginCompatibilityDiagnostic[] | undefined,
+    localAgentId: string,
+): RetainedAgentManifestError | undefined {
+    const paths = (diagnostics ?? []).flatMap(diagnostic => {
+        if (diagnostic.code !== 'plugin_contribution_skipped' || diagnostic.contribution?.localId !== localAgentId) return [];
+        const details = diagnostic.details;
+        if (!details || typeof details !== 'object' || Array.isArray(details) || details.reason !== 'plugin_manifest_invalid') return [];
+        const path = details.path;
+        return Array.isArray(path) && path[0] === 'contributes' && path[1] === 'agents'
+            && path.every(part => typeof part === 'string' || typeof part === 'number') ? [path] : [];
+    });
+    return paths.length ? new RetainedAgentManifestError(paths) : undefined;
 }
 
 /** Reuses the bundled source selector; a known id or repository containment is insufficient. */
@@ -318,6 +345,7 @@ export type RetainedPluginSourceAttestation = Readonly<{
         Awaited<ReturnType<typeof readPluginManifest>>,
         Readonly<{ ok: true }>
     >['manifest'];
+    manifestDiagnostics?: readonly PluginCompatibilityDiagnostic[];
     managedGeneration: Awaited<ReturnType<typeof readPreparedImmutablePluginGeneration>> | null;
     assertStillAvailable(): Promise<void>;
 }>;
@@ -372,7 +400,7 @@ export async function attestRetainedPluginSource(params: Readonly<{
         ? 'bundled_first_party' as const
         : params.manifestAuthority ?? 'external' as const;
     const manifest = developmentRoot && runnerSourceRoot
-        ? { ok: true as const, manifest: readRetainedFirstPartyDevelopmentManifest({
+        ? { ok: true as const, ...readRetainedFirstPartyDevelopmentManifest({
             pluginId: params.pluginId, runtimeRoot: join(runnerSourceRoot, 'apps', 'cli'),
         }) }
         : await readPluginManifest({
@@ -394,6 +422,7 @@ export async function attestRetainedPluginSource(params: Readonly<{
             : bundledRoot?.cacheIdentity ?? `development:${params.runnerSnapshotIdentity}:${rootPath}`,
         manifestAuthority,
         manifest: manifest.manifest,
+        ...(manifest.diagnostics ? { manifestDiagnostics: manifest.diagnostics } : {}),
         managedGeneration: generation,
         assertStillAvailable: async () => {
             if (custody.kind === 'managed') {

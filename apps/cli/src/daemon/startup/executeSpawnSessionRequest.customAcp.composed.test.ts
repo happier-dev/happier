@@ -88,6 +88,9 @@ import { PLUGIN_MANIFEST as GITHUB, GITHUB_SCM_HOSTING_PROVIDER_ID } from '@happ
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { readBundledPluginManifestInput } from '@/plugins/projection/registry/builtIn/manifestFile';
+import { renderBundledDeclarationAsset } from '@/plugins/projection/registry/builtIn/declarationAssets';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { executeSpawnSessionRequest, type ExecuteSpawnSessionRequestParams } from './executeSpawnSessionRequest';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -95,6 +98,9 @@ import { completeSpawnActionResult, settleActionOutput } from '@happier-dev/prot
 import { createAgentIsolationMemberPreparationBoundary } from '../agentIsolation/agentIsolationEffects.testkit';
 import { createSessionAgentIsolationMemberPreparation } from '../agentIsolation/sessionPreparation';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExitCode';
+import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { formatCliActionFailureText } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { prepareCgroupProcessLaunchScope } from '../platform/linux/linuxProcessLaunchScope';
 import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -3773,6 +3779,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     { definitionId: 'alpha', failure: null, earlyExit: false },
     { definitionId: 'beta', failure: null },
     { definitionId: 'claude-action', failure: null },
+    { definitionId: 'claude-action', failure: 'unknown_manifest_field' },
     { definitionId: 'claude-ui', failure: null },
     { definitionId: 'alpha', failure: null, ordinaryPlacement: 'unassociated', withdrawCatalog: true },
     { definitionId: 'alpha', failure: null, ordinaryPlacement: 'associated' },
@@ -3920,7 +3927,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
     const exitSettlements: Promise<void>[] = [];
     const observeChildExit = createOnChildExited({ trackedSessionsByKey: trackedSessions, spawnResourceCleanupByKey,
-      sessionAttachCleanupByKey, getApiMachineForSessions: () => null });
+      sessionAttachCleanupByKey, getApiMachineForSessions: () => null,
+      ...(failure === 'unknown_manifest_field' ? {
+        observeSessionScopeExit: async tracked => { daemon?.sessionLiveWorkProducer.notifySessionsEnded([tracked]); },
+      } : {}) });
     const onChildExited: typeof observeChildExit = (pid, exit) => {
       const settlement = observeChildExit(pid, exit);
       exitSettlements.push(settlement);
@@ -3989,6 +3999,23 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (url.pathname === '/v1/account/profile') return Response.json({ id: 'df38-owner' });
         return new Response('{}', { status: 404 });
       }));
+      const manifestRootKey = 'HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT';
+      const originalManifestRoot = process.env[manifestRootKey];
+      const manifestRoot = join(storage.home, 'newer-manifest');
+      const manifestFixtureValue = 'private-manifest-fixture-value';
+      if (failure === 'unknown_manifest_field') {
+        const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(entry => entry.pluginId === 'happier.agent.claude');
+        if (!locator) throw new Error('Expected the bundled Agent locator');
+        const manifest = readBundledPluginManifestInput(locator) as {
+          contributes: { agents: Array<{ id: string; catalog: { codingPromptBehavior: Record<string, unknown> } }> };
+        };
+        const agent = manifest.contributes.agents.find(entry => entry.id === 'claude');
+        if (!agent) throw new Error('Expected the bundled Agent declaration');
+        agent.catalog.codingPromptBehavior.futureQuestionTool = manifestFixtureValue;
+        const path = join(manifestRoot, locator.manifestRelativePath);
+        await mkdir(join(path, '..'), { recursive: true });
+        await writeFile(path, renderBundledDeclarationAsset(JSON.stringify(manifest)));
+      }
       const readControlHttp = daemonControlHttp.readDaemonControlHttpResponse;
       networkSpies.push(vi.spyOn(daemonControlHttp, 'readDaemonControlHttpResponse').mockImplementation(async params => {
           // Decorate the real HTTP adapter: current control traffic uses its
@@ -4016,7 +4043,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
               params = { ...params, body: request };
             }
           }
-          const response = await readControlHttp(params);
+          const manifestChanged = failure === 'unknown_manifest_field' && serviceRequest.success
+            && serviceRequest.data.operation.kind === 'plugin_services.prepare_v1';
+          if (manifestChanged) vi.stubEnv(manifestRootKey, manifestRoot);
+          const response = await readControlHttp(params).finally(() => {
+            if (manifestChanged) vi.stubEnv(manifestRootKey, originalManifestRoot);
+          });
           if (serviceRequest?.success) {
             const output = AgentRuntimeDaemonServiceResponseV1Schema.safeParse(JSON.parse(response.body));
             daemonServiceObservations.push({ operation: serviceRequest.data.operation.kind, status: response.status,
@@ -4127,7 +4159,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
             && key.kind === 'workspace-ref' && key.serverId === 'df38-home' && key.id === 'df41-workspace'
             ? { status: 'present', row: workspaceRow } : { status: 'absent' }));
         }
-        if (parsedUrl.pathname.endsWith('/access-key')) return homeResponse({ success: true });
+        if (parsedUrl.pathname.endsWith('/access-key')
+          || parsedUrl.pathname === `/v1/access-keys/${sessionId}/df38-machine`) return homeResponse({ success: true });
         throw new Error(`Unexpected Home POST ${parsedUrl.pathname}`);
       }));
       networkSpies.push(vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
@@ -4221,6 +4254,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         let runnerFailure: unknown;
         let runnerPublicationCurrent: boolean | undefined;
         let runnerCompletion: Promise<void> | undefined;
+        const observingNativeOpen = createDeferred<void>();
         storage.runnerSpawn = (args, environment) => {
           // The OS adapter runs the child in this worker. All argv, environment,
           // tracked registration, markers and private authority come from the
@@ -4228,7 +4262,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
           child = new ChildProcess();
           Object.defineProperty(child, 'pid', { value: storage.runnerWrapperPid });
           child.kill = () => true;
+          if (failure === 'unknown_manifest_field') child.stderr = new PassThrough();
           runnerCompletion = Promise.resolve().then(async () => {
+            let code = earlyExit ? 17 : 0;
             try {
               // Match the canonical Session-host harness: initialized runner
               // reporting follows tracked registration and accepted custody.
@@ -4258,6 +4294,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
                 await notifyDaemonSessionStarted(sessionId, { ...metadata, path: storage.home, host: 'fixture',
                   version: 'test', os: 'linux', hostPid: process.pid, startedBy: 'daemon', happyHomeDir: storage.home },
                 { sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } });
+                if (failure === 'unknown_manifest_field') await observingNativeOpen.promise;
                 const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(storage.runnerBootstrapPath, 'utf8')));
                 const authorityFilePath = environment[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
                 if (!authorityFilePath) throw new Error('The real spawn omitted runner service authority');
@@ -4299,10 +4336,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
               runnerFailure = fatal.mock.calls.at(-1)?.[0];
             } catch (error) {
               runnerFailure = error;
+              if (failure === 'unknown_manifest_field') {
+                stderr.mockImplementationOnce(line => { child?.stderr?.emit('data', Buffer.from(String(line) + '\n')); });
+                code = reportSessionRunnerFailure(sanitizeNativeAgentSessionBoundaryError(error, true));
+              }
             } finally {
               storage.runnerExited = true;
               if (child) {
-                const code = earlyExit ? 17 : 0;
                 child.exitCode = code;
                 child.emit('exit', code, null);
               }
@@ -4349,7 +4389,40 @@ describe('Custom ACP fresh daemon launch composition', () => {
             processEnv: daemonEnvironment, resolveCanonicalTrackedSessionId: trackingKey => trackedSessions.get(trackingKey)?.happySessionId ?? '' });
           return result;
         };
-        if (failure || earlyExit) await spawnSession(spawnInput.options);
+        const manifestFailure: { action?: ReturnType<typeof settleActionOutput> } = {};
+        if (failure === 'unknown_manifest_field') {
+          const activeDaemon = daemon;
+          const handler = createSpawnNewSessionLifecycleActionHandler({ serverId: 'df38-home',
+            spawnSession: async () => await spawnSession(spawnInput.options),
+            stopSession: activeDaemon.stopSession,
+            awaitAgentSessionOpen: input => {
+              const opening = activeDaemon.awaitAgentSessionOpen(input);
+              observingNativeOpen.resolve();
+              return opening;
+            } });
+          const operationId = 'retained-manifest-start';
+          const operations = createHostActionOperationRuntime({ machineId: 'df38-machine',
+            resolveAccountId: async () => 'df38-owner', generateOperationId: () => operationId });
+          const response = await operations.observeExecution({
+            actionId: 'session.spawn_new', input: createPreparedSessionStart(operationId),
+            execute: async operation => {
+              const settled = await handler({
+                directory: storage.home, agentTarget: admittedTarget, spawnNonce: spawnInput.options.spawnNonce,
+              }, { signal: operation.signal, localActionContext: operation, requesterSessionBootstrap: borrowed?.admitted });
+              expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', sessionId });
+              expect(settled).toMatchObject({ type: 'error' });
+              if (settled.type !== 'error') throw new Error('Expected the admitted Session start to fail');
+              const refusal = projectSessionSpawnFailure(settled);
+              return { ok: true, result: refusal };
+            },
+          });
+          expect(response).toMatchObject({ ok: true });
+          const settlement = await operations.handlers.getV2({ operationId, waitForTerminal: true });
+          expect(settlement).toMatchObject({ kind: 'found', operation: { state: 'failed',
+            result: { type: 'error', sessionId } } });
+          if (settlement.kind !== 'found') throw new Error('Expected the observed Session startup result');
+          manifestFailure.action = settleActionOutput('session.spawn_new', completeSpawnActionResult(settlement.operation.result));
+        } else if (failure || earlyExit) await spawnSession(spawnInput.options);
         else {
           const handler = createSpawnNewSessionLifecycleActionHandler({ serverId: 'df38-home', spawnSession });
           const deps = createCliActionDeps({ token: storage.credentials.token, credentials: storage.credentials,
@@ -4389,6 +4462,34 @@ describe('Custom ACP fresh daemon launch composition', () => {
           operation: 'plugin_exec.resolved_agent_launch.authorize_v1', status: 200, ok: true,
         });
         const observed = await readFile(observedPath, 'utf8').catch(() => null);
+        if (failure === 'unknown_manifest_field') {
+          const code = 'plugin_services_retained_managed_dependency_unavailable';
+          const cause = { code: 'plugin_manifest_invalid', stage: 'retained_agent_services' };
+          const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: cause.code, httpStatus: null };
+          expect(daemonServiceDeliveries, String(runnerFailure)).toHaveLength(1);
+          expect(daemonServiceDeliveries[0]?.response).toMatchObject({ ok: false, error: {
+            code, cause, failureCause, retryable: false,
+          } });
+          expect(runnerFailure).toMatchObject({ code, details: { cause }, data: { failureCause } });
+          const diagnostics = refusalLog.mock.calls.filter(([message]) => message.includes('runner_plugin_services_prepare_refused'));
+          expect(diagnostics.map(([message]) => JSON.parse(message))).toEqual([
+            expect.objectContaining({ cause, failureCause, manifestFields: [
+              ['contributes', 'agents', 0, 'catalog', 'codingPromptBehavior', 'futureQuestionTool'],
+            ] }),
+          ]);
+          expect(JSON.stringify(diagnostics)).not.toContain(manifestFixtureValue);
+          const manifestFailureAction = manifestFailure.action;
+          expect(manifestFailureAction).toMatchObject({ ok: false, errorCode: 'spawn_failed', failureCause,
+            details: { launchError: { code, failureCause: {
+              phase: 'client_start', providerErrorCode: cause.code, preparationCause: cause, actionCause: failureCause,
+            } } } });
+          if (!manifestFailureAction || manifestFailureAction.ok) throw new Error('Expected a public launch failure');
+          const cliText = formatCliActionFailureText(undefined, manifestFailureAction, { actionId: 'session.spawn_new' });
+          expect(cliText).toContain(cause.code);
+          expect(JSON.stringify(manifestFailureAction) + cliText).not.toContain(manifestFixtureValue);
+          expect(observed).toBeNull();
+          return;
+        }
         if (failure) {
           const cause = failure === 'registry_miss'
             ? { code: 'plugin_services_retained_generation_unavailable', stage: 'retained_agent_services' }

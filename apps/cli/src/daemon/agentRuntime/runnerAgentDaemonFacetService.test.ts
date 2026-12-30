@@ -215,7 +215,7 @@ describe('runner Agent daemon-owned facet service', () => {
       pluginId, repoRoot: join(cliRoot, '../..'),
     });
     if (!sourceRoot) throw new Error('Bundled Codex source is unavailable');
-    const manifest = readRetainedFirstPartyDevelopmentManifest({ pluginId, runtimeRoot: cliRoot });
+    const { manifest } = readRetainedFirstPartyDevelopmentManifest({ pluginId, runtimeRoot: cliRoot });
     const factory = readRetainedBundledAgentFactory(manifest, 'codex');
     const binding = createAgentSessionRunnerFactoryBinding({
       v: 1, pluginId, pluginVersion: manifest.version, agentId: 'codex', localAgentId: 'codex',

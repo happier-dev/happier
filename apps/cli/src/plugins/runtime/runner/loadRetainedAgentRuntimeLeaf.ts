@@ -58,6 +58,7 @@ import {
     attestRetainedPluginSource,
     isRunnerPinnedDevelopmentAgentSource,
     readRetainedExternalDevelopmentSource,
+    readRetainedAgentManifestError,
     readRetainedFirstPartyDevelopmentManifest,
     resolveRetainedFirstPartyDevelopmentRoot,
     resolveRetainedBundledPluginRoot,
@@ -560,10 +561,10 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
         })
         : null;
     const rootPath = retainedSource?.rootPath ?? externalDevelopmentSource?.pluginRootPath ?? developmentLocator!;
-    const manifest = retainedSource?.manifest ?? externalDevelopmentSource?.manifest
-        ?? (developmentLocator && manifestAuthority === 'bundled_first_party'
-            ? readRetainedFirstPartyDevelopmentManifest({ pluginId: binding.pluginId })
-            : null);
+    const developmentManifest = !retainedSource && developmentLocator && manifestAuthority === 'bundled_first_party'
+        ? readRetainedFirstPartyDevelopmentManifest({ pluginId: binding.pluginId })
+        : undefined;
+    const manifest = retainedSource?.manifest ?? externalDevelopmentSource?.manifest ?? developmentManifest?.manifest;
     // An exact first-party source root can have a newer declaration on disk.
     // The protected launch descriptor already carries the Agent selected for
     // this occurrence. The manifest still supplies the source's host services.
@@ -578,9 +579,10 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
         || manifest.version !== binding.pluginVersion
         || declaredAgent?.id !== binding.localAgentId
     ) {
-        throw new Error(
-            'Runner Agent binding immutable declaration source mismatch',
-        );
+        throw readRetainedAgentManifestError(
+            retainedSource?.manifestDiagnostics ?? developmentManifest?.diagnostics,
+            binding.localAgentId,
+        ) ?? new Error('Runner Agent binding immutable declaration source mismatch');
     }
     const proof = {
         sourceKind: binding.sourceCustody.kind,

@@ -6,6 +6,8 @@ import { bindServiceDatabaseFindingEvidence } from './automations/serviceDatabas
 import { declareMachineMcpEvents, readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -7793,12 +7795,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 }),
                 binding,
             });
-        } catch {
+        } catch (cause) {
+            if (isAbortLikeError(cause)) throw cause;
+            const failureCause = projectActionFailureCauseV1(cause);
             throw new PluginError({
                 code: unavailableCode,
-                message:
-                    'Exact retained Runner Agent generation bytes are unavailable',
-            });
+                message: 'Exact retained Runner Agent generation bytes are unavailable',
+                failureCause: 'errorCode' in failureCause && failureCause.errorCode === null
+                    ? { ...failureCause, errorCode: unavailableCode }
+                    : failureCause,
+            }, { cause });
         }
     };
 

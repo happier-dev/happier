@@ -874,6 +874,9 @@ export async function dispatchCurrentRunnerDaemonPluginService(
       throw Object.assign(new Error(response.error.message), { code: cause?.code ?? response.error.code,
         ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}) });
     }
+    const startupFailure = input.operation.kind === 'plugin_services.prepare_v1' && cause && response.error.failureCause
+      ? projectDaemonServiceRefusalCause(response.error, 'client_start')
+      : undefined;
     throw new PluginError({
       code: response.error.code,
       message: response.error.message,
@@ -883,6 +886,12 @@ export async function dispatchCurrentRunnerDaemonPluginService(
         : cause || providerError ? { details: {
           ...(cause ? { cause } : {}),
           ...(providerError ? { providerError } : {}),
+          ...(startupFailure && cause ? { failureCause: projectNativeJsonValueForTransport({
+            ...startupFailure,
+            code: response.error.code,
+            preparationCause: cause,
+            ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
+          }) } : {}),
         } } : {}),
       ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
     });
