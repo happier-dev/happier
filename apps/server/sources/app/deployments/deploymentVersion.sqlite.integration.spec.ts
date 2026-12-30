@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
-    DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
     DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, type DeploymentVersionWriteActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -9,6 +9,7 @@ import {
     DeploymentVersionAnswerV1Schema, DeploymentVersionListResultV1Schema,
     DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -34,6 +35,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { repository } from './hostedDeploymentTargetRead.testFixture';
+import { listDeploymentVersionsInTx } from './deploymentVersionService';
 
 const serverId = `srv_${'c'.repeat(32)}`;
 const origin = 'https://visitors.example.test';
@@ -94,6 +96,145 @@ describe('Deployment wording versions through the Home', () => {
             expect((await list(outsiderToken)).statusCode).toBe(404);
             await db.teamMembership.delete({ where: { id: membership.id } });
             expect((await list(testerToken)).statusCode).toBe(404);
+        }, { authentication: 'real' });
+    });
+
+    it('lets a Test deployer and their agent ask the Production deployers once per saved revision', async () => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            artifactsRoutes(app);
+        }, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain', name: 'Nora' } });
+            const admin = await db.account.create({ data: { encryptionMode: 'plain', name: 'Rae' } });
+            const asker = await db.account.create({ data: { encryptionMode: 'plain', name: 'Sam' } });
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain', name: 'Lee' } });
+            const team = await db.team.create({ data: { name: 'Visitors Team' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: admin.id, role: 'admin' },
+                { teamId: team.id, accountId: asker.id, role: 'member' },
+            ] });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, owner: { kind: 'team', teamId: team.id }, requestKey: randomUUID(), name: 'Team Site', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Team Project Source');
+            const projectSourceId = source.source.id;
+            const scope = { projectSourceId, createdByAccountId: owner.id,
+                purpose: 'standard', contentHeaderVersion: 0, contentBodyVersion: 0 };
+            const testEnvironment = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'nonProduction', deployerMode: 'members' } });
+            const production = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'production', deployerMode: 'managers' } });
+            const person = (accountId: string) => createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+            const ownerToken = await person(owner.id);
+            const adminToken = await person(admin.id);
+            const askerToken = await person(asker.id);
+            const outsiderToken = await person(outsider.id);
+            const agentToken = await createAccountTokenForTests(asker.id, { kind: 'terminal', authority: 'account_automation' });
+            const request = (url: string, payload: object, bearer: string) => app.inject({
+                method: 'POST', url, headers: { authorization: `Bearer ${bearer}` }, payload,
+            });
+            const flag = 'offer%/new';
+            const second = 'also-shared';
+            const onlyInProduction = 'production-only';
+            const save = (environmentId: string, key: string, expectedRevision: number | null) => {
+                const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
+                    { serverId, environmentId, key, expectedRevision, serving: {
+                        originalVersionId: 'original', versions: [{ id: 'original', value: { kind: 'text',
+                            text: expectedRevision === null ? 'Private draft title' : 'Changed private draft title' } }],
+                        rules: [], allowedOrigins: [],
+                    } });
+                return request(bound.path, bound.body as object, ownerToken);
+            };
+            for (const [environment, keys] of [[testEnvironment, [flag, second]], [production, [flag, second, onlyInProduction]]] as const) {
+                for (const key of keys) {
+                    const response = await save(environment.id, key, null);
+                    expect(response.statusCode, response.body).toBe(200);
+                }
+            }
+
+            const access = await request('/v1/deployments/environments/access',
+                { serverId, environmentIds: [production.id], includeDeployNames: true }, askerToken);
+            expect(access.statusCode, access.body).toBe(200);
+            expect(access.json().items).toEqual([{ environmentId: production.id, read: true, deploy: false, askNames: ['Nora', 'Rae'] }]);
+
+            const ask = (key: string, bearer = askerToken, environmentId = production.id) => {
+                const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, { serverId, environmentId, key });
+                return request(bound.path, bound.body as object, bearer);
+            };
+            const asked = await ask(flag);
+            expect(asked.statusCode, asked.body).toBe(200);
+            expect(asked.json()).toEqual({ status: 'asked' });
+
+            const reopened = async () => {
+                const response = await request('/v1/deployments/versions/list', { serverId, projectSourceId, includeAskable: true }, askerToken);
+                expect(response.statusCode, response.body).toBe(200);
+                return DeploymentVersionListResultV1Schema.parse(response.json()).items.filter(item => !item.mayChange).find(item => item.environmentId === production.id);
+            };
+            expect(await reopened()).toEqual({ environmentId: production.id, mayChange: false,
+                askable: [{ key: second }, { key: flag, asked: true }] });
+            // The test observer is attached to the write pool. Exercise the same list owner there for its SQL count.
+            statements.length = 0;
+            observe = true;
+            try {
+                await inTx(tx => listDeploymentVersionsInTx(tx, asker.id, {}, { serverId, projectSourceId, includeAskable: true }));
+                expect(statements.filter(sql => /\bRepeatKey\b/i.test(sql))).toHaveLength(1);
+            } finally {
+                observe = false;
+            }
+            const legacy = await request('/v1/deployments/versions/list', { serverId, projectSourceId }, askerToken);
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect(legacy.json().items).toContainEqual({ environmentId: production.id, mayChange: false });
+
+            const repeat = await ask(flag, agentToken);
+            expect(repeat.statusCode, repeat.body).toBe(200);
+            expect(repeat.json()).toEqual({ status: 'alreadyAsked' });
+            const absent = await ask('unknown');
+            expect(absent.statusCode, absent.body).toBe(403);
+            expect(absent.json()).toEqual({ ok: false, error: 'deployment_access_denied' });
+            for (const denied of [await ask(flag, outsiderToken), await ask(onlyInProduction),
+                await ask(flag, ownerToken), await ask(flag, askerToken, testEnvironment.id)]) {
+                expect([denied.statusCode, denied.json()]).toEqual([absent.statusCode, absent.json()]);
+            }
+
+            const notices = () => db.artifact.findMany({
+                where: { kind: deriveArtifactStoredKindV1({ kind: 'account_notice.v1', title: flag }) }, select: { accountId: true, id: true },
+            });
+            const first = await notices();
+            expect(first.map(item => item.accountId).sort()).toEqual([owner.id, admin.id].sort());
+            for (const notice of first) {
+                const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${notice.id}`,
+                    headers: { authorization: `Bearer ${notice.accountId === owner.id ? ownerToken : adminToken}` } });
+                expect(read.statusCode, read.body).toBe(200);
+                const stored = decodePlainArtifactStoredContent(read.json().header);
+                expect(stored).toEqual({
+                    v: 1, kind: 'account_notice.v1', title: flag, status: 'open', resolved: false,
+                    source: { kind: 'host', topic: 'deployment_version_question' }, type: 'decision',
+                    page: { kind: 'host', page: 'deployment_version_question', askerAccountId: asker.id,
+                        environment: { serverId, projectSourceId, environmentId: production.id }, versionKey: flag },
+                });
+            }
+
+            const changed = await save(production.id, flag, 1);
+            expect(changed.statusCode, changed.body).toBe(200);
+            expect((await reopened())?.askable).toEqual([{ key: second }, { key: flag }]);
+            const fromAgent = await ask(flag, agentToken);
+            expect(fromAgent.statusCode, fromAgent.body).toBe(200);
+            expect(fromAgent.json()).toEqual({ status: 'asked' });
+            expect((await notices()).map(item => item.accountId).sort()).toEqual([owner.id, admin.id, owner.id, admin.id].sort());
+
+            const bookmark = (await db.repeatKey.findMany({ where: { key: { startsWith: 'deployment-version-ask:' } } }))
+                .sort((left, right) => left.expiresAt.getTime() - right.expiresAt.getTime()).at(-1)!;
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(bookmark.expiresAt);
+                expect((await reopened())?.askable).toEqual([{ key: second }, { key: flag }]);
+                const again = await ask(flag);
+                expect(again.statusCode, again.body).toBe(200);
+                expect(again.json()).toEqual({ status: 'asked' });
+            } finally {
+                vi.useRealTimers();
+            }
+            expect((await notices()).map(item => item.accountId).sort())
+                .toEqual([owner.id, admin.id, owner.id, admin.id, owner.id, admin.id].sort());
         }, { authentication: 'real' });
     });
 

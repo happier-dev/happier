@@ -13,6 +13,7 @@ import { compareInboxNeedsYouRanks, inboxNeedsYouRank } from './inboxItemSelecti
 import { shallow } from 'zustand/shallow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
+import { deploymentVersionQuestionNoticeText, type DeploymentVersionQuestionSubject } from './deploymentVersionQuestionNoticeText';
 import { teamUsageBudgetNoticeText } from './teamUsageBudgetNoticeText';
 import { readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
@@ -222,7 +223,9 @@ export type InboxItemsInput = Readonly<{
     automationPresentation?: ReadonlyMap<string, { title?: string; causeLabel?: string }>;
     /** Already resolved package names from the app's Account-scoped plugin projection. */
     pluginDisplayNames?: ReadonlyMap<string, string>;
+    /** People who asked for a review or a change, by principal. */
     reviewRequesterNames?: ReadonlyMap<string, string> | null;
+    deploymentQuestionSubjects?: ReadonlyMap<string, DeploymentVersionQuestionSubject> | null;
     viewerAccountId?: string | null;
     /** Approved steps that failed and no Run's own row tells. */
     failedReceipts?: readonly DecryptedArtifact[];
@@ -479,7 +482,8 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const signInPresentation = entry.header.signInId ? {
             title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
         } : {};
-        const budget = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget) : null;
+        const copy = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget)
+            : deploymentVersionQuestionNoticeText(entry.header, input.reviewRequesterNames, input.deploymentQuestionSubjects);
         const limit = computer?.cause === 'spending_limit' ? computer.target : null;
         // A provider's own limit, else that of the Team or the Home which pays for all of them.
         const limitCopy = limit === null ? null : limit.period === 'month' && limit.providerId !== undefined ? 'monthlyLimit'
@@ -503,7 +507,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const title = computerTitle ?? checkTitle;
         rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
             ...(title ? { title } : {}),
-            ...(budget ? { title: budget.title, context: budget.body, excerpt: budget.body } : {}),
+            ...(copy ? { title: copy.title, context: copy.body, excerpt: copy.body } : {}),
             ...(computerContext ? { context: computerContext, excerpt: computerContext } : {}),
             ...(computer ? { wrapNoticeCopy: true as const } : {}),
             ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });

@@ -1,6 +1,8 @@
 import { z } from 'zod/mini';
 import {
     DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
+    DeploymentVersionAskInputV1Schema, DeploymentVersionAskResultV1Schema,
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
     DeploymentActionFailureV1Schema,
@@ -23,6 +25,7 @@ import {
     readDeploymentVersionHistoryInTx, explainDeploymentVersionInTx, readDeploymentVersionAudienceChoices, changeDeploymentVersion, DeploymentVersionConflictError, listDeploymentVersionsInTx, type DeploymentVersionChange,
 } from '@/app/deployments/deploymentVersionService';
 import { canDeployDeploymentEnvironment, deploymentFailure } from '@/app/deployments/deploymentAdmission';
+import { askDeploymentVersion } from '@/app/deployments/deploymentVersionAsks';
 import { PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { DeploymentPageFileWriteError } from '@/app/deployments/deploymentPagePublication';
@@ -78,6 +81,18 @@ export function registerDeploymentVersionRoutes(app: Fastify, status: FailureSta
     write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DeploymentVersionKeepInputV1Schema, input => ({ kind: 'keep', input }));
     write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DeploymentVersionTurnOffInputV1Schema, input => ({ kind: 'turnOff', input }));
     write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DeploymentVersionSetAudienceInputV1Schema, input => ({ kind: 'setAudience', input }));
+
+    app.post(DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, {
+        preHandler: app.authenticate, attachValidation: true, config: { allowAdmittedRemoteMcpAction: DEPLOYMENT_VERSION_ASK_ACTION_ID_V1 },
+        schema: { params: environmentParams, body: DeploymentVersionAskInputV1Schema,
+            response: { 200: DeploymentVersionAskResultV1Schema, ...failures } },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.environmentId !== request.params.environmentId) {
+            return reply.code(400).send(deploymentFailure('deployment_invalid'));
+        }
+        const result = await askDeploymentVersion(request.userId, readTeamOperationAuthenticationFromRequest(request), request.body);
+        return 'error' in result ? reply.code(status(result)).send(result) : reply.code(200).send(result);
+    });
 
     app.post(DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, {
         preHandler: app.authenticate, attachValidation: true, config: { allowAdmittedRemoteMcpAction: DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 },

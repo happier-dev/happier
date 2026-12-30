@@ -158,12 +158,16 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     const budget = notice?.kind === 'account_notice.v1' ? notice.teamUsageBudget : undefined;
     if (budget && serverId) return (budget.about === 'self' ? teamUsageSharingPath : teamUsagePath)({ serverId, teamId: budget.teamId });
     const page = notice?.kind === 'account_notice.v1' ? notice.page : undefined;
-    if (source?.kind === 'host' && source.topic === 'deployment_version_result' && page && 'kind' in page
-        && page.page === 'deployment_version_result' && serverId
+    if (source?.kind === 'host' && page && 'kind' in page
+        && (page.page === 'deployment_version_result' || page.page === 'deployment_version_question')
+        && page.page === source.topic && serverId
         && areServerProfileIdentifiersEquivalent(serverId, page.environment.serverId)) {
-        const { environment, versionKey, round } = page;
-        return buildDeploymentInsightsHref({ ...environment, serverId },
-            deploymentInsightsPath({ id: environment.environmentId, projectSourceId: environment.projectSourceId }, 'tests', versionKey, round));
+        const { environment, versionKey } = page;
+        const address = { id: environment.environmentId, projectSourceId: environment.projectSourceId };
+        const target = page.page === 'deployment_version_result'
+            ? deploymentInsightsPath(address, 'tests', versionKey, page.round)
+            : deploymentInsightsPath(address, 'flags', versionKey);
+        return buildDeploymentInsightsHref({ ...environment, serverId }, target);
     }
     const deploymentId = readInboxNoticeDeploymentId(notice);
     if (deploymentId && notice?.kind === 'account_notice.v1' && notice.page && 'kind' in notice.page && notice.page.page === 'environment') {

@@ -790,6 +790,20 @@ describe('one Inbox row projection', () => {
         expect(rowOf('team', 'signed out')).toMatchObject({ title: t('teams.usage.budget.notice.unnamed', { team: 'Orchard' }), context: null });
     });
 
+    it('says who asks about which flag and where, and falls back to its key', async () => {
+        const current = await input();
+        const artifact = createAccountNoticeArtifactFixture({ header: { title: 'gift-note', type: 'decision',
+            source: { kind: 'host', topic: 'deployment_version_question' },
+            page: { kind: 'host', page: 'deployment_version_question', askerAccountId: 'sam', versionKey: 'gift-note',
+                environment: { serverId: 'home', projectSourceId: 'site', environmentId: 'production' } } } });
+        const notices = [{ artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }];
+        const row = (known: Partial<Parameters<typeof buildInboxItems>[0]>) => buildInboxItems({ ...current, workGroups: [], accountServerId: 'home', notices, ...known })[0];
+        expect(row({ reviewRequesterNames: new Map([['account:sam', 'Sam']]),
+            deploymentQuestionSubjects: new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop' }]]) })).toMatchObject({
+            view: 'needs_you', title: t('visitorVersions.questionNotice', { name: 'Sam', change: 'A note with a gift' }), context: t('visitorVersions.questionNoticeBody', { environment: 'Shop' }) });
+        expect(row({})).toMatchObject({ title: t('visitorVersions.questionNoticeUnnamed', { change: 'gift-note' }), context: t('visitorVersions.questionNoticeBodyHere') });
+    });
+
     it('joins a live owner and a private plugin notice without retaining settled live work', async () => {
         const current = await input();
         const artifact = createAccountNoticeArtifactFixture({ header: { body: 'Review the change', excerpt: 'Opened preview' } });

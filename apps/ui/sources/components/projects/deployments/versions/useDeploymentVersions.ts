@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { DeploymentReadDemandV1, DeploymentReadFailureV1 } from '@happier-dev/deployments';
+import type { DeploymentReadDemandV1, DeploymentReadFailureV1, DeploymentVersionChangesPageV1 } from '@happier-dev/deployments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readDeploymentEnvironmentDeployNames } from '../deploymentReadTransport';
@@ -73,7 +73,7 @@ export function useDeploymentChanges(lifetime: ServerAccountScopeLifetime | null
             : failure || snapshot.status === 'unavailable' ? 'unavailable'
             : snapshot.status === 'ready' ? 'ready' : 'loading';
         const closedEnvironments = status === 'denied' || !closedIds.length ? EMPTY_CLOSED
-            : projectClosedDeploymentEnvironments(closedIds, named ?? [], askNames);
+            : projectClosedDeploymentEnvironments(closedIds, named ?? [], askNames, snapshot.value?.askableVersionsByEnvironment);
         return { status, closedEnvironments, items: status === 'denied' ? EMPTY_CHANGES : namedRows.items,
             drafts: status === 'denied' ? EMPTY_DRAFTS : namedRows.drafts,
             failure, code: failure?.code ?? null, retry: refresh, refresh };
@@ -105,12 +105,16 @@ export function projectClosedDeploymentEnvironments(
     ids: readonly string[],
     records: readonly Readonly<{ title?: string; environment: Readonly<{ id: string; protection: string }> }>[],
     names: ReadonlyMap<string, readonly string[]> = EMPTY_DEPLOY_NAMES,
+    askableVersionsByEnvironment?: DeploymentVersionChangesPageV1['askableVersionsByEnvironment'],
 ): readonly DeploymentClosedEnvironmentView[] {
     const available = new Map(records.map(row => [row.environment.id, row]));
     return ids.flatMap(environmentId => {
         const row = available.get(environmentId);
+        const askable = askableVersionsByEnvironment && Object.hasOwn(askableVersionsByEnvironment, environmentId)
+            ? askableVersionsByEnvironment[environmentId] : undefined;
         return row ? [{ environmentId, environmentName: row.title ?? environmentId,
-            production: row.environment.protection === 'production', askNames: names.get(environmentId) ?? EMPTY_IDS }] : [];
+            production: row.environment.protection === 'production', askNames: names.get(environmentId) ?? EMPTY_IDS,
+            ...(askable ? { askable } : {}) }] : [];
     });
 }
 

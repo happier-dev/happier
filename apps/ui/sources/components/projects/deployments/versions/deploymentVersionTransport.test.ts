@@ -34,6 +34,30 @@ describe('the Deployment Changes Home read', () => {
     beforeEach(() => homes.reset());
     afterEach(() => standardCleanup());
 
+    it('reads Ask state on a new Home and keeps closed rows on a Home with the old strict request', async () => {
+        const accountId = 'ask-reader';
+        const serverId = await homes.addHome({ name: 'Versions', serverUrl: 'https://version-ask.test',
+            serverIdentityId: `srv_${'9'.repeat(32)}`, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId, projectSourceId: 'site' };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const closed = { environmentId: 'production', mayChange: false };
+        let legacy = false;
+        homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { select: input => {
+            if (!input || typeof input !== 'object' || !('includeAskable' in input) || input.includeAskable !== true) {
+                return { body: { items: [closed] } };
+            }
+            return legacy ? { status: 400, body: { ok: false, error: 'deployment_invalid' } }
+                : { body: { items: [{ ...closed, askable: [{ key: 'offer%/new', asked: true }] }] } };
+        } });
+        const transport = createDeploymentReadTransport(lifetime);
+        const loadRows = () => transport.listVersionRows!(scope, { signal: new AbortController().signal });
+        expect(await loadRows()).toMatchObject({ ok: true, value: { closedEnvironmentIds: ['production'],
+            askableVersionsByEnvironment: { production: [{ key: 'offer%/new', asked: true }] } } });
+        legacy = true;
+        expect(await loadRows()).toMatchObject({ ok: true, value: { closedEnvironmentIds: ['production'] } });
+        expect(homes.requests.filter(request => request.path === DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1)).toHaveLength(3);
+    });
+
     it('retries the same explanation after a failed Home read', async () => {
         const { useDeploymentVersionExplanation } = await import('./useDeploymentVersionPrivateReads');
         const accountId = 'explanation-reader';

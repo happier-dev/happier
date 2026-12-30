@@ -1675,6 +1675,7 @@ export const zhHant = {
     deployment_version_keep: "保留測試過的版本",
     deployment_version_turnOff: "關閉部署版本",
     deployment_version_setAudience: "變更部署版本的受眾",
+    deployment_version_ask: "詢問可以變更開關或測試的人",
     deployment_version_list: "列出部署版本",
     deployments_domains_add: "新增或更新部署網域",
     deployments_domains_remove: "移除部署網域",

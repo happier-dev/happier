@@ -15,8 +15,10 @@ import { readAccountNoticeArtifactHeader, isOpenAccountNotice,
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { buildInboxItems, readFailedReceiptSession, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
 import { alertInboxNoticeDismissalFailure } from '@/components/inbox/noticeDismissalFailure';
+import { readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
 import { reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
+import { useDeploymentVersionQuestionSubjects } from './useDeploymentVersionQuestionSubjects';
 import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { useWorkflowInlineLabelsById } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
@@ -363,12 +365,14 @@ function useCreateInboxModel(
     const reviewRequesterPrincipals = React.useMemo(() => {
         const ids = new Set<string>();
         for (const entry of openAccountNotices) {
-            const principal = reviewRequesterPrincipal(entry.header.reviewAttention?.requestedBy, profileScope?.serverId);
-            if (principal && principal.accountId !== profileScope?.accountId) ids.add(principal.accountId);
+            const accountId = reviewRequesterPrincipal(entry.header.reviewAttention?.requestedBy, profileScope?.serverId)?.accountId
+                ?? readDeploymentVersionQuestion(entry.header)?.askerAccountId;
+            if (accountId && accountId !== profileScope?.accountId) ids.add(accountId);
         }
         return [...ids].sort().map(accountId => ({ kind: 'account' as const, accountId }));
     }, [openAccountNotices, profileScope?.accountId, profileScope?.serverId]);
     const { names: reviewRequesterNames } = useSharePrincipalNames(reviewRequesterPrincipals, profileScope?.serverId ?? null);
+    const deploymentQuestionSubjects = useDeploymentVersionQuestionSubjects(openAccountNotices, profileScope?.serverId ?? null);
     const profilesGeneration = useServerProfilesGeneration();
     const appPlugins = useAppShellPluginUiProjection(value => ({
         accountLifetime: value.accountLifetime,
@@ -456,10 +460,10 @@ function useCreateInboxModel(
             sessionsById, sessionListRowsByServerId: source.sessionListRowsByServerId,
             sessionMessagesById: source.sessionMessagesById, attentionStandings,
             discussions: discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames,
-            reviewRequesterNames, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
+            reviewRequesterNames, deploymentQuestionSubjects, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
         previousItems.current = next;
         return next;
-    }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, failedReceipts, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
+    }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, failedReceipts, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, deploymentQuestionSubjects, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
     const sharedCauses = useInboxSharedCauses(overview.candidates, source.audienceScopes, projectedItems);
     const items = React.useMemo(() => withoutCausedStalls(projectedItems, workGroups, sharedCauses), [projectedItems, workGroups, sharedCauses]);

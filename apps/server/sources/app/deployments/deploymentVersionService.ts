@@ -38,6 +38,7 @@ import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { readAskableDeploymentVersionsInTx } from './deploymentVersionAsks';
 import { storageSql } from '@/storage/storageSql';
 import { inTx, type Tx } from '@/storage/inTx';
 import { canDeployDeploymentEnvironment, deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx,
@@ -619,8 +620,14 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
             ...(serving.success ? projectDeploymentVersionAudiencesV1(serving.data, groupNames.get(environment.id) ?? new Map()) : {}),
         };
     });
-    const closed = environments.filter(environment => !admittedById.has(environment.id))
-        .map(({ id: environmentId }) => ({ environmentId, mayChange: false as const }));
+    const closedIds = environments.filter(environment => !admittedById.has(environment.id)).map(environment => environment.id);
+    const askable = input.includeAskable
+        ? await readAskableDeploymentVersionsInTx(tx, actor, closedIds, rows.map(row => row.key))
+        : undefined;
+    const closed = closedIds.map(environmentId => {
+        const keys = askable?.get(environmentId);
+        return { environmentId, mayChange: false as const, ...(keys ? { askable: keys } : {}) };
+    });
     return { items: [...items, ...closed] } satisfies z.infer<typeof DeploymentVersionListResultV1Schema>;
 }
 

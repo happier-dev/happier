@@ -239,6 +239,14 @@ export type VisitorVersionsCopy = Readonly<{
     lastAskedIn: string;
     tryHint: string;
     closedOthers: string;
+    ask: string;
+    asked: string;
+    askThem: string;
+    askedThem: string;
+    questionNotice: string;
+    questionNoticeUnnamed: string;
+    questionNoticeBody: string;
+    questionNoticeBodyHere: string;
     stripedDays: string;
     chance: string;
     chanceUntil: string;
@@ -399,6 +407,7 @@ export type VisitorVersionsCopy = Readonly<{
     whyShare: string;
     closedTitle: string;
     closedAsk: string;
+    closedAskSeveral: string;
     closedAskAnybody: string;
     closedShort: string;
     eventsPurpose: string;
@@ -444,6 +453,11 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),
             stoppedLine: fillTranslation<{ when: string }>(copy.stoppedLine),
             giveTo: fillTranslation<{ count: number }>(copy.giveTo),
+            ask: fillTranslation<{ name: string }>(copy.ask),
+            asked: fillTranslation<{ name: string }>(copy.asked),
+            questionNotice: fillTranslation<{ name: string; change: string }>(copy.questionNotice),
+            questionNoticeUnnamed: fillTranslation<{ change: string }>(copy.questionNoticeUnnamed),
+            questionNoticeBody: fillTranslation<{ environment: string }>(copy.questionNoticeBody),
             stillEnds: fillTranslation<{ day: string }>(copy.stillEnds),
             giveUsAnd: fillTranslation<{ name: string }>(copy.giveUsAnd),
             pullShare: fillTranslation<{ count: number }>(copy.pullShare),
@@ -502,6 +516,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             keepsTooShort: fillTranslation<{ time: string }>(copy.keepsTooShort),
             closedTitle: fillTranslation<{ environment: string }>(copy.closedTitle),
             closedAsk: fillTranslation<{ names: string; environment: string }>(copy.closedAsk),
+            closedAskSeveral: fillTranslation<{ names: string; environment: string }>(copy.closedAskSeveral),
             lastOne: fillTranslation<{ when: string }>(copy.lastOne),
             usedMore: fillTranslation<{ count: number }>(copy.usedMore),
             partMissing: fillTranslation<{ address: string; when: string }>(copy.partMissing),

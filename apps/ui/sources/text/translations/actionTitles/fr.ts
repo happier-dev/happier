@@ -1675,6 +1675,7 @@ export const fr = {
     deployment_version_keep: "Garder la version testée",
     deployment_version_turnOff: "Désactiver une version du déploiement",
     deployment_version_setAudience: "Modifier l’audience d’une version du déploiement",
+    deployment_version_ask: "Demander à qui peut modifier un feature flag ou un test",
     deployment_version_list: "Lister les versions du déploiement",
     deployments_domains_add: "Ajouter ou modifier un domaine de déploiement",
     deployments_domains_remove: "Retirer un domaine de déploiement",

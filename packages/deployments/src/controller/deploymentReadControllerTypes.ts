@@ -204,6 +204,7 @@ export type DeploymentReadTransportV1 = Readonly<{
             items: readonly DeploymentVersionReadRowV1[];
             drafts?: DeploymentVersionChangesPageV1['drafts'];
             closedEnvironmentIds?: readonly string[];
+            askableVersionsByEnvironment?: DeploymentVersionChangesPageV1['askableVersionsByEnvironment'];
             coverage?: DeploymentVersionChangesPageV1['coverage'];
         }>>>;
     listEnvironments(scope: DeploymentReadScopeV1, query: DeploymentCollectionQueryV1, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<unknown>>;

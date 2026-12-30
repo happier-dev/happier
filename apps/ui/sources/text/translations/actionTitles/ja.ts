@@ -1675,6 +1675,7 @@ export const ja = {
     deployment_version_keep: "テストしたバージョンを残す",
     deployment_version_turnOff: "デプロイのバージョンをオフにする",
     deployment_version_setAudience: "デプロイのバージョンの対象を変更",
+    deployment_version_ask: "機能フラグやテストを変更できる人に聞く",
     deployment_version_list: "デプロイのバージョンを一覧表示",
     deployments_domains_add: "デプロイのドメインを追加または更新",
     deployments_domains_remove: "デプロイのドメインを削除",

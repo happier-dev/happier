@@ -7,7 +7,8 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_AC
     DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
+import { resolveProjectSourceAccessInTx, resolveProjectSourceAudienceInTx, resolveProjectSourcesAccessInTx,
+    type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { readAccountOwnedProjectSourceIdsInTx } from '@/app/projects/sources/projectSourceQuery';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveMachineAdmissionsInTx, resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsWithPrincipalAccessInTx } from '@/app/machines/machineAccess';
@@ -141,6 +142,21 @@ export function canDeployDeploymentEnvironment(admission: DeploymentSourceAdmiss
     environment: Readonly<{ deletedAt: Date | null; deployerMode: string; principals?: readonly DeploymentEnvironmentPrincipalRow[] }>,
 ): boolean {
     return !environment.deletedAt && admitsDeploymentEnvironmentPeople(admission, environment.deployerMode, environment.principals, 'deploy');
+}
+
+export async function readDeploymentDeployerCandidatesInTx(tx: Tx, source: DeploymentSourceAdmission['source']) {
+    const accounts = await resolveProjectSourceAudienceInTx(tx, [source]);
+    const candidates = new Map<string, DeploymentSourceAdmission>();
+    for (const accountId of accounts) {
+        const admitted = (await resolveProjectSourcesAccessInTx(tx, accountId, [source.id])).get(source.id);
+        if (admitted?.ok) candidates.set(accountId, projectDeploymentSourceAdmission(admitted));
+    }
+    return candidates;
+}
+
+export function selectDeploymentEnvironmentDeployerIds(candidates: ReadonlyMap<string, DeploymentSourceAdmission>,
+    environment: Parameters<typeof canDeployDeploymentEnvironment>[1]): string[] {
+    return [...candidates].filter(([, admission]) => canDeployDeploymentEnvironment(admission, environment)).map(([id]) => id).sort();
 }
 
 /** Source members and admitted deployers may change issue status in an active Environment. */

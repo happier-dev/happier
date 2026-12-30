@@ -21,6 +21,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_
 import type { Tx } from '@/storage/inTx';
 import { API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission,
+    readDeploymentDeployerCandidatesInTx, selectDeploymentEnvironmentDeployerIds,
     canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentDefinitionMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
     readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
@@ -44,7 +45,7 @@ import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/mac
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { platformTargetSupportsRole, readPlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
@@ -128,12 +129,7 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
     async function readDeployers(source: DeploymentSourceAdmission['source']) {
         const previous = deployersBySource.get(source.id);
         if (previous) return previous;
-        const accounts = await resolveProjectSourceAudienceInTx(tx, [source]);
-        const candidates = new Map<string, DeploymentSourceAdmission>();
-        for (const accountId of accounts) {
-            const admitted = (await resolveProjectSourcesAccessInTx(tx, accountId, [source.id])).get(source.id);
-            if (admitted?.ok) candidates.set(accountId, projectDeploymentSourceAdmission(admitted));
-        }
+        const candidates = await readDeploymentDeployerCandidatesInTx(tx, source);
         deployersBySource.set(source.id, candidates);
         return candidates;
     }
@@ -148,8 +144,7 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
         let askNames: string[] | undefined;
         if (input.includeDeployNames && source?.ok && environment.deletedAt === null) {
             const candidates = await readDeployers(source.source);
-            const eligibleIds = [...candidates].filter(([, admission]) =>
-                canDeployDeploymentEnvironment(admission, environment)).map(([id]) => id);
+            const eligibleIds = selectDeploymentEnvironmentDeployerIds(candidates, environment);
             askNames = [];
             for (const ids of portableQueryChunks({ values: eligibleIds, bindingsPerValue: 1, fixedBindings: 0 })) {
                 const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { name: true, username: true } });

@@ -14,6 +14,7 @@ import { useDeploymentLiveAddress } from '../useDeploymentLiveAddress';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '../useDeploymentReads';
 import { openAppServerKey } from './AppServerKey';
+import { ClosedChange } from './ClosedChange';
 import { ClosedEnvironment } from './ClosedEnvironment';
 import { DeploymentDraftView } from './DeploymentDraftView';
 import { DeploymentFlagsView } from './DeploymentFlagsView';
@@ -57,7 +58,7 @@ function useSettledActions(actions: DeploymentVersionActions, refresh: () => Pro
             return result;
         };
         return { save: settled(actions.save), saveDraft: settled(actions.saveDraft), start: settled(actions.start), pause: settled(actions.pause), stop: settled(actions.stop), keep: settled(actions.keep),
-            turnOff: settled(actions.turnOff), setAudience: settled(actions.setAudience), keepOnPurpose: settled(actions.keepOnPurpose) };
+            turnOff: settled(actions.turnOff), setAudience: settled(actions.setAudience), keepOnPurpose: settled(actions.keepOnPurpose), ask: settled(actions.ask) };
     }, [actions, refresh, requestApproval]);
 }
 
@@ -127,6 +128,12 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
                 {...(here ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: here.environmentName }) } : {})} />;
+    }
+    const askable = closed?.askable?.find((candidate) => candidate.key === changeKey);
+    if (closed && change && askable) {
+        return <ClosedChange key={`${environmentId}:${changeKey}`} change={change} lens={lens} environment={closed} openName={openName} asked={askable.asked === true}
+            onAsk={() => actions.ask({ environmentId, key: changeKey })} onBack={back} onOpenApproval={openApproval}
+            onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, lens, changeKey))} />;
     }
     // The list of tests is closed with it; the list of flags still shows the other Environments.
     if (closed) return <ClosedEnvironment environment={closed} openName={openName} {...(lens === 'flags' && items.length + drafts.length > 0 ? { action: { label: t('visitorVersions.flags'), onPress: back } } : {})} />;

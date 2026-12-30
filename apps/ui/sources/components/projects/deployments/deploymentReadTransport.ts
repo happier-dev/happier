@@ -799,11 +799,21 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
 
     const transport = {
         listVersionRows: (scope, options) => scoped(scope, options, async account => {
-            const parsed = DeploymentVersionListResultV1Schema.safeParse(await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
-                { ...home, projectSourceId: scope.projectSourceId }, { signal: options.signal }));
+            const input = { ...home, projectSourceId: scope.projectSourceId };
+            const actionOptions = { signal: options.signal };
+            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...input, includeAskable: true }, actionOptions)
+                .catch((error: unknown) => {
+                    // Older Homes reject the optional field in their strict request schema.
+                    if (failureFromError(error).failure.code !== 'deployment_invalid') throw error;
+                    return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input, actionOptions);
+                });
+            const parsed = DeploymentVersionListResultV1Schema.safeParse(response);
             if (!parsed.success) return failure('invalid_response');
             const rows = parsed.data.items.filter(row => row.mayChange);
-            const closedEnvironmentIds = parsed.data.items.filter(row => !row.mayChange).map(row => row.environmentId);
+            const closed = parsed.data.items.filter(row => !row.mayChange);
+            const closedEnvironmentIds = closed.map(row => row.environmentId);
+            const askableEntries = closed.flatMap(row => row.askable ? [[row.environmentId, row.askable] as const] : []);
+            const askableVersionsByEnvironment = askableEntries.length ? Object.fromEntries(askableEntries) : undefined;
             const ids = [...new Set(rows.flatMap(row => row.content ? [row.content.artifactId] : []))];
             const documents = ids.length ? await readAccountArtifactContents(account, ids,
                 { signal: options.signal, fresh: true }) : [];
@@ -832,7 +842,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     partial = true;
                 }
             }
-            return { ok: true, value: { items, drafts, closedEnvironmentIds, coverage: partial ? 'partial' : 'complete' } };
+            return { ok: true, value: { items, drafts, closedEnvironmentIds, askableVersionsByEnvironment, coverage: partial ? 'partial' : 'complete' } };
         }),
         listDomainPage: (scope, query, options) => scoped(scope, options, async account => {
             const parsed = DeploymentDomainPageResultV1Schema.safeParse(await execute('deployments.domains.page',

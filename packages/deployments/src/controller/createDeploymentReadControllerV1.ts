@@ -876,8 +876,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                             { phase: 'deployment.read.changes', causeKind: 'client_required' }) };
                     const result = await transport.listVersionRows({ ...scope, projectSourceId }, { signal });
                     if (!result.ok) return result;
-                    const { items, drafts = [], closedEnvironmentIds = [], coverage } = result.value;
-                    return { ok: true, value: { items: projectDeploymentVersionChangesV1(projectSourceId, items), drafts, closedEnvironmentIds, coverage } };
+                    const { items, drafts = [], closedEnvironmentIds = [], askableVersionsByEnvironment, coverage } = result.value;
+                    return { ok: true, value: { items: projectDeploymentVersionChangesV1(projectSourceId, items), drafts, closedEnvironmentIds,
+                        ...(askableVersionsByEnvironment ? { askableVersionsByEnvironment } : {}), coverage } };
                 },
                 admit: value => value,
             }, demand);

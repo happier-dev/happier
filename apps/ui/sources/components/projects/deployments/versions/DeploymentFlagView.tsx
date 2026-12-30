@@ -26,6 +26,7 @@ import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentV
 import { audienceAt, FLAG_PLACES, flagPlaceEffect, flagPlaceName, flagPlaceShare, flagPosition, hasNames, type FlagPlace } from './flagPlaces';
 import { FlagAbout, type FlagCodeLine } from './FlagAbout';
 import { FlagFaces } from './FlagFaces';
+import { FlagPanel, SIDE_GAP_PHONE_PX, SIDE_GAP_PX } from './FlagPanel';
 import { flagTidy } from './flagTidy';
 import { servedChoice } from './servedChange';
 import { TestLinks, VersionDesignLink } from './TestLinks';
@@ -34,12 +35,9 @@ import { TestNextStepLine, testNextStepAction } from './TestNextStepLine';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
-import { VersionPicture } from './VersionPicture';
 import { audienceWords, changeTitle, offForWords, offInTest, ruleWords, versionLetter, versionName, versionTestHolds } from './versionWords';
 
 const DAY_MS = 86_400_000;
-const SIDE_GAP_PX = 40;
-const SIDE_GAP_PHONE_PX = 14;
 
 function lastAskedWords(day: string | null, nowMs: number): string {
     if (day === null) return t('visitorVersions.notSeenYet');
@@ -225,22 +223,12 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                         {phone && (environments || somebody) ? <View style={styles.headPhone}>{environments}{somebody}</View> : null}
                         <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
                         {making ? <TestNextStepLine step={making.nextStep} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
-                        <View style={[styles.panel, phone ? styles.panelPhone : null]}>
-                            <View style={[styles.sides, phone ? styles.sidesPhone : null]}>
-                                {sides.map(({ choice, who }) => (
-                                    <View key={choice.id} style={styles.side} accessibilityLabel={`${versionName(choice) || (choice.original ? originalLabel : changeTitle(change))}. ${who}`}>
-                                        <VersionPicture version={choice} />
-                                        <View style={styles.sideHead}>
-                                            <Text variant="heading" emphasis="semiBold" style={styles.sideName} numberOfLines={1}>{versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne'))}</Text>
-                                            <Text variant="body" style={styles.sideWho} numberOfLines={1}>{who}</Text>
-                                        </View>
-                                        {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
-                                        {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}
-                                        {choice === changed && !choice.original && (draft || !version.off) && !testRuns ? <FlagFaces audience={shown} disabled={busy !== null || draft !== null} onRemoveUs={() => setChosen({ ...audience, us: false })}
-                                            onRemove={(kind, id) => setChosen({ ...audience, [kind]: audience[kind].filter((entry) => entry.id !== id) })} /> : null}
-                                    </View>
-                                ))}
-                            </View>
+                        <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, name: versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne')), below: <>
+                            {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
+                            {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}
+                            {choice === changed && !choice.original && (draft || !version.off) && !testRuns ? <FlagFaces audience={shown} disabled={busy !== null || draft !== null} onRemoveUs={() => setChosen({ ...audience, us: false })}
+                                onRemove={(kind, id) => setChosen({ ...audience, [kind]: audience[kind].filter((entry) => entry.id !== id) })} /> : null}
+                        </> }))}>
                             <Crowd count={sides[1]!.count} gapPx={phone ? SIDE_GAP_PHONE_PX : SIDE_GAP_PX} phone={phone} />
                             {testRuns ? null : (
                                 <View style={styles.line}>
@@ -275,7 +263,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                         {target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
                                     </View>}
                             </View>
-                        </View>
+                        </FlagPanel>
                         {making ? <TestLinks links={making.links} /> : null}
                         <VersionNotes notes={notes} />
                         <FlagAbout history={history} historyAgain={historyAgain} code={code} asked={version.environmentName === version.environmentId ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} />
@@ -289,14 +277,6 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
 const styles = StyleSheet.create((theme) => ({
     page: { gap: theme.space.s24, paddingTop: theme.space.s16, paddingBottom: theme.space.s40 },
     headPhone: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s12 },
-    panel: { borderRadius: theme.borderRadius.xxl, backgroundColor: theme.colors.surface.inset, padding: theme.space.s20, gap: theme.space.s20 },
-    panelPhone: { padding: theme.space.s12 },
-    sides: { flexDirection: 'row', gap: SIDE_GAP_PX },
-    sidesPhone: { gap: SIDE_GAP_PHONE_PX },
-    side: { flex: 1, minWidth: 0, gap: theme.space.s10 },
-    sideHead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8 },
-    sideName: { color: theme.colors.text.primary, flexGrow: 1, flexShrink: 1 },
-    sideWho: { color: theme.colors.text.secondary, flexShrink: 1, fontVariant: ['tabular-nums'] },
     line: { gap: 0 },
     // The thumb's own margin inside the slider is 9.
     track: { marginHorizontal: 25 },

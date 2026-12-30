@@ -59,6 +59,8 @@ export type DeploymentVersionActions = Readonly<{
     stop(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;
     keep(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; versionId: string }>): Promise<DeploymentVersionEffectResult>;
     turnOff(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;
+    /** Asks whoever can change it in an Environment that is closed to this person. */
+    ask(input: Readonly<{ environmentId: string; key: string }>): Promise<DeploymentVersionEffectResult>;
     keepOnPurpose(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; keep: boolean }>): Promise<DeploymentVersionEffectResult>;
     setAudience(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; audience: DeploymentVersionAudienceView }>): Promise<DeploymentVersionEffectResult>;
 }>;

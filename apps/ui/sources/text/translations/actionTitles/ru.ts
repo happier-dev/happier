@@ -1675,6 +1675,7 @@ export const ru = {
     deployment_version_keep: "Оставить проверенную версию",
     deployment_version_turnOff: "Отключить версию развёртывания",
     deployment_version_setAudience: "Изменить аудиторию версии развёртывания",
+    deployment_version_ask: "Спросить того, кто может изменить флаг или тест",
     deployment_version_list: "Показать версии развёртывания",
     deployments_domains_add: "Добавить или обновить домен развёртывания",
     deployments_domains_remove: "Удалить домен развёртывания",

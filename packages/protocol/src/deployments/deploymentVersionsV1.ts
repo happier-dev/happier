@@ -187,7 +187,11 @@ export const DeploymentVersionKeepInputV1Schema = z.object({ ...writeFields, ver
 export const DeploymentVersionTurnOffInputV1Schema = DeploymentVersionStopInputV1Schema;
 export const DeploymentVersionSetAudienceInputV1Schema = z.object({ ...writeFields, rules: z.array(DeploymentVersionRuleV1Schema) }).strict();
 export const DeploymentVersionWriteResultV1Schema = z.object({ environmentId: identifier, key: storedText, revision }).strict();
-export const DeploymentVersionListInputV1Schema = z.object({ serverId: identifier, projectSourceId: identifier }).strict();
+export const DeploymentVersionAskInputV1Schema = z.object({ serverId: identifier, environmentId: identifier, key: storedText }).strict();
+export const DeploymentVersionAskResultV1Schema = z.object({ status: z.enum(['asked', 'alreadyAsked']) }).strict();
+export const DeploymentVersionListInputV1Schema = z.object({
+    serverId: identifier, projectSourceId: identifier, includeAskable: z.literal(true).optional(),
+}).strict();
 
 export const DeploymentVersionAudienceViewV1Schema = z.object({
     us: z.boolean().default(false),
@@ -263,6 +267,7 @@ export type DeploymentVersionReadableItemV1 = z.infer<typeof DeploymentVersionRe
 
 export const DeploymentVersionUnreadableItemV1Schema = z.object({
     environmentId: identifier, mayChange: z.literal(false),
+    askable: z.array(z.object({ key: storedText, asked: z.literal(true).optional() }).strict()).optional(),
 }).strict();
 export type DeploymentVersionUnreadableItemV1 = z.infer<typeof DeploymentVersionUnreadableItemV1Schema>;
 
@@ -360,6 +365,7 @@ export function decideDeploymentVersionV1(
 
 export const DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/answer';
 export const DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1 = '/v1/deployments/versions/list';
+export const DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/ask';
 
 export const DeploymentVersionAudienceChoicesV1Schema = z.object({
     groups: z.array(audienceGroup),

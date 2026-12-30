@@ -14,12 +14,14 @@ describe('flag restrictions in the App', () => {
         });
         expect.soft(refresh).not.toHaveBeenCalled();
 
-        const closed = { environmentId: 'production', environmentName: 'Production', production: true, askNames: ['Release owner'] };
+        const askable = [{ key: 'landing', asked: true as const }, { key: 'secondary' }];
+        const closed = { environmentId: 'production', environmentName: 'Production', production: true, askNames: ['Release owner'], askable };
         const unreachable = async () => { throw new Error('Expected only the version LIST'); };
         const controller = createDeploymentReadControllerV1({
             scope: { serverId: 'home', accountId: 'reader', projectSourceId: 'project' },
             transport: { listEnvironments: unreachable, readEnvironment: unreachable, listHistory: unreachable, readReceipt: unreachable,
-                listVersionRows: async () => ({ ok: true, value: { items: [], closedEnvironmentIds: ['production'] } }),
+                listVersionRows: async () => ({ ok: true, value: { items: [], closedEnvironmentIds: ['production'],
+                    askableVersionsByEnvironment: { production: askable } } }),
             },
         });
         const lease = controller.acquireChanges({ mounted: true, visible: true, focused: true });
@@ -29,7 +31,7 @@ describe('flag restrictions in the App', () => {
             expect(page).toMatchObject({ items: [], closedEnvironmentIds: ['production'] });
             expect(projectClosedDeploymentEnvironments(page?.closedEnvironmentIds ?? [], [{
                 environment: { id: 'production', protection: 'production' }, title: 'Production',
-            }], new Map([['production', ['Release owner']]]))).toEqual([closed]);
+            }], new Map([['production', ['Release owner']]]), page?.askableVersionsByEnvironment)).toEqual([closed]);
         } finally {
             lease.release();
         }

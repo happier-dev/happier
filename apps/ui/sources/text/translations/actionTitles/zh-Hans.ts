@@ -1675,6 +1675,7 @@ export const zhHans = {
     deployment_version_keep: "保留测试过的版本",
     deployment_version_turnOff: "关闭部署版本",
     deployment_version_setAudience: "更改部署版本的受众",
+    deployment_version_ask: "询问可以更改开关或测试的人",
     deployment_version_list: "列出部署版本",
     deployments_domains_add: "添加或更新部署域名",
     deployments_domains_remove: "移除部署域名",

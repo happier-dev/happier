@@ -52,6 +52,22 @@ describe('Home-qualified Inbox focus', () => {
             page: { ...page, round: 0 } }).success).toBe(false);
     });
 
+    it('opens the exact flag in the Environment named by a deployment question', () => {
+        const { header } = createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'host', topic: 'deployment_version_question' }, type: 'decision',
+            page: { kind: 'host', page: 'deployment_version_question', versionKey: 'offer%/new', askerAccountId: 'sam',
+                environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'production' } },
+        } });
+        const focus = { kind: 'notice', serverId: 'home', id: 'notice-1' } as const;
+        const url = new URL(resolveInboxItemPageRoute(focus, { notice: header }), 'https://happier.test');
+        expect(url.pathname).toBe('/deployments/source');
+        expect(url.searchParams.get('serverId')).toBe('home');
+        expect(readDeploymentInsightsPath(url.searchParams.get('deploymentInsights') ?? '')).toEqual({
+            kind: 'environment', projectSourceId: 'source', environmentId: 'production', lens: 'flags', key: 'offer%/new',
+        });
+        expect(resolveInboxItemPageRoute({ ...focus, serverId: 'other-home' }, { notice: header })).toContain('/inbox?item=');
+    });
+
     it('links the affected Environment from its service-health notice', () => {
         const { header } = createAccountNoticeArtifactFixture({ header: {
             source: { kind: 'host', topic: 'service_health', subject: { kind: 'environment',

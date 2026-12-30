@@ -1691,6 +1691,7 @@ const en = {
         deployment_version_keep: "Keep tested version",
         deployment_version_turnOff: "Turn off deployment version",
         deployment_version_setAudience: "Change deployment version audience",
+        deployment_version_ask: "Ask who can change a flag or test",
         deployment_version_list: "List deployment versions",
         deployments_domains_add: "Add or update deployment domain",
         deployments_domains_remove: "Remove deployment domain",

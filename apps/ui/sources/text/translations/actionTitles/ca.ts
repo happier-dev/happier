@@ -1675,6 +1675,7 @@ export const ca = {
     deployment_version_keep: "Conserva la versió provada",
     deployment_version_turnOff: "Desactiva una versió del desplegament",
     deployment_version_setAudience: "Canvia l’audiència d’una versió del desplegament",
+    deployment_version_ask: "Pregunta a qui pot canviar un feature flag o una prova",
     deployment_version_list: "Llista les versions del desplegament",
     deployments_domains_add: "Afegeix o actualitza un domini del desplegament",
     deployments_domains_remove: "Elimina un domini del desplegament",

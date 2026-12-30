@@ -390,6 +390,7 @@ export const DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1 = 'deployment.version.keep';
 export const DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1 = 'deployment.version.turnOff';
 export const DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1 = 'deployment.version.setAudience';
 export const DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 = 'deployment.version.list';
+export const DEPLOYMENT_VERSION_ASK_ACTION_ID_V1 = 'deployment.version.ask';
 
 export const DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1 = [
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
@@ -402,4 +403,6 @@ export function isDeploymentVersionWriteActionIdV1(value: string): value is Depl
     return DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1.some(id => value === id);
 }
 
-export const DEPLOYMENT_VERSION_ACTION_IDS_V1 = [...DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1] as const;
+export const DEPLOYMENT_VERSION_ACTION_IDS_V1 = [
+    ...DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
+] as const;

@@ -1,5 +1,5 @@
 import type { DeploymentVersionDraftLinksV1, DeploymentVersionServingV1 } from '@happier-dev/protocol';
-import type { DeploymentVersionCountedCloseRefusalV1, DeploymentVersionCountedResultV1, DeploymentVersionDraftV1, DeploymentVersionPageEventV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionCountedCloseRefusalV1, DeploymentVersionCountedResultV1, DeploymentVersionDraftV1, DeploymentVersionPageEventV1, DeploymentVersionUnreadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { VersionComparisonInputV1 } from '@happier-dev/plugin-sdk/database';
 
 /** What the Insights pages of tests and flags read. Filled by the version store from the Home's row and its private half. */
@@ -106,6 +106,7 @@ export type DeploymentClosedEnvironmentView = Readonly<{
     production: boolean;
     /** People who may deploy there and can be asked. */
     askNames: readonly string[];
+    askable?: DeploymentVersionUnreadableItemV1['askable'];
 }>;
 
 /** Words somebody saved for a change that visitors don't get yet. */
@@ -142,6 +143,7 @@ export type DeploymentVersionChangesPageV1 = Readonly<{
     /** Changes with private words only, one for each Environment. */
     drafts: readonly DeploymentVersionDraftView[];
     closedEnvironmentIds: readonly string[];
+    askableVersionsByEnvironment?: Readonly<Record<string, NonNullable<DeploymentVersionUnreadableItemV1['askable']>>>;
     coverage?: 'complete' | 'partial';
 }>;
 

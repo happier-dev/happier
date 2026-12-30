@@ -1675,6 +1675,7 @@ export const it = {
     deployment_version_keep: "Mantieni la versione testata",
     deployment_version_turnOff: "Disattiva una versione della distribuzione",
     deployment_version_setAudience: "Cambia il pubblico di una versione della distribuzione",
+    deployment_version_ask: "Chiedi a chi può modificare un feature flag o un test",
     deployment_version_list: "Elenca le versioni della distribuzione",
     deployments_domains_add: "Aggiungi o aggiorna il dominio della distribuzione",
     deployments_domains_remove: "Rimuovi il dominio della distribuzione",

@@ -1,13 +1,14 @@
 import {
     DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
-    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, type DeploymentVersionWriteActionIdV1,
+    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, type DeploymentVersionWriteActionIdV1,
 } from '../../deployments/deploymentActionIdsV1.js';
 import {
     DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema,
     DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema,
     DeploymentVersionKeepInputV1Schema, DeploymentVersionTurnOffInputV1Schema, DeploymentVersionSetAudienceInputV1Schema,
     DeploymentVersionWriteResultV1Schema,
+    DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, DeploymentVersionAskInputV1Schema, DeploymentVersionAskResultV1Schema,
 } from '../../deployments/deploymentVersionsV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 
@@ -69,6 +70,14 @@ export function deploymentVersionActionSpecsV1() {
             path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'set-audience'],
             inputSchema: DeploymentVersionSetAudienceInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },
+        homeDomainActionRow({
+            id: DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, title: 'Ask who can change a flag or test',
+            description: 'Ask about a feature flag or test in an Environment where you may not deploy. Everybody who may deploy there gets one line in the Inbox. You can ask again after one day.',
+            safety: 'safe', sideEffectClass: 'write', changesAccount: true, returnsContent: 'none',
+            approval: { result: 'none' }, preservePathFieldsInBody: true,
+            path: DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, cliPath: ['deployments', 'versions', 'ask'],
+            inputSchema: DeploymentVersionAskInputV1Schema, outputSchema: DeploymentVersionAskResultV1Schema,
+        }),
         homeDomainActionRow({
             id: DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, title: 'List deployment versions',
             description: 'Read saved versions in the selected Project’s deployment Environments.',
