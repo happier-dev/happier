@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import { ChangesResponseSchema } from '@happier-dev/protocol/changes';
-import { buildDiscussionMutationRequestBodyV1, DiscussionPostResponseV1Schema } from '@happier-dev/protocol/discussions/api';
-import { DiscussionDetailsResultV1Schema, DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { buildDiscussionMutationRequestBodyV1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DiscussionPostResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionDetailsResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -44,6 +44,16 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
             } });
             expect(created.statusCode, created.body).toBe(200);
             const discussionId: string = created.json().discussion.id;
+            const responder = await db.session.create({ data: { accountId: owner.id, encryptionMode: 'plain',
+                tag: randomUUID(), metadata: JSON.stringify({ t: 'plain', v: {} }) } });
+            const responderRef = { kind: 'session', sessionId: responder.id };
+            const invite = await app.inject({ method: 'POST', url: `/v1/discussions/${discussionId}/participants/invite`,
+                payload: { participant: responderRef } });
+            expect(invite.statusCode, invite.body).toBe(200);
+            const configured = await app.inject({ method: 'PUT', url: `/v1/discussions/${discussionId}/settings`,
+                headers: { accept: DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1 }, payload: { settings: { defaultResponder: responderRef } } });
+            expect(configured.statusCode, configured.body).toBe(200);
+            await db.session.update({ where: { id: responder.id }, data: { archivedAt: new Date() } });
             const prepareFiles = async () => {
                 // Match the live regression's uneven file lengths; bytes remain opaque to the server.
                 const leaves = [
@@ -58,6 +68,16 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
                 ] });
                 const body = buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: randomUUID(),
                     authoredContent, mentionedAccountIds: [], mentionedSessionIds: [], content: { t: 'plain', v: authoredContent } });
+                const request: Parameters<typeof createDiscussionActionAdapter>[0]['request'] = async (path, init) => {
+                    const response = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: path,
+                        headers: Object.fromEntries(new Headers(init?.headers).entries()),
+                        ...(init?.body instanceof Blob ? { payload: Buffer.from(await init.body.arrayBuffer()) } : {}) });
+                    return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+                };
+                const currentPost = () => createDiscussionActionAdapter({ scope: { serverId: 'test-home', accountId: owner.id },
+                    availability: 'available', accountMode: 'plain', encryption: null, request, attachmentSources: prepared.sources,
+                })({ actionId: 'discussion.post', input: { discussionId, localId: randomUUID(), content: authoredContent },
+                    context: { surface: 'ui', serverId: 'test-home' } });
                 const postFiles = async () => {
                     const { metadata, segments } = prepareDiscussionAttachmentUpload({ operation: 'post', body, discussionId,
                         references: prepared.sources.map(source => source.reference), sources: prepared.sources,
@@ -70,7 +90,7 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
                         return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
                     } }, metadata, segments);
                 };
-                return { leaves, postFiles };
+                return { leaves, postFiles, currentPost };
             };
             const natural = await prepareFiles();
             const assertReadback = async (messageId: string, leaves: typeof natural.leaves) => {
@@ -88,7 +108,8 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
             await assertReadback(naturalPost.message.id, natural.leaves);
 
             const other = await prepareFiles();
-            const otherPost = DiscussionPostResponseV1Schema.parse(await other.postFiles());
+            const otherPost = DiscussionPostResultV1Schema.parse(await other.currentPost());
+            expect(otherPost.defaultResponderUnavailable).toBe(true);
             const later = await app.inject({ method: 'POST', url: `/v1/discussions/${discussionId}/messages`, payload: {
                 localId: randomUUID(), mentionedAccountIds: [],
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Newer message' }] } },
@@ -166,7 +187,6 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
             await participant.app.close();
             participant.restoreEnvironment();
             await app.close();
-            await db.account.deleteMany({ where: { id: { in: [owner.id, reader.id] } } });
             restoreEnvironment();
         }
     });

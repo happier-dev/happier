@@ -9,6 +9,8 @@ export type RecipientMultiSelectTarget<T> = Readonly<{
     subtitle?: string;
     /** The recipient's mark in the row's leading slot (an agent mark). */
     icon?: React.ReactNode;
+    /** An agent: listed under who answers when the model carries `answers`. */
+    agent?: true;
 }>;
 /** A recipient the composer cannot reach, listed after the others with why (bulk compose skips). */
 export type RecipientMultiSelectSkipped = Readonly<{ id: string; label: string; reason: string; icon?: React.ReactNode }>;
@@ -20,6 +22,10 @@ export type RecipientMultiSelectModel<T> = Readonly<{
     /** A quiet fact after the summary ("1 skipped"), read in tertiary ink beside the count. */
     summaryDetail?: string;
     selectedIds: readonly string[];
+    /** What the open list ticks, when that is more than the explicit choice (an inherited default, Nobody). */
+    checkedIds?: readonly string[];
+    /** Present where agents can be asked or left out: they get their own group, ending in Nobody. */
+    answers?: Readonly<{ onNobody(): void }>;
     selectedRecipients: readonly T[];
     removedRecipients: readonly T[];
     toggle(id: string): void;

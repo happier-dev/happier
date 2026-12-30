@@ -162,6 +162,8 @@ export type DiscussionAttentionResponseV1 = z.infer<typeof DiscussionAttentionRe
 
 export const DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 = 'application/json;happier-discussion-projection=exact-message-key-context';
 export const DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 = 'application/json;happier-discussion-projection=message-reactions';
+export const DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1 = 'application/json;happier-discussion-projection=settings-default-responder';
+export const DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 = 'application/json;happier-discussion-projection=post-default-responder-notice';
 
 const DiscussionMessageKeyContextV1Schema = lazyZodSchema(() => z.strictObject({
   encryptionMode: DiscussionSummaryV1Schema.shape.encryptionMode,
@@ -594,6 +596,16 @@ export const DiscussionPostResponseV1Schema = lazyZodSchema(() => z.strictObject
   messageSeq: z.number().check(z.int(), z.minimum(1)),
 }));
 export type DiscussionPostResponseV1 = z.infer<typeof DiscussionPostResponseV1Schema>;
+
+export const DiscussionPostDefaultResponderResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionPostResponseV1Schema, {
+  defaultResponderUnavailable: z.optional(z.literal(true)),
+}));
+export type DiscussionPostDefaultResponderResponseV1 = z.infer<typeof DiscussionPostDefaultResponderResponseV1Schema>;
+
+export function projectDiscussionPostResponseV1(value: DiscussionPostDefaultResponderResponseV1, accept: string | undefined): DiscussionPostDefaultResponderResponseV1 {
+  return accept === DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1
+    ? value : { message: value.message, messageSeq: value.messageSeq };
+}
 
 export const DiscussionAgentPostResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({

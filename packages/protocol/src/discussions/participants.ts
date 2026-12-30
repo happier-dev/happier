@@ -26,6 +26,11 @@ export function discussionParticipantCanAnswerV1(policy: string): boolean {
   return parsed.success && parsed.data !== 'reads_only';
 }
 
+/** A reply alone addresses this participant under its answer policy. */
+export function discussionParticipantCanAnswerReplyV1(policy: string): boolean {
+  return policy !== 'when_mentioned' && discussionParticipantCanAnswerV1(policy);
+}
+
 export const DiscussionSessionParticipantV1Schema = lazyZodSchema(() => z.strictObject({
   participant: DiscussionSessionParticipantRefV1Schema,
   answerPolicy: DiscussionAnswerPolicyV1Schema,

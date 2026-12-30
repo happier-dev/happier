@@ -3,7 +3,7 @@ import { DiscussionCommentItemModeV1Schema } from './artifactCommentRecipientsV1
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResultV1Schema, DiscussionAttachmentRemovedV1Schema, DiscussionAttachmentSourcesV1Schema, type DiscussionAttachmentSourceV1 } from './attachments.js';
 export { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema } from './attachments.js';
 export type { DiscussionAttachmentReadInputV1, DiscussionAttachmentReadResultV1 } from './attachments.js';
-import { DiscussionSettingsV1Schema, DiscussionSettingsResponseV1Schema } from './settings.js';
+import { DiscussionSettingsV1Schema, DiscussionSettingsNegotiatedResponseV1Schema } from './settings.js';
 import { DiscussionSecondOpinionStartInputV1Schema, DiscussionSecondOpinionStartResultV1Schema } from './secondOpinionActions.js';
 import { z } from '../zodRuntimePolicy.js';
 import { refineDiscussionAccountActor } from './accountActorConsistency.js';
@@ -58,7 +58,7 @@ import { SessionMessageReplyMutationResultV1Schema } from '../sessions/messages/
 import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
 import { MessageReactionChangeV1Schema, OpenedDiscussionMessageReactionV1Schema } from '../expressions/reactionsV1.js';
 import { DiscussionAccountParticipantRefV1Schema } from './references.js';
-import { DiscussionMessageWriteV1Schema, DiscussionAttentionTypeV1Schema } from './api.js';
+import { DiscussionMessageWriteV1Schema, DiscussionAttentionTypeV1Schema, DiscussionPostDefaultResponderResponseV1Schema } from './api.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from './replyTargets.js';
 import { DiscussionListAnchorKindsV1Schema } from './listing/discussionListFilterV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
@@ -379,6 +379,7 @@ export const DiscussionPostResultV1Schema = lazyZodSchema(() => z.strictObject({
   message: DiscussionOpenedMessageV1Schema,
   encryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
   messageSeq: z.number().check(z.int(), z.minimum(1)),
+  defaultResponderUnavailable: DiscussionPostDefaultResponderResponseV1Schema.shape.defaultResponderUnavailable,
 }));
 export type DiscussionPostResultV1 = z.infer<typeof DiscussionPostResultV1Schema>;
 
@@ -481,8 +482,8 @@ export const DISCUSSION_ACTION_INPUT_SCHEMAS_V1: DiscussionActionInputSchemasV1 
 export interface DiscussionActionOutputSchemasV1 {
   readonly 'discussion.list': typeof DiscussionListResultV1Schema;
   readonly 'discussion.get': typeof DiscussionDetailsResultV1Schema;
-  readonly 'discussion.settings.get': typeof DiscussionSettingsResponseV1Schema;
-  readonly 'discussion.settings.set': typeof DiscussionSettingsResponseV1Schema;
+  readonly 'discussion.settings.get': typeof DiscussionSettingsNegotiatedResponseV1Schema;
+  readonly 'discussion.settings.set': typeof DiscussionSettingsNegotiatedResponseV1Schema;
   readonly 'discussion.read': typeof DiscussionReadResultV1Schema;
   readonly 'discussion.attachment.read': typeof DiscussionAttachmentReadResultV1Schema;
   readonly 'discussion.reaction.mutate': typeof DiscussionReactionMutationResultV1Schema;
@@ -511,8 +512,8 @@ export interface DiscussionActionOutputSchemasV1 {
 export const DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1: DiscussionActionOutputSchemasV1 = Object.freeze({
   'discussion.list': DiscussionListResultV1Schema,
   'discussion.get': DiscussionDetailsResultV1Schema,
-  'discussion.settings.get': DiscussionSettingsResponseV1Schema,
-  'discussion.settings.set': DiscussionSettingsResponseV1Schema,
+  'discussion.settings.get': DiscussionSettingsNegotiatedResponseV1Schema,
+  'discussion.settings.set': DiscussionSettingsNegotiatedResponseV1Schema,
   'discussion.read': DiscussionReadResultV1Schema,
   'discussion.attachment.read': DiscussionAttachmentReadResultV1Schema,
   'discussion.reaction.mutate': DiscussionReactionMutationResultV1Schema,

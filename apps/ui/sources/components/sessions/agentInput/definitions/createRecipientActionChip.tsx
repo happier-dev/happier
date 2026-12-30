@@ -73,18 +73,29 @@ export function buildRecipientRootStep(params: Readonly<{
 
 /** The Send to step for several recipients: each row toggles through the caller-owned model. */
 export function buildRecipientMultiSelectRootStep(model: RecipientMultiSelectModel<unknown>): SelectionListStep {
+    const option = (target: RecipientMultiSelectModel<unknown>['targets'][number]) => ({
+        id: target.id, label: target.label, onSelect: () => model.toggle(target.id),
+        ...(target.subtitle ? { subtitle: target.subtitle } : {}),
+        ...(target.icon ? { icon: target.icon } : {}),
+    });
+    const { answers } = model;
+    const recipients = answers ? model.targets.filter((target) => !target.agent) : model.targets;
     return {
         id: 'recipient-root',
         title: t('session.participants.sendToTitle'),
-        sections: [{
-            kind: 'static',
+        sections: [...(answers && recipients.length === 0 ? [] : [{
+            kind: 'static' as const,
             id: 'recipients',
-            options: model.targets.map((target) => ({
-                id: target.id, label: target.label, onSelect: () => model.toggle(target.id),
-                ...(target.subtitle ? { subtitle: target.subtitle } : {}),
-                ...(target.icon ? { icon: target.icon } : {}),
-            })),
-        }, ...(model.skipped?.length ? [{
+            options: recipients.map(option),
+        }]), ...(answers ? [{
+            kind: 'static' as const,
+            id: 'answers',
+            title: t('session.collaboration.discussion.controls.whoAnswers'),
+            options: [...model.targets.filter((target) => target.agent).map(option), {
+                id: RECIPIENT_NOBODY_ID, label: t('session.collaboration.discussion.controls.nobody'), subtitle: t('session.collaboration.discussion.controls.nobodyHint'),
+                icon: <Icon name="user-minus" size={AGENT_INPUT_MENU_ICON_SIZE_PX} />, onSelect: answers.onNobody,
+            }],
+        }] : []), ...(model.skipped?.length ? [{
             kind: 'static' as const,
             id: 'skipped',
             title: t('session.participants.skippedGroupTitle'),
@@ -95,6 +106,9 @@ export function buildRecipientMultiSelectRootStep(model: RecipientMultiSelectMod
         }] : [])],
     };
 }
+
+/** The "Nobody" row under who answers. */
+export const RECIPIENT_NOBODY_ID = 'nobody';
 
 export const SESSION_RECIPIENT_CHIP_KEY = 'participants-recipient';
 
@@ -116,7 +130,7 @@ export function createRecipientMultiSelectActionChip(params: Readonly<{
         onIntent: params.onIntent,
         // Every multi-recipient composer seats its To chip on the line above the input (owner 2026-11-17).
         placement: { ...getRecipientActionChipPlacement('discussion'), pending: model.selectedIds.length > 0 },
-        stabilityKey: JSON.stringify([model.selectedIds,
+        stabilityKey: JSON.stringify([model.selectedIds, model.checkedIds ?? null, model.summaryLabel ?? null, model.summaryDetail ?? null, model.answers !== undefined,
             model.targets.map(target => [target.id, target.label, target.subtitle ?? null]),
             model.skipped?.map(skipped => [skipped.id, skipped.label, skipped.reason]) ?? [],
         ]),
@@ -126,7 +140,7 @@ export function createRecipientMultiSelectActionChip(params: Readonly<{
             label,
             icon: (tint) => <Icon name="navigation-arrow" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />,
             rootStep: buildRecipientMultiSelectRootStep(model),
-            selection: { kind: 'multiple', selectedIds: new Set(model.selectedIds) },
+            selection: { kind: 'multiple', selectedIds: new Set(model.checkedIds ?? model.selectedIds) },
             // Rows toggle through their own onSelect (see the single-recipient chip above).
             onSelect: () => {},
             maxHeightCap: 360,

@@ -91,7 +91,7 @@ import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layou
 import { useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
 import { useDiscussionSettings } from './useDiscussionSettings';
 import { buildDiscussionCheckInMenuAction } from './discussionCheckInMenu';
-import { useDiscussionRecipientSelection } from './useDiscussionRecipientSelection';
+import { answeringSessionIds, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
 import { DiscussionPatternCapturePanel, type DiscussionPatternCaptureMessage } from './DiscussionPatternCapturePanel';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
 import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
@@ -190,7 +190,7 @@ import { AgentContentView } from '@/components/sessions/transcript/AgentContentV
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { ComposerKeyboardScrollInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScrollInset';
 import { DiscussionPhoneDetailsPresentedContext, useDiscussionRightSidebarHosted, usePublishDiscussionRightSidebarPanels, type DiscussionRightSidebarPanels } from './discussionRightSidebarPanels';
-import { DiscussionDetailsPanel } from './DiscussionDetailsPanel';
+import { DiscussionDetailsPanel, type DiscussionDefaultResponderSetting } from './DiscussionDetailsPanel';
 import type { DiscussionStorageSource } from '@/components/storage/discussion/DiscussionStorage';
 import type { DiscussionStorageMessage } from '@/components/storage/discussion/discussionStorageMessages';
 import { createDiscussionPassageBadge, createDiscussionReplyBadge } from './discussionComposerContextItems';
@@ -198,6 +198,8 @@ import { useDiscussionDraft, useDiscussionDraftComposerValue } from './useDiscus
 import { useDiscussionRepository as useRepository, useNewDiscussionCreate } from './useNewDiscussionCreate';
 import { formatDiscussionPresenceLine } from '@/components/discussions/discussionPresenceLine';
 import { answerPolicyLabel, DiscussionAgentsPanel, DiscussionParticipantsPanel, DiscussionParticipantsPopover, DiscussionRosterFaces, formatDiscussionRosterLine, ParticipantAgentMark, summarizeDiscussionRoster } from '@/components/discussions/DiscussionParticipantsPopover';
+import { readDiscussionAnchorArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { discussionAllowsDefaultResponderV1 } from '@happier-dev/protocol/discussions/settings';
 import { DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DiscussionInviteButton, DiscussionParticipantOperationLine } from '@/components/discussions/DiscussionInviteSheet';
@@ -659,6 +661,9 @@ type DiscussionSource = Readonly<{
     canSendToSession: boolean;
     activity: Pick<ReturnType<typeof useSessionAgentActivityRoster>, 'subagents' | 'readExecutionRunEntry'>;
 }>;
+function readArchivedSession(source: SessionDisplayNameSource | null): string | null {
+    return source?.archivedAt == null ? null : 'archived';
+}
 /** Source navigation has archive eligibility in addition to ordinary title readability. */
 function readableDiscussionAnchorTitle(source: SessionDisplayNameSource | null): string | null {
     return source?.archivedAt == null ? readableSessionDisplayTitle(source) : null;
@@ -939,8 +944,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // A doc passage and a Design canvas both hang off one Artifact, named and opened the same way.
     // What guests write through a public link hangs off the shared one; only its owner's Discussion names it.
     const reviewedDocId = discussion?.publicReviewLinkV1?.artifactId ?? null;
-    const anchorDocId = discussion?.anchor?.kind === 'doc' ? discussion.anchor.doc.ref.artifactId
-        : discussion?.anchor?.kind === 'canvas' ? discussion.anchor.canvas.ref.artifactId : reviewedDocId;
+    const anchorArtifactId = readDiscussionAnchorArtifactIdV1(discussion?.anchor);
+    const anchorDocId = anchorArtifactId ?? reviewedDocId;
+    // An expired public link is null, never absent: this stays a review Discussion.
+    const defaultResponderAllowed = discussion?.publicReviewLinkV1 === undefined
+        && discussionAllowsDefaultResponderV1({ anchorArtifactId, publicReviewArtifactId: null });
     const openGuestPassage = React.useCallback((messageId: string) => {
         if (reviewedDocId) router.push(artifactViewRoute(reviewedDocId, { serverId: props.scope.serverId, thread: messageId }) as Href);
     }, [props.scope.serverId, reviewedDocId, router]);
@@ -1022,6 +1030,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }), [props.scope.serverId, roster?.participants]);
     const rosterSessionTitles = useSessionDisplayNameProjections(rosterSessionAddresses, useDiscussionSessionLabelProjection());
     const rosterSessionAgentIds = useSessionDisplayNameProjections(rosterSessionAddresses, readVisibleAgentId);
+    const rosterArchived = useSessionDisplayNameProjections(rosterSessionAddresses, readArchivedSession);
+    const archivedSessionIds = React.useMemo(() => new Set(rosterSessionAddresses.flatMap(({ sessionId }, index) =>
+        rosterArchived[index] ? [sessionId] : [])), [rosterArchived, rosterSessionAddresses]);
     const rosterPresentations = React.useMemo(() => {
         const titles = new Map(rosterSessionAddresses.map(({ sessionId }, index) => [sessionId, rosterSessionTitles[index] ?? null]));
         const participants = roster?.participants ?? [];
@@ -1134,14 +1145,43 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             participantAccounts.get(participant.accountId), props.scope);
         return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={ICON_SIZE.md} />;
     }, [participantAccounts, props.scope, rosterPresentations]);
+    const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false);
+    const { accountLifetime } = props;
+    const hasAgentParticipants = Boolean(discussion?.participantSessionIds?.length);
+    const canDefaultAnswer = defaultResponderAllowed && hasAgentParticipants;
+    const needsResponderSettings = hasAgentParticipants && discussion?.capabilities.postMessages === true;
+    const checkInSettings = useDiscussionSettings({ repository, discussionId, accountLifetime,
+        demanded: discussion?.archivedAt === null && (needsResponderSettings
+            || props.detailsPresented || (!railHosted && headerMenuOpen && rename === null)),
+        enabled: !drafting && props.active && !accessRevoked && !embeddedItemThread
+            && (needsResponderSettings || discussion?.capabilities.manageAccess === true) });
+    const { defaultResponder, setDefaultResponder, status: settingsStatus } = checkInSettings;
+    // Nobody belongs to the open draft of this Discussion; it ends when that message is out.
+    const [nobodyFor, setNobodyFor] = React.useState<string | null>(null);
+    const askNobody = nobodyFor !== null && nobodyFor === discussionId;
+    const answeredMessage = draft.replyTarget?.kind === 'message' ? messageById.get(draft.replyTarget.messageId) : undefined;
+    const repliedSessionId = answeredMessage?.producerV1?.kind === 'agent' ? answeredMessage.producerV1.sessionId : null;
     // Addressed drafts and visible messages that name current Agents share the panel's admitted roster.
     const namedRosterParticipant = threadViewed && !accessRevoked && Boolean(
         discussion?.participantSessionIds?.some(sessionId => sessionLabels.has(sessionId)),
     );
-    const rosterDemanded = participantsReadable && (draft.recipients.length > 0 || namedRosterParticipant);
-    const { watchRoster } = participantManagement;
+    const rosterDemanded = participantsReadable && (draft.recipients.length > 0 || namedRosterParticipant || repliedSessionId !== null
+        || (canDefaultAnswer && (defaultResponder != null || (props.detailsPresented && defaultResponder !== undefined))));
+    const { watchRoster, status: rosterStatus } = participantManagement;
     React.useEffect(() => rosterDemanded ? watchRoster() : undefined, [rosterDemanded, watchRoster]);
-    const recipientSelection = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participantManagement.ensureRoster, label: recipientLabel, icon: recipientIcon });
+    const unresolved = !canDefaultAnswer ? undefined
+        : settingsStatus === 'loading' ? 'loading'
+        : settingsStatus === 'unavailable' ? 'unavailable'
+        : defaultResponder && (!roster || rosterStatus === 'error') ? rosterStatus === 'error' ? 'unavailable' : 'loading'
+        : undefined;
+    const selectableDefault = canDefaultAnswer || defaultResponder === undefined ? defaultResponder : null;
+    const answerChoice = React.useMemo<DiscussionAnswerChoice | undefined>(() => !hasAgentParticipants
+        || (selectableDefault === undefined && !unresolved && !askNobody) ? undefined : {
+        defaultResponder: selectableDefault, unresolved, askNobody, setAskNobody: (value) => setNobodyFor(value ? discussionId : null),
+    }, [askNobody, selectableDefault, discussionId, hasAgentParticipants, unresolved]);
+    const recipientSelection = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participantManagement.ensureRoster,
+        label: recipientLabel, icon: recipientIcon, answerChoice, replyingTo: draft.replyTarget ? repliedSessionId : undefined,
+        rosterFailed: rosterStatus === 'error', archivedSessionIds, viewerAccountId: props.scope.accountId });
     const initialSummaryRef = React.useRef(props.initialSummary);
     initialSummaryRef.current = props.initialSummary;
     React.useEffect(() => {
@@ -1210,11 +1250,14 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return items;
     }, [clearReplyTarget, draftPassage, openQuotedMessage, postable, replyMessageId, resolveAccountLabel, resolveSessionLabel,
         router, setDraftPassage, sourceRefused, threadRoot, viewer]);
-    const { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send } = useDiscussionPost({ scope: props.scope,
+    const { onMessagePosted } = props;
+    const onPosted = React.useCallback(() => { setNobodyFor(null); onMessagePosted?.(); }, [onMessagePosted]);
+    const { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send, defaultResponderUnavailable,
+        dismissDefaultResponderNotice } = useDiscussionPost({ scope: props.scope,
         discussionId, repository, mutations: snapshot.mutations, messages, draft, draftAddress,
         canPost: discussion?.capabilities.postMessages === true && !replyDestinationUnavailable, threadStatus: thread?.status, recipientSelection,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner'),
-        ...(props.onMessagePosted === undefined ? {} : { onObservedSuccess: props.onMessagePosted }) });
+        onObservedSuccess: onPosted });
     const guestName = guestReply ? guestReply.name ?? t('teams.role.guest') : null;
     const guestComment = useDiscussionGuestComposer({ guestName, disabled: sendDisabled, send });
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
@@ -1243,15 +1286,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const result = kind === 'rename' ? await repository.rename(discussion.id, rename?.trim() ?? '') : kind === 'archive' ? await repository.archive(discussion.id) : await repository.restore(discussion.id);
         if (result.kind === 'succeeded') setRename(null); else setLifecycleFailure({ operation: kind, outcome: result });
     }, [discussion, rename, repository]);
-    const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false);
-    const { accountLifetime } = props;
-    const checkInSettings = useDiscussionSettings({ repository, discussionId, accountLifetime,
-        demanded: discussion?.archivedAt === null && (props.detailsPresented || (!railHosted && headerMenuOpen && rename === null)),
-        enabled: !drafting && props.active && !accessRevoked && !embeddedItemThread && discussion?.capabilities.manageAccess === true });
     const accountCheckIn = useSetting('coordinationAutonomousCheckIn');
     const { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage, setOverride } = checkInSettings;
-    const saveCheckInOverride = React.useCallback(async (afterTurns: number | null | undefined) => {
-        const outcome = await setOverride(afterTurns);
+    const presentSettingsOutcome = React.useCallback((outcome: Awaited<ReturnType<typeof setOverride>>) => {
         if (!outcome || !accountLifetime.isCurrent()) return;
         if (outcome.kind === 'failed') {
             presentActionExecutionResult({ ok: false, errorCode: outcome.errorCode, error: outcome.errorCode,
@@ -1259,7 +1296,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         } else if (outcome.kind === 'approval_request_created') {
             presentActionExecutionResult({ ok: true, result: outcome });
         }
-    }, [accountLifetime, setOverride]);
+    }, [accountLifetime]);
+    const saveCheckInOverride = React.useCallback(async (afterTurns: number | null | undefined) =>
+        presentSettingsOutcome(await setOverride(afterTurns)), [presentSettingsOutcome, setOverride]);
+    const responderSetting = React.useMemo<DiscussionDefaultResponderSetting | undefined>(() => !defaultResponderAllowed || defaultResponder === undefined || !checkInCanManage
+        || discussion?.archivedAt !== null ? undefined : {
+            selectedId: defaultResponder?.sessionId ?? null, disabled: checkInSaving,
+            choices: answeringSessionIds(roster, archivedSessionIds).map((sessionId) => ({ id: sessionId, title: recipientLabel({ kind: 'session', sessionId }),
+                icon: recipientIcon({ kind: 'session', sessionId }) })),
+            onOpen: () => void refreshRoster(),
+            onSelect: (sessionId) => void setDefaultResponder(sessionId === null ? null : { kind: 'session', sessionId }).then(presentSettingsOutcome),
+        }, [archivedSessionIds, defaultResponderAllowed, checkInCanManage, checkInSaving, defaultResponder, discussion?.archivedAt, presentSettingsOutcome, recipientIcon, recipientLabel, refreshRoster, roster, setDefaultResponder]);
     const checkInAction = React.useMemo(() => buildDiscussionCheckInMenuAction({
         settings: { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage },
         onSetOverride: saveCheckInOverride,
@@ -1679,12 +1726,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         pane.closeDetails();
     }, [pane, props.onClose, props.target]);
     const retryDiscussion = React.useCallback(() => discussionId ? repository.refreshDiscussion(discussionId) : Promise.resolve(), [discussionId, repository]);
-    const viewerRecipientId = `account:${props.scope.accountId}`;
-    const recipientChoices = React.useMemo(() => ({
-        ...recipientSelection,
-        targets: recipientSelection.targets.filter((target) => target.id !== viewerRecipientId),
-        selectedIds: recipientSelection.selectedIds.filter((id) => id !== viewerRecipientId),
-    }), [recipientSelection, viewerRecipientId]);
     const presentAccountIds = React.useMemo(() => new Set(presentViewers.map((viewer) => viewer.account.accountId)), [presentViewers]);
     const leaveDiscussion = React.useCallback(() => {
         void participantManagement.requestLeave().then((outcome) => { if (outcome?.kind === 'succeeded') closeSurface(); });
@@ -1731,7 +1772,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 management={participantManagement}
                 canManage={canManageParticipants}
             />,
-            discussionDetails: storageSource ? <DiscussionDetailsPanel actions={lifecycleActions} storage={storageSource} /> : null,
+            discussionDetails: storageSource ? <DiscussionDetailsPanel actions={lifecycleActions} storage={storageSource} defaultResponder={responderSetting} /> : null,
         } : railHosted ? draftSidebarPanels : null
     ), [
         canManageParticipants, closeSurface, discussionId, discussionTitle, draftSidebarPanels, hasDiscussion,
@@ -2125,6 +2166,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     action={{ testID: 'session-discussion-recipients-removed-ok', label: t('common.ok'),
                         onPress: () => setRecipients(recipientSelection.selectedRecipients) }}
                 /></View> : null}
+            {/* The message is out; the default it would have asked isn't available, said once. */}
+            {defaultResponderUnavailable && postable ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
+                    testID="session-discussion-default-not-asked" size="line" kind="warning" accessibilitySemantics="status"
+                    title={t('session.collaboration.discussion.controls.defaultNotAskedTitle')}
+                    reason={t('session.collaboration.discussion.controls.defaultNotAskedBody')}
+                    action={{ testID: 'session-discussion-default-not-asked-ok', label: t('common.ok'), onPress: dismissDefaultResponderNotice }}
+                /></View> : null}
             {replyDestinationUnavailable && postable ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
                     size="line" kind="warning" accessibilitySemantics="status" title={discussionFailureLabel('discussion_content_unavailable')}
                 /></View> : null}
@@ -2153,8 +2201,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available',
             disabled: composerDisabled,
             isSendDisabled: sendDisabled || replyDestinationUnavailable,
-            onSend: (content, attachments) => void send(content, attachments), onChange: draft.setComposer, draftAddress,
-            prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientChoices, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
+            onSend: (content, attachments) => void send(content, attachments, { askNobody }), onChange: draft.setComposer, draftAddress,
+            prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientSelection, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
     />;
 }
 

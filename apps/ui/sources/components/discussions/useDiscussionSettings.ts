@@ -1,11 +1,12 @@
 import * as React from 'react';
-import type { DiscussionSettingsResponseV1, DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
+import type { DiscussionSessionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
+import type { DiscussionSettingsNegotiatedResponseV1, DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 
-type Outcome = DiscussionClientOutcome<DiscussionSettingsResponseV1>;
+type Outcome = DiscussionClientOutcome<DiscussionSettingsNegotiatedResponseV1>;
 type Status = 'idle' | 'loading' | 'ready' | 'unavailable';
 type Key = Readonly<{ repository: DiscussionRepository; discussionId: string | null; accountLifetime: ServerAccountScopeLifetime | null }>;
 type Projection = Readonly<{ key: Key; status: Status; settings: DiscussionSettingsV1 | null; saving: boolean }>;
@@ -68,14 +69,13 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
         read.current = { key, abort, promise };
         return promise;
     }, [accountLifetime, discussionId, isCurrent, key, repository]);
-    const setOverride = React.useCallback((afterTurns: number | null | undefined): Promise<Outcome | undefined> => {
+    const setSettings = React.useCallback((settings: DiscussionSettingsV1): Promise<Outcome | undefined> => {
         if (discussionId === null || !isCurrent() || access !== 'manage' || write.current?.key === key) return Promise.resolve(undefined);
         read.current?.abort.abort();
         const abort = new AbortController();
         const retirement = accountLifetime?.onRetire(() => abort.abort());
         setProjection(previous => ({ key, status: previous?.key === key ? previous.status : 'loading',
             settings: previous?.key === key ? previous.settings : null, saving: true }));
-        const settings: DiscussionSettingsV1 = afterTurns === undefined ? {} : { coordination: { autonomousCheckIn: { afterTurns } } };
         const promise = (async () => {
             try {
                 const outcome = await repository.setSettings(discussionId, settings, abort.signal);
@@ -98,6 +98,10 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
         write.current = { key, abort, promise };
         return promise;
     }, [access, accountLifetime, discussionId, isCurrent, key, repository]);
+    const setOverride = React.useCallback((afterTurns: number | null | undefined) =>
+        setSettings(afterTurns === undefined ? {} : { coordination: { autonomousCheckIn: { afterTurns } } }), [setSettings]);
+    const setDefaultResponder = React.useCallback((defaultResponder: DiscussionSessionParticipantRefV1 | null) =>
+        setSettings({ defaultResponder }), [setSettings]);
     React.useEffect(() => {
         mounted.current = true;
         return () => {
@@ -132,6 +136,7 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
         override: visible?.status === 'ready' ? visible.settings?.coordination?.autonomousCheckIn : null,
         saving: visible?.saving ?? false,
         canManage: enabled && access === 'manage',
-        refresh, setOverride,
+        defaultResponder: visible?.settings?.defaultResponder,
+        refresh, setOverride, setDefaultResponder,
     };
 }

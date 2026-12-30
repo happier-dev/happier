@@ -138,6 +138,7 @@ function Harness(props: Readonly<{
     roster?: ParticipantRoster | null;
     onRefreshParticipants?: () => Promise<ParticipantRoster | null>;
     externalComment?: React.ComponentProps<typeof DiscussionComposer>['externalComment'];
+    recipients?: React.ComponentProps<typeof DiscussionComposer>['recipients'];
 }>): React.ReactElement {
     const [value, setValue] = React.useState<DiscussionComposerValue>(props.initial ?? { text: '', mentions: [] });
     const [refreshed, setRefreshed] = React.useState<ParticipantRoster | null | undefined>();
@@ -162,6 +163,7 @@ function Harness(props: Readonly<{
             disabled={props.disabled === true}
             onSend={(content) => props.onSend?.(content)}
             externalComment={props.externalComment}
+            recipients={props.recipients}
         />
     );
 }
@@ -472,6 +474,15 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         expect(composer().inputAccessibilityLabel).toBe(composer().placeholder);
         expect(typeof composer().onSend).toBe('function');
         expect(screen.findByTestId('agent-input-prompt-library')).toBeNull();
+
+        // The line beside Send asks for a mention only while To doesn't already say who answers.
+        const to = { targets: [], selectedIds: [], selectedRecipients: [], removedRecipients: [], toggle: () => {}, clear: () => {} };
+        for (const [summaryDetail, shown] of [[undefined, true], ['asks Checkout analyst', false], ['asks no agent', false]] as const) {
+            const page = await render(<Harness recipients={{ ...to, summaryDetail }} />);
+            const root = page.root.findAll(node => node.props.testID === 'session-discussion-composer-root' && node.props.onLayout)[0]!;
+            await act(async () => { root.props.onLayout({ nativeEvent: { layout: { width: 900 } } }); });
+            expect(page.findByTestId('session-discussion-composer-hint') !== null, String(summaryDetail)).toBe(shown);
+        }
     });
 
     it('writes the mention trigger after the draft when `@` is pressed, so the people suggestions open on it', async () => {

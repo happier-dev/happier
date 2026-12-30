@@ -54,6 +54,7 @@ import { DiscussionComposerMount } from './DiscussionComposerMount';
 import { DiscussionComposerPluginContributions } from './DiscussionComposerPluginContributions';
 import { createMentionActionChip } from '@/components/sessions/agentInput/definitions/createMentionActionChip';
 import { createRecipientMultiSelectActionChip } from '@/components/sessions/agentInput/definitions/createRecipientActionChip';
+import type { DiscussionRecipientSelection } from './useDiscussionRecipientSelection';
 import type { RecipientMultiSelectModel } from '@/components/sessions/agentInput/routing/recipientMultiSelectModel';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
@@ -186,7 +187,7 @@ export function DiscussionComposer(props: Readonly<{
     /** The page's own composer controls after `@` (a running Discussion's Run…). */
     extraActionChips?: readonly AgentInputExtraActionChip[];
     /** Who this draft addresses by default (C3 DISC-18): the session Send to chip, leading the rail. */
-    recipients?: RecipientMultiSelectModel<unknown>;
+    recipients?: RecipientMultiSelectModel<unknown> & Partial<Pick<DiscussionRecipientSelection, 'withMentions'>>;
     /**
      * A New Discussion's chosen invitees: before a roster exists they are who `@` can address in the
      * first message (C3 §6.1), with the names the page already resolved for them.
@@ -544,7 +545,8 @@ export function DiscussionComposer(props: Readonly<{
         requestAnimationFrame(() => focusRequestRef.current?.());
     }, [write]);
     const pageChips = props.extraActionChips;
-    const recipients = props.recipients;
+    const recipients = React.useMemo(() => props.recipients?.withMentions?.(composerMentions) ?? props.recipients,
+        [composerMentions, props.recipients]);
     const attachChip = React.useMemo(() => createAttachmentActionChip({
         onPickFile: () => openAttachmentFilePickerFiles(filePickerRef.current),
         onPickImage: () => openAttachmentFilePickerImages(filePickerRef.current),
@@ -597,7 +599,8 @@ export function DiscussionComposer(props: Readonly<{
     // A new Discussion's page says how addressing works itself, so the line beside send is for a running thread.
     // A host's own placeholder already tells the person how to address someone.
     const documentPanel = props.panelPresentation === 'document';
-    const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
+    // To already says who answers (the default, or nobody); the line would contradict it.
+    const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined || recipients?.summaryDetail !== undefined ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
     const externalDraftHasPrivateContent = hasEntryDrafts || attachments.agentInputAttachments.length > 0;
     // Internal | <source>, at the footer's small control size just before Send (lab polish-1130 §5).
     const audienceChoice = props.audienceChoice;

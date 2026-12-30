@@ -67,7 +67,11 @@ export function RecipientChip(props: RecipientChipProps) {
 export function resolveRecipientMultiSelectLabel(model: Pick<RecipientMultiSelectModel<unknown>, 'targets' | 'selectedIds' | 'summaryLabel'>): string {
     if (model.summaryLabel) return model.summaryLabel;
     const selected = new Set(model.selectedIds);
-    const labels = model.targets.filter((target) => selected.has(target.id)).map((target) => target.label);
+    return resolveRecipientNamesLabel(model.targets.filter((target) => selected.has(target.id)).map((target) => target.label));
+}
+
+/** "To: <names>" for a resolved choice; none is everyone. */
+export function resolveRecipientNamesLabel(labels: readonly string[]): string {
     if (labels.length === 0) return t('session.participants.cardTo', { label: t('session.participants.everyone') });
     const label = labels.length <= 2 ? labels.join(', ')
         : t('session.collaboration.discussion.controls.recipientsMore', { first: labels[0]!, count: labels.length - 1 });
@@ -81,7 +85,7 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
     const { multi } = props;
     const label = resolveRecipientMultiSelectLabel(multi);
     const accessibilityLabel = multi.summaryDetail ? `${label} · ${multi.summaryDetail}` : label;
-    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.selectedIds) }), [multi.selectedIds]);
+    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.checkedIds ?? multi.selectedIds) }), [multi.checkedIds, multi.selectedIds]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
     return (
         <>

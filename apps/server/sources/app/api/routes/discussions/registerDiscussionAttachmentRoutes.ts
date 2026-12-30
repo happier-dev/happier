@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod/mini';
-import { DISCUSSION_HTTP_PATHS_V1, DiscussionErrorResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, projectDiscussionPostResponseV1, DiscussionErrorResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResponseV1Schema,
     DiscussionAttachmentRemovedV1Schema } from '@happier-dev/protocol/discussions/attachments';
 import { readDiscussionAttachmentAgentPublicationV1, verifyDiscussionAttachmentAgentUploadV1,
@@ -297,16 +297,18 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                 if (canceled) throw new DiscussionUploadRefusal('discussion_invalid_content');
                 if (metadata.operation === 'encryption-conversion') response = { statusCode: 200, body: conversionResult };
                 else {
-                    const result = metadata.agent && agentPublication
-                        ? await publishAgentUpload({ accountId: request.userId, authentication,
-                            publication: agentPublication, preparedAttachments: prepared })
-                        : metadata.operation === 'create'
-                        ? await createDiscussion({ actorAccountId: request.userId, authentication, request: metadata.input, preparedAttachments: prepared })
-                        : await (() => {
-                            const { discussionId, ...postRequest } = metadata.input;
-                            return postDiscussionMessage({ actorAccountId: request.userId, authentication, discussionId,
-                                request: postRequest, preparedAttachments: prepared });
-                        })();
+                    const actor = { actorAccountId: request.userId, authentication, preparedAttachments: prepared };
+                    const result = await (async () => {
+                        if (metadata.agent && agentPublication) {
+                            return publishAgentUpload({ accountId: request.userId, authentication,
+                                publication: agentPublication, preparedAttachments: prepared });
+                        }
+                        if (metadata.operation === 'create') return createDiscussion({ ...actor, request: metadata.input });
+                        const { discussionId, ...postRequest } = metadata.input;
+                        const post = await postDiscussionMessage({ ...actor, discussionId, request: postRequest });
+                        reply.header('Vary', 'Accept');
+                        return post.ok ? { ...post, value: projectDiscussionPostResponseV1(post.value, request.headers.accept) } : post;
+                    })();
                     response = result.ok ? { statusCode: 200, body: result.value }
                         : { statusCode: statusForFailure(result.error), body: discussionFailureBody(result) };
                 }

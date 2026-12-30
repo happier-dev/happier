@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { readDiscussionMentionedParticipantIdsV1, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import { buildDiscussionNobodyLocalId } from '@happier-dev/protocol/discussions/references';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { canonicalSessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
@@ -31,9 +32,15 @@ export function useDiscussionPost(input: Readonly<{
 }>) {
     const { scope, discussionId, repository, mutations, messages, draft, draftAddress, canPost, recipientSelection, publicReviewName, keepComposerOnReconnect } = input;
     const [localId, setLocalId] = React.useState<string | null>(null);
+    const [notice, setNotice] = React.useState<Readonly<{ repository: DiscussionRepository; draftKey: string; localId: string }> | null>(null);
+    const dismissDefaultResponderNotice = React.useCallback(() => setNotice(null), []);
     const clearingLocalId = React.useRef<string | null>(null);
     // One Discussion can hold several drafts (one per guest comment); a post belongs to the draft it came from.
     const draftKey = canonicalSessionDraftAddressV2(draftAddress);
+    const latestSubmission = React.useRef<string | null>(null);
+    const onDefaultResponderUnavailable = React.useCallback((id: string) => {
+        if (latestSubmission.current === id) setNotice({ repository, draftKey, localId: id });
+    }, [repository, draftKey]);
     const recoveredPostMutation = Object.values(mutations).find(item => item.kind === 'post' && item.discussionId === discussionId
         && canonicalSessionDraftAddressV2(item.draftSubmission.address) === draftKey) ?? null;
     const restoredPostAttempt = draft.pendingMutationAttempt?.kind === 'post' && draft.pendingMutationAttempt.discussionId === discussionId
@@ -51,12 +58,13 @@ export function useDiscussionPost(input: Readonly<{
         if (!restoredPostAttempt || discussionId === null || input.threadStatus === 'revoked' || mutations[restoredPostAttempt.localId]) return;
         if (draft.submitted?.attemptLocalId !== restoredPostAttempt.localId) return;
         const content = draft.submitted.content;
-        repository.adoptPendingIntent({ kind: 'post', discussionId, localId: restoredPostAttempt.localId, content,
+        latestSubmission.current = restoredPostAttempt.localId;
+        repository.adoptPendingIntent({ kind: 'post', discussionId, localId: restoredPostAttempt.localId, content, onDefaultResponderUnavailable,
             ...readDiscussionMentionedParticipantIdsV1(content),
             ...(restoredPostAttempt.replyTarget ? { replyTarget: restoredPostAttempt.replyTarget } : {}),
             draftSubmission: { scope, address: draftAddress, currentness: restoredPostAttempt.currentness, keepComposerOnReconnect } }, restoredPostAttempt.retryOnReconnect);
         setLocalId(restoredPostAttempt.localId);
-    }, [discussionId, draft.submitted, draftAddress, input.threadStatus, keepComposerOnReconnect, mutations, repository, restoredPostAttempt, scope]);
+    }, [discussionId, draft.submitted, draftAddress, input.threadStatus, keepComposerOnReconnect, mutations, onDefaultResponderUnavailable, repository, restoredPostAttempt, scope]);
     const onObservedSuccessRef = React.useRef(input.onObservedSuccess);
     onObservedSuccessRef.current = input.onObservedSuccess;
     React.useEffect(() => {
@@ -75,15 +83,17 @@ export function useDiscussionPost(input: Readonly<{
                 if (clearingLocalId.current === activePostLocalId) clearingLocalId.current = null;
             }
         })();
-    }, [activePostLocalId, draft, messages, mutation, repository]);
+    }, [activePostLocalId, draft, draftKey, messages, mutation, repository]);
     const dismissRefusal = React.useCallback(() => {
         if (mutation?.status !== 'failed') return;
         draft.releaseSubmittedAttempt();
         repository.dismissFailure(mutation.localId);
         setLocalId(null);
     }, [draft, mutation, repository]);
-    const send = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission) => {
+    const send = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission,
+        options?: Readonly<{ askNobody: boolean }>) => {
         if (discussionId === null || !canPost || sendDisabled) { attachments?.settle('failed', 'canceled'); return; }
+        dismissDefaultResponderNotice();
         const replyTarget = draft.replyTarget ?? undefined;
         const answered = replyTarget?.kind === 'message' ? messages.find(item => item.id === replyTarget.messageId) : undefined;
         // An answer to a link's guest goes out through the link under this name; it addresses nobody inside.
@@ -93,13 +103,18 @@ export function useDiscussionPost(input: Readonly<{
         const content = preparedContent instanceof Promise ? await preparedContent : preparedContent;
         if (!content) { attachments?.settle('failed', 'canceled'); return; }
         if (mutation) dismissRefusal();
-        const id = randomUUID();
+        const uuid = randomUUID();
+        const id = options?.askNobody ? buildDiscussionNobodyLocalId(uuid) : uuid;
         const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId, localId: id,
             ...(replyTarget ? { replyTarget } : {}) }, { content, composed: textContent, retainedCurrentness: deferredCurrentness });
+        latestSubmission.current = id;
         setLocalId(id);
-        await repository.post({ discussionId, localId: id, content, ...readDiscussionMentionedParticipantIdsV1(content),
+        await repository.post({ discussionId, localId: id, content, onDefaultResponderUnavailable, ...readDiscussionMentionedParticipantIdsV1(content),
             ...(replyTarget ? { replyTarget } : {}), draftSubmission: { ...draftSubmission, keepComposerOnReconnect },
             ...(attachments ? { attachmentSources: attachments.sources, settleAttachments: attachments.settle } : {}) });
-    }, [canPost, sendDisabled, discussionId, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, publicReviewName, recipientSelection, repository]);
-    return { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send };
+    }, [canPost, sendDisabled, discussionId, dismissDefaultResponderNotice, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, onDefaultResponderUnavailable, publicReviewName, recipientSelection, repository]);
+    return { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send,
+        defaultResponderUnavailable: notice !== null && notice.repository === repository && notice.draftKey === draftKey
+            && notice.localId === latestSubmission.current,
+        dismissDefaultResponderNotice };
 }

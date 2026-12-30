@@ -95,6 +95,7 @@ type CreateIntent = AttachmentIntent & Readonly<{
 
 type PostIntent = AttachmentIntent & Readonly<{
     kind: 'post';
+    onDefaultResponderUnavailable?(localId: string): void;
     discussionId: string;
     localId: string;
     content: DiscussionMessageContentV1;
@@ -1661,7 +1662,7 @@ export function createDiscussionRepository(options: Readonly<{
         recordMutation(intent, 'sending');
         const context = readMutationKeyContext(intent.discussionId);
         // The link is read when sending, so a retry follows what the link allows now.
-        const { settleAttachments: _settleAttachments, ...input } = intent;
+        const { settleAttachments: _settleAttachments, onDefaultResponderUnavailable, ...input } = intent;
         const pending = client.post({ ...input, publicReviewLink: snapshot.threads[intent.discussionId]?.summary?.publicReviewLinkV1 }, signal, context);
         const posts = pendingPosts.get(intent.discussionId) ?? new Set();
         posts.add(pending);
@@ -1675,6 +1676,9 @@ export function createDiscussionRepository(options: Readonly<{
         if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
         if (outcome.kind === 'succeeded') {
             completePost(intent, outcome.value);
+            if (outcome.value.defaultResponderUnavailable && outcome.value.message.localId === intent.localId) {
+                onDefaultResponderUnavailable?.(intent.localId);
+            }
             return outcome;
         }
         if (outcome.kind === 'approval_request_created') {

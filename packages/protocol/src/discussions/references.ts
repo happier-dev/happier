@@ -25,6 +25,17 @@ export type DiscussionMessageId = z.infer<typeof DiscussionMessageIdSchema>;
 /** Caller-chosen retry identity; never authority to adopt another Account's result. */
 export const DiscussionLocalIdSchema = DiscussionIdSchema;
 export type DiscussionLocalId = z.infer<typeof DiscussionLocalIdSchema>;
+
+const DISCUSSION_NOBODY_LOCAL_ID_PREFIX = 'discussion-nobody:';
+
+export function buildDiscussionNobodyLocalId(uuid: string): string {
+  return `${DISCUSSION_NOBODY_LOCAL_ID_PREFIX}${uuid}`;
+}
+
+export function isDiscussionNobodyLocalId(localId: string): boolean {
+  return localId.startsWith(DISCUSSION_NOBODY_LOCAL_ID_PREFIX) && localId.length > DISCUSSION_NOBODY_LOCAL_ID_PREFIX.length;
+}
+
 export const DiscussionAccountIdSchema = DiscussionIdSchema;
 
 /** Human invitations are grants; this reference does not grant membership. */

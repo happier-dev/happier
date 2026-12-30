@@ -29,13 +29,13 @@ export async function readDiscussionAttachmentTransportResponse(response: Respon
 
 /** All private resource uploads consume the same platform body/custody owner. */
 export async function requestDiscussionAttachmentUpload(options: DiscussionAttachmentTransport,
-    metadata: DiscussionAttachmentUploadRequestV1, segments: readonly BinaryUploadSegmentV1[], signal?: AbortSignal): Promise<unknown> {
+    metadata: DiscussionAttachmentUploadRequestV1, segments: readonly BinaryUploadSegmentV1[], signal?: AbortSignal, accept?: string): Promise<unknown> {
     const upload = await createBinaryUploadBody(iterateDiscussionUploadFrameV1(metadata, segments), { signal, assertCurrent: options.assertCurrent });
     try {
         signal?.throwIfAborted();
         options.assertCurrent?.();
         const response = await requestDiscussionHttp(options, DISCUSSION_UPLOAD_PATH_V1, { method: 'POST',
-            headers: { 'Content-Type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1 }, body: upload.body, signal });
+            headers: { 'Content-Type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1, ...(accept ? { Accept: accept } : {}) }, body: upload.body, signal });
         const result = await readDiscussionAttachmentTransportResponse(response);
         options.assertCurrent?.();
         return result;

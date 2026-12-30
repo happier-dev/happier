@@ -39,6 +39,7 @@ it('queues the first reply from an existing Discussion opened offline and commit
     await prepareSessionDraftPersistenceStorage();
     let online = false;
     const committed: ReturnType<typeof message>[] = [];
+    const response = createDeferred<void>();
     const retained = summary(discussionId, null, 0);
     const repository = createDiscussionRepository({ scope, address: home, client: client({
         get: async () => online ? { kind: 'succeeded', value: { v: 1, serverId: home.serverId, discussion: retained } }
@@ -49,7 +50,9 @@ it('queues the first reply from an existing Discussion opened offline and commit
             if (!online) return interrupted;
             const accepted = { ...message(committed.length + 1, input.localId), content: input.content };
             committed.push(accepted);
-            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: accepted.seq } };
+            await response.promise;
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: accepted.seq,
+                defaultResponderUnavailable: true } };
         },
     }) });
     const leave = repository.mount({ discussionId });
@@ -76,10 +79,20 @@ it('queues the first reply from an existing Discussion opened offline and commit
 
         online = true;
         await act(async () => { publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true }); });
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        await act(async () => { await repository.refreshMessages(discussionId); });
+        expect(hook.getCurrent().thread?.messages).toEqual(committed);
+        expect(hook.getCurrent().post.defaultResponderUnavailable).toBe(false);
+        await vi.waitFor(() => expect(hook.getCurrent().draft.pendingMutationAttempt).toBeNull());
+        expect(hook.getCurrent().post.sendDisabled).toBe(false);
+        response.resolve();
         await vi.waitFor(() => expect(hook.getCurrent().thread?.messages).toEqual(committed));
         expect(committed).toEqual([expect.objectContaining({ content })]);
-        await vi.waitFor(() => expect(hook.getCurrent().draft.pendingMutationAttempt).toBeNull());
+        await vi.waitFor(() => expect(hook.getCurrent().post.defaultResponderUnavailable).toBe(true));
+        await act(async () => { hook.getCurrent().post.dismissDefaultResponderNotice(); });
+        expect(hook.getCurrent().post.defaultResponderUnavailable).toBe(false);
     } finally {
+        response.resolve();
         await hook.unmount();
         leave();
         repository.clear();
@@ -111,7 +124,7 @@ it('restores a waiting reply beside the next draft and sends the original once o
     const original = buildDiscussionContent('First message', []);
     try {
         await act(async () => { firstHook.getCurrent().draft.setText('First message'); });
-        await act(async () => { await firstHook.getCurrent().post.send(original); });
+        await act(async () => { await firstHook.getCurrent().post.send(original, undefined, { askNobody: true }); });
         expect(firstHook.getCurrent().draft.text).toBe('');
         expect(firstHook.getCurrent().post.mutation?.content).toEqual(original);
         await act(async () => { firstHook.getCurrent().draft.setText('Next message'); });
@@ -138,6 +151,7 @@ it('restores a waiting reply beside the next draft and sends the original once o
         await vi.waitFor(() => expect(reopenedHook.getCurrent().draft.pendingMutationAttempt).toBeNull());
         expect(reopenedHook.getCurrent().draft.text).toBe('Next message');
         expect(writes).toEqual([writes[0], writes[0]]);
+        expect(writes[0]?.localId).toMatch(/^discussion-nobody:/u);
         expect(writes[0]?.content).toEqual(original);
     } finally {
         await reopenedHook.unmount();
