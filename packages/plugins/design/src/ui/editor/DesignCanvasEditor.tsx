@@ -95,7 +95,7 @@ import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistor
 import { DesignFramePreview } from '../designPanelCard.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
-import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
+import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportItem, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
 import { createDesignMarkupDrafts, EMPTY_DESIGN_MARKUP_DRAFT, designFeedbackDraftTarget, designPanelMarkupScene, type DesignDraftDevice } from './designMarkupDrafts.js';
 import { captureDesignMarkup, type SavedMarkupScene } from './designMarkupHandoff.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
@@ -340,11 +340,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onEditError?: (message: string) => void;
   /** Says over the page what just happened. */
   onNotice?: (message: string) => void;
-  onInsertImage?: (
-    file: File,
-    target?: DesignLayerInsertTarget,
-    options?: Readonly<{ svgMode?: DesignSvgImportMode }>,
-  ) => Promise<readonly string[] | undefined>;
+  onInsertImage?: (file: File, target: DesignLayerInsertTarget) => Promise<DesignImageInsertResult>;
   onInsertPictureFrames?: (files: readonly File[], parentId: string) => Promise<void>;
   /** What the Insert panel browses beyond the Work itself. */
   insertSources?: DesignInsertSources;
@@ -400,6 +396,7 @@ export type DesignCanvasEditorProps = Readonly<{
 
 /** `allowLocked`: the person confirmed changing a Brand lock (the Action asks before it writes). */
 export type DesignEditOptions = Readonly<{ allowLocked?: boolean }>;
+export type DesignImageInsertResult = readonly string[] | Readonly<{ review: DesignAssetImportItem }> | undefined;
 
 /** One way to share the Work (the live Work, a frozen preview), chosen from the Share menu. */
 export type DesignShareChoice = Readonly<{
@@ -1160,9 +1157,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       props.onEditError?.(say('plugins.design.ui.openAFrameToInsert', 'Open a frame to insert an image.'));
       return;
     }
-    const viewport = viewportRef.current;
-    const ids = await props.onInsertImage(file, target);
-    if (ids?.length) select(target.frameId, ids, viewport?.frameId === target.frameId ? viewport.id : undefined);
+    await placeImage(file, target);
   };
 
   /**
@@ -1263,24 +1258,39 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     select(target.frameId, ids, viewport?.frameId === target.frameId ? viewport.id : undefined);
     return true;
   };
+  const [importAssetsOpen, setImportAssetsOpen] = useState<true | Readonly<{
+    item: DesignAssetImportItem;
+    target: DesignLayerInsertTarget;
+    continueDrop?: () => Promise<void>;
+  }> | null>(null);
+  const placeImage = (file: File, dropped?: DesignLayerInsertTarget, continueDrop?: () => Promise<void>) =>
+    placeMedia(async target => {
+      const result = await props.onInsertImage!(file, target);
+      if (result && 'review' in result) {
+        if (chrome === 'touch') setInsertPanel(null);
+        setImportAssetsOpen({ item: result.review, target, ...(continueDrop ? { continueDrop } : {}) });
+        return;
+      }
+      return result;
+    }, false, dropped);
   /** An all-picture drop beside the frames creates a scene per picture. Other drops use Insert. */
-  const dropImages = props.onInsertImage ? async (files: readonly File[], hit: CanvasPress['hit']) => {
+  const dropImages = props.onInsertImage ? async (files: readonly File[], hit: CanvasPress['hit'], start = 0): Promise<void> => {
     const parentId = nodeId ?? framePage;
-    if (!hit && parentId !== null && props.onInsertPictureFrames && files.length > 1
+    if (start === 0 && !hit && parentId !== null && props.onInsertPictureFrames && files.length > 1
       && files.every(file => DESIGN_RASTER_MIME_TYPES.some(mime => mime === file.type))) {
       await props.onInsertPictureFrames(files, parentId);
       return;
     }
-    for (const [index, file] of files.entries()) {
+    for (let index = start; index < files.length; index++) {
+      const file = files[index]!;
       const target = hit ? { frameId: hit.frameId, parentId: null, at: { x: hit.x + index * 16, y: hit.y + index * 16 } } : undefined;
-      if (!await placeMedia(where => props.onInsertImage!(file, where), false, target)) return;
+      if (!await placeImage(file, target, () => dropImages!(files, hit, index + 1))) return;
     }
   } : undefined;
-  const [importAssetsOpen, setImportAssetsOpen] = useState(false);
   const { onInsertMediaSource, insertSources, library } = props;
   const insertCommands: DesignInsertCommands = {
     shape: insertShape,
-    ...(props.onInsertImage ? { file: (file: File) => placeMedia(target => props.onInsertImage!(file, target)) } : {}),
+    ...(props.onInsertImage ? { file: placeImage } : {}),
     ...(onInsertMediaSource ? { media: (item: DesignMediaSourceIntakeItem, workAssetId?: string) =>
       placeMedia(target => onInsertMediaSource(item, target, workAssetId), item.size === 'cover') } : {}),
     ...(library?.insert ? { async block(block: DesignLibraryInsertItem) {
@@ -1929,13 +1939,19 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const insertSurface = insertBody && chrome === 'touch'
     ? <DesignSheet label={inserting?.replace ? say('plugins.design.ui.replaceImage', 'Replace image') : say('plugins.design.ui.insert', 'Insert')} detent="large" onClose={() => setInsertPanel(null)}>{insertBody}</DesignSheet>
     : insertBody;
-  const closeAssetImport = () => setImportAssetsOpen(false);
+  const closeAssetImport = () => setImportAssetsOpen(null);
+  const fileReview = importAssetsOpen && importAssetsOpen !== true ? importAssetsOpen : undefined;
   const assetImport = importAssetsOpen && canvasInsert && (props.importAssets || props.onImportRepoFolder)
     ? <DesignSheet label={say('plugins.design.ui.importAssets', 'Import assets')} detent="large" desktopModal={chrome !== 'touch'} onClose={closeAssetImport}>
       {props.importAssets ? <div className="dce-libsave-body">
-        <DesignAssetImportPicker signal={props.importAssets.signal} defaultMode="keep-original" executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack} onImport={async ({ items }, onPlaced) => {
-          const inserted = await placeMedia(target => props.importAssets!.onImport(items, target, onPlaced), true);
-          if (inserted) closeAssetImport();
+        <DesignAssetImportPicker key={fileReview?.item.prepared.layerTree.roots[0]} signal={props.importAssets.signal}
+          defaultMode={fileReview ? 'editable' : 'keep-original'} {...(fileReview ? { initialItem: fileReview.item } : {})}
+          executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack} onImport={async ({ items }, onPlaced) => {
+          const inserted = await placeMedia(target => props.importAssets!.onImport(items, target, onPlaced), !fileReview, fileReview?.target);
+          if (inserted) {
+            closeAssetImport();
+            await fileReview?.continueDrop?.();
+          }
           return inserted;
         }} />
       </div> : null}

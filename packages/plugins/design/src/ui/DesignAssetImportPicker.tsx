@@ -11,10 +11,9 @@ import {
   type DesignAssetImportMetadataV1,
 } from '../artifacts/designAssetImportFiles.js';
 import {
-  createDesignMediaLayers,
   DESIGN_IMAGE_MIME_TYPES,
   designImageMimeFromFilename,
-  type DesignMediaSourceIntakeItem,
+  prepareDesignMediaImport,
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { serializeDesignMarkup } from '../artifacts/designCode.js';
@@ -24,13 +23,12 @@ import { say, sayCount } from './designText.js';
 
 export type DesignAssetImportSelection = Readonly<{
   title: string;
-  items: readonly Readonly<{
-    media: DesignMediaSourceIntakeItem;
-    prepared: ReturnType<typeof createDesignMediaLayers>;
-    issues: readonly string[];
-    metadata?: DesignAssetImportMetadataV1;
-    originalFile?: File;
-  }>[];
+  items: readonly DesignAssetImportItem[];
+}>;
+
+export type DesignAssetImportItem = Readonly<ReturnType<typeof prepareDesignMediaImport> & {
+  metadata?: DesignAssetImportMetadataV1;
+  originalFile?: File;
 }>;
 
 type PickedFile = DesignAssetImportFileV1 & Readonly<{ originalFile?: File }>;
@@ -50,13 +48,14 @@ type SavedPack = Readonly<{ artifactId: string; name: string }>;
 type Props = Readonly<{
   signal: AbortSignal;
   defaultMode: DesignSvgImportMode;
+  initialItem?: DesignAssetImportItem;
   executeAction: DesignAssetImportExecuteAction;
   presentFailure?: PresentDesignFailure;
   onOpenPack?: OpenDesignAssetPack;
   onImport(selection: DesignAssetImportSelection, onPlaced: () => void): Promise<boolean | void>;
 }>;
 
-export function DesignAssetImportPicker({ signal, defaultMode, executeAction, presentFailure, onOpenPack, onImport }: Props) {
+export function DesignAssetImportPicker({ signal, defaultMode, initialItem, executeAction, presentFailure, onOpenPack, onImport }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const pendingImport = useRef<(() => void) | undefined>(undefined);
@@ -65,7 +64,16 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
     title: string;
     images: readonly PickedFile[];
     diagnostics: readonly DesignAssetImportDiagnosticV1[];
-  }>>();
+  }>>(() => {
+    if (!initialItem) return;
+    const { media, metadata, originalFile } = initialItem;
+    return {
+      title: media.label.replace(/\.[^.]+$/u, '') || media.label,
+      images: [{ path: media.label, mime: media.mime, bytes: media.bytes, source: 'selected',
+        ...(metadata ? { metadata } : {}), ...(originalFile ? { originalFile } : {}) }],
+      diagnostics: [],
+    };
+  });
   const [mode, setMode] = useState(defaultMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -75,17 +83,16 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
     if (!picked) return {};
     try {
       return { value: { title: picked.title, items: picked.images.map(item => {
-        const issues: string[] = [];
-        const media: DesignMediaSourceIntakeItem = { label: item.path, mime: item.mime, bytes: item.bytes, svgMode: mode,
+        if (initialItem?.media.bytes === item.bytes && initialItem.media.svgMode === mode) return initialItem;
+        const prepared = prepareDesignMediaImport({ label: item.path, mime: item.mime, bytes: item.bytes, svgMode: mode,
           ...(item.metadata?.author ? { credit: item.metadata.author } : {}),
-          ...(item.metadata?.licence ? { rights: item.metadata.licence } : {}) };
-        const prepared = createDesignMediaLayers(media, (_offset, message) => issues.push(message));
-        return { media, prepared, issues, metadata: item.metadata, originalFile: item.originalFile };
+          ...(item.metadata?.licence ? { rights: item.metadata.licence } : {}) });
+        return { ...prepared, ...(item.metadata ? { metadata: item.metadata } : {}), ...(item.originalFile ? { originalFile: item.originalFile } : {}) };
       }) } };
     } catch (reason) {
       return { error: errorMessage(reason, say('plugins.design.ui.theAssetsCouldNotBe', 'The assets could not be read.')) };
     }
-  }, [picked, mode]);
+  }, [picked, mode, initialItem]);
   const issueCount = selection.value?.items.reduce((count, item) => count + item.issues.length, 0) ?? 0;
   const hasSvg = picked?.images.some(item => item.mime === 'image/svg+xml') ?? false;
 

@@ -7979,6 +7979,76 @@ describe('Studio editing commands', () => {
         expect(f.persist).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['Upload', 'drop'] as const)('reports editable SVG conversion loss from %s before placing the original', async entry => {
+        const f = await studio();
+        const insert = async (svg: string, name: string) => {
+            const bytes = new TextEncoder().encode(svg);
+            const file = new File([bytes], name, { type: 'image/svg+xml' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+            if (entry === 'Upload') {
+                const panel = await openInsertPanel(f.host, 'uploads');
+                await act(async () => insertChoice(panel, 'Upload an image').click());
+                const chooser = panel.querySelector<HTMLInputElement>('input[aria-label="Insert image"]')!;
+                Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
+                await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
+            } else {
+                const canvas = f.host.querySelector<HTMLElement>('.dce-canvas')!;
+                const world = canvas.querySelector<HTMLElement>('.dce-world')!;
+                const frame = world.querySelector(`[data-dce-placement^="${f.frameId}:"]`)!.closest<HTMLElement>('.dce-fr')!;
+                const [, translateX, translateY, scale] = world.style.transform.match(/^translate3d\(([^,]+)px, ([^,]+)px, 0px\) scale\(([^)]+)\)$/)!;
+                const box = canvas.getBoundingClientRect();
+                const drop = new MouseEvent('drop', {
+                    bubbles: true, cancelable: true,
+                    clientX: Math.round(box.x + Number(translateX) + (parseFloat(frame.style.left) + 40) * Number(scale)),
+                    clientY: Math.round(box.y + Number(translateY) + (parseFloat(frame.style.top) + 40) * Number(scale)),
+                });
+                Object.defineProperty(drop, 'dataTransfer', { value: { files: [file] } });
+                await act(async () => { canvas.dispatchEvent(drop); });
+            }
+            return bytes;
+        };
+
+        const circle = '<circle cx="10" cy="10" r="9" fill="red"/>';
+        const svg = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">${body}</svg>`;
+        await insert(svg(circle), 'circle.svg');
+        expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({ namespace: 'svg', tag: 'circle' }));
+        expect(f.host.querySelector('[aria-label="Import preview"]')).toBeNull();
+
+        const before = structuredClone(f.nodes());
+        const bytes = await insert(svg(`<switch>${circle}</switch>`), 'wrapped.svg');
+        expect(f.nodes()).toEqual(before);
+        const preview = f.host.querySelector<HTMLElement>('[aria-label="Import preview"]')!;
+        expect(preview).not.toBeNull();
+        expect(preview.querySelector('[role="status"]')).not.toBeNull();
+        expect(preview.querySelector('details')?.textContent).toContain('<switch>');
+        const dialog = preview.closest('[role="dialog"]')!;
+        await act(async () => dialog.querySelector<HTMLInputElement>('input[type=radio][value=keep-original]')!.click());
+        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into design')!;
+        await act(async () => submit.click());
+
+        const asset = createDesignPackageAssetV1('image/svg+xml', bytes);
+        const original = () => Object.values(f.nodes()).find(node => node.kind === 'element' && node.tag === 'img' && node.assetId === asset.assetId);
+        expect(original()).toBeDefined();
+        expect(Array.from(f.media()?.assets.get(asset.assetId)?.bytes ?? [])).toEqual(Array.from(bytes));
+        if (entry === 'drop') {
+            const editableSvg = Object.values(before).find(node =>
+                node.kind === 'element' && node.tag === 'svg' && node.attributes['data-name'] === 'circle.svg');
+            expect(editableSvg).toMatchObject({ styles: { position: 'absolute' } });
+            if (editableSvg?.kind !== 'element') throw new Error('Expected the dropped SVG layer');
+            const { position, left, top } = editableSvg.styles;
+            expect(original()).toMatchObject({ styles: { position, left, top } });
+        } else {
+            await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Close insert"]')?.click());
+        }
+        expect(f.host.querySelector('[role="treeitem"][aria-selected="true"] .t')?.textContent).toBe('Image');
+        expect(f.host.querySelector('[aria-label="Import preview"]')).toBeNull();
+        await f.reload();
+        const reopened = [...f.host.querySelectorAll(`[data-dce-placement^="${f.frameId}:"]`)]
+            .some(placement => placement.shadowRoot?.querySelector('img[alt="wrapped.svg"]'));
+        expect(reopened).toBe(true);
+        expect(Array.from(f.media()?.assets.get(asset.assetId)?.bytes ?? [])).toEqual(Array.from(bytes));
+    });
+
     it('inserts a chosen SVG File through the sanitizer and the layer edit Action', async () => {
         const f = await studio();
         const svg = '<svg viewBox="0 0 10 10"><circle r="4"/></svg>';

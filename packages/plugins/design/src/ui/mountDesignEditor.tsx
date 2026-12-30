@@ -55,6 +55,7 @@ import {
   createDesignMediaLayers,
   DESIGN_IMAGE_MIME_TYPES,
   DESIGN_RASTER_MIME_TYPES,
+  prepareDesignMediaImport,
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
@@ -84,6 +85,7 @@ import {
   type DesignChipAnchor,
   type DesignEditOptions,
   type DesignEditorChrome,
+  type DesignImageInsertResult,
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
 import { createDesignFillDraft, type DesignFillControls, type DesignFillCreateRequest, type DesignFilledFormat } from './editor/DesignFill.js';
@@ -4846,8 +4848,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertImage(
     file: File,
     target?: DesignLayerInsertTarget,
-    importOptions?: Readonly<{ svgMode?: DesignSvgImportMode }>,
-  ): Promise<readonly string[] | undefined> {
+  ): Promise<DesignImageInsertResult> {
     if (!editable()) return;
     try {
       const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === file.type);
@@ -4855,7 +4856,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!root || input.signal.aborted) return;
       const pickedFile = repo && input.hostApi?.version?.().actionFileUploads ? file : undefined;
-      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: importOptions?.svgMode ?? 'editable' }, target, { pickedFile });
+      const item = { mime, bytes, label: file.name, svgMode: 'editable' } satisfies DesignMediaSourceIntakeItem;
+      if (mime !== 'image/svg+xml' || target?.replace) return await insertMediaSourceItem(item, target, { pickedFile });
+      const review = prepareDesignMediaImport(item);
+      if (review.issues.length) return { review: { ...review, originalFile: file } };
+      return await insertPreparedMedia([{ prepared: review.prepared, pickedFile }], target);
     } catch (error) {
       const message = await refusalText(error, say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.'));
       if (root && !input.signal.aborted) input.onStatus(message);
