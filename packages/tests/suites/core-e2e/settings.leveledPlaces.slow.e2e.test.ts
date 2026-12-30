@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
 
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ApprovalRequestDecideInputSchema } from '@happier-dev/protocol/actions/specs/approvals';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -8,6 +9,7 @@ import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approval
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
   TEAM_CREATE_ACTION_ID_V1,
   TEAM_GROUP_CREATE_ACTION_ID_V1,
@@ -19,6 +21,9 @@ import { TeamMemberMutationResultV1Schema } from '@happier-dev/protocol/teams/me
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
+import { fetchJson } from '../../src/testkit/http';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { createRunDirs } from '../../src/testkit/runDir';
 
 const run = createRunDirs({ runLabel: 'leveled-settings' });
@@ -57,6 +62,11 @@ async function addTeamMember(owner: Account, teamId: string, account: Account, r
   expect(TeamMemberMutationResultV1Schema.parse(added.result)).toMatchObject({ accountId: id, role, status: 'active' });
 }
 
+async function allowCliPolicyWriter(account: Account, actionId: ActionId) {
+  expect(await account.executeAsPerson('actions.policy.set', { actionId, audience: 'cli', mode: 'allowed' }))
+    .toMatchObject({ ok: true, result: { mode: 'allowed' } });
+}
+
 function savedSettingRevision(result: Awaited<ReturnType<Account['executeAsPerson']>>) {
   if (!result.ok) throw new Error(`Settings edit refused (${result.errorCode})`);
   const saved = SettingsDeclarationActionOutputSchemasV1['settings.set'].parse(result.result);
@@ -70,13 +80,15 @@ it('changes Home defaults through Settings and preserves revision, Account overr
   const { home, owner } = await startSettingsHome('home');
   const member = await home.createAccount('quiet-report-home-member');
 
+  await allowCliPolicyWriter(owner, 'home.policy.set');
+  await allowCliPolicyWriter(member, 'home.policy.set');
   const target = { kind: 'home', serverId: home.serverId };
   const input = { anchor, target };
   const revision = await owner.withPersonActionClient(async execute => {
     expect(await execute('settings.get', input)).toMatchObject({ ok: true, result: { unset: true } });
-    const first = await execute('settings.set', { ...input, value: { afterMinutes: 9 } });
+    const first = await owner.execute('settings.set', { ...input, value: { afterMinutes: 9 } });
     const firstRevision = savedSettingRevision(first);
-    const second = await execute('settings.set', { ...input, value: { afterMinutes: 7 } });
+    const second = await owner.execute('settings.set', { ...input, value: { afterMinutes: 7 } });
     expect(second).toMatchObject({ ok: true,
       result: { value: { afterMinutes: 7 }, revision: firstRevision + 1, effective: { source: 'home' } } });
     expect(await execute('settings.reset', { ...input, expectedRevision: firstRevision })).toMatchObject({
@@ -88,7 +100,7 @@ it('changes Home defaults through Settings and preserves revision, Account overr
     expect(await execute('settings.get', { anchor })).toMatchObject({ ok: true,
       result: { unset: true, effective: { source: 'home', value: { afterMinutes: 7 } } } });
     expect(await execute('settings.set', { anchor, value: { afterMinutes: null } })).toMatchObject({ ok: true });
-    expect(await execute('settings.set', { ...input, value: { afterMinutes: 5 } })).toMatchObject({
+    expect(await member.execute('settings.set', { ...input, value: { afterMinutes: 5 } })).toMatchObject({
       ok: false, errorCode: 'home_governance_forbidden',
     });
     expect(await execute('settings.get', { anchor })).toMatchObject({ ok: true,
@@ -130,11 +142,11 @@ it('edits private and shared Project defaults independently at the owning writer
   const shared = { anchor, target: target('shared', 'quiet-first', first) };
   const other = { anchor, target: target('shared', 'quiet-second', second) };
   const sharedRevision = await owner.withPersonActionClient(async execute => {
-    expect(await execute('settings.set', { ...other, value: { afterMinutes: null } })).toMatchObject({ ok: true });
-    const sharedSave = await execute('settings.set', { ...shared, value: { afterMinutes: 10 } });
+    expect(await owner.execute('settings.set', { ...other, value: { afterMinutes: null } })).toMatchObject({ ok: true });
+    const sharedSave = await owner.execute('settings.set', { ...shared, value: { afterMinutes: 10 } });
     expect(sharedSave).toMatchObject({ ok: true,
       result: { value: { afterMinutes: 10 }, effective: { source: 'project' } } });
-    const personalSave = await execute('settings.set', { ...mine, value: { afterMinutes: 4 } });
+    const personalSave = await owner.execute('settings.set', { ...mine, value: { afterMinutes: 4 } });
     expect(personalSave).toMatchObject({ ok: true,
       result: { value: { afterMinutes: 4 }, effective: { source: 'personal-project' } } });
     expect(await execute('settings.get', mine)).toMatchObject({ ok: true,
@@ -150,7 +162,7 @@ it('edits private and shared Project defaults independently at the owning writer
   });
   await reader.withPersonActionClient(async execute => {
     expect(await execute('settings.get', shared)).toMatchObject({ ok: true, result: { value: { afterMinutes: 10 } } });
-    expect(await execute('settings.set', { ...shared, value: { afterMinutes: 6 } })).toMatchObject({
+    expect(await reader.execute('settings.set', { ...shared, value: { afterMinutes: 6 } })).toMatchObject({
       ok: false, errorCode: 'source_access_denied',
     });
   });
@@ -194,11 +206,62 @@ it('edits private and shared Project defaults independently at the owning writer
   });
 });
 
-it('edits Team defaults, preserves a newer setting id, and refuses edits by a Team member', async () => {
+it('commits the Project quiet interval at managed Session start and inherits after reset', async () => {
+  const { home, owner } = await startSettingsHome('managed-start');
+  const machine = await home.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath() } });
+  const lead = await home.assertKnownGoodSessionControl(owner, machine);
+  const cli = await owner.actionsFromEnrolledCli(machine);
+  const created = await owner.executeAsPerson('projects.sources.create', {
+    serverId: home.serverId, name: 'Helper Project', requestKey: randomUUID(),
+  });
+  if (!created.ok) throw new Error(created.errorCode);
+  const source = ProjectSourcesReadOutputV1Schema.parse(created.result);
+  if (!source.ok) throw new Error(source.error);
+
+  const projectRef = { serverId: home.serverId, projectKey: 'quiet-helper' };
+  const sourceRef = { serverId: home.serverId, sourceId: source.source.id };
+  const target = { kind: 'project', ...projectRef, sourceId: sourceRef.sourceId };
+  const shared = { anchor, target: { ...target, scope: 'shared' } };
+  const personal = { anchor, target: { ...target, scope: 'personal' } };
+  expect(await cli.execute('settings.set', { ...shared, value: { afterMinutes: 6 } })).toMatchObject({ ok: true });
+  const revision = savedSettingRevision(await cli.execute('settings.set', { ...personal, value: { afterMinutes: 4 } }));
+
+  async function startHelper() {
+    const started = await cli.executeReviewed('session.spawn_new', {
+      executionTarget: machine.target,
+      projectContext: { projectRef, sourceRef },
+      directory: { kind: 'path', path: machine.workspaceDir },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      manager: { sessionId: lead.sessionId },
+      terminal: { mode: 'plain' },
+    });
+    const joined = await joinSessionStart({ executeAsPerson: cli.execute }, home.serverId, started);
+    if (!joined.ok) throw new Error(joined.errorCode);
+    const result = SessionSpawnNewActionResultV1Schema.parse(joined.result);
+    if (result.type !== 'success') throw new Error(`Helper did not start (${result.type})`);
+    const session = await owner.readSessionCrypto(result.sessionId);
+    expect(session.sessionBefore).toMatchObject({ manager: { sessionId: lead.sessionId } });
+    return { sessionId: result.sessionId, metadata: session.metadata };
+  }
+
+  const before = await startHelper();
+  expect(before.metadata).toMatchObject({ tellLeadWhenQuietAfterMs: 4 * 60_000 });
+  expect(await cli.execute('settings.reset', { ...personal, expectedRevision: revision })).toMatchObject({
+    ok: true, result: { unset: true, effective: { source: 'project', value: { afterMinutes: 6 } } },
+  });
+  const after = await startHelper();
+  expect(after.sessionId).not.toBe(before.sessionId);
+  expect(after.metadata).toMatchObject({ tellLeadWhenQuietAfterMs: 6 * 60_000 });
+  expect(await owner.readSessionMetadata(before.sessionId)).toMatchObject({ tellLeadWhenQuietAfterMs: 4 * 60_000 });
+});
+
+it('preserves a CLI Team choice through a predecessor save and a refused member edit', async () => {
   const { home, owner } = await startSettingsHome('team');
   const member = await home.createAccount('quiet-report-team-member');
-  const teamId = await createTeam(owner, 'Quiet reports');
+  const teamId = await createTeam(owner, 'Tell the lead if a helper goes quiet');
   await addTeamMember(owner, teamId, member, 'member');
+  await allowCliPolicyWriter(owner, TEAM_POLICY_SET_ACTION_ID_V1);
+  await allowCliPolicyWriter(member, TEAM_POLICY_SET_ACTION_ID_V1);
   const input = { anchor, target: { kind: 'team', serverId: home.serverId, teamId } };
   const futureSettings = { futureQuietReportRecipient: { recipient: 'coordinator' } };
 
@@ -206,30 +269,47 @@ it('edits Team defaults, preserves a newer setting id, and refuses edits by a Te
     const seed = await execute(TEAM_POLICY_SET_ACTION_ID_V1, { v: 1, teamId, managedTeamDefaults: { settings: futureSettings } });
     if (!seed.ok) throw new Error(`Team settings seed refused (${seed.errorCode})`);
     expect(await execute('settings.get', input)).toMatchObject({ ok: true, result: { unset: true } });
-    const first = await execute('settings.set', { ...input, value: { afterMinutes: 7 } });
+    const first = await owner.execute('settings.set', { ...input, value: { afterMinutes: 7 } });
     const firstRevision = savedSettingRevision(first);
-    const saved = await execute('settings.set', { ...input, value: { afterMinutes: 8 } });
+    const saved = await owner.execute('settings.set', { ...input, value: { afterMinutes: 8 } });
     expect(saved).toMatchObject({ ok: true, result: { value: { afterMinutes: 8 }, effective: { source: 'team' } } });
     expect(await execute('settings.reset', { ...input, expectedRevision: firstRevision })).toMatchObject({
       ok: false, errorCode: 'team_conflict',
     });
     return savedSettingRevision(saved);
   });
-  await member.withPersonActionClient(async execute => {
-    expect(await execute('settings.get', input)).toMatchObject({ ok: true,
-      result: { value: { afterMinutes: 8 }, effective: { source: 'team' } } });
-    expect(await execute('settings.set', { ...input, value: { afterMinutes: 4 } })).toMatchObject({
-      ok: false, errorCode: 'team_forbidden',
-    });
+  expect(await member.execute('settings.set', { ...input, value: { afterMinutes: 4 } })).toMatchObject({
+    ok: false, errorCode: 'team_forbidden',
   });
+  expect(await owner.execute('settings.get', input)).toMatchObject({ ok: true,
+    result: { value: { afterMinutes: 8 }, revision, effective: { source: 'team' } } });
+
+  // Predecessor clients use the legacy wire shape for both read and save.
+  const legacyRequest = async (path: string, patch: Record<string, unknown> = {}) => fetchJson<unknown>(
+    new URL(path, home.server.baseUrl).href, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ v: 1, teamId, ...patch }),
+    },
+  );
+  const previous = await legacyRequest('/v1/teams/get');
+  expect(previous.status).toBe(200);
+  expect(TeamSummaryV1Schema.parse(previous.data).policy.managedDefaults?.team).toEqual({});
+  const legacyDefaults = { approvalProfileId: 'legacy-profile' };
+  const replaced = await legacyRequest('/v1/teams/policy/set', { managedTeamDefaults: legacyDefaults });
+  expect(replaced.status).toBe(200);
+  expect(TeamSummaryV1Schema.parse(replaced.data).policy.managedDefaults?.team).toEqual(legacyDefaults);
+  const afterLegacy = revision + 1;
+  expect(await owner.execute('settings.get', input)).toMatchObject({ ok: true,
+    result: { value: { afterMinutes: 8 }, revision: afterLegacy, effective: { source: 'team' } } });
   await owner.withPersonActionClient(async execute => {
-    expect(await execute('settings.reset', { ...input, expectedRevision: revision })).toMatchObject({ ok: true,
-      result: { unset: true, revision: revision + 1, effective: { source: 'default' } } });
+    expect(await execute('settings.reset', { ...input, expectedRevision: afterLegacy })).toMatchObject({ ok: true,
+      result: { unset: true, revision: afterLegacy + 1, effective: { source: 'default' } } });
     expect(await execute('settings.reset', input)).toMatchObject({ ok: true,
-      result: { unset: true, revision: revision + 1 } });
+      result: { unset: true, revision: afterLegacy + 1 } });
     const read = await execute('teams.get', { v: 1, teamId, includeManagedDefaultsRevision: true });
     if (!read.ok) throw new Error(read.errorCode);
-    expect(TeamSummaryV1Schema.parse(read.result).policy.managedDefaults?.team.settings).toEqual(futureSettings);
+    expect(TeamSummaryV1Schema.parse(read.result).policy.managedDefaults?.team).toEqual({ ...legacyDefaults, settings: futureSettings });
   });
 });
 
@@ -247,6 +327,8 @@ it('edits Group defaults as a Team manager and resets to the Team value', async 
     if (!created.ok) throw new Error(`Group creation refused (${created.errorCode})`);
     return TeamGroupV1Schema.parse(created.result).id;
   });
+  await allowCliPolicyWriter(manager, TEAM_POLICY_SET_ACTION_ID_V1);
+  await allowCliPolicyWriter(member, TEAM_POLICY_SET_ACTION_ID_V1);
   const input = { anchor, target: { kind: 'group', serverId: home.serverId, teamId, groupId } };
   const seed = await owner.executeAsPerson(TEAM_POLICY_SET_ACTION_ID_V1, {
     v: 1, teamId, managedTeamDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 9 } } },
@@ -256,7 +338,7 @@ it('edits Group defaults as a Team manager and resets to the Team value', async 
   const revision = await manager.withPersonActionClient(async execute => {
     expect(await execute('settings.get', input)).toMatchObject({ ok: true,
       result: { unset: true, effective: { source: 'team', value: { afterMinutes: 9 } } } });
-    const saved = await execute('settings.set', { ...input, value: { afterMinutes: 3 } });
+    const saved = await manager.execute('settings.set', { ...input, value: { afterMinutes: 3 } });
     expect(saved).toMatchObject({ ok: true,
       result: { value: { afterMinutes: 3 }, effective: { source: 'group' } } });
     return savedSettingRevision(saved);
@@ -265,7 +347,7 @@ it('edits Group defaults as a Team manager and resets to the Team value', async 
     expect(await execute('settings.get', input)).toMatchObject({ ok: true,
       result: { unreadable: true, effective: { source: 'group', status: 'unavailable',
         failure: { errorCode: 'setting_value_unavailable' } } } });
-    expect(await execute('settings.set', { ...input, value: { afterMinutes: 5 } })).toMatchObject({
+    expect(await member.execute('settings.set', { ...input, value: { afterMinutes: 5 } })).toMatchObject({
       ok: false, errorCode: 'team_forbidden',
     });
   });
