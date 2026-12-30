@@ -297,6 +297,8 @@ import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCo
 import { PendingResetStartSetResultV1Schema } from "@happier-dev/protocol/sessions/pending/pendingRequestedActionV1";
 import { usageResetStartFailureMessage } from "@/components/settings/usage/widgets/plans/usageResetStartFailure";
 import { executeSessionComposerResolution } from "@/sync/domains/input/slashCommands/executeSessionComposerResolution";
+import { WorkStandstillNote } from "@/components/sessions/work/WorkStandstillNote";
+import { useWorkStops } from "@/components/sessions/work/workStops";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { resolveSessionActivityStatusBadgePresentation, shouldRetainSessionActivityStatusBadge, summarizeSessionManagedWorkflowRuns } from "@/components/sessions/workState/sessionActivityPresentation";
 import { SessionWorkerQuestion } from "@/components/sessions/work/SessionWorkerQuestion";
@@ -2115,6 +2117,8 @@ export function useSessionComposerController({
     const openSessionWork = useOpenSessionAgents({ target: { sessionId, serverId: sessionRouteServerId },
         pane: embedded ? undefined : pane ?? undefined });
     const workProjection = sessionWorkSources?.projection;
+    const everyoneStopped = useWorkStops().standstill !== null;
+    const standstillNote = React.useMemo(() => everyoneStopped ? <WorkStandstillNote /> : undefined, [everyoneStopped]);
     const workSummary = workProjection?.summary;
     // Helpers are Sessions of their own, so another Agent taking this chat leaves them where they are.
     const helperSessionCount = workProjection?.sessions.length ?? 0;
@@ -8171,6 +8175,7 @@ export function useSessionComposerController({
                 composerRef={activeComposerRef}
                 composerReferenceHost={composerDropReferenceHost}
                 composerFileScope={companionAddress ? reviewScope : null}
+                cardNotice={embedded ? undefined : standstillNote}
                 value={pendingComposerTextSource ?? composerTextStore}
                 structuredInputPersistence={inputComposerPersistence.structuredInputPersistence}
                 questionReplyEnabled={activeComposerRef.kind === 'session' && !embedded && !isVoiceComposer

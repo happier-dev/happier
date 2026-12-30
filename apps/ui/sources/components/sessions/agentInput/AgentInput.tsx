@@ -677,6 +677,8 @@ interface AgentInputProps {
      * status line's reserved row, so the composer keeps its top inset, and the standard gap above the input.
      */
     statusCard?: React.ReactNode;
+    /** What this message still needs, along the top of the card itself, edge to edge above the field. */
+    cardNotice?: React.ReactNode;
     /** Hosts with an editable permission chip may omit the repeated instrument-strip label. */
     showStatusPermissionMode?: boolean;
     activeStatusBadgeKey?: string | null;
@@ -906,6 +908,17 @@ const EMPTY_APPROVAL_LOCATIONS_BY_ARTIFACT_ID: ReadonlyMap<string, PermissionToo
 function createPastedTextSource(name: string, text: string, bytes: Uint8Array): Extract<AttachmentUploadSource, { kind: 'web' | 'memory' }> {
     if (Platform.OS === 'web') return { kind: 'web', file: new File([text], name, { type: 'text/plain' }) };
     return { kind: 'memory', bytes, name, mimeType: 'text/plain' };
+}
+
+/** A draft's own notice along the card's top edge: the same cap as a Session's requests, a quiet gap above the field. */
+function ComposerCardNotice(props: React.PropsWithChildren<Readonly<{
+    capStyle: StyleProp<ViewStyle>; cardPaddingTop: number; onCapHeight: (height: number) => void;
+}>>) {
+    const { theme } = useUnistyles();
+    const { onCapHeight } = props;
+    React.useEffect(() => () => onCapHeight(0), [onCapHeight]);
+    return <View testID="agent-input-card-notice" style={[props.capStyle, { marginTop: -props.cardPaddingTop, paddingBottom: theme.space.s8 }]}
+        onLayout={(event) => onCapHeight(event.nativeEvent.layout.height)}>{props.children}</View>;
 }
 
 const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputAttentionRequestsWithLocations(
@@ -3160,6 +3173,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.questionReplyEnabled,
         attentionRequestSessionId,
     ]);
+    // A Session's requests and a new draft's notice never meet: the one that speaks caps the card.
+    const composerCapNode = fixedComposerAttentionRequestsNode ?? (props.cardNotice ? (
+        <ComposerCardNotice capStyle={attentionCapStyle} cardPaddingTop={panelPaddingTopPx} onCapHeight={updateComposerAttentionHeight}>{props.cardNotice}</ComposerCardNotice>
+    ) : null);
     const submitCustomModel = React.useCallback((value: string) => {
         const normalized = value.trim();
         if (!normalized) return;
@@ -5325,14 +5342,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     ) : null}
                     {Platform.OS === 'web' ? (
                         <>
-                            {fixedComposerAttentionRequestsNode}
+                            {composerCapNode}
                             {headerControlsLine}
                             {embeddedPanel ? <View style={styles.embeddedLine}>{webTextSection}{embeddedTools}</View> : webTextSection}
                             {embeddedPanel ? null : actionFooter}
                         </>
                     ) : (
                         <View style={styles.nativeKeyboardPanelContent}>
-                            {fixedComposerAttentionRequestsNode}
+                            {composerCapNode}
                             {headerControlsLine}
                             {embeddedPanel ? <View style={styles.embeddedLine}>{nativeTextSection}{embeddedTools}</View> : nativeTextSection}
                             {embeddedPanel ? null : actionFooter}

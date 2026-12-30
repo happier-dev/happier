@@ -12,6 +12,7 @@ import { t } from '@/text';
 import { projectSessionCrewTree } from './projectSessionCrewTree';
 import { SessionCrewTree } from './SessionCrewTree';
 import type { WorkItem } from './workProjection';
+import { WorkStandstillNote } from './WorkStandstillNote';
 import { WorkStopsProvider } from './workStops';
 
 const boundary = vi.hoisted(() => ({ stop: vi.fn(), goOn: vi.fn(), confirm: vi.fn() }));
@@ -65,6 +66,7 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
             <SessionCrewTree inner={tree.roots} groups={groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead leadStatus={leadStatus}
                 roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows, ...(branchRowId ? { branchRowId } : {}) } })}
                 onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />
+            <WorkStandstillNote />
         </WorkStopsProvider>;
     };
     const screen = await renderScreen(panel());
@@ -180,4 +182,30 @@ it('keeps asking for the one that never answered, and goes on with the others', 
     // It had ended although its answer was lost, so it can go on like any stopped helper.
     await crew.end(['writer']);
     expect(crew.screen.findHostByTestId('session-crew-go-on:writer')).not.toBeNull();
+});
+
+it('says on the message field who stands still, and goes on from there', async () => {
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: RESUMABLE }], RESUMABLE);
+    expect(crew.screen.findHostByTestId('session-work-standstill')).toBeNull();
+    await crew.press();
+    await crew.end(['lead', 'builder', 'writer']);
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.standsStill'));
+    await crew.screen.pressByTestIdAsync('session-work-standstill-go-on');
+    expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead', 'writer']);
+    await crew.end([]);
+    expect(crew.screen.findHostByTestId('session-work-standstill')).toBeNull();
+});
+
+it('names on the message field the one that never answered, and asks only that one again', async () => {
+    boundary.stop.mockImplementation(async (_action: string, id: string) => {
+        if (id === 'writer') throw new Error('connection lost');
+        return { success: true };
+    });
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: { metadata: { ...RESUMABLE.metadata!, summary: { text: 'Writer', updatedAt: 1 } } } }], RESUMABLE);
+    await crew.press();
+    await crew.end(['lead', 'builder']);
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.someSilent', { stopped: 2, names: 'Writer', count: 1 }));
+    boundary.stop.mockClear();
+    await crew.screen.pressByTestIdAsync('session-work-standstill-again');
+    expect(stopped().map(([, id]) => id)).toEqual(['writer']);
 });
