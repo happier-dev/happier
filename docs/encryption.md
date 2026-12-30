@@ -356,6 +356,9 @@ details; this list is the overview.
   follows it: the Home can still cause a wake of a genuine Session. Without that
   evidence a followed message keeps waiting. It can start the Session later once
   the evidence is there, and the owner can start it at any time.
+  The list of Follows is the Home's word too: a Home could invent an unencrypted
+  Session and a Follow from it. The Agent then reads text the Home chose, marked
+  as content from another Session.
 - **A returned answer needs that evidence before it is sealed.** An answer
   carries another Session's text. When the asking Session is stopped, the
   computer checks the same evidence first and otherwise seals nothing: the
