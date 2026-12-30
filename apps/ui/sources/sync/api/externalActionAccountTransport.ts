@@ -2675,6 +2675,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         roles: await readUiRequesterRoles(account, params.signal, root.sealsRequesterSignIn ? undefined : spawnInput.roleId) };
                     if (root.sealsRequesterSignIn && params.invocation?.admittedSessionRolesV1?.crew) {
                         const ports = createUiRunStartContentPorts(account, root, params.signal);
+                        const cwd = spawnInput.directory.kind === 'path' ? spawnInput.directory.path : undefined;
                         crewStarts = await prepareRetainedCrewRunStartsV1(params.invocation.admittedSessionRolesV1,
                             restrictedStartValues?.roles, spawnInput.agentTarget, async ({ presetId, roleId, selectTarget }) => {
                                 const launch = await prepareForeignRunLaunch(account, { profileId: presetId },
@@ -2685,7 +2686,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                                 if (!target) return null;
                                 const { backendTarget, agentTargetKey } = target;
                                 const { content, omissions } = await prepareRestrictedRunStartContentV1({
-                                    backendTarget, cwd: spawnInput.directory.kind === 'path' ? spawnInput.directory.path : undefined,
+                                    backendTarget, cwd,
                                     capabilitySelection: launch.launchProfile.capabilitySelection,
                                 }, root.machineId, ports, launch.crewContent);
                                 return { agentTargetKey, environment: { selection: launch.selection, values: launch.values,
