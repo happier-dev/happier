@@ -346,7 +346,7 @@
   "plugins.seo.ui.signUps": "Registres",
   "plugins.seo.ui.signUp": "Registre",
   "plugins.seo.ui.whereVisitsComeFrom": "D’on venen les visites",
-  "plugins.seo.ui.searchAiAnswersAndSocial": "Cerca, respostes d’IA i xarxes socials, de costat. Cada xifra conserva la seva font.",
+  "plugins.seo.ui.searchAiAnswersAndSocial": "Cerca, respostes d’IA i xarxes socials, de costat, dels últims 28 dies. Cada xifra conserva la seva font.",
   "plugins.seo.ui.socialReferralsByPost": "Procedències socials per publicació",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "Visites i conversions que han començat en una de les teves publicacions.",
   "plugins.seo.ui.goalEvent": "Esdeveniment objectiu: {goalEvent}",

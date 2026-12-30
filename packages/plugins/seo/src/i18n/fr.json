@@ -346,7 +346,7 @@
   "plugins.seo.ui.signUps": "Inscriptions",
   "plugins.seo.ui.signUp": "Inscription",
   "plugins.seo.ui.whereVisitsComeFrom": "D’où viennent les visites",
-  "plugins.seo.ui.searchAiAnswersAndSocial": "Recherche, réponses IA et réseaux sociaux, côte à côte. Chaque chiffre garde sa source.",
+  "plugins.seo.ui.searchAiAnswersAndSocial": "Recherche, réponses IA et réseaux sociaux, côte à côte sur les 28 derniers jours. Chaque chiffre garde sa source.",
   "plugins.seo.ui.socialReferralsByPost": "Provenances sociales par publication",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "Visites et conversions parties de l’une de tes publications.",
   "plugins.seo.ui.goalEvent": "Événement objectif : {goalEvent}",

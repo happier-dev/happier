@@ -346,7 +346,7 @@
   "plugins.seo.ui.signUps": "注册",
   "plugins.seo.ui.signUp": "注册",
   "plugins.seo.ui.whereVisitsComeFrom": "访问来源",
-  "plugins.seo.ui.searchAiAnswersAndSocial": "搜索、AI 回答和社交并排显示。每个数字都保留其来源。",
+  "plugins.seo.ui.searchAiAnswersAndSocial": "搜索、AI 回答和社交过去 28 天的数据并排显示。每个数字都保留其来源。",
   "plugins.seo.ui.socialReferralsByPost": "按帖子划分的社交引荐",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "从你的某条帖子开始的访问和转化。",
   "plugins.seo.ui.goalEvent": "目标事件：{goalEvent}",

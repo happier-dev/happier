@@ -346,7 +346,7 @@
   "plugins.seo.ui.signUps": "Registrierungen",
   "plugins.seo.ui.signUp": "Registrierung",
   "plugins.seo.ui.whereVisitsComeFrom": "Woher Besuche kommen",
-  "plugins.seo.ui.searchAiAnswersAndSocial": "Suche, KI-Antworten und Social nebeneinander. Jede Zahl behält ihre Quelle.",
+  "plugins.seo.ui.searchAiAnswersAndSocial": "Suche, KI-Antworten und Social nebeneinander für die letzten 28 Tage. Jede Zahl behält ihre Quelle.",
   "plugins.seo.ui.socialReferralsByPost": "Social-Verweise nach Beitrag",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "Besuche und Conversions, die bei einem deiner Beiträge begannen.",
   "plugins.seo.ui.goalEvent": "Zielereignis: {goalEvent}",

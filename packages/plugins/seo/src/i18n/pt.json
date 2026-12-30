@@ -346,7 +346,7 @@
   "plugins.seo.ui.signUps": "Cadastros",
   "plugins.seo.ui.signUp": "Cadastro",
   "plugins.seo.ui.whereVisitsComeFrom": "De onde vêm as visitas",
-  "plugins.seo.ui.searchAiAnswersAndSocial": "Pesquisa, respostas de IA e redes sociais, lado a lado. Cada número mantém sua fonte.",
+  "plugins.seo.ui.searchAiAnswersAndSocial": "Pesquisa, respostas de IA e redes sociais, lado a lado, dos últimos 28 dias. Cada número mantém sua fonte.",
   "plugins.seo.ui.socialReferralsByPost": "Origens sociais por publicação",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "Visitas e conversões que começaram em uma das suas publicações.",
   "plugins.seo.ui.goalEvent": "Evento de meta: {goalEvent}",

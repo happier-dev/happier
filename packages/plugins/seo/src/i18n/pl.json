@@ -346,7 +346,7 @@
   "plugins.seo.ui.signUps": "Rejestracje",
   "plugins.seo.ui.signUp": "Rejestracja",
   "plugins.seo.ui.whereVisitsComeFrom": "Skąd pochodzą wizyty",
-  "plugins.seo.ui.searchAiAnswersAndSocial": "Wyszukiwanie, odpowiedzi AI i media społecznościowe obok siebie. Każda liczba zachowuje swoje źródło.",
+  "plugins.seo.ui.searchAiAnswersAndSocial": "Wyszukiwanie, odpowiedzi AI i media społecznościowe obok siebie z ostatnich 28 dni. Każda liczba zachowuje swoje źródło.",
   "plugins.seo.ui.socialReferralsByPost": "Odesłania społecznościowe według wpisu",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "Wizyty i konwersje, które zaczęły się od jednego z twoich wpisów.",
   "plugins.seo.ui.goalEvent": "Zdarzenie celu: {goalEvent}",

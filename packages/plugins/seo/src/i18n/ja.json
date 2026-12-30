@@ -346,7 +346,7 @@
   "plugins.seo.ui.signUps": "登録",
   "plugins.seo.ui.signUp": "登録",
   "plugins.seo.ui.whereVisitsComeFrom": "訪問の経路",
-  "plugins.seo.ui.searchAiAnswersAndSocial": "検索、AI の回答、ソーシャルを並べて表示します。どの数値にも取得元が残ります。",
+  "plugins.seo.ui.searchAiAnswersAndSocial": "検索、AI の回答、ソーシャルの過去 28 日間を並べて表示します。どの数値にも取得元が残ります。",
   "plugins.seo.ui.socialReferralsByPost": "投稿別のソーシャル参照",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "自分の投稿から始まった訪問とコンバージョンです。",
   "plugins.seo.ui.goalEvent": "目標イベント：{goalEvent}",

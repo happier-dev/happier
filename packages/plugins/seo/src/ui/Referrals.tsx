@@ -89,16 +89,18 @@ function Column(
         <Text variant="label" emphasis="semiBold" value={column.title} />
         <Text variant="meta" tone="secondary" value={column.line} />
       </Stack>
-      <Row gap="xsmall" align="baseline">
-        <Text
-          variant="title"
-          value={measureText(column.total, words)}
-          testID={`seo-referrals-${column.id}-total`}
-        />
-        {column.total.kind === 'measured' ? (
-          <Text variant="meta" tone="secondary" value={column.unit} />
-        ) : null}
-      </Row>
+      {column.total.kind === 'measured' || column.rows.length === 0 ? (
+        <Row gap="xsmall" align="baseline">
+          <Text
+            variant="title"
+            value={measureText(column.total, words)}
+            testID={`seo-referrals-${column.id}-total`}
+          />
+          {column.total.kind === 'measured' ? (
+            <Text variant="meta" tone="secondary" value={column.unit} />
+          ) : null}
+        </Row>
+      ) : null}
       {column.rows.map((row) => (
         <Row key={row.name} gap="medium">
           <Stack grow>
@@ -132,7 +134,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
       <ItemGroup
         title={text('plugins.seo.ui.whereVisitsComeFrom', 'Where visits come from')}
         description={props.columns.length > 1
-          ? text('plugins.seo.ui.searchAiAnswersAndSocial', 'Search, AI answers and social, side by side. Each number keeps its source.')
+          ? text('plugins.seo.ui.searchAiAnswersAndSocial', 'Search, AI answers and social, side by side for the last 28 days. Each number keeps its source.')
           : undefined}
       >
         <Row gap="large" wrap align="flex-start" style={SECTION_INSET}>
@@ -158,7 +160,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
       >
         {props.analyticsMissing ? (
           <Row style={SECTION_INSET}>
-            <Button title={sourceSetup(text).analytics.action} variant="plain" size="small" onPress={props.onAddAnalytics} />
+            <Button title={sourceSetup(text).analytics.action} variant="secondary" size="small" onPress={props.onAddAnalytics} />
           </Row>
         ) : null}
         {props.onChooseGoal ? (
@@ -169,7 +171,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
           </Row>
         ) : null}
         {props.openPostError ? <Action.Failure testID="seo-referral-open-post-failure" execution={props.openPostError} onRetry={props.retryOpenPost} /> : null}
-        {props.posts === null ? (
+        {props.posts === null ? props.analyticsMissing ? null : (
           <Stack style={SECTION_INSET}>
             <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.visitsByPostAppearOnce', 'Visits by post appear once Social shares its publication links with Analytics.')} />
           </Stack>
