@@ -1086,7 +1086,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   }
 
   const attentionRequestKind = isQuestionAnswer ? 'user_action'
-    : params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 && !nativePermissionAnswer ? 'permission'
+    : params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 ? 'permission'
     : undefined;
   if (attentionRequestKind) {
     // The approval outlives the trigger context. Replay answers the same occurrence.
