@@ -14,7 +14,7 @@ import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewAr
 import { ReviewCommentGetResponseV1Schema, ReviewCommentTransitionResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { ReviewWorkflowHistoryResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewWorkflowHistoryResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClawpatchExecutionRunFactory } from '../../../../../../packages/plugins/review-slices/src/agent/reviews/execution';
 import { createClawpatchProcessFixture } from '../../../../../../packages/plugins/review-slices/src/agent/reviews/run.testkit';
@@ -1310,10 +1310,13 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                         return { run: projectExecutionRunPublicState(completed), reviewFindings: published };
                     return undefined;
                 }, request: createSessionReadBatchFetchBoundary(async (url, init) => {
-                    const path = new URL(String(url)).pathname;
+                    const { pathname: path, searchParams } = new URL(String(url));
                     if (path.startsWith('/v1/reviews/') || path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/encryption')) {
                         reads.push(path);
-                        if (path === '/v1/reviews/list') listInputs.push(ReviewListRequestV1Schema.parse(JSON.parse(String(init?.body))));
+                        if (path === '/v1/reviews/list') listInputs.push(ReviewListRequestV1Schema.parse({
+                            ...JSON.parse(String(init?.body)),
+                            ...(searchParams.get(REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1) === 'true' ? { includeRoundEvidence: true } : {}),
+                        }));
                         return fetch(url, init);
                     }
                     if (path === `/v2/sessions/${sessionId}`) return Response.json({ session: createPlainV2SessionRecordFixture({
@@ -1353,6 +1356,9 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                 expect(saved.transitions.at(-1)).toMatchObject({ transitionedBy: { kind: 'user', userId: account.id }, reviewTriageStatus: 'reject' });
                 const scope = { serverId: fixture.scope.serverId, accountId: account.id };
                 const listKey = reviewListKey(scope, listInputs.at(-1)!);
+                expect(getReviewListSnapshot(listKey).items).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ reviewId: binding.reviewId }),
+                ]));
                 await fixture.dispose(); standardCleanup(); resetReviewRunCommentsForTests();
                 retireReviewList(listKey); retireReviewDetail(reviewDetailKey(scope, binding.reviewId));
                 expect(getReviewListSnapshot(listKey).items).toBeNull();
