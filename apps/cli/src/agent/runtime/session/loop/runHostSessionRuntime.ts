@@ -4405,7 +4405,7 @@ async function runHostedSessionRuntime(
       }
       await writeActiveModelFacts(activeTarget, null);
     },
-    fencePromptAdmission: async (epochId) => {
+    fencePromptAdmission: async (epochId, enforcement) => {
       modelTransitionAdmissionFenced = true;
       await inputConsumer.enforceProviderInputAdmission({
         kind: 'action_required',
@@ -4413,7 +4413,7 @@ async function runHostedSessionRuntime(
         serviceId: 'host-runtime',
         groupId: 'model-transition',
         epochId,
-      });
+      }, enforcement);
     },
     clearPromptAdmission: async (epochId) => {
       const result = await inputConsumer.clearProviderInputAdmission({

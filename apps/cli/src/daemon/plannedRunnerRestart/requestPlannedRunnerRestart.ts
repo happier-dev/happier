@@ -397,6 +397,11 @@ export async function requestPlannedRunnerRestart(
 
     signaled = true;
     completionState.waiter?.start();
+    if (params.deferral.kind === 'connected_service_switch') {
+      // The boundary callback can finish before the exit event. The accepted
+      // account restart owns the replacement and consumes the waiting model.
+      await params.deferral.turnDeferralQueue.cancelSession?.(params.sessionId, 'session_restarting');
+    }
     if (signalResult.status === 'requested') {
       try {
         params.onSignaled?.();

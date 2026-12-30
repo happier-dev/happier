@@ -149,6 +149,7 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   pumpPendingWhileActive: (opts: ActiveTurnPendingPumpOptions) => Promise<void>;
   enforceProviderInputAdmission: (
     disposition: ProviderInputActionRequiredDisposition,
+    opts?: Readonly<{ waitForCurrentWork: false }>,
   ) => Promise<Readonly<{ status: 'enforced'; disposition: ProviderInputActionRequiredDisposition }>>;
   clearProviderInputAdmission: (scope: Readonly<{
     serviceId: string;

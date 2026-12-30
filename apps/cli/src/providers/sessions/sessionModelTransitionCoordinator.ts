@@ -433,7 +433,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   revokeActiveSelectionProof: (
     selection: ProviderBoundModelRef,
   ) => Promise<void>;
-  fencePromptAdmission: (epochId: string) => Promise<void>;
+  fencePromptAdmission: (epochId: string, opts?: Readonly<{ waitForCurrentWork: false }>) => Promise<void>;
   clearPromptAdmission: (epochId: string) => Promise<void>;
   transferPromptAdmission: (
     epochId: string,
@@ -917,11 +917,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     await clearActiveFence();
   };
 
-  const ensureActiveFence = async (): Promise<void> => {
+  const ensureActiveFence = async (
+    opts?: Readonly<{ waitForCurrentWork: false }>,
+  ): Promise<void> => {
     if (activeFenceEpochId) return;
     const epochId =
       `model-transition:${params.runId}:${++transitionOrdinal}`;
-    await params.fencePromptAdmission(epochId);
+    await params.fencePromptAdmission(epochId, opts);
     if (isCurrent()) {
       activeFenceEpochId = epochId;
     }
@@ -1421,19 +1423,26 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       ? projectSessionModelRefToExecutionModelSelection(proposal.modelRef).modelSelection
       : undefined;
     if (refreshSelection && params.requestProviderRefresh && !staysOnOpenedExternalConnection
-      && !proposal.expected && !proposal.captureBefore
+      && !carriesActiveConnectedAccountSelection && !proposal.expected && !proposal.captureBefore
       && !proposal.callerInputConstraints && activeTeam == null
       && (requiresConnectedAccountRestart || leavesConnectedAccountForNative
         || ((!sameSelection(activeTarget.selection, proposal.selection) || connectedAccountBinding !== undefined)
           && (proposal.selection.providerConnectionId !== null || activeTarget.runtimeBindingBasis?.deployment.kind === 'managedLocal')))) {
-      if (!await params.checkCurrentPublisherAuthority() || await settleIfInterruptedBeforeRuntimeEffect(proposal)) {
-        proposal.resolve(failure('owner_unavailable', activeTarget.selection, proposal.selection));
+      if (!await params.checkCurrentPublisherAuthority()) {
+        await settleBeforeRuntimeEffect(proposal, failure('owner_unavailable', activeTarget.selection, proposal.selection));
         return;
       }
+      if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
       const preparation = new AbortController();
       proposal.refreshPreparation = preparation;
       if (proposal.superseded) preparation.abort();
       try {
+        if (proposal.source === 'command') {
+          // Keep the next input waiting while the daemon holds the choice. The
+          // admitted turn can finish, and a newer choice can still withdraw this one.
+          await ensureActiveFence({ waitForCurrentWork: false });
+          if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
+        }
         const status = await params.requestProviderRefresh({
           selection: refreshSelection,
           ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
@@ -1447,6 +1456,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           return;
         }
         if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
+        if (proposal.source === 'command') await clearActiveFenceUnlessPendingSuccessor();
       } catch (error) {
         if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
         const { reason, failureCause } = projectSessionModelTransitionException(error, 'model_transition_authorization_failed');

@@ -16,6 +16,9 @@ import { requestConnectedServiceSessionRestartSignal } from '../connectedService
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSessionRunnerRestartAdmission, prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '../sessions/runtimeSnapshot/respawn';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { adoptTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -1138,6 +1141,125 @@ describe('requestPlannedRunnerRestart shared refresh completion', () => {
 
 
 describe('requestPlannedRunnerRestart selected deferral outcome', () => {
+  it.each([
+    { order: 'account then model', source: 'manual', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
+    { order: 'model then account', source: 'manual', modelFirst: true, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
+    { order: 'automatic account then model', source: 'automatic', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
+    { order: 'account then model then Stop', source: 'manual', modelFirst: false, terminal: 'turn_cancelled', accountOutcome: 'restart', nextAccount: 'old-account' },
+    { order: 'account applied in place then model', source: 'manual', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'hot_apply', nextAccount: 'new-account' },
+    { order: 'account refused then model', source: 'automatic', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'refused', nextAccount: 'old-account' },
+  ] as const)('delivers the next input after $order', async ({
+    source, modelFirst, terminal, accountOutcome, nextAccount,
+  }) => {
+    const sessionId = 'sess-1';
+    const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    const backendTarget = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } as const;
+    const agentTargetKey = 'agent:happier.agent.claude/claude';
+    const nativeModel = { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'native-model' } } as const;
+    const gatewayModel = { v: 2, updatedAt: 1, ref: {
+      source: 'connected_account', agentTargetKey, modelId: 'gateway-model', endpointTemplateId: 'api',
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' },
+    } } as const;
+    const oldModel = modelFirst ? gatewayModel : nativeModel;
+    const newModel = { ...(modelFirst ? nativeModel : gatewayModel), updatedAt: 2 };
+    const oldBinding = { source: 'connected', selection: 'profile', profileId: 'old-account' } as const;
+    const newBinding = { ...oldBinding, profileId: 'new-account' } as const;
+    const accountBindings = (binding: typeof oldBinding | typeof newBinding) => ({
+      v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': binding },
+    });
+    const modelIntent = (selection: typeof oldModel | typeof newModel) => selection.v === 2
+      ? { modelSelectionIntentV2: selection, modelSelectionIntentV1: undefined }
+      : { modelSelectionIntentV2: undefined,
+        modelSelectionIntentV1: { v: 1, selection: selection.ref, updatedAt: selection.updatedAt } };
+    let metadata = { agent: 'claude', ...modelIntent(oldModel),
+      connectedServices: accountBindings(oldBinding), connectedServicesUpdatedAt: 1 };
+    const tracked = makeTracked({ spawnOptions: {
+      directory: '/repo', existingSessionId: sessionId, backendTarget, modelSelection: oldModel,
+      connectedServices: metadata.connectedServices, connectedServicesUpdatedAt: 1,
+    } });
+    const messages = new MessageQueue2<{ id: string }, string>(() => 'mode');
+    const session = { waitForMetadataUpdate: () => new Promise<boolean>(() => {}) };
+    const input = createSessionProviderInputConsumer({ messageQueue: messages, session });
+    const lifetime = new AbortController();
+    const boundary = Promise.withResolvers<void>();
+    const restarts: Array<'account' | 'model'> = [];
+    let replacement: Awaited<ReturnType<typeof resolveRespawnSessionOptionsWithRuntimeSnapshot>> | undefined;
+    const applyAccount = () => {
+      metadata = { ...metadata, connectedServices: accountBindings(newBinding), connectedServicesUpdatedAt: 2 };
+    };
+    const restart = async (choice: 'account' | 'model', acknowledgeBoundary?: () => void) => {
+      acknowledgeBoundary?.();
+      await boundary.promise;
+      restarts.push(choice);
+      replacement = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+        sessionId, vendorResumeId: 'vendor-1', spawnOptions: tracked.spawnOptions!,
+        defaultOptions: { ...tracked.spawnOptions! }, readPersistedSessionMetadata: async () => metadata,
+      });
+    };
+    const accountTarget = { serviceId: 'happier.agent.claude/claude-subscription', profileId: 'new-account', groupId: 'pool', generation: 2 };
+    const account = () => (accountOutcome === 'restart' ? requestPlannedRunnerRestart({
+      sessionId, tracked, restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+      isProcessSafeToSignal: async () => true,
+      deferral: { kind: 'connected_service_switch', source, policy: 'defer_until_turn_boundary',
+        target: accountTarget, turnDeferralQueue: queue },
+      requestSignal: async ({ shouldSignal }) => {
+        if (!await shouldSignal()) return { status: 'skipped_stale_owner' };
+        applyAccount();
+        await restart('account');
+        return { status: 'requested' };
+      },
+    }) : queue.requestSwitch({
+      sessionId, source, policy: 'defer_until_turn_boundary', requestIdentity: 'account', target: accountTarget,
+      runSwitch: async () => {
+        if (accountOutcome === 'refused') throw new Error('account_refused');
+        applyAccount();
+      },
+    })).catch((error: unknown) => error);
+    const model = () => {
+      metadata = { ...metadata, ...modelIntent(newModel) };
+      return queue.requestSwitch({
+        sessionId, source: 'manual', policy: 'defer_until_turn_boundary', requestIdentity: 'model',
+        target: { kind: 'model', ref: newModel.ref },
+        runSwitch: (_signal, acknowledgeBoundary) => restart('model', acknowledgeBoundary),
+      }).catch((error: unknown) => error);
+    };
+
+    messages.pushImmediate('first message', { id: 'mode' });
+    await expect(input.waitForNextInput({ abortSignal: lifetime.signal })).resolves.toMatchObject({ message: 'first message' });
+    queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+    let accountSettled = false;
+    const chooseAccount = () => account().finally(() => { accountSettled = true; });
+    const choices = modelFirst ? [model(), chooseAccount()] : [chooseAccount(), model()];
+    messages.pushImmediate('next message', { id: 'mode' });
+
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const accountHeldUntilBoundary = !accountSettled;
+      if (terminal === 'turn_cancelled') queue.recordForegroundStop(sessionId);
+      await queue.recordTurnLifecycleEvent({ sessionId, event: terminal });
+      expect(restarts).toEqual([]);
+      input.releaseInputBatch();
+      boundary.resolve();
+      const outcomes = await Promise.all(choices);
+      expect(outcomes[modelFirst ? 0 : 1]).toBeUndefined();
+      if (accountOutcome === 'restart' && terminal !== 'turn_cancelled') {
+        expect(outcomes[modelFirst ? 1 : 0]).toEqual({ signaled: true });
+      }
+
+      const next = createSessionProviderInputConsumer({ messageQueue: messages, session });
+      await expect(next.waitForNextInput({ abortSignal: lifetime.signal })).resolves.toMatchObject({ message: 'next message' });
+      expect(replacement?.connectedServices).toMatchObject({ bindingsByServiceId: { 'happier.agent.claude/claude-subscription': { profileId: nextAccount } } });
+      expect(replacement?.modelSelection).toEqual(newModel);
+      expect(restarts).toEqual([accountOutcome === 'restart' && terminal !== 'turn_cancelled' ? 'account' : 'model']);
+      expect(accountHeldUntilBoundary).toBe(true);
+    } finally {
+      input.releaseInputBatch();
+      boundary.resolve();
+      lifetime.abort();
+      await queue.cancelSession(sessionId, 'session_terminated');
+    }
+  });
+
   it('reports the selected signal to same-target callers even when retirement precedes their continuation', async () => {
     const tracked = makeTracked();
     const restartRequestedSessions = new Set<SessionTrackingKey>();

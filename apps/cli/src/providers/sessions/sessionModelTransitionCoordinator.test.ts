@@ -11,6 +11,7 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, ty
 import type { UserMessage } from '@/api/types';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { createConnectedServiceSwitchDeferralQueue } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -303,6 +304,8 @@ function deferred<T>() {
 function createHarness(params?: Readonly<{
   publishIntent?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['publishIntent'];
   requestProviderRefresh?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['requestProviderRefresh'];
+  fencePromptAdmission?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['fencePromptAdmission'];
+  clearPromptAdmission?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['clearPromptAdmission'];
   ownerScope?: typeof modelMutationScope;
   authorize?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['authorize'];
   initial?: ProviderBoundModelRef;
@@ -378,8 +381,8 @@ function createHarness(params?: Readonly<{
     applyRuntime,
     publishActive,
     revokeActiveSelectionProof,
-    fencePromptAdmission: fence,
-    clearPromptAdmission: unfence,
+    fencePromptAdmission: params?.fencePromptAdmission ?? fence,
+    clearPromptAdmission: params?.clearPromptAdmission ?? unfence,
     transferPromptAdmission,
     ...(params?.readRuntimeModelId || params?.authoritativeRuntimeReadback
       ? {
@@ -933,8 +936,17 @@ describe('createSessionModelTransitionCoordinator', () => {
         service: { pluginId: 'account.test', localId: 'subscription' }, groupId: 'alpha',
       },
     };
-    const initialTarget = { ...authorized(selection), connectedAccountSelection: ref, connectedAccountBinding };
-    const harness = createHarness({ initialTarget });
+    const initialTarget = {
+      ...authorized(selection),
+      connectedAccountSelection: ref,
+      connectedAccountBinding,
+      runtimeBindingBasis: managedRuntimeBindingBasis(ProviderConnectionIdSchema.parse('pc_gateway'), [purpose.purpose]),
+    };
+    const harness = createHarness({
+      initialTarget,
+      requestProviderRefresh: async ({ connectedAccountBinding: requested }) =>
+        requested?.target.kind === 'group' && requested.target.groupId === 'alpha' ? 'accepted' : 'unchanged',
+    });
     try {
       const currentChoice = { source: 'command' as const, connectedAccountBinding };
       await expect(harness.coordinator.submit(ref, currentChoice)).resolves.toMatchObject({ ok: true, status: 'already_active' });
@@ -3091,6 +3103,102 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.transferPromptAdmission).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { terminal: 'assistant_message_end', outcome: 'restart' },
+    { terminal: 'turn_cancelled', outcome: 'restart' },
+    { terminal: 'assistant_message_end', outcome: 'withdrawal' },
+    { terminal: 'assistant_message_end', outcome: 'refusal' },
+  ] as const)(
+    'holds the next input for a cold model choice until $terminal ($outcome)',
+    async ({ terminal, outcome }) => {
+      const sessionId = 'session-1';
+      const deferrals = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+      const messages = new MessageQueue2<{ id: string }, string>(() => 'mode');
+      const session = { waitForMetadataUpdate: () => new Promise<boolean>(() => {}) };
+      const input = createSessionProviderInputConsumer({ messageQueue: messages, session });
+      const scope = { serviceId: 'host-runtime', groupId: 'model-transition' };
+      const firstQueued = deferred<void>();
+      const latestQueued = deferred<void>();
+      const restartAttempts: string[] = [];
+      const harness = createHarness({
+        initial: native('old'),
+        fencePromptAdmission: async (epochId, enforcement) => {
+          await input.enforceProviderInputAdmission(
+            { ...scope, epochId, kind: 'action_required', reason: 'generation_pending' }, enforcement,
+          );
+        },
+        clearPromptAdmission: async epochId => { await input.clearProviderInputAdmission({ ...scope, epochId }); },
+        requestProviderRefresh: async ({ selection }, signal) => {
+          const result = deferrals.requestSwitch({
+            sessionId, policy: 'defer_until_turn_boundary', source: 'manual',
+            requestIdentity: selection.modelId, target: { kind: 'model', ref: selection }, signal,
+            runSwitch: async (switchSignal, acknowledgeBoundary) => {
+              const foreground = switchSignal ? input.observeForegroundInputBoundary(switchSignal) : null;
+              acknowledgeBoundary?.();
+              await foreground;
+              restartAttempts.push(selection.modelId);
+              if (outcome === 'refusal') {
+                throw new Error('restart_already_running');
+              }
+            },
+          });
+          (selection.modelId === 'first' ? firstQueued : latestQueued).resolve();
+          await result;
+          return 'accepted';
+        },
+      });
+      const wait = new AbortController();
+      try {
+        messages.pushImmediate('the first message', { id: 'mode' });
+        await expect(input.waitForNextInput({ abortSignal: wait.signal })).resolves.toMatchObject({
+          message: 'the first message',
+        });
+        deferrals.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+        const first = harness.coordinator.submit(provider('pc_gateway', 'first'), { source: 'command' });
+        await firstQueued.promise;
+        const latest = harness.coordinator.submit(
+          outcome === 'withdrawal' ? native('old') : provider('pc_gateway', 'latest'),
+          { source: 'command' },
+        );
+        if (outcome === 'withdrawal') await latest;
+        else await latestQueued.promise;
+        messages.pushImmediate('the next message', { id: 'mode' });
+        if (outcome !== 'withdrawal') {
+          expect(input.readProviderInputAdmission()).toMatchObject({ kind: 'action_required' });
+        }
+        expect(restartAttempts).toEqual([]);
+
+        if (terminal === 'turn_cancelled') deferrals.recordForegroundStop(sessionId);
+        await deferrals.recordTurnLifecycleEvent({ sessionId, event: terminal });
+        expect(restartAttempts).toEqual([]);
+        input.releaseInputBatch();
+        const nextOnOldRunner = input.waitForNextInput({ abortSignal: wait.signal });
+        await expect(first).resolves.toMatchObject({ ok: false, status: 'superseded' });
+
+        if (outcome === 'restart') {
+          await expect(latest).resolves.toMatchObject({ ok: true, status: 'armed' });
+          expect(restartAttempts).toEqual(['latest']);
+          wait.abort();
+          await expect(nextOnOldRunner).resolves.toBeNull();
+          const replacement = createSessionProviderInputConsumer({ messageQueue: messages, session });
+          await expect(replacement.waitForNextInput({ abortSignal: new AbortController().signal }))
+            .resolves.toMatchObject({ message: 'the next message' });
+        } else {
+          await expect(latest).resolves.toMatchObject(outcome === 'withdrawal'
+            ? { ok: true, status: 'already_active' }
+            : { ok: false, reason: 'restart_already_running' });
+          expect(restartAttempts).toEqual(outcome === 'withdrawal' ? [] : ['latest']);
+          await expect(nextOnOldRunner).resolves.toMatchObject({ message: 'the next message' });
+        }
+      } finally {
+        wait.abort();
+        input.releaseInputBatch();
+        await deferrals.cancelSession(sessionId, 'session_terminated');
+        await harness.coordinator.dispose();
+      }
+    },
+  );
 
   it('keeps the newest person choice while a planned runner refresh is preparing', async () => {
     const preparing = deferred<void>();

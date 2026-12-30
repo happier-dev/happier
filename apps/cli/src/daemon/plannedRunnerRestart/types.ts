@@ -63,7 +63,7 @@ export type PlannedRunnerRestartSignalRequest = Readonly<{
 }>;
 
 export type PlannedRunnerRestartDeferralQueue = Pick<ConnectedServiceSwitchDeferralQueue, 'requestSwitch'>
-  & Partial<Pick<ConnectedServiceSwitchDeferralQueue, 'isTurnInFlight'>>;
+  & Partial<Pick<ConnectedServiceSwitchDeferralQueue, 'isTurnInFlight' | 'cancelSession'>>;
 
 export type PlannedRunnerRestartDeferral =
   | Readonly<{ kind: 'none' }>

@@ -861,6 +861,7 @@ import {
   type ConnectedServiceDaemonRestartDiagnosticRecord,
 } from '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal';
 import {
+  ConnectedServiceSwitchDeferralConflictError,
   createConnectedServiceSwitchDeferralQueue,
   type ConnectedServiceSwitchTarget,
 } from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
@@ -6707,6 +6708,7 @@ export async function startDaemonSessionControlRuntime(
       preparedProviderRestart?: PreparedConnectedAccountModelRestart;
       onSignaled?: () => void;
       beforeSignal?: AbortSignal;
+      acknowledgeForegroundWait?: () => void;
       completionTimeoutMs?: number | null;
       canSignal?: () =>
         | PlannedRunnerRestartSignalGateResult
@@ -6744,7 +6746,8 @@ export async function startDaemonSessionControlRuntime(
       beforeSignal: input.beforeSignal,
       ...(input.requesterReason === 'request_auth_source_cutover' ? {} : {
         prepareSignal: (signal: AbortSignal) => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
-          AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal])),
+          AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
+          undefined, input.acknowledgeForegroundWait),
       }),
       sessionId: input.sessionId,
       tracked: input.tracked,
@@ -13667,7 +13670,7 @@ export async function startDaemonSessionControlRuntime(
     };
     const answer = (status: 'accepted' | 'unchanged') =>
       reply.resolve({ ok: true, result: { kind: 'model_transition.refresh', status } });
-    const run = async () => {
+    const run = async (signal?: AbortSignal, acknowledgeForegroundWait?: () => void) => {
       const agentId = resolveTrackedSessionCatalogAgentId(tracked);
       if (!agentId) {
         reply.resolve(refused('provider_authorization_changed'));
@@ -13753,6 +13756,7 @@ export async function startDaemonSessionControlRuntime(
               modelSelection: prepared.managedPurpose ? { v: 2, updatedAt: selection.updatedAt, ref: prepared.managedPurpose.selection } : selection,
               accountAdmission, retain },
             beforeSignal: signal,
+            acknowledgeForegroundWait,
             canSignal: () => planned.tracked === tracked && (planned.canSignal?.() ?? true),
             onSignaled: () => answer('accepted'),
           }));
@@ -13764,7 +13768,28 @@ export async function startDaemonSessionControlRuntime(
         await release();
       }
     };
-    void run().catch(error => {
+    void connectedServiceTurnDeferralQueue.requestSwitch({
+      sessionId,
+      policy: 'defer_until_turn_boundary',
+      source: 'manual',
+      target: { kind: 'model', ref: operation.selection, ...(operation.connectedAccountBinding
+        ? { connectedAccountBinding: operation.connectedAccountBinding } : {}) },
+      requestIdentity: sessionId,
+      signal,
+      runSwitch: async (switchSignal, acknowledgeBoundary) => {
+        // The retiring runner can release its input batch after this receipt.
+        acknowledgeBoundary?.();
+        await run(switchSignal, acknowledgeBoundary);
+        return await reply.promise;
+      },
+    }).then(selected => {
+      if (selected === undefined) answer('accepted');
+      else reply.resolve(AgentRuntimeDaemonServiceResponseV1Schema.parse(selected));
+    }).catch(error => {
+      if (error instanceof ConnectedServiceSwitchDeferralConflictError) {
+        reply.resolve(refused(error.code));
+        return;
+      }
       const provider = ProviderErrorV1Schema.safeParse(error);
       if (provider.success) reply.resolve(refused(provider.data.code, provider.data.failureCause));
       else reply.reject(error);

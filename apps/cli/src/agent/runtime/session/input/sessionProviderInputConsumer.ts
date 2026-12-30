@@ -680,14 +680,16 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       }
       return await finalizeOpts.commit() ? 'committed' : 'withdrawn';
     },
-    async enforceProviderInputAdmission(disposition) {
+    async enforceProviderInputAdmission(disposition, enforcement) {
       admissions.set(admissionKey(disposition), disposition);
       markPassDirty();
       notifyAdmissionChanged();
-      await Promise.all([
-        waitForActiveProviderInputDispatches(),
-        waitForActivePendingMaterializationTurns(),
-      ]);
+      if (enforcement?.waitForCurrentWork !== false) {
+        await Promise.all([
+          waitForActiveProviderInputDispatches(),
+          waitForActivePendingMaterializationTurns(),
+        ]);
+      }
       return { status: 'enforced', disposition };
     },
     async clearProviderInputAdmission(scope) {

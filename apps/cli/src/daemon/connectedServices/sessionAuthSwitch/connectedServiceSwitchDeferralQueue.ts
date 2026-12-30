@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+import type { ConnectedAccountServiceKey, QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 
 type ConnectedServiceSwitchDeferralPolicy =
     | 'defer_until_turn_boundary'
@@ -21,6 +23,12 @@ export type ConnectedServiceSwitchTarget = Readonly<{
     generation: number;
 }>;
 
+type TurnDeferralTarget = ConnectedServiceSwitchTarget | Readonly<{
+    kind: 'model';
+    ref: PersonalSessionModelRef;
+    connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+}>;
+
 export type ConnectedServiceTurnLifecycleEvent =
     | 'prompt_or_steer'
     | 'task_started'
@@ -31,7 +39,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
     sessionId: string;
     policy: ConnectedServiceSwitchDeferralPolicy;
     source: ConnectedServiceSwitchSource;
-    target: ConnectedServiceSwitchTarget;
+    target: TurnDeferralTarget;
     requestIdentity: string;
     signal?: AbortSignal;
     announceAccountSwitch?: false;
@@ -54,7 +62,7 @@ type PendingSwitch = {
     sessionId: string;
     policy: ConnectedServiceSwitchDeferralPolicy;
     source: ConnectedServiceSwitchSource;
-    target: ConnectedServiceSwitchTarget;
+    target: TurnDeferralTarget;
     noticeOccurrenceId: string | null;
     runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
     executionCancellation: AbortController;
@@ -175,7 +183,9 @@ export function createConnectedServiceSwitchDeferralQueue(
     params: ConnectedServiceSwitchDeferralQueueParams,
 ): ConnectedServiceSwitchDeferralQueue {
     const turnStateBySessionId = new Map<string, SessionTurnState>();
-    const pendingBySessionId = new Map<string, PendingSwitch>();
+    const pendingAccounts = new Map<string, PendingSwitch>();
+    const pendingModels = new Map<string, PendingSwitch>();
+    const pendingFor = (target: TurnDeferralTarget) => 'kind' in target ? pendingModels : pendingAccounts;
 
     const emit = (sessionId: string, event: unknown): void | Promise<void> => (
         params.emitSessionEvent?.(sessionId, event)
@@ -197,6 +207,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         if (pending.settled) return;
         pending.settled = true;
         pending.executionCancellation.abort();
+        const pendingBySessionId = pendingFor(pending.target);
         if (pendingBySessionId.get(pending.sessionId) === pending) {
             pendingBySessionId.delete(pending.sessionId);
         }
@@ -334,16 +345,18 @@ export function createConnectedServiceSwitchDeferralQueue(
         const sessionId = String(input.sessionId ?? '').trim();
         if (!sessionId) return;
         if (input.signal?.aborted) throw switchCancelled();
-        const target = normalizeTarget(input.target);
+        const target = 'kind' in input.target ? input.target : normalizeTarget(input.target);
         if (shouldRunImmediately(input)) {
             return await input.runSwitch(input.signal);
         }
 
+        const pendingBySessionId = pendingFor(target);
         const pending = pendingBySessionId.get(sessionId);
-        if (pending && isSameConnectedServiceSwitchTarget(pending.target, target)) {
+        if (pending && isDeepStrictEqual(pending.target, target)) {
             return await joinPending(pending, input.signal, true);
         }
-        if (pending && isOlderGeneration({ pending: pending.target, next: target })) {
+        if (pending && !('kind' in pending.target) && !('kind' in target)
+            && isOlderGeneration({ pending: pending.target, next: target })) {
             throw new ConnectedServiceSwitchDeferralConflictError({
                 code: 'group_generation_conflict',
                 message: 'Connected-service switch generation is older than pending deferred switch',
@@ -358,7 +371,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             policy: input.policy,
             source: input.source,
             target,
-            noticeOccurrenceId: input.announceAccountSwitch === false ? null : createHash('sha256')
+            noticeOccurrenceId: 'kind' in target || input.announceAccountSwitch === false ? null : createHash('sha256')
                 .update(JSON.stringify([input.requestIdentity, target.serviceId, target.groupId, target.profileId, target.generation]))
                 .digest('hex'),
             runSwitch: input.runSwitch,
@@ -416,16 +429,24 @@ export function createConnectedServiceSwitchDeferralQueue(
             return;
         }
         state.inFlight = false;
-        const pending = pendingBySessionId.get(sessionId);
-        if (!pending) return;
-        // Stop ends the turn. Automatic recovery still has to apply the selected account.
-        if (input.event === 'turn_cancelled' && !pending.executing && pending.source === 'manual') {
-            void rejectSupersededPending(pending).catch((error) => settlePending(pending, 'reject', error));
-            return;
-        }
-        if (pending.executing) return;
+        const account = pendingAccounts.get(sessionId);
+        const model = pendingModels.get(sessionId);
+        if ((!account && !model) || account?.executing || model?.executing) return;
+
         const admission = Promise.withResolvers<void>();
-        void executePendingSwitch(pending, 'completed_at_boundary', admission.resolve).finally(admission.resolve);
+        const applyAtBoundary = async (): Promise<void> => {
+            if (account) {
+                if (input.event === 'turn_cancelled' && account.source === 'manual') {
+                    // Stop withdraws the manual account change but still releases the model choice.
+                    void rejectSupersededPending(account).catch((error) => settlePending(account, 'reject', error));
+                } else {
+                    await executePendingSwitch(account, 'completed_at_boundary', admission.resolve);
+                }
+            }
+            // An accepted account restart settles the held model; the replacement reads saved intent.
+            if (model) await executePendingSwitch(model, 'completed_at_boundary', admission.resolve);
+        };
+        void applyAtBoundary().finally(admission.resolve);
         return admission.promise;
     };
 
@@ -467,20 +488,23 @@ export function createConnectedServiceSwitchDeferralQueue(
         } else {
             turnStateBySessionId.delete(normalizedSessionId);
         }
-        const pending = pendingBySessionId.get(normalizedSessionId);
-        if (!pending) return;
+        const account = pendingAccounts.get(normalizedSessionId);
+        const model = pendingModels.get(normalizedSessionId);
         if (reason === 'session_restarting') {
             // Retirement may land inside the selected callback. Let that execution publish its
             // result before resolving joined callers; unexecuted requests remain passive.
-            if (pending.executing) return;
-            settlePending(pending, 'resolve');
+            if (account && !account.executing) settlePending(account, 'resolve');
+            if (model && !model.executing) settlePending(model, 'resolve');
             return;
         }
-        await rejectPending(pending, reason);
+        await Promise.all([
+            account && rejectPending(account, reason),
+            model && rejectPending(model, reason),
+        ]);
     };
 
     const cancelAll = async (reason: 'daemon_shutdown'): Promise<void> => {
-        const pendingEntries = [...pendingBySessionId.values()];
+        const pendingEntries = [...pendingAccounts.values(), ...pendingModels.values()];
         turnStateBySessionId.clear();
         await Promise.all(pendingEntries.map(async (pending) => await rejectPending(pending, reason)));
     };
