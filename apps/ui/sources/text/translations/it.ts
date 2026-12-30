@@ -13688,15 +13688,15 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     latestTurnChanges: ({ count }: { count: number }) =>
       `Modifiche dell'ultimo turno (${count})`,
     agentReportedTurnChanges: ({ count }: { count: number }) =>
-      `Modifiche segnalate dall'agente (${count})`,
+      `Modifiche dell’agente (${count})`,
     checkpointTurnChanges: ({ count }: { count: number }) =>
-      `Modifiche del checkpoint (${count})`,
+      `Cambiamenti nella cartella durante il turno (${count})`,
     selectedForCommitChanges: ({ count }: { count: number }) =>
       `Selezionati per il commit (${count})`,
     latestTurnDescription:
       'Modifiche supportate dal provider per l’ultimo turno che ha modificato file.',
     agentReportedTurnDescription:
-      "Modifiche segnalate esplicitamente dall'agente per il turno corrente.",
+      'Ciò che l’agente ha modificato direttamente, senza i cambiamenti dovuti ai comandi',
     checkpointUnavailable:
       'Il contenuto del checkpoint non è disponibile per questo turno.',
     checkpointAttributionShared:
@@ -13958,8 +13958,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       list: "Elenco",
       scm: "Git",
 
-      agentReportedTurnView: "Turno segnalato dall'agente",
-      checkpointTurnView: "Turno checkpoint",},
+      agentReportedTurnView: 'Modifiche dell’agente',
+      checkpointTurnView: 'Cambiamenti nella cartella',},
     transfers: {
       uploadUnavailable: 'Il trasferimento di file non è disponibile. Riconnetti questa sessione o chiedi al proprietario di controllare la macchina.',
       preparingUpload: ({ count }: { count: number }) =>

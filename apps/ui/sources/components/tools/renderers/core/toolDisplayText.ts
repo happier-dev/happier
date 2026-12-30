@@ -29,7 +29,7 @@ export type ToolFindTextContext = ToolDisplayTextContext & Readonly<{
 /** Project the transcript display owner: a turn recap, or the normalized tool shell and body. */
 export function projectToolFindText(tool: ToolCall, context: ToolFindTextContext = {}): readonly ToolDisplayTextBlock[] {
     const { turnChanges } = deriveToolMessageDisplay({ tool });
-    if (turnChanges) return projectTurnChangesCardDisplayText(turnChanges.files);
+    if (turnChanges) return projectTurnChangesCardDisplayText(turnChanges.files, turnChanges.agentFileCount);
     const normalized = normalizeToolCallForRendering(applyLoadedToolOutput(tool, context.loadedToolOutput));
     const header = resolveToolHeaderTextPresentation({
         tool: normalized,

@@ -13314,15 +13314,15 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     latestTurnChanges: ({ count }: { count: number }) =>
       `Изменения последнего хода (${count})`,
     agentReportedTurnChanges: ({ count }: { count: number }) =>
-      `Изменения, о которых сообщил агент (${count})`,
+      `Правки агента (${count})`,
     checkpointTurnChanges: ({ count }: { count: number }) =>
-      `Изменения контрольной точки (${count})`,
+      `Изменения в папке за ход (${count})`,
     selectedForCommitChanges: ({ count }: { count: number }) =>
       `Выбрано для коммита (${count})`,
     latestTurnDescription:
       'Изменения от провайдера из последнего хода, в котором менялись файлы.',
     agentReportedTurnDescription:
-      'Изменения, явно указанные агентом для текущего хода.',
+      'То, что агент отредактировал сам, без изменений от команд',
     checkpointUnavailable:
       'Содержимое контрольной точки недоступно для этого хода.',
     checkpointAttributionShared:
@@ -13583,8 +13583,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       list: "Список",
       scm: "Git",
 
-	      agentReportedTurnView: "Ход по отчёту агента",
-	      checkpointTurnView: "Ход контрольной точки",},
+	      agentReportedTurnView: 'Правки агента',
+	      checkpointTurnView: 'Изменения в папке',},
     transfers: {
       uploadUnavailable: 'Передача файлов недоступна. Подключитесь к этой сессии заново или попросите владельца проверить машину.',
       preparingUpload: ({ count }: { count: number }) =>

@@ -172,7 +172,8 @@ export function listFilesComparisonScopeOptions(
                     : comparison.kind === 'turnCheckpoint' && comparison.turnId === latestTurnId && !comparison.evidence ? counts.latestTurnFileCount ?? null : null;
         const description = saved ? t('scmComparison.scopePicker.savedPendingDescription') : comparison.kind === 'workingTree' ? t('scmComparison.scopePicker.pendingDescription')
             : comparison.kind === 'session' ? t('scmComparison.scopePicker.sessionDescription')
-                : comparison.kind === 'turnCheckpoint' ? t('scmComparison.scopePicker.turnDescription')
+                : comparison.kind === 'turnCheckpoint' ? comparison.evidence === 'agent_reported' ? t('files.agentReportedTurnDescription')
+                    : comparison.evidence === 'checkpoint' ? t('scmComparison.scopePicker.turnFolderDescription') : t('scmComparison.scopePicker.turnDescription')
                     : comparison.kind === 'branch' || comparison.kind === 'revisionRange' ? t('scmComparison.scopePicker.branchDescription')
                         : comparison.kind === 'commit' ? t('scmComparison.scopePicker.commitDescription')
                             : t('scmComparison.scopePicker.pullRequestDescription');

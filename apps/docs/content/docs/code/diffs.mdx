@@ -39,10 +39,16 @@ Possible scopes are:
 
 - **Changed files** / **Repository changed files**: all current repository changes from the latest SCM snapshot.
 - **Latest turn changes**: provider-backed changes attributed to the most recent completed turn, when the provider/runtime reported them.
+- **Agent’s edits**: only what the Agent edited itself in that turn, without changes made by commands.
+- **Folder changes**: the folder before and after that turn, whoever changed it.
 - **Session-attributed changes**: best-effort changes attributed to this session across more than one turn.
 - **Selected for commit**: only files that are currently fully or partially selected for the next commit. This appears only after at least one file is selected.
 
 The scope selector appears only when it is useful. If there is only the repository view, Happier shows the normal changed-files title instead of a redundant dropdown.
+
+The card at the end of a turn makes the same distinction. **Edited 2 files** counts the files the Agent
+edited, with its own lines. Files that a command, or somebody else, changed meanwhile stand below them under
+**Also changed during this turn**. When the Agent edited nothing itself, the card says **2 files changed**.
 
 Changing scope changes the list you are looking at; it does not rewrite repository state. Selecting files for commit does not make them “session changes”. It only makes the **Selected for commit** scope available.
 
@@ -181,8 +187,8 @@ many files have changes that aren't shown, and **Show all** lists both. A captur
 session** comparison measures net change from the initial pre-dispatch checkpoint
 to the captured current worktree: initial dirt is the baseline, and a later
 reversion disappears from the net change. Missing initial evidence is reported
-as unavailable; it does not substitute pending changes. A checkpoint turn compares
-that turn's endpoints. Agent-reported turn fragments remain labelled incomplete.
+as unavailable; it does not substitute pending changes. **Folder changes** of a turn
+compares the folder before and after it. **Agent’s edits** can be incomplete and says so.
 Exact repository content does not prove that the Session Agent authored it all.
 
 In this development integration, **This session**, branch, commit and PR Files

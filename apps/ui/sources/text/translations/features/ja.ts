@@ -5594,7 +5594,7 @@ const changedFileEvidenceTranslations = { ja: {
                 unavailable: 'どのセッションがこの変更を行ったかは証跡から判定できません。',
             },
             overlap: {
-                observed: '取得中に別の Happier のターンがこのチェックアウトと重複しました。観測対象はこのプロセスのみで、他のプロセスや外部の書き込みは追跡されません。',
+                observed: '同じ時間に別のセッションがこのフォルダーで作業していたため、変更の一部はそのセッションによる可能性があります。',
                 not_observed: 'このプロセス内では重複する Happier のターンは観測されませんでした。他のプロセスや外部の書き込みは追跡されないため、単独の作成者であることを示すものではありません。',
                 unknown: 'チェックポイントの重複は不明です。他のプロセスや外部の書き込みは追跡されません。',
             },
@@ -17738,7 +17738,8 @@ const scmComparisonTranslations = { ja: {
                 savedPending: '保存された保留中の変更',
                 savedPendingDescription: '取得した時点の内容',
                 sessionDescription: '変更したすべて、開始 → 現在',
-                turnDescription: 'エージェントが変更した順序',
+                turnDescription: 'ターン中に変更されたすべて',
+                turnFolderDescription: 'ターン前後のフォルダーの違い',
                 branchDescription: '共通のベースからの変更',
                 commitDescription: 'このコミットで導入された変更',
                 pullRequestDescription: 'このプルリクエストで提案された変更',
@@ -22794,6 +22795,8 @@ const turnChangesTranslations = { ja: {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `${count} 個のファイルを編集`,
+                changed: ({ count }) => `${count} 個のファイルが変更されました`,
+                alsoChanged: 'このターン中にほかに変更されたもの',
                 walkThrough: '順に説明して',
                 openInFiles: 'ファイルで開く',
                 fileCount: ({ count }) => `${count} 個のファイル`,

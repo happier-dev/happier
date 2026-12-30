@@ -249,6 +249,9 @@ const DETAILS_HEADER = { isSelectedForCommit: null } as const;
 /** Walkthrough frames own a pinned phone bar, so on a phone they fill the viewport exactly. */
 const WALKTHROUGH_FRAME_IDS = new Set([...WALKTHROUGH_SPECIMEN_FRAMES, ...COMMITS_SPECIMEN_FRAMES, ...REVIEW_WALKTHROUGH_SPECIMEN_FRAMES, ...PULL_REQUEST_SPECIMEN_FRAMES, ...PULL_REQUEST_VIEWED_SPECIMEN_FRAMES].map((frame) => frame.id));
 
+const TURN_WITH_OTHERS = [...TURN_FOUR, file('docs/settings.md', 'modified', 6, 2), file('yarn.lock', 'modified', 12, 12)];
+const TURN_CODEGEN = [file('packages/protocol/src/settings/schema.ts', 'modified', 3, 1), ...many('packages/protocol/src/generated', 40, 'Schema')];
+
 type Frame = Readonly<{ id: string; title: string; render: (phone: boolean) => React.ReactElement; tall?: boolean }>;
 
 const FRAMES: readonly Frame[] = [
@@ -256,6 +259,9 @@ const FRAMES: readonly Frame[] = [
     { id: 'T2', title: 'WT9-T2/T3 · open (list | tree follows the shared preference)', render: () => <TurnChangesCard files={TURN_FOUR} onOpenFile={noop} onWalkThrough={noop} onOpenInFiles={noop} initiallyOpen /> },
     { id: 'T4', title: 'WT9-T4 · 214 files open', render: () => <TurnChangesCard files={TURN_BIG} onOpenFile={noop} onWalkThrough={noop} onOpenInFiles={noop} initiallyOpen />, tall: true },
     { id: 'T4c', title: 'WT9-T4c · 214 files collapsed', render: () => <TurnChangesCard files={TURN_BIG} onOpenFile={noop} onWalkThrough={noop} onOpenInFiles={noop} /> },
+    { id: 'T5', title: 'Agent edits, and files that only changed during the turn', render: () => <TurnChangesCard files={TURN_WITH_OTHERS} agentFileCount={TURN_FOUR.length} onOpenFile={noop} onWalkThrough={noop} onOpenInFiles={noop} initiallyOpen /> },
+    { id: 'T6', title: 'A turn whose changes all came from a command', render: () => <TurnChangesCard files={TURN_FOUR} agentFileCount={0} onOpenFile={noop} onWalkThrough={noop} onOpenInFiles={noop} initiallyOpen /> },
+    { id: 'T7', title: 'One Agent edit beside a codegen run', render: () => <TurnChangesCard files={TURN_CODEGEN} agentFileCount={1} onOpenFile={noop} onWalkThrough={noop} onOpenInFiles={noop} initiallyOpen />, tall: true },
     { id: 'F1', title: 'WT8-F1/F3 · Files (rail on wide, stream list on narrow)', render: (phone) => <FilesFrame stacked={phone} />, tall: true },
     { id: 'F2', title: 'WT8-F2 · Files with Explain', render: (phone) => <FilesFrame stacked={phone} explain />, tall: true },
     { id: 'LC', title: 'Line captions · lettered markers and notes (one, overlapping, long, out of the drawn lines)', render: (phone) => <FilesFrame stacked={phone} explain reading={CAPTIONED_READING} />, tall: true },

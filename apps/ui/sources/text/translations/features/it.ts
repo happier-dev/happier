@@ -5643,7 +5643,7 @@ const changedFileEvidenceTranslations = { it: {
                 unavailable: 'Le prove non stabiliscono quale sessione abbia fatto questa modifica.',
             },
             overlap: {
-                observed: 'Un altro turno Happier si è sovrapposto a questo checkout durante l’acquisizione. Le osservazioni coprono solo questo processo; altri processi e scrittori esterni non vengono tracciati.',
+                observed: 'Un’altra sessione lavorava in questa cartella nello stesso momento, quindi alcune di queste modifiche possono essere sue.',
                 not_observed: 'In questo processo non è stato osservato alcun turno Happier sovrapposto. Altri processi e scrittori esterni non vengono tracciati; questo non stabilisce una paternità esclusiva.',
                 unknown: 'La sovrapposizione del checkpoint è sconosciuta. Altri processi e scrittori esterni non vengono tracciati.',
             },
@@ -17797,7 +17797,8 @@ const scmComparisonTranslations = { it: {
                 savedPending: 'Modifiche in sospeso salvate',
                 savedPendingDescription: 'Com’erano al momento della cattura',
                 sessionDescription: 'Tutto ciò che è cambiato, inizio → ora',
-                turnDescription: 'In ordine, come ha fatto l’agente',
+                turnDescription: 'Tutto ciò che è cambiato durante il turno',
+                turnFolderDescription: 'La cartella prima e dopo il turno',
                 branchDescription: 'Modifiche dalla base comune',
                 commitDescription: 'Modifiche introdotte da questo commit',
                 pullRequestDescription: 'Modifiche proposte da questa pull request',
@@ -22858,6 +22859,8 @@ const turnChangesTranslations = { it: {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `${count} ${count === 1 ? 'file modificato' : 'file modificati'}`,
+                changed: ({ count }) => `${count} ${count === 1 ? 'file è cambiato' : 'file sono cambiati'}`,
+                alsoChanged: 'Cambiati anche durante questo turno',
                 walkThrough: 'Spiegamelo',
                 openInFiles: 'Apri in File',
                 fileCount: ({ count }) => `${count} file`,

@@ -5534,7 +5534,7 @@ const changedFileEvidenceTranslations = { 'zh-Hans': {
                 unavailable: '证据无法确定是哪个会话做出了此变更。',
             },
             overlap: {
-                observed: '采集期间另一个 Happier 轮次与此检出发生了重叠。观测仅覆盖此进程；其他进程和外部写入方不会被跟踪。',
+                observed: '同一时间有另一个会话在此文件夹中工作，其中一些更改可能来自它。',
                 not_observed: '在此进程中未观测到重叠的 Happier 轮次。其他进程和外部写入方不会被跟踪；这并不能证明独占的作者身份。',
                 unknown: '检查点重叠情况未知。其他进程和外部写入方不会被跟踪。',
             },
@@ -17678,7 +17678,8 @@ const scmComparisonTranslations = { 'zh-Hans': {
                 savedPending: '已保存的待处理更改',
                 savedPendingDescription: '捕获时的内容',
                 sessionDescription: '所有更改，开始 → 现在',
-                turnDescription: '按代理修改的顺序',
+                turnDescription: '本轮期间的所有变化',
+                turnFolderDescription: '本轮前后的文件夹对比',
                 branchDescription: '从共同基准开始的更改',
                 commitDescription: '此提交引入的更改',
                 pullRequestDescription: '此拉取请求提出的更改',
@@ -22734,6 +22735,8 @@ const turnChangesTranslations = { 'zh-Hans': {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `编辑了 ${count} 个文件`,
+                changed: ({ count }) => `${count} 个文件有变化`,
+                alsoChanged: '本轮期间还有变化',
                 walkThrough: '带我看一遍',
                 openInFiles: '在文件中打开',
                 fileCount: ({ count }) => `${count} 个文件`,

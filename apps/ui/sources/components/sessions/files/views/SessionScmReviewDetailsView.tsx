@@ -607,7 +607,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
           shownComparison,
           {
             pendingFileCount: changed.allRepositoryChangedFiles.length,
-            latestTurnFileCount: latestTurnChangeSet?.files.length,
+            latestTurnFileCount: changed.turnCheckpointFiles.length,
             currentFileCount: capturedFileCount,
           },
         ),
@@ -616,7 +616,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         pickerLatestTurnId,
         shownComparison,
         changed.allRepositoryChangedFiles.length,
-        latestTurnChangeSet?.files.length,
+        changed.turnCheckpointFiles.length,
         capturedFileCount,
       ],
     );

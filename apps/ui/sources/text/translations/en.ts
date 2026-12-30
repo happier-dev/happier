@@ -14376,15 +14376,15 @@ const enFiles = {
   latestTurnChanges: ({ count }: { count: number }) =>
     `Latest turn changes (${count})`,
   agentReportedTurnChanges: ({ count }: { count: number }) =>
-    `Agent-reported turn changes (${count})`,
+    `Agent’s edits (${count})`,
   checkpointTurnChanges: ({ count }: { count: number }) =>
-    `Checkpoint turn changes (${count})`,
+    `Folder changes during the turn (${count})`,
   selectedForCommitChanges: ({ count }: { count: number }) =>
     `Selected for commit (${count})`,
   latestTurnDescription:
     'Provider-backed changes from the most recent turn that changed files.',
   agentReportedTurnDescription:
-    'Changes explicitly reported by the agent for the current turn.',
+    'What the agent edited itself, without changes made by commands',
   checkpointUnavailable: 'Checkpoint content is unavailable for this turn.',
   checkpointAttributionShared:
     'Checkpoint attribution is shared with other worktree activity.',
@@ -14665,8 +14665,8 @@ const enFiles = {
     list: 'List',
     scm: 'SCM',
 
-    agentReportedTurnView: 'Agent-reported turn',
-    checkpointTurnView: 'Checkpoint turn',
+    agentReportedTurnView: 'Agent’s edits',
+    checkpointTurnView: 'Folder changes',
   },
   transfers: {
     uploadUnavailable: 'File transfer is unavailable. Reconnect this session or ask its owner to check the machine.',

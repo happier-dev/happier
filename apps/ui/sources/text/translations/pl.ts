@@ -13292,15 +13292,15 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     latestTurnChanges: ({ count }: { count: number }) =>
       `Zmiany ostatniej tury (${count})`,
     agentReportedTurnChanges: ({ count }: { count: number }) =>
-      `Zmiany zgłoszone przez agenta (${count})`,
+      `Edycje agenta (${count})`,
     checkpointTurnChanges: ({ count }: { count: number }) =>
-      `Zmiany punktu kontrolnego (${count})`,
+      `Zmiany w folderze podczas tury (${count})`,
     selectedForCommitChanges: ({ count }: { count: number }) =>
       `Wybrane do commita (${count})`,
     latestTurnDescription:
       'Zmiany pochodzące od dostawcy z ostatniej tury, która zmieniła pliki.',
     agentReportedTurnDescription:
-      'Zmiany jawnie zgłoszone przez agenta dla bieżącej tury.',
+      'To, co agent edytował sam, bez zmian wprowadzonych przez polecenia',
     checkpointUnavailable:
       'Treść punktu kontrolnego jest niedostępna dla tej tury.',
     checkpointAttributionShared:
@@ -13560,8 +13560,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       list: "Lista",
       scm: "Git",
 
-	      agentReportedTurnView: "Tura zgłoszona przez agenta",
-	      checkpointTurnView: "Tura checkpointu",},
+	      agentReportedTurnView: 'Edycje agenta',
+	      checkpointTurnView: 'Zmiany w folderze',},
     transfers: {
       uploadUnavailable: 'Przesyłanie plików jest niedostępne. Połącz tę sesję ponownie lub poproś jej właściciela o sprawdzenie maszyny.',
       preparingUpload: ({ count }: { count: number }) =>

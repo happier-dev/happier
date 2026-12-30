@@ -5659,7 +5659,7 @@ const changedFileEvidenceTranslations = { pl: {
                 unavailable: 'Dowody nie wskazują, która sesja wprowadziła tę zmianę.',
             },
             overlap: {
-                observed: 'Inna tura Happier nałożyła się na tę kopię roboczą podczas przechwytywania. Obserwacje obejmują tylko ten proces; inne procesy i zewnętrzne zapisy nie są śledzone.',
+                observed: 'W tym samym czasie w tym folderze pracowała inna sesja, więc część tych zmian może pochodzić od niej.',
                 not_observed: 'W tym procesie nie zaobserwowano nakładającej się tury Happier. Inne procesy i zewnętrzne zapisy nie są śledzone; to nie dowodzi wyłącznego autorstwa.',
                 unknown: 'Nakładanie się punktu kontrolnego jest nieznane. Inne procesy i zewnętrzne zapisy nie są śledzone.',
             },
@@ -17820,7 +17820,8 @@ const scmComparisonTranslations = { pl: {
                 savedPending: 'Zapisane oczekujące zmiany',
                 savedPendingDescription: 'Takie, jakie były w chwili zapisania',
                 sessionDescription: 'Wszystkie zmiany, początek → teraz',
-                turnDescription: 'W kolejności zmian agenta',
+                turnDescription: 'Wszystko, co zmieniło się w tej turze',
+                turnFolderDescription: 'Folder przed turą i po niej',
                 branchDescription: 'Zmiany od wspólnej bazy',
                 commitDescription: 'Zmiany wprowadzone przez ten commit',
                 pullRequestDescription: 'Zmiany proponowane przez ten pull request',
@@ -22886,6 +22887,8 @@ const turnChangesTranslations = { pl: {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `Edytowane pliki: ${count}`,
+                changed: ({ count }) => `Zmienione pliki: ${count}`,
+                alsoChanged: 'Zmieniły się też w tej turze',
                 walkThrough: 'Przeprowadź mnie',
                 openInFiles: 'Otwórz w Plikach',
                 fileCount: ({ count }) => `Pliki: ${count}`,

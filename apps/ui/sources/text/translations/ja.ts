@@ -13766,15 +13766,15 @@ localTailscale: {
     latestTurnChanges: ({ count }: { count: number }) =>
       `直近のターンの変更（${count}）`,
     agentReportedTurnChanges: ({ count }: { count: number }) =>
-      `エージェントが報告したターンの変更（${count}）`,
+      `エージェントの編集（${count}）`,
     checkpointTurnChanges: ({ count }: { count: number }) =>
-      `チェックポイントのターン変更（${count}）`,
+      `ターン中のフォルダーの変更（${count}）`,
     selectedForCommitChanges: ({ count }: { count: number }) =>
       `コミット対象として選択（${count}）`,
     latestTurnDescription:
       '直近でファイルを変更したターンのプロバイダ由来の変更です。',
     agentReportedTurnDescription:
-      '現在のターンでエージェントが明示的に報告した変更です。',
+      'エージェント自身が編集したもの（コマンドによる変更は含みません）',
     checkpointUnavailable:
       'このターンのチェックポイント内容は利用できません。',
     checkpointAttributionShared:
@@ -14033,8 +14033,8 @@ localTailscale: {
       list: "一覧",
       scm: "Git",
 
-	      agentReportedTurnView: "エージェント報告ターン",
-	      checkpointTurnView: "チェックポイントターン",},
+	      agentReportedTurnView: 'エージェントの編集',
+	      checkpointTurnView: 'フォルダーの変更',},
     transfers: {
       uploadUnavailable: 'ファイルを転送できません。このセッションに再接続するか、所有者にマシンの確認を依頼してください。',
       preparingUpload: ({ count }: { count: number }) =>

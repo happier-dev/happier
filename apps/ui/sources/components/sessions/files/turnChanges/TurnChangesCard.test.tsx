@@ -186,6 +186,27 @@ describe('TurnChangesCard (WT9 variant R)', () => {
         expect(rowPaths(screen)).toEqual(BIG.map((entry) => entry.fullPath));
     });
 
+    it('keeps the files the Agent did not report in their own group, in the list and in the tree', async () => {
+        const screen = await renderScreen(<TurnChangesCard testID="tc" files={[...FOUR, file('gen/schema.ts', 9, 0)]} agentFileCount={4} onOpenFile={vi.fn()} initiallyOpen />);
+        expect(screen.getTextContent()).toContain('turnChanges.card.edited:{"count":4}');
+        expect(rowPaths(screen)).toEqual([...FOUR.map((entry) => entry.fullPath), 'gen/schema.ts']);
+        expect(screen.findAllByTestId('turn-changes-also').length).toBeGreaterThan(0);
+
+        await act(async () => { setLayoutState?.('tree'); });
+        const trees = screen.findAllByType('WorkspaceRepositoryTreeList' as never)
+            .map((tree) => (tree.props.scmSnapshot as { entries: Array<{ path: string }> }).entries.map((entry) => entry.path));
+        expect(trees).toHaveLength(2);
+        expect(trees[0]).toHaveLength(4);
+        expect(trees[1]).toEqual(['gen/schema.ts']);
+    });
+
+    it('names no author and draws one group when the Agent reported no file', async () => {
+        const screen = await renderScreen(<TurnChangesCard testID="tc" files={FOUR} agentFileCount={0} onOpenFile={vi.fn()} initiallyOpen />);
+        expect(screen.getTextContent()).toContain('turnChanges.card.changed:{"count":4}');
+        expect(screen.findAllByTestId('turn-changes-also')).toHaveLength(0);
+        expect(rowPaths(screen)).toHaveLength(4);
+    });
+
     it('reads and writes the shared list | tree preference, and the tree holds every file of the turn', async () => {
         const screen = await renderScreen(<TurnChangesCard testID="tc" files={BIG} onOpenFile={vi.fn()} />);
         await screen.pressByTestIdAsync('tc-toggle');

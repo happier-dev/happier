@@ -13294,15 +13294,15 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     latestTurnChanges: ({ count }: { count: number }) =>
       `Modifications du dernier tour (${count})`,
     agentReportedTurnChanges: ({ count }: { count: number }) =>
-      `Modifications du tour rapportées par l’agent (${count})`,
+      `Modifications de l’agent (${count})`,
     checkpointTurnChanges: ({ count }: { count: number }) =>
-      `Modifications du tour du checkpoint (${count})`,
+      `Changements dans le dossier pendant le tour (${count})`,
     selectedForCommitChanges: ({ count }: { count: number }) =>
       `Sélectionnés pour le commit (${count})`,
     latestTurnDescription:
       "Modifications remontées par le provider pour le dernier tour ayant modifié des fichiers.",
     agentReportedTurnDescription:
-      "Modifications explicitement rapportées par l’agent pour le tour en cours.",
+      'Ce que l’agent a modifié lui-même, sans les changements dus aux commandes',
     checkpointUnavailable:
       "Le contenu du checkpoint est indisponible pour ce tour.",
     checkpointAttributionShared:
@@ -13565,8 +13565,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       list: "Liste",
       scm: "SCM",
 
-      agentReportedTurnView: "Tour rapporté par l’agent",
-      checkpointTurnView: "Tour du checkpoint",},
+      agentReportedTurnView: 'Modifications de l’agent',
+      checkpointTurnView: 'Changements dans le dossier',},
     transfers: {
       uploadUnavailable: 'Le transfert de fichiers est indisponible. Reconnectez cette session ou demandez à son propriétaire de vérifier la machine.',
       preparingUpload: ({ count }: { count: number }) =>

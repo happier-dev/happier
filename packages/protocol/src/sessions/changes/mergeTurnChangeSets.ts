@@ -53,7 +53,7 @@ const UNAVAILABLE_ATTRIBUTION: SessionChangeAttribution = {
 
 export type ChangedFilesTurnEvidenceScope = 'all' | 'agent_reported' | 'checkpoint';
 
-function sourceBelongsToTurnEvidenceScope(
+export function sourceBelongsToTurnEvidenceScope(
   source: ChangeEvidenceSource,
   scope: ChangedFilesTurnEvidenceScope,
 ): boolean {

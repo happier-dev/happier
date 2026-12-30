@@ -13567,15 +13567,15 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     latestTurnChanges: ({ count }: { count: number }) =>
       `Alterações do último turno (${count})`,
     agentReportedTurnChanges: ({ count }: { count: number }) =>
-      `Alterações informadas pelo agente (${count})`,
+      `Edições do agente (${count})`,
     checkpointTurnChanges: ({ count }: { count: number }) =>
-      `Alterações do checkpoint (${count})`,
+      `Alterações na pasta durante o turno (${count})`,
     selectedForCommitChanges: ({ count }: { count: number }) =>
       `Selecionados para commit (${count})`,
     latestTurnDescription:
       'Alterações fornecidas pelo provedor do último turno que alterou arquivos.',
     agentReportedTurnDescription:
-      'Alterações informadas explicitamente pelo agente para o turno atual.',
+      'O que o próprio agente editou, sem as alterações feitas por comandos',
     checkpointUnavailable:
       'O conteúdo do checkpoint não está disponível para este turno.',
     checkpointAttributionShared:
@@ -13838,8 +13838,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       list: "Lista",
       scm: "Git",
 
-	      agentReportedTurnView: "Turno reportado pelo agente",
-	      checkpointTurnView: "Turno do checkpoint",},
+	      agentReportedTurnView: 'Edições do agente',
+	      checkpointTurnView: 'Alterações na pasta',},
     transfers: {
       uploadUnavailable: 'A transferência de arquivos está indisponível. Reconecte esta sessão ou peça ao proprietário para verificar a máquina.',
       preparingUpload: ({ count }: { count: number }) =>

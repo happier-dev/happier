@@ -77,6 +77,36 @@ describe('projectToolFindText', () => {
         const emptyRecap = makeToolCall({ name: 'Diff', input: { _happier: tool.input._happier, files: [] } });
         expect(projectToolFindText(emptyRecap).some((block) => block.id === 'tool-title')).toBe(true);
     });
+
+    it.each([
+        { name: 'approval followed by another writer', status: 'completed', agent: true, foreignPath: 'foreign-new.txt' },
+        { name: 'a stopped read-only turn', status: 'aborted', agent: false, foreignPath: 'foreign-new.txt' },
+        { name: 'two writers on the same path', status: 'completed', agent: true, foreignPath: 'tracked.txt' },
+        { name: 'another Session in the folder', status: 'completed', agent: false, foreignPath: 'other-session.txt' },
+    ])('titles the recap from tool evidence after $name', ({ status, agent, foreignPath }) => {
+        const files = [
+            ...(agent ? [{ file_path: 'tracked.txt', source: 'provider_tool', unified_diff: '@@ -1 +1 @@\n-old\n+agent\n' }] : []),
+            { file_path: foreignPath, source: 'scm_checkpoint', unified_diff: '@@ -1 +1,2 @@\n-old\n+agent\n+foreign\n' },
+        ];
+        const tool = makeToolCall({ name: 'Diff', state: 'completed', input: {
+            _happier: {
+                v: 2, protocol: 'claude', rawToolName: 'Diff', canonicalToolName: 'Diff',
+                sessionChangeScope: 'turn', turnId: 'turn-4', sessionId: 'session-1', provider: 'claude',
+                source: 'scm_checkpoint', confidence: 'exact', turnStatus: status,
+                seqRange: { startSeqInclusive: 10, endSeqInclusive: 20 },
+            },
+            files,
+        } });
+        const blocks = new Map(projectToolFindText(tool).map(block => [block.id, block.text]));
+        const mixed = agent && foreignPath === 'tracked.txt';
+        expect(blocks.get('tool-turn-changes-title')).toBe(agent ? 'Edited 1 file' : '1 file changed');
+        // The Agent's own lines, also in a file somebody else wrote to; without an Agent edit, what changed.
+        expect(blocks.get('tool-turn-changes-added')).toBe(agent ? '+1' : '+2');
+        expect(blocks.get('tool-turn-changes-file-0-added')).toBe(agent ? '+1' : '+2');
+        expect(blocks.get('tool-turn-changes-count')).toBe('1 file');
+        expect(blocks.get('tool-turn-changes-also')).toBe(agent && !mixed ? 'Also changed during this turn · 1 file' : undefined);
+        expect(blocks.get(`tool-turn-changes-file-${agent && !mixed ? 1 : 0}-path`)).toBe(foreignPath);
+    });
     it('excludes a specialized body when a terminal permission error replaces it', () => {
         const tool = makeToolCall({
             name: 'Bash', state: 'error', input: { command: 'hidden command' }, result: 'hidden result',

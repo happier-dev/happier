@@ -5647,7 +5647,7 @@ const changedFileEvidenceTranslations = { de: {
                 unavailable: 'Der Nachweis belegt nicht, welche Session diese Änderung vorgenommen hat.',
             },
             overlap: {
-                observed: 'Ein anderer Happier-Turn hat dieses Checkout während der Aufnahme überlappt. Die Beobachtungen umfassen nur diesen Prozess; andere Prozesse und externe Schreiber werden nicht verfolgt.',
+                observed: 'Eine andere Session hat gleichzeitig in diesem Ordner gearbeitet. Einige dieser Änderungen können von ihr stammen.',
                 not_observed: 'In diesem Prozess wurde kein überlappender Happier-Turn beobachtet. Andere Prozesse und externe Schreiber werden nicht verfolgt; das belegt keine alleinige Autorschaft.',
                 unknown: 'Die Überlappung des Sicherungspunkts ist unbekannt. Andere Prozesse und externe Schreiber werden nicht verfolgt.',
             },
@@ -17790,7 +17790,8 @@ const scmComparisonTranslations = { de: {
                 savedPending: 'Gespeicherte ausstehende Änderungen',
                 savedPendingDescription: 'So, wie sie beim Erfassen waren',
                 sessionDescription: 'Alles, was sich geändert hat, Start → jetzt',
-                turnDescription: 'In der Reihenfolge des Agenten',
+                turnDescription: 'Alles, was sich in diesem Zug geändert hat',
+                turnFolderDescription: 'Der Ordner vor und nach dem Zug',
                 branchDescription: 'Änderungen seit der gemeinsamen Basis',
                 commitDescription: 'Änderungen durch diesen Commit',
                 pullRequestDescription: 'Änderungen dieses Pull Requests',
@@ -22653,6 +22654,8 @@ const turnChangesTranslations = { de: {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `${count} ${count === 1 ? 'Datei' : 'Dateien'} bearbeitet`,
+                changed: ({ count }) => `${count} ${count === 1 ? 'Datei geändert' : 'Dateien geändert'}`,
+                alsoChanged: 'Außerdem in diesem Zug geändert',
                 walkThrough: 'Erklär es mir',
                 openInFiles: 'In Dateien öffnen',
                 fileCount: ({ count }) => `${count} ${count === 1 ? 'Datei' : 'Dateien'}`,

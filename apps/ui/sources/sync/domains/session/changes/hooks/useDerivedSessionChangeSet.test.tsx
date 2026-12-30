@@ -2,6 +2,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import { act } from 'react-test-renderer';
 import { createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture, renderHook as renderTestHook, standardCleanup } from '@/dev/testkit';
 import { useChangedFilesData } from '@/hooks/session/files/useChangedFilesData';
+import { projectChangedFilesAsScmSnapshot } from '@/scm/scmStatusFiles';
 import { storage } from '@/sync/domains/state/storageStore';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -234,6 +235,34 @@ describe('useDerivedSessionChangeSet', () => {
         expect(getCurrent().files.showTurnViewToggle).toBe(true);
         expect(getCurrent().files.sessionAttributedFiles.map((entry) => entry.file.fullPath)).toEqual(['src/app.ts']);
         expect(transcriptMessages).toEqual([message]);
+    });
+
+    it('keeps working-tree lines out of the agent-reported view of the same path', async () => {
+        transcriptMessages = [
+            createTurnEvidenceMessage({
+                id: 'tool-evidence', createdAt: 10, source: 'provider_tool', confidence: 'exact',
+                unifiedDiff: '@@ -1 +1 @@\n-old\n+agent\n',
+            }),
+            createTurnEvidenceMessage({
+                id: 'checkpoint-evidence', createdAt: 11, source: 'scm_checkpoint', confidence: 'exact',
+                unifiedDiff: '@@ -1 +1,2 @@\n-old\n+agent\n+foreign\n',
+            }),
+        ];
+        const scmSnapshot = projectChangedFilesAsScmSnapshot([
+            { fullPath: 'src/app.ts', filePath: 'src', fileName: 'app.ts', status: 'modified',
+                isIncluded: false, linesAdded: 2, linesRemoved: 1 },
+        ], { projectKey: 'machine:/repo', rootPath: '/repo' });
+        const { getCurrent } = await renderHook(() => {
+            const derived = useDerivedSessionChangeSet({ serverId: 'home-b', sessionId: 'session_1' }, '/repo');
+            return useChangedFilesData({
+                sessionId: 'session_1', scmSnapshot, searchQuery: '', showAllRepositoryFiles: false,
+                latestTurnId: derived.latestTurnId, latestTurnEvidence: derived.latestTurnChangeSet,
+            });
+        });
+        expect(getCurrent().turnAgentReportedFiles.map(({ file }) => [file.fullPath, file.linesAdded, file.linesRemoved]))
+            .toEqual([['src/app.ts', 1, 1]]);
+        expect(getCurrent().turnCheckpointFiles.map(({ file, content }) => [file.fullPath, file.linesAdded, content.source]))
+            .toEqual([['src/app.ts', 2, 'scm_checkpoint']]);
     });
 
     it('presents the canonical patch for a path whatever order the turn evidence arrived in', async () => {

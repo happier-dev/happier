@@ -5635,7 +5635,7 @@ const changedFileEvidenceTranslations = { ca: {
                 unavailable: 'L’evidència no estableix quina sessió ha fet aquest canvi.',
             },
             overlap: {
-                observed: 'Un altre torn de Happier s’ha superposat a aquesta còpia de treball durant la captura. Les observacions només cobreixen aquest procés; altres processos i escriptors externs no es registren.',
+                observed: 'Una altra sessió treballava en aquesta carpeta alhora, així que alguns d’aquests canvis poden ser seus.',
                 not_observed: 'No s’ha observat cap torn de Happier superposat en aquest procés. Altres processos i escriptors externs no es registren; això no estableix una autoria exclusiva.',
                 unknown: 'La superposició del punt de control és desconeguda. Altres processos i escriptors externs no es registren.',
             },
@@ -17789,7 +17789,8 @@ const scmComparisonTranslations = { ca: {
                 savedPending: 'Canvis pendents desats',
                 savedPendingDescription: 'Tal com eren quan es van capturar',
                 sessionDescription: 'Tot el que ha canviat, inici → ara',
-                turnDescription: 'En ordre, tal com ho ha fet l’agent',
+                turnDescription: 'Tot el que ha canviat durant el torn',
+                turnFolderDescription: 'La carpeta abans i després del torn',
                 branchDescription: 'Canvis des de la base compartida',
                 commitDescription: 'Canvis introduïts per aquest commit',
                 pullRequestDescription: 'Canvis proposats per aquesta pull request',
@@ -22871,6 +22872,8 @@ const turnChangesTranslations = { ca: {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `${count === 1 ? 'Fitxer editat' : 'Fitxers editats'}: ${count}`,
+                changed: ({ count }) => `${count} ${count === 1 ? 'fitxer ha canviat' : 'fitxers han canviat'}`,
+                alsoChanged: 'També han canviat durant aquest torn',
                 walkThrough: 'Explica-m’ho',
                 openInFiles: 'Obre a Fitxers',
                 fileCount: ({ count }) => `${count} ${count === 1 ? 'fitxer' : 'fitxers'}`,

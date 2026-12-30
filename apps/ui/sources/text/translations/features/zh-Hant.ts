@@ -5555,7 +5555,7 @@ const changedFileEvidenceTranslations = { 'zh-Hant': {
                 unavailable: '證據無法判定是哪個工作階段做出這項變更。',
             },
             overlap: {
-                observed: '擷取期間另一個 Happier 回合與此檢出重疊。觀測僅涵蓋此程序；其他程序與外部寫入者不會被追蹤。',
+                observed: '同一時間有另一個工作階段在此資料夾中工作，其中一些變更可能來自它。',
                 not_observed: '在此程序中未觀測到重疊的 Happier 回合。其他程序與外部寫入者不會被追蹤；這並不能證明獨有的作者身分。',
                 unknown: '檢查點重疊情況不明。其他程序與外部寫入者不會被追蹤。',
             },
@@ -17699,7 +17699,8 @@ const scmComparisonTranslations = { 'zh-Hant': {
                 savedPending: '已儲存的待處理變更',
                 savedPendingDescription: '擷取時的內容',
                 sessionDescription: '所有變更，開始 → 現在',
-                turnDescription: '按代理修改的順序',
+                turnDescription: '本輪期間的所有變動',
+                turnFolderDescription: '本輪前後的資料夾對照',
                 branchDescription: '從共同基準開始的變更',
                 commitDescription: '此提交引入的變更',
                 pullRequestDescription: '此拉取請求提出的變更',
@@ -22755,6 +22756,8 @@ const turnChangesTranslations = { 'zh-Hant': {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `編輯了 ${count} 個檔案`,
+                changed: ({ count }) => `${count} 個檔案有變動`,
+                alsoChanged: '本輪期間還有變動',
                 walkThrough: '帶我看一遍',
                 openInFiles: '在檔案中開啟',
                 fileCount: ({ count }) => `${count} 個檔案`,

@@ -24,6 +24,7 @@ export type TranscriptTurnChangesCardProps = Readonly<{
     serverId?: string | null;
     turnId: string;
     files: readonly ScmFileStatus[];
+    agentFileCount?: TurnChangesFromDiffTool['agentFileCount'];
     filesDestination?: TurnChangesFromDiffTool['filesDestination'];
     repositoryCheckpoint?: TurnChangesFromDiffTool['repositoryCheckpoint'];
     /** Set only by canonical checkpoint projection; legacy provider paths retain the Session base. */
@@ -98,6 +99,7 @@ export const TranscriptTurnChangesCard = React.memo(function TranscriptTurnChang
             onBringBack={bringBack}
             testID={`turn-changes-card:${props.turnId}`}
             files={props.files}
+            agentFileCount={props.agentFileCount}
             repositoryCheckpoint={props.repositoryCheckpoint}
             messageId={props.messageId}
             workspace={workspace}

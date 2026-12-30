@@ -12,6 +12,9 @@ export function translated(value: TurnChangesTranslations): TurnChangesTranslati
 
 export const en = {
     edited: ({ count }: { count: number }) => `Edited ${count} ${count === 1 ? 'file' : 'files'}`,
+    /** The turn changed files the Agent did not report, such as by a command: names no author. */
+    changed: ({ count }: { count: number }) => `${count} ${count === 1 ? 'file changed' : 'files changed'}`,
+    alsoChanged: 'Also changed during this turn',
     walkThrough: 'Walk me through',
     openInFiles: 'Open in Files',
     fileCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'file' : 'files'}`,

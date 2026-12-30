@@ -65,6 +65,24 @@ describe('readTurnChangesFromDiffTool', () => {
         expect(summarizeTurnChanges(result!.files)).toMatchObject({ added, removed, linesKnown: true });
     });
 
+    it('puts the Agent’s files first and counts only its lines in a file somebody else also wrote', () => {
+        const checkpoint = { source: 'scm_checkpoint', confidence: 'exact' };
+        const result = readTurnChangesFromDiffTool({ name: 'Diff', input: { _happier: TURN_META, files: [
+            { file_path: 'a-foreign.ts', change_kind: 'added', ...checkpoint, stats: { addedLines: 9, removedLines: 0 } },
+            { file_path: 'mixed.ts', change_kind: 'added', ...checkpoint, stats: { addedLines: 5, removedLines: 0 } },
+            { file_path: 'mixed.ts', source: 'provider_tool', stats: { addedLines: 2, removedLines: 0 } },
+            { file_path: 'uncounted.ts', source: 'provider_tool' },
+            { file_path: 'uncounted.ts', ...checkpoint, stats: { addedLines: 4, removedLines: 4 } },
+        ] } });
+        expect(result?.agentFileCount).toBe(2);
+        expect(result?.files.map((file) => [file.fullPath, file.status, file.linesAdded, file.linesRemoved])).toEqual([
+            ['mixed.ts', 'added', 2, 0],
+            // The Agent reported the edit without its lines: the folder's own count stands.
+            ['uncounted.ts', 'modified', 4, 4],
+            ['a-foreign.ts', 'added', 9, 0],
+        ]);
+    });
+
     it('is not a turn’s changes for an ordinary diff or another tool', () => {
         expect(readTurnChangesFromDiffTool({ name: 'Diff', input: { unified_diff: '--- a\n+++ b\n' } })).toBeNull();
         expect(readTurnChangesFromDiffTool({ name: 'Patch', input: { _happier: TURN_META, files: [] } })).toBeNull();

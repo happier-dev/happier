@@ -56,7 +56,7 @@ export const en = {
         unavailable: 'Evidence does not establish which Session made this change.',
     },
     overlap: {
-        observed: 'Another Happier turn overlapped this checkout during capture. Observations cover only this process; other processes and external writers are not tracked.',
+        observed: 'Another Session was working in this folder at the same time, so some of these changes may come from it.',
         not_observed: 'No overlapping Happier turn was observed in this process. Other processes and external writers are not tracked; this does not establish exclusive authorship.',
         unknown: 'Checkpoint overlap is unknown. Other processes and external writers are not tracked.',
     },

@@ -5670,7 +5670,7 @@ const changedFileEvidenceTranslations = { fr: {
                 unavailable: 'Les preuves n’établissent pas quelle session a effectué cette modification.',
             },
             overlap: {
-                observed: 'Un autre tour Happier a chevauché ce checkout pendant la capture. Les observations ne couvrent que ce processus ; les autres processus et les écrivains externes ne sont pas suivis.',
+                observed: 'Une autre session travaillait dans ce dossier en même temps ; certaines de ces modifications peuvent venir d’elle.',
                 not_observed: 'Aucun tour Happier chevauchant n’a été observé dans ce processus. Les autres processus et les écrivains externes ne sont pas suivis ; cela n’établit pas une paternité exclusive.',
                 unknown: 'Le chevauchement du checkpoint est inconnu. Les autres processus et les écrivains externes ne sont pas suivis.',
             },
@@ -17825,7 +17825,8 @@ const scmComparisonTranslations = { fr: {
                 savedPending: 'Modifications en attente enregistrées',
                 savedPendingDescription: 'Telles qu’elles étaient lors de la capture',
                 sessionDescription: 'Tout ce qui a changé, début → maintenant',
-                turnDescription: 'Dans l’ordre des modifications de l’agent',
+                turnDescription: 'Tout ce qui a changé pendant le tour',
+                turnFolderDescription: 'Le dossier avant et après le tour',
                 branchDescription: 'Modifications depuis la base commune',
                 commitDescription: 'Modifications introduites par ce commit',
                 pullRequestDescription: 'Modifications proposées par cette pull request',
@@ -22931,6 +22932,8 @@ const turnChangesTranslations = { fr: {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `${count} ${count === 1 ? 'fichier modifié' : 'fichiers modifiés'}`,
+                changed: ({ count }) => `${count} ${count === 1 ? 'fichier a changé' : 'fichiers ont changé'}`,
+                alsoChanged: 'Ont aussi changé pendant ce tour',
                 walkThrough: 'Explique-moi',
                 openInFiles: 'Ouvrir dans Fichiers',
                 fileCount: ({ count }) => `${count} ${count === 1 ? 'fichier' : 'fichiers'}`,

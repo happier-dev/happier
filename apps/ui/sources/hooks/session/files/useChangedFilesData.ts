@@ -98,6 +98,14 @@ function buildAttributedScope(params: Readonly<{
     };
 }
 
+function buildTurnEvidenceFiles(projection: ReturnType<typeof projectChangedFilesAttribution> | null): SessionAttributedFile[] {
+    if (!projection) return [];
+    return projection.changeSet.files.map((file) => ({
+        file: buildScmFileStatusFromChangeEvidence(file),
+        ...qualifySessionAttributedFile(file, projection.evidenceByFilePath.get(file.filePath) ?? []),
+    }));
+}
+
 export function useChangedFilesData(input: UseChangedFilesDataInput): UseChangedFilesDataResult {
     const {
         sessionId,
@@ -165,7 +173,6 @@ export function useChangedFilesData(input: UseChangedFilesDataInput): UseChanged
             repoRootPath,
         });
     }, [computeAttribution, latestTurnEvidence, repoRootPath, sessionId]);
-    const latestTurnAgentReportedChangeSet = latestTurnAgentReportedAttribution?.changeSet ?? null;
 
     const latestTurnCheckpointAttribution = React.useMemo(() => {
         if (!computeAttribution || !latestTurnEvidence) return null;
@@ -176,23 +183,6 @@ export function useChangedFilesData(input: UseChangedFilesDataInput): UseChanged
             repoRootPath,
         });
     }, [computeAttribution, latestTurnEvidence, repoRootPath, sessionId]);
-    const latestTurnCheckpointChangeSet = latestTurnCheckpointAttribution?.changeSet ?? null;
-
-    const latestTurnAgentReportedProjection = React.useMemo(() => {
-        if (!computeAttribution) return null;
-        return deriveSessionWorkingTreeProjection({
-            sessionChangeSet: latestTurnAgentReportedChangeSet,
-            snapshot: scmSnapshot,
-        });
-    }, [computeAttribution, latestTurnAgentReportedChangeSet, scmSnapshot]);
-
-    const latestTurnCheckpointProjection = React.useMemo(() => {
-        if (!computeAttribution) return null;
-        return deriveSessionWorkingTreeProjection({
-            sessionChangeSet: latestTurnCheckpointChangeSet,
-            snapshot: scmSnapshot,
-        });
-    }, [computeAttribution, latestTurnCheckpointChangeSet, scmSnapshot]);
 
     const sessionAttributionProjection = React.useMemo(() => {
         if (!computeAttribution) return null;
@@ -230,41 +220,14 @@ export function useChangedFilesData(input: UseChangedFilesDataInput): UseChanged
         return EMPTY_SCOPE_RESULT(allRepositoryChangedFiles);
     }, [allRepositoryChangedFiles, computeAttribution, filesByPath, latestTurnEvidence, latestTurnAttribution, latestTurnProjection]);
 
-    const turnAgentReportedScope = React.useMemo<ScopedProjectionResult>(() => {
-        if (!computeAttribution) {
-            return EMPTY_SCOPE_RESULT(allRepositoryChangedFiles);
-        }
-
-        if (latestTurnAgentReportedProjection && latestTurnAgentReportedAttribution) {
-            return buildAttributedScope({
-                allRepositoryChangedFiles,
-                filesByPath,
-                projection: latestTurnAgentReportedProjection,
-                evidenceByFilePath: latestTurnAgentReportedAttribution.evidenceByFilePath,
-                includeUnmatchedEvidence: true,
-            });
-        }
-
-        return EMPTY_SCOPE_RESULT(allRepositoryChangedFiles);
-    }, [allRepositoryChangedFiles, computeAttribution, filesByPath, latestTurnAgentReportedAttribution, latestTurnAgentReportedProjection]);
-
-    const turnCheckpointScope = React.useMemo<ScopedProjectionResult>(() => {
-        if (!computeAttribution) {
-            return EMPTY_SCOPE_RESULT(allRepositoryChangedFiles);
-        }
-
-        if (latestTurnCheckpointProjection && latestTurnCheckpointAttribution) {
-            return buildAttributedScope({
-                allRepositoryChangedFiles,
-                filesByPath,
-                projection: latestTurnCheckpointProjection,
-                evidenceByFilePath: latestTurnCheckpointAttribution.evidenceByFilePath,
-                includeUnmatchedEvidence: true,
-            });
-        }
-
-        return EMPTY_SCOPE_RESULT(allRepositoryChangedFiles);
-    }, [allRepositoryChangedFiles, computeAttribution, filesByPath, latestTurnCheckpointAttribution, latestTurnCheckpointProjection]);
+    const turnAgentReportedFiles = React.useMemo(
+        () => buildTurnEvidenceFiles(latestTurnAgentReportedAttribution),
+        [latestTurnAgentReportedAttribution],
+    );
+    const turnCheckpointFiles = React.useMemo(
+        () => buildTurnEvidenceFiles(latestTurnCheckpointAttribution),
+        [latestTurnCheckpointAttribution],
+    );
 
     const sessionScope = React.useMemo<ScopedProjectionResult>(() => {
         if (!computeAttribution) {
@@ -293,23 +256,9 @@ export function useChangedFilesData(input: UseChangedFilesDataInput): UseChanged
         return turnScope.attributedFiles.length > 0;
     }, [computeAttribution, latestTurnEvidence, latestTurnId, turnScope.attributedFiles.length]);
 
-    const showTurnAgentReportedViewToggle = React.useMemo(() => {
-        if (!computeAttribution) return false;
-        if (latestTurnAgentReportedChangeSet?.files.length) return true;
-        return turnAgentReportedScope.attributedFiles.length > 0;
-    }, [computeAttribution, latestTurnAgentReportedChangeSet?.files.length, turnAgentReportedScope.attributedFiles.length]);
-
-    const showTurnCheckpointViewToggle = React.useMemo(() => {
-        if (!computeAttribution) return false;
-        return Boolean(latestTurnEvidence?.repositoryCheckpoint)
-            || Boolean(latestTurnCheckpointChangeSet?.files.length)
-            || turnCheckpointScope.attributedFiles.length > 0;
-    }, [
-        computeAttribution,
-        latestTurnCheckpointChangeSet?.files.length,
-        latestTurnEvidence?.repositoryCheckpoint,
-        turnCheckpointScope.attributedFiles.length,
-    ]);
+    const showTurnAgentReportedViewToggle = turnAgentReportedFiles.length > 0;
+    const showTurnCheckpointViewToggle = computeAttribution
+        && (Boolean(latestTurnEvidence?.repositoryCheckpoint) || turnCheckpointFiles.length > 0);
 
     const showSessionViewToggle = computeAttribution && sessionScope.attributedFiles.length > 0;
     const sessionAttribution = sessionAttributionChangeSet?.confidenceSummary.attribution
@@ -330,8 +279,8 @@ export function useChangedFilesData(input: UseChangedFilesDataInput): UseChanged
         shouldShowAllFiles,
         allRepositoryChangedFiles,
         turnAttributedFiles: turnScope.attributedFiles,
-        turnAgentReportedFiles: turnAgentReportedScope.attributedFiles,
-        turnCheckpointFiles: turnCheckpointScope.attributedFiles,
+        turnAgentReportedFiles,
+        turnCheckpointFiles,
         turnRepositoryOnlyFiles: turnScope.repositoryOnlyFiles,
         sessionAttributedFiles: sessionScope.attributedFiles,
         repositoryOnlyFiles: sessionScope.repositoryOnlyFiles,

@@ -39,8 +39,10 @@ export type TurnChangesCardWorkspace = Readonly<{
 export type TurnChangesFrontSession = Readonly<{ sessionId: string; serverId?: string | null; rootPath?: string }>;
 
 export type TurnChangesCardProps = Readonly<{
-    /** Every file the turn changed, from the turn's own evidence (never the later working copy). */
+    /** Every file the turn changed, from the turn's own evidence (never the later working copy), the Agent's own first. */
     files: readonly ScmFileStatus[];
+    /** How many of `files`, from the start, the Agent reported; the rest only changed during the turn. Absent: all. */
+    agentFileCount?: number;
     repositoryCheckpoint?: RepositoryCheckpointTurnMetadata;
     /** Where those files live: the tree's identity. The card reads no folder listing. */
     workspace?: TurnChangesCardWorkspace | null;
@@ -72,10 +74,13 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: TurnCh
     const testID = props.testID ?? 'turn-changes-card';
     const [open, setOpen] = React.useState(props.initiallyOpen === true);
     const find = useToolFindState(props.messageId);
-    const displayText = React.useMemo(() => resolveTurnChangesCardDisplayText(props.files), [props.files]);
+    const displayText = React.useMemo(
+        () => resolveTurnChangesCardDisplayText(props.files, props.agentFileCount),
+        [props.files, props.agentFileCount],
+    );
     const summary = displayText.summary;
     const titleLabel = displayText.title;
-    const isBodyBlock = (id: string) => id === 'tool-turn-changes-count' || id.startsWith('tool-turn-changes-file-');
+    const isBodyBlock = (id: string) => id === 'tool-turn-changes-count' || id === 'tool-turn-changes-also' || id.startsWith('tool-turn-changes-file-');
     const revealBody = Boolean(find.blocks?.some((block) => isBodyBlock(block.id) && block.sourceRanges.length > 0)
         || (find.reveal && isBodyBlock(find.reveal.blockId)));
     const attribution = normalizeCheckpointAttributionScope(props.repositoryCheckpoint?.attributionScope) === 'shared_worktree'
@@ -143,12 +148,14 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: TurnCh
                 <TurnChangesCardBody
                     testID={testID}
                     files={props.files}
+                    leadCount={displayText.leadCount}
                     workspace={props.workspace ?? null}
                     onOpenFile={props.onOpenFile}
                     frontSession={props.frontSession ?? null}
                     messageId={props.messageId}
                     findBodyActive={revealBody}
                     countLabel={displayText.count}
+                    alsoLabel={displayText.also}
                 />
             </ExpandableItem>
             {attribution ? <Text testID={`${testID}-checkpoint-attribution`} style={styles.attribution}>{attribution}</Text> : null}
@@ -162,12 +169,15 @@ const NO_FILES: readonly ScmFileStatus[] = [];
 const TurnChangesCardBody = React.memo(function TurnChangesCardBody(props: Readonly<{
     testID: string;
     files: readonly ScmFileStatus[];
+    leadCount: number;
     workspace: TurnChangesCardWorkspace | null;
     onOpenFile: (fullPath: string) => void;
     frontSession: TurnChangesFrontSession | null;
     messageId?: string;
     findBodyActive: boolean;
     countLabel: string;
+    /** Names the files after the first `leadCount`; null when there are none. */
+    alsoLabel: string | null;
 }>) {
     const display = useGitDisplaySettings();
     const pageRows = useHappierTouchPrimaryPointer(Platform.OS) ? TURN_CHANGES_PAGE_ROWS.touch : TURN_CHANGES_PAGE_ROWS.precise;
@@ -184,11 +194,19 @@ const TurnChangesCardBody = React.memo(function TurnChangesCardBody(props: Reado
                 {!props.findBodyActive ? <ChangedFilesLayoutSwitch testIDPrefix={`${props.testID}-layout`} /> : null}
             </View>
             {display.changesLayout === 'tree' && !props.findBodyActive ? (
-                <TurnChangesTree files={props.files} workspace={props.workspace} pageRows={pageRows} onOpenFile={props.onOpenFile} />
+                <>
+                    <TurnChangesTree files={props.files} from={0} to={props.leadCount} workspace={props.workspace} pageRows={pageRows} onOpenFile={props.onOpenFile} />
+                    {props.alsoLabel ? <>
+                        <TurnChangesAlsoLabel text={props.alsoLabel} messageId={props.messageId} />
+                        <TurnChangesTree files={props.files} from={props.leadCount} to={props.files.length} workspace={props.workspace} pageRows={pageRows} onOpenFile={props.onOpenFile} />
+                    </> : null}
+                </>
             ) : (
                 <TurnChangesList
                     testID={props.testID}
                     files={props.files.length > shownCount ? props.files.slice(0, shownCount) : props.files}
+                    leadCount={props.leadCount}
+                    alsoLabel={props.alsoLabel}
                     remaining={props.files.length - shownCount}
                     statsFiles={props.files}
                     onShowMore={showMore}
@@ -202,9 +220,20 @@ const TurnChangesCardBody = React.memo(function TurnChangesCardBody(props: Reado
     );
 });
 
+/** The files that changed while the Agent worked and that it did not report: a command's, or somebody else's. */
+function TurnChangesAlsoLabel(props: Readonly<{ text: string; messageId?: string }>) {
+    return (
+        <View testID="turn-changes-also" style={styles.also}>
+            <ToolFindText text={props.text} blockId="tool-turn-changes-also" messageId={props.messageId} style={styles.toolbarText} />
+        </View>
+    );
+}
+
 const TurnChangesList = React.memo(function TurnChangesList(props: Readonly<{
     testID: string;
     files: readonly ScmFileStatus[];
+    leadCount: number;
+    alsoLabel: string | null;
     remaining: number;
     /** Every file, so the counts column does not jump as pages arrive. */
     statsFiles: readonly ScmFileStatus[];
@@ -220,8 +249,9 @@ const TurnChangesList = React.memo(function TurnChangesList(props: Readonly<{
     return (
         <View style={styles.rows}>
             {props.files.map((file, index) => (
+                <React.Fragment key={file.fullPath}>
+                {props.alsoLabel && index === props.leadCount ? <TurnChangesAlsoLabel text={props.alsoLabel} messageId={props.messageId} /> : null}
                 <TurnChangesFileRow
-                    key={file.fullPath}
                     frontSession={props.frontSession}
                     theme={theme}
                     file={file}
@@ -240,6 +270,7 @@ const TurnChangesList = React.memo(function TurnChangesList(props: Readonly<{
                         rename: find.ranges(`tool-turn-changes-file-${index}-rename`),
                     } : undefined}
                 />
+                </React.Fragment>
             ))}
             {props.remaining > 0 ? (
                 <Pressable
@@ -265,20 +296,27 @@ function TurnChangesFileRow(props: React.ComponentProps<typeof ScmChangeRow> & R
 
 const TurnChangesTree = React.memo(function TurnChangesTree(props: Readonly<{
     files: readonly ScmFileStatus[];
+    /** The part of `files` this tree holds. */
+    from: number;
+    to: number;
     workspace: TurnChangesCardWorkspace | null;
     pageRows: number;
     onOpenFile: (fullPath: string) => void;
 }>) {
     const { theme } = useUnistyles();
     const rootPath = props.workspace?.rootPath ?? null;
+    const files = React.useMemo(
+        () => props.from === 0 && props.to === props.files.length ? props.files : props.files.slice(props.from, props.to),
+        [props.files, props.from, props.to],
+    );
     const snapshot = React.useMemo(
-        () => projectChangedFilesAsScmSnapshot(props.files.length > 0 ? props.files : NO_FILES, { projectKey: `turn:${rootPath ?? ''}`, rootPath }),
-        [props.files, rootPath],
+        () => projectChangedFilesAsScmSnapshot(files.length > 0 ? files : NO_FILES, { projectKey: `turn:${rootPath ?? ''}`, rootPath }),
+        [files, rootPath],
     );
     // A large turn opens as a page of folders; a small one opens whole.
     const initiallyClosed = React.useMemo(
-        () => resolveChangedOnlyTreeInitiallyClosedPaths(props.files, props.pageRows),
-        [props.files, props.pageRows],
+        () => resolveChangedOnlyTreeInitiallyClosedPaths(files, props.pageRows),
+        [files, props.pageRows],
     );
     const scope = React.useMemo(() => ({
         serverId: props.workspace?.serverId ?? '',
@@ -372,6 +410,12 @@ const styles = StyleSheet.create((theme) => ({
         paddingLeft: theme.space.s16,
         paddingRight: theme.space.s8,
         paddingTop: theme.space.s6,
+        paddingBottom: theme.space.s2,
+    },
+    also: {
+        paddingLeft: theme.space.s12,
+        paddingRight: theme.space.s8,
+        paddingTop: theme.space.s10,
         paddingBottom: theme.space.s2,
     },
     toolbarText: {

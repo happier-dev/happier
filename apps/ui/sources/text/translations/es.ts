@@ -13457,15 +13457,15 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     latestTurnChanges: ({ count }: { count: number }) =>
       `Cambios del último turno (${count})`,
     agentReportedTurnChanges: ({ count }: { count: number }) =>
-      `Cambios informados por el agente (${count})`,
+      `Ediciones del agente (${count})`,
     checkpointTurnChanges: ({ count }: { count: number }) =>
-      `Cambios del punto de control (${count})`,
+      `Cambios en la carpeta durante el turno (${count})`,
     selectedForCommitChanges: ({ count }: { count: number }) =>
       `Seleccionados para el commit (${count})`,
     latestTurnDescription:
       "Cambios respaldados por el proveedor del último turno que modificó archivos.",
     agentReportedTurnDescription:
-      "Cambios que el agente informó explícitamente para el turno actual.",
+      'Lo que el agente editó por sí mismo, sin los cambios hechos por comandos',
     checkpointUnavailable:
       "El contenido del punto de control no está disponible para este turno.",
     checkpointAttributionShared:
@@ -13728,8 +13728,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       list: "Lista",
       scm: "Git",
 
-      agentReportedTurnView: "Turno informado por el agente",
-      checkpointTurnView: "Turno del checkpoint",},
+      agentReportedTurnView: 'Ediciones del agente',
+      checkpointTurnView: 'Cambios en la carpeta',},
     transfers: {
       uploadUnavailable: 'La transferencia de archivos no está disponible. Vuelve a conectar esta sesión o pide a su propietario que revise la máquina.',
       preparingUpload: ({ count }: { count: number }) =>

@@ -5669,7 +5669,7 @@ const changedFileEvidenceTranslations = { ru: {
                 unavailable: 'Подтверждения не устанавливают, какая сессия сделала это изменение.',
             },
             overlap: {
-                observed: 'Другой ход Happier пересёкся с этой рабочей копией во время снятия. Наблюдения охватывают только этот процесс; другие процессы и внешние записи не отслеживаются.',
+                observed: 'В то же время в этой папке работала другая сессия, поэтому часть изменений может быть от неё.',
                 not_observed: 'В этом процессе пересекающийся ход Happier не наблюдался. Другие процессы и внешние записи не отслеживаются; это не подтверждает единоличное авторство.',
                 unknown: 'Пересечение контрольной точки неизвестно. Другие процессы и внешние записи не отслеживаются.',
             },
@@ -17830,7 +17830,8 @@ const scmComparisonTranslations = { ru: {
                 savedPending: 'Сохранённые незафиксированные изменения',
                 savedPendingDescription: 'Такими, какими они были при сохранении',
                 sessionDescription: 'Все изменения, начало → сейчас',
-                turnDescription: 'В порядке изменений агента',
+                turnDescription: 'Всё, что изменилось за ход',
+                turnFolderDescription: 'Папка до и после хода',
                 branchDescription: 'Изменения от общей базы',
                 commitDescription: 'Изменения этого коммита',
                 pullRequestDescription: 'Изменения этого pull request',
@@ -22897,6 +22898,8 @@ const turnChangesTranslations = { ru: {
         turnChanges: {
             card: translated({
                 edited: ({ count }) => `Изменено файлов: ${count}`,
+                changed: ({ count }) => `Изменилось файлов: ${count}`,
+                alsoChanged: 'Также изменились за этот ход',
                 walkThrough: 'Объясни по шагам',
                 openInFiles: 'Открыть в Файлах',
                 fileCount: ({ count }) => `Файлов: ${count}`,

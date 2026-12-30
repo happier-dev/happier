@@ -13112,15 +13112,15 @@ export const zhHans: TranslationStructure = {
     latestTurnChanges: ({ count }: { count: number }) =>
       `最近一轮变更（${count}）`,
     agentReportedTurnChanges: ({ count }: { count: number }) =>
-      `Agent 报告的轮次变更（${count}）`,
+      `Agent 的编辑（${count}）`,
     checkpointTurnChanges: ({ count }: { count: number }) =>
-      `检查点轮次变更（${count}）`,
+      `本轮期间文件夹中的变化（${count}）`,
     selectedForCommitChanges: ({ count }: { count: number }) =>
       `已选择提交（${count}）`,
     latestTurnDescription:
       '来自最近一次更改了文件的轮次的提供方变更。',
     agentReportedTurnDescription:
-      'Agent 为当前轮次明确报告的变更。',
+      'Agent 自己编辑的内容，不含命令造成的更改',
     checkpointUnavailable:
       '此轮次的检查点内容不可用。',
     checkpointAttributionShared:
@@ -13376,8 +13376,8 @@ export const zhHans: TranslationStructure = {
       list: "列表",
       scm: "Git",
 
-	      agentReportedTurnView: "代理报告轮次",
-	      checkpointTurnView: "检查点轮次",},
+	      agentReportedTurnView: 'Agent 的编辑',
+	      checkpointTurnView: '文件夹中的变化',},
     transfers: {
       uploadUnavailable: '文件传输不可用。请重新连接此会话，或请会话所有者检查机器。',
       preparingUpload: ({ count }: { count: number }) =>
