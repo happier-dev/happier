@@ -246,11 +246,13 @@ async function createSocialFixture(send: SocialFixtureRequest, options: Readonly
                 if (invocation.action.pluginId !== plugin.manifest.id) return actionExecutor.execute(actionId, operands, context);
                 if (!context) throw new Error('Social Computer continuation must carry the Account approval context');
                 expect(context.actionCaller).toMatchObject({ kind: 'plugin', pluginId: plugin.manifest.id });
-                return invokeOnComputer({ ...invocation, context });
+                return invokeOnComputer({ ...invocation, input: invocation.input, context });
             } },
         }),
     });
-    onTestFinished(() => Promise.all([computer.dispose(), accountHost.dispose()]));
+    onTestFinished(async () => {
+        await Promise.all([computer.dispose(), accountHost.dispose()]);
+    });
     const invokeOnAccount = createInvoker(accountHost, 'account');
     const invoke: FixtureActionTransport = call => {
         const action = readResolvedActionContribution(fixture.registry.contributes, call.action);

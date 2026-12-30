@@ -379,8 +379,9 @@ describe('Session-owned question answer return', () => {
         } } });
         const content = pending.at(-1)?.content;
         if (content?.t !== 'plain') throw new Error('Expected the plain Account answer envelope');
-        expect(content.v).toMatchObject({ content: { text: expect.any(String) } });
-        const answerText = (content.v.content as { text: string }).text;
+        const { content: { text: answerText } } = z.object({
+            content: z.object({ text: z.string() }),
+        }).parse(content.v);
         expect(JSON.parse(answerText)).toEqual({ requestId: 'question',
             question: { questions }, context: { mode: 'wait', lasting: false }, answers,
             reportsOccurrence: { kind: 'question_answer', requestId: 'question', createdAt: 1 } });

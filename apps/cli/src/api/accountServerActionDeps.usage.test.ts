@@ -93,7 +93,7 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 const socketBoundary = vi.hoisted(() => vi.fn());
 vi.mock('socket.io-client', () => ({ io: socketBoundary }));
 
-const response = { v: 1, totals: { eventCount: 1,
+const response: Pick<UsageAnalyticsQueryResponse, 'v' | 'totals'> = { v: 1, totals: { eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
   cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } } };
 let cleanup: (() => void) | undefined;

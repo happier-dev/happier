@@ -130,6 +130,7 @@ async function actionFixture(options: {
     if (!materialize || !canonical || !descriptor || !access) {
         throw new Error('The authored Action and Connected Account must activate');
     }
+    const materializeRegisteredAccount = materialize;
 
     const root = '/tmp/growth-pack-action-fixture';
     const source = { kind: 'path' as const };
@@ -190,7 +191,7 @@ async function actionFixture(options: {
                     services: { http: { request } },
                 };
                 // The fixture's context holds only what these descriptors read.
-                return materialize(material, credentialContext as unknown as Parameters<typeof materialize>[1], { signal });
+                return materializeRegisteredAccount(material, credentialContext as unknown as Parameters<typeof materializeRegisteredAccount>[1], { signal });
             },
             projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
         });
