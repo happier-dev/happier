@@ -144,10 +144,14 @@ export type LocalDaemonServicesActionResultById = {
     readonly "machines.local.service.pathExposure.set": ActionDtoShape_77a2aea3263003e2;
     readonly "machines.services.exec": {
         exitCode: number;
+        secretMasking: 'incomplete';
+    } | {
+        exitCode: number;
         stdout: string;
         stderr: string;
         stdoutTruncated?: boolean | undefined;
         stderrTruncated?: boolean | undefined;
+        secretMasking?: 'incomplete' | undefined;
     } | {
         kind: 'outcome_unknown';
     };

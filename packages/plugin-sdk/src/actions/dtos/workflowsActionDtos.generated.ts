@@ -837,6 +837,7 @@ export type WorkflowsActionInputById = {
             intervalStartsAt?: number | undefined;
             brokerDelivery?: ActionDtoShape_a265a13034501ea3;
             brokerDeliveryReview?: string | undefined;
+            name?: string | undefined;
             priority?: 'high' | 'normal' | undefined;
             maxActiveRuns?: null | number | undefined;
         };
