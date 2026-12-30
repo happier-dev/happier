@@ -74,11 +74,7 @@ for (const component of ['packages/agents', 'packages/plugins/elevenlabs']) {
         }
       }
       console.log(JSON.stringify({ component, roots, files: seen.size, edges, failures: [...failures].sort() }));
-      const unevaluatedImports = component === 'packages/agents' ? [] : [
-        'packages/plugins/elevenlabs/src/ui/voice/runtime/sdkConnection.test.ts: nonliteral module request',
-        'packages/plugins/elevenlabs/src/ui/voice/runtime/sdkTermination.test.ts: nonliteral module request',
-      ];
-      assert.deepEqual([...failures].sort(), unevaluatedImports);
+      assert.deepEqual([...failures].sort(), []);
     } finally {
       await server?.close();
       process.chdir(cwd);

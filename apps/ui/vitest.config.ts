@@ -189,6 +189,8 @@ export default defineConfig({
                 // Keep Expo Crypto's JavaScript real so its platform adapter can test the native boundary.
                 inline: [/expo-router/, ...vitestWorkletsInlineDependencies, /@react-navigation\/core/, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
                     /expo-linking/, /expo-status-bar/,
+                    // The installed ElevenLabs SDK stays real while its LiveKit room can be replaced.
+                    /@elevenlabs\/client(?:\/|$)/,
                     ...(useNativePlatform ? [/expo-secure-store/, /react-native-quick-base64/] : [])],
             },
         },

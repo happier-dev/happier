@@ -12,10 +12,7 @@ const packageRoot = fileURLToPath(new URL('.', import.meta.url));
 export default defineConfig({
   root: packageRoot,
   resolve: {
-    alias: {
-      '@': resolve(repoRoot, 'apps/ui/sources'),
-      'react-native-mmkv': resolve(repoRoot, 'apps/ui/sources/dev/reactNativeMmkvStub.ts'),
-    },
+    alias: { '@': resolve(packageRoot, '../../../apps/ui/sources') },
   },
   plugins: [createWorkspacePackageSourcesPlugin(
     readHostWorkspacePackageSpecs(

@@ -1,22 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createElevenLabsByoCredentials } from '../../../../test/voiceByoCredentials.js';
 
-vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
-vi.mock('expo-device', () => ({ isDevice: true }));
+import { createSdkHandleConnection } from '@/voice/runtime/connection/VoiceRealtimeConnection';
+import { createVoiceConversationController } from '@/voice/runtime/controller/VoiceConversationController';
+import { createRealtimeToolBarrier } from '@/voice/tools/realtimeToolBarrier';
+import { createElevenLabsByoCredentials } from '../../../../../packages/plugins/elevenlabs/test/voiceByoCredentials';
+
 import type { Callbacks } from '@elevenlabs/client';
-import type { ElevenLabsConversationHandleEvent } from './conversationHandle.js';
+import type { ElevenLabsConversationHandleEvent } from '../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/conversationHandle';
 
-import { createElevenLabsSdkConnection } from './sdkConnection.js';
-import { createElevenLabsConversationHandle } from './conversationHandle.js';
-import { createElevenLabsSessionPreparationService } from './sessionPreparation.js';
-import { createElevenLabsVoiceProviderRuntime } from '../runtime.js';
+import { createElevenLabsSdkConnection } from '../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sdkConnection';
+import { createElevenLabsConversationHandle } from '../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/conversationHandle';
+import { createElevenLabsSessionPreparationService } from '../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sessionPreparation';
+import { createElevenLabsVoiceProviderRuntime } from '../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime';
 import {
   ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
   ElevenLabsVoiceProviderSettingsSchema,
-} from '../../../protocol/voice/index.js';
-import { createSdkHandleConnection } from '../../../../../../../apps/ui/sources/voice/runtime/connection/VoiceRealtimeConnection.js';
-import { createVoiceConversationController } from '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.js';
-import { createRealtimeToolBarrier } from '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.js';
+} from '../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
+
 
 const liveKit = vi.hoisted(() => ({
   rooms: [] as Array<{
@@ -301,7 +301,7 @@ describe('createElevenLabsSdkConnection', () => {
         .rejects.toMatchObject({ message: 'voice_service_unavailable', failureCause: cause });
       const control = connection.controlEvents(new AbortController().signal)[Symbol.asyncIterator]();
       const failure = (await control.next()).value;
-      const { createElevenLabsVoiceProviderRuntime } = await import('../runtime.js');
+      const { createElevenLabsVoiceProviderRuntime } = await import('../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime');
       const runtime = createElevenLabsVoiceProviderRuntime({ loadConversationSdk: () => import('@elevenlabs/client') });
       expect(runtime.protocol.decodeControl(failure)).toEqual([{ type: 'provider_error', terminal: true,
         code: 'voice_service_unavailable', failureCause: cause }]);
