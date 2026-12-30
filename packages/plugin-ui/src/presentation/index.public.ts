@@ -73,6 +73,7 @@ export {
   type HappierComposerChipProps,
 } from './interaction/ComposerChip.js';
 export {
+  HAPPIER_APPROVAL_PROMPT_MARK_COLUMN,
   HappierApprovalPromptChrome,
   type HappierApprovalPromptChromeProps,
   type HappierApprovalPromptTextRender,

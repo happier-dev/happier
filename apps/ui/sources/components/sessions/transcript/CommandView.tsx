@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_APPROVAL_PROMPT_MARK_COLUMN, HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
@@ -107,8 +107,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'flex-start',
         alignSelf: 'stretch',
         gap: theme.space.s10,
+        // The strip spans the prompt (lab t3 `ca-cmd`): its `$` stands under the prompt's mark, its words under the title.
+        marginLeft: -(HAPPIER_APPROVAL_PROMPT_MARK_COLUMN + theme.space.s6),
+        marginRight: -theme.space.s6,
         paddingVertical: theme.space.s6,
-        paddingHorizontal: theme.space.s10,
+        paddingLeft: theme.space.s6,
+        paddingRight: theme.space.s10,
         borderRadius: theme.borderRadius.md,
         // An ink well, so it reads on the tray and on every theme (DESIGN.md: fills are ink, never a grey).
         backgroundColor: theme.colors.surface.selected,
@@ -116,6 +120,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     linePrompt: {
         ...Typography.mono(),
         color: theme.colors.text.tertiary,
+        width: HAPPIER_APPROVAL_PROMPT_MARK_COLUMN - theme.space.s10,
+        textAlign: 'center',
     },
     lineCommand: {
         ...Typography.mono(),

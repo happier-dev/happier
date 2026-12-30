@@ -67,7 +67,7 @@ export function arrangeOfferedChoices(
 }
 
 /**
- * The folded row: one line at every width. The `start` choice stands
+ * The folded row: a row at every width. The `start` choice stands
  * alone on the start edge; the end edge reads, inward from its edge, the approval the agent offers for this request
  * (the primary on the edge), the standing trigger, then the refusals. Standing grants fold behind the trigger in the
  * agent's order. Nothing is reordered within a group.

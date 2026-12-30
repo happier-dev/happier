@@ -147,6 +147,7 @@ function choiceButtons(
 async function layOut(
   screen: Awaited<ReturnType<typeof renderFooter>>['screen'],
   width: number,
+  rowNaturalWidth = width,
 ) {
   // The footer and its choices each measure their own column; a phone column is narrow for both.
   const columns = screen.findAll(
@@ -157,7 +158,8 @@ async function layOut(
     },
   );
   await act(async () => {
-    for (const column of columns) column.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } } });
+    for (const column of columns) column.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, height: 40,
+      width: column.props['aria-hidden'] ? rowNaturalWidth : width } } });
   });
 }
 
@@ -203,6 +205,14 @@ describe('PermissionFooter offered native choices', () => {
     expect(menuItem('opaque:always')).not.toBeNull();
     expect(screen.getTextContent()).toContain('capabilities.session.toolAsk.untilSessionEnds');
     expect(screen.getTextContent()).toContain('capabilities.session.toolAsk.savedForLater');
+  });
+
+  it('stays a row when its words are longer than one line of the phone (lab t3: German, 130 % text)', async () => {
+    const { screen } = await renderFooter();
+    await layOut(screen, 334, 420);
+    // Listed, every lasting grant would stand open and the request would lose its room.
+    expect(rowOrder(screen)).toEqual(['opaque:reject', 'standing', 'opaque:once']);
+    expect(screen.getTextContent()).not.toContain('Always allow edits');
   });
 
   it('answers a lasting grant chosen from the Always… menu through the same offered-choice path', async () => {

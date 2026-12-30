@@ -69,7 +69,8 @@ export type OfferedChoicesProps = Readonly<{
   renderButton?: (props: OfferedChoiceButtonProps) => React.ReactNode;
   renderFeedbackInput?: OfferedChoiceFeedbackInputProps['renderInput'];
   /**
-   * Folds the caller's `standing` choices behind one trigger and keeps the decisions on one line at every width.
+   * Folds the caller's `standing` choices behind one trigger and keeps the decisions a row at every width: words too
+   * long for one line wrap it, the primary still closing it on the end edge.
    * The host draws the menu (an anchored popover, a phone sheet); without it every choice is drawn.
    */
   standing?: Readonly<{
@@ -113,8 +114,8 @@ function ChoiceButton(props: OfferedChoiceButtonProps & Readonly<{
 }
 
 /**
- * Offered decisions: every caller-supplied choice, its words verbatim and in its order. One footer, two layouts: a row while they all fit on one line, otherwise a
- * list whose rows show the caller's descriptions. The caller chooses the primary.
+ * Offered decisions: every caller-supplied choice, its words verbatim and in its order. One footer, two layouts: a row while they all fit on one line (or whose
+ * lasting grants are folded away), otherwise a list whose rows show the caller's descriptions. The caller chooses the primary.
  */
 export const OfferedChoices = React.memo(
   function OfferedChoices(props: OfferedChoicesProps) {
@@ -158,8 +159,8 @@ export const OfferedChoices = React.memo(
     const standingHost = props.standing;
     const folded = standingHost && props.choices.some(choice => choice.placement === 'standing')
       ? arrangeFoldedOfferedChoices(props.choices, props.primaryId) : null;
-    const layout = resolveOfferedChoiceLayout({
-      primaryLeadsApprovals: folded !== null || props.primaryId === null || endEdge?.id === props.primaryId,
+    const layout = folded ? 'row' : resolveOfferedChoiceLayout({
+      primaryLeadsApprovals: props.primaryId === null || endEdge?.id === props.primaryId,
       rowNaturalWidthPx,
       containerWidthPx,
     });
@@ -269,9 +270,9 @@ export const OfferedChoices = React.memo(
         </View>
       );
     };
-    const renderFoldedRow = (measuring: boolean) => folded ? <>
+    const renderFoldedRow = (measuring: boolean, endStyle?: HappierStyleProp) => folded ? <>
       <View style={styles.rowStart}>{folded.start.map(choice => renderRowChoice(choice, measuring))}</View>
-      <View style={styles.rowEnd}>
+      <View style={[styles.rowEnd, endStyle]}>
         {folded.refusals.map(choice => renderRowChoice(choice, measuring))}
         {renderStandingTrigger(measuring)}
         {folded.approvals.map(choice => renderRowChoice(choice, measuring))}
@@ -422,7 +423,7 @@ export const OfferedChoices = React.memo(
                 </Text>
               </View>
             ) : null}
-            {folded ? <View style={styles.row}>{renderFoldedRow(false)}</View> : <View style={styles.row}>
+            {folded ? <View style={[styles.row, styles.rowWrapping, narrow && styles.rowNarrow]}>{renderFoldedRow(false, [styles.rowEndWrapping, narrow && styles.rowNarrow])}</View> : <View style={styles.row}>
               <View style={styles.rowStart}>
                 {arranged.rowStart.map((choice) =>
                   renderRowChoice(choice, false),
@@ -502,6 +503,17 @@ function createStyles(theme: HappierUiTheme, typography: HappierUiTypography | n
     justifyContent: 'flex-end',
     gap: HAPPIER_SPACE_STEPS.s8,
     flexShrink: 1,
+  },
+  rowWrapping: {
+    flexWrap: 'wrap',
+  },
+  // A line of its own still ends on the primary.
+  rowEndWrapping: {
+    flexWrap: 'wrap',
+    marginLeft: 'auto',
+  },
+  rowNarrow: {
+    gap: HAPPIER_SPACE_STEPS.s6,
   },
   rowButton: {
     justifyContent: 'center',
