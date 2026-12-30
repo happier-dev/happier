@@ -69,7 +69,7 @@ export function useTriageTaskDiscussionDirectory(
 const FIRST_PAGE = Object.freeze({ status: 'loading' as const, choices: Object.freeze([]), next: null });
 
 /**
- * The Discussion a task came from. The task keeps only its address, so its name is read with this reader's own
+ * Opens the Discussion a task is linked to. The task keeps only its address, so its name is read with this reader's own
  * access; whoever may not read it sees that there is one, and the Discussion's page says the rest.
  */
 export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: TaskDiscussion }>) {
@@ -78,8 +78,8 @@ export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: 
   const { serverId, discussionId } = discussion;
   const title = useDiscussionTitle(discussion);
   return <Stack align="flex-start"><Button variant="plain" size="small"
-    title={title === null ? text('plugins.triage.tasks.fromADiscussion', 'From a discussion')
-      : text('plugins.triage.tasks.draft.fromDiscussion', 'From {discussion}', { discussion: title })}
+    title={title === null ? text('plugins.triage.tasks.openADiscussion', 'Open the Discussion')
+      : text('plugins.triage.tasks.openDiscussion', 'Open {discussion}', { discussion: title })}
     onPress={async () => {
       try { await host.openResource({ kind: 'discussion', serverId, discussionId }); }
       catch (error: unknown) { await presentTriageMountedUiActionFailure(host, error, text); }

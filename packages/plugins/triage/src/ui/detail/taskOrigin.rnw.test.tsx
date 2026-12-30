@@ -290,10 +290,10 @@ it('does not abort or re-issue tasks/origin-v1 when SurfaceContext translations 
 });
 
 it.each([
-  { serverId: 'fixture-home', name: 'From Falling sales', reads: 1 },
+  { serverId: 'fixture-home', name: 'Open Falling sales', reads: 1 },
   // Another Home's Discussion is never asked for here; its own page says who may read it.
-  { serverId: 'other-home', name: 'From a discussion', reads: 0 },
-])('names the Discussion a task came from as this reader may see it, and opens it ($name)', async ({ serverId, name, reads }) => {
+  { serverId: 'other-home', name: 'Open the Discussion', reads: 0 },
+])('names the Discussion a task is linked to as this reader may see it, and opens it ($name)', async ({ serverId, name, reads }) => {
   const asked: unknown[] = [];
   const opens: unknown[] = [];
   const fixture = await createPluginUiTestkit({
