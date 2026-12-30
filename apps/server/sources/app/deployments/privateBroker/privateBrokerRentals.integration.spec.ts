@@ -18,6 +18,11 @@ import {
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
 import { computeSshHostKeyFingerprint } from '@happier-dev/protocol/ssh/hostTrust';
 import { BROKER_REPAIR_CUSTODY, readManagedRepairCredentialsForMachines, runAdmittedManagedRepairSsh } from '@/app/machines/managed/managedRepairCustody';
+import { inTx } from '@/storage/inTx';
+import { recordMachineDisconnect } from '@/app/presence/timeout';
+import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
+import { managedRepairMonitorSubject } from '@/app/workers/homeMonitorStorage';
+import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
 import { managedServerEnrollmentKey } from '@/app/plans/accountPlanEntitlement';
 import { encryptString } from '@/modules/encrypt';
 import { request as httpRequest } from 'node:http';
@@ -309,6 +314,15 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             old.installationId, setupId, '1.1.1.1', '22', oldKey.publicKey, hostKey], oldKey.privateKey)).toString('base64');
         await db.machineRepairCredential.create({ data: { ...old, homeId, setupId, address: '1.1.1.1', port: 22, hostKey,
             repairPublicKey: oldKey.publicKey, sealedKey } });
+        const source = { accountId: renter.accountId, machineId: old.machineId };
+        const onlineAt = new Date();
+        await db.machine.update({ where: { id: old.machineId }, data: { active: true, lastActiveAt: onlineAt } });
+        await inTx(tx => refreshManagedRepairHomeMonitorInTx(tx, { ...source, enabled: true, now: onlineAt }));
+        const readRepairMonitor = () => db.automationTrigger.findFirstOrThrow({
+            where: { subjectKind: managedRepairMonitorSubject, subjectKey: old.machineId, automation: { accountId: renter.accountId } },
+            select: { enabled: true, scheduledAt: true },
+        });
+        expect(await readRepairMonitor()).toMatchObject({ enabled: true, scheduledAt: expect.any(Date) });
         const replacementRepairKey = await setup(old);
         expect(replacementRepairKey).not.toBe(oldKey.publicKey);
         sshRemote.mockResolvedValueOnce({ status: 255, stdout: '', stderr: 'ssh: connect to host 1.1.1.1 port 22: Connection refused\n' });
@@ -316,6 +330,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         expect(interrupted.json(), interrupted.body).toMatchObject({ ok: true, result: { outcome: 'ssh_unavailable' } });
         expect(await db.machineRepairCredential.findUnique({ where: { machineId: old.machineId } }))
             .toMatchObject({ sealedKey, repairPublicKey: oldKey.publicKey });
+        expect(await readRepairMonitor()).toMatchObject({ enabled: true, scheduledAt: expect.any(Date) });
         delete process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN;
         try {
             const [existing] = await readManagedRepairCredentialsForMachines([old.machineId]);
@@ -335,6 +350,19 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         expect(retried.json(), retried.body).toMatchObject({ ok: true, result: { outcome: 'service_active' } });
         expect(await db.machineRepairCredential.findUnique({ where: { machineId: old.machineId } }))
             .toMatchObject({ sealedKey: BROKER_REPAIR_CUSTODY, repairPublicKey: replacementRepairKey });
+
+        // An outage after the signed setup needs no further press. Manual-only custody has no scheduled repair.
+        const callsBeforeOutage = sshRemote.mock.calls.length;
+        await recordMachineDisconnect(source, async () => true, async () => {});
+        expect(await db.machine.findUniqueOrThrow({ where: { id: old.machineId } })).toMatchObject({ active: false });
+        const monitor = startHomeMonitorWorker({ now: () => Date.now() + 120_000, arm: () => () => {} });
+        try {
+            await monitor.settled();
+            expect(await readRepairMonitor()).toEqual({ enabled: false, scheduledAt: null });
+            expect(sshRemote).toHaveBeenCalledTimes(callsBeforeOutage);
+        } finally {
+            await monitor.stop();
+        }
 
         const service = { pluginId: 'happier.machine.boat', localId: 'boat' };
         const maxStorageMs = 30 * 24 * 60 * 60_000;

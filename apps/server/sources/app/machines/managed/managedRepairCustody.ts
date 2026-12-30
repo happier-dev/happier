@@ -13,7 +13,7 @@ import {
 import { settleMachineRepairTrustEpisodeInTx } from '@/app/activity/managedComputerNoticeEpisodes';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from '@/app/changes/markAccountChanged';
 import { isMonitorHostRefused } from '@/app/net/outboundIdentityFetch';
-import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
+import { refreshManagedRepairHomeMonitorInTx, retireManagedRepairHomeMonitorsInTx } from '@/app/workers/homeMonitorPlacement';
 import { db } from '@/storage/db';
 import { isPrivateDeploymentBrokerConfigured } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
@@ -280,9 +280,12 @@ export async function projectPersonalBrokerRepairRestart(
                 create: { machineId: press.machineId, ...material },
                 update: { ...material, trustFailure: null },
             });
-            if (prior) await eraseManagedRepairReturnInTx(tx, {
-                accountId: press.accountId, machineId: press.machineId, installationId: prior.installationId,
-            });
+            if (prior) {
+                await eraseManagedRepairReturnInTx(tx, {
+                    accountId: press.accountId, machineId: press.machineId, installationId: prior.installationId,
+                });
+                await retireManagedRepairHomeMonitorsInTx(tx, press.accountId, [press.machineId]);
+            }
             await settleMachineRepairTrustEpisodeInTx(tx, press.accountId, press.machineId, 'recovered');
             await markAccountChanged(tx, { accountId: press.accountId, kind: 'machine', entityId: press.machineId });
         }, { isolationLevel: 'Serializable', transactionClass: 'artifact-create' });
