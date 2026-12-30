@@ -18,6 +18,8 @@ export type TaskPersonTopProps = Readonly<{
   claim?: TodoClaimAttemptBindingV1;
   /** The claim still on the Task although its Session was lost with its computer. */
   releasedClaim?: TodoClaimAttemptBindingV1;
+  /** The Sessions the viewer linked to this Task, for whatever reason. */
+  linkedSessionIds?: readonly string[];
   takeAndDeliver?(input: Readonly<{
     executeAction(action: PluginContributionRef, input: JsonValue): Promise<unknown>;
     session: Readonly<{ serverId: string; sessionId: string }>;

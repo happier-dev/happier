@@ -5321,6 +5321,7 @@ it.each([false, true])('exposes an asked Task’s claim binding only while it is
             expect(shown.at(-1)?.claim).toEqual(released ? undefined : task.attemptBinding);
             // Its people may still read the Session of a claim that ended with its computer, so the page keeps naming it.
             expect(shown.at(-1)?.releasedClaim).toEqual(released ? task.attemptBinding : undefined);
+            expect(shown.at(-1)?.linkedSessionIds).toEqual([task.attemptBinding?.sessionId]);
         });
     } finally { await graph.kit.dispose(); }
 });

@@ -17,6 +17,7 @@ import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels'
 import { FormerTaskSession } from './FormerTaskSession';
 import type { TaskFollower } from './TaskFollowing';
 import { TaskPersonView, type TaskPersonAnswer } from './TaskPersonView';
+import { useFormerTaskSessions } from './useFormerTaskSessions';
 import { useTaskPersonTop } from './useTaskPersonTop';
 import type { VisibleTaskRecipient, VisibleTaskRecipientLeftOut } from './useVisibleTaskJoin';
 
@@ -29,12 +30,13 @@ export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLife
     const { person, agents, agentId, take, decline, write, openWork, worker, audience, audienceFailed, sharing, leave, stopSharing, shareAgain } = useTaskPersonTop(task);
     const { theme } = useUnistyles();
     const navigateToSession = useNavigateToSession();
-    // Kept here, because once they stop working on it the Task no longer names their Session.
+    // Kept here, because the Task was read before they stopped working on it.
     const [leftSessionId, setLeftSessionId] = React.useState<string>();
     const other = person?.accountId;
     const accountIds = React.useMemo(() => other ? [other, scope.accountId] : [], [other, scope.accountId]);
     const { accounts } = useDiscussionParticipantProfiles({ scope, roster: null, accountIds, enabled: other !== undefined, accountLifetime });
-    const formerIds = [...new Set([props.releasedClaim?.sessionId, leftSessionId])].flatMap(id => id === undefined || id === props.claim?.sessionId ? [] : [id]);
+    const formerWorkers = useFormerTaskSessions({ taskRef: task.taskRef, linkedSessionIds: props.linkedSessionIds, claimSessionId: props.claim?.sessionId });
+    const formerIds = [...new Set([props.releasedClaim?.sessionId, leftSessionId, ...formerWorkers])].flatMap(id => id === undefined || id === props.claim?.sessionId ? [] : [id]);
     const former = formerIds.length === 0 ? null : formerIds.map(sessionId => <FormerTaskSession key={sessionId} {...sharing} sessionId={sessionId}
         onSharing={() => openSharing({ serverId: scope.serverId, sessionId })} />);
     // Whoever can only view the Task by now can't answer: for them it is an ordinary page.

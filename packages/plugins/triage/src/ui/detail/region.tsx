@@ -1719,6 +1719,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           hasAgentClaim: activeClaim !== undefined, canEdit: canWriteTask, onFoot: setPersonFoot,
           ...(activeClaim === undefined ? {} : { claim: activeClaim }),
           ...(taskReview.claim === undefined || activeClaim !== undefined ? {} : { releasedClaim: taskReview.claim.attemptBinding }),
+          linkedSessionIds,
           ...(takeAndDeliver === undefined ? {} : { takeAndDeliver }),
         } })}
         {...(acceptedBy === undefined ? {} : { acceptedBy: { you: acceptedBy.kind === 'person' && acceptedPersonId === undefined,
