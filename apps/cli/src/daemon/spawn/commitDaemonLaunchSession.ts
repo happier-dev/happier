@@ -274,12 +274,12 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const teamSelection = readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
       teamCredentialBindings: admittedOptions.teamCredentialBindings, modelSelection: admittedOptions.modelSelection });
     if (!teamSelection) return refuse('team_selection');
-    // A picked connected account materializes under this new Session's own identity, as an ordinary birth's does.
-    const mintedIdentity = connectedSelection.length > 0 || teamSelection.length > 0
+    const birthIdentity = !scopedSessionReopen && (connectedSelection.length > 0 || teamSelection.length > 0)
       ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
-    const launchMetadata = buildCommittedLaunchMetadata({ options: admittedOptions, directory: input.directory,
+    const launchMetadata = (identity: SpawnSessionOptions['connectedServiceMaterializationIdentityV1']) =>
+      buildCommittedLaunchMetadata({ options: admittedOptions, directory: input.directory,
       agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
-      ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) });
+      ...(identity ? { materializationIdentity: identity } : {}) });
     // A reopening attaches to the Session its first start created. A move uses the Home's signed Session ID
     // and brings its key when encrypted. The Home puts the Session here when the person's device publishes its grants.
     const existingSessionId = scopedSessionReopen?.sessionId ?? movesSession?.sessionId;
@@ -292,7 +292,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
-      metadata: launchMetadata, keptOutsideHome: direct, managedCreation,
+      metadata: launchMetadata(birthIdentity), keptOutsideHome: direct, managedCreation,
       onHttpRefusal: status => noteRefusal('birth', status),
     }).catch(error => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
@@ -368,8 +368,12 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       }
       launchOptions.connectedServices = { v: 2, bindingsByServiceId };
     }
+    // An Automatic loan is known only after the grants arrive. A scoped reopen keeps the Session's private home.
+    const reopenIdentity = scopedSessionReopen && (grants.connectedServices.size > 0 || teamSelection.length > 0)
+      ? resolveConnectedServiceMaterializationIdentityForSpawn({ options, previousMaterializationKey: scopedSessionReopen.sessionId })
+      : undefined;
     // A rejoined birth carries no identity here; the existing-Session identity owner refuses it visibly.
-    const identity = birth.created || !scopedSessionReopen && movesSession ? mintedIdentity : undefined;
+    const identity = reopenIdentity ?? (birth.created || movesSession ? birthIdentity : undefined);
     const startSkills = requester?.startValues?.skillsIncomplete
       ? { ...(grants.startSkills ?? { chosen: [], contents: new Map() }), incomplete: true as const }
       : grants.startSkills;
@@ -386,7 +390,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         // The person's sealed settings don't open here, so the runner gets what limits the start with it.
         snapshot: { ...snapshot, sessionCreationOutcome: creationOutcome,
           ...(grants.teamModel ? { acceptedTeamCredentialBinding: grants.teamModel.binding } : {}),
-          metadata: { ...keepSessionStartLimits(launchMetadata, snapshot.metadata),
+          metadata: { ...keepSessionStartLimits(launchMetadata(reopenIdentity ?? birthIdentity), snapshot.metadata),
             ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : copied ? { replaySeedV1: copied } : {}) } },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,

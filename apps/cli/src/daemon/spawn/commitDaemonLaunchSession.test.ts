@@ -550,13 +550,15 @@ describe('commitDaemonLaunchSession', () => {
           installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
           content: { kind: 'startEnvironment', values: startSecret }, randomBytes,
         });
-        const connectedGrant = await sealMachineSessionSecretGrantV1({
+        const sealConnectedGrant = (accountIdForService: string) => sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
-            credential: { kind: 'connectedService', service, accountId: 'member-work' } },
+            credential: { kind: 'connectedService', service, accountId: accountIdForService } },
           installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
           content: connectedContent, randomBytes,
         });
+        const connectedGrant = await sealConnectedGrant('member-work');
+        let selectedConnectedGrant = connectedGrant;
         const order: string[] = [];
         let notify: ((source: 'publication') => void) | undefined;
         const unsubscribe = vi.fn();
@@ -719,7 +721,7 @@ describe('commitDaemonLaunchSession', () => {
           if (published && fixture === 'Home grant read returns 409') return { status: 409, data: { error: 'generation_conflict' } };
           if (published && (fixture === 'Home grant read is refused' || refusesProjectRead)) return { status: 403, data: { error: 'credential_scope_denied' } };
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
-            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : []), ...(chooseAutomatic ? [connectedGrant] : []), ...teamModelGrants] } };
+            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : []), ...(chooseAutomatic ? [selectedConnectedGrant] : []), ...teamModelGrants] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -1091,7 +1093,7 @@ describe('commitDaemonLaunchSession', () => {
               const anotherService = 'happier.agent.codex/openai-codex';
               const saveDefault = (withAnotherService: boolean) => writeSessionMarker({
                 trackingKey, pid: 12_352, processStartTimeMs: 1, happySessionId: sessionId,
-                respawn: { version: 1, directory: '/repo', connectedServices: {
+                respawn: { version: 1, directory: '/repo', vendorResumeId: 'conversation-before-first-pick', connectedServices: {
                   v: 2, bindingsByServiceId: {
                     [serviceId]: defaultBinding,
                     ...(withAnotherService ? { [anotherService]: defaultBinding } : {}),
@@ -1109,6 +1111,7 @@ describe('commitDaemonLaunchSession', () => {
                     sessionId, restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' },
                   } });
                   expect(defaultReopen?.ok && defaultReopen.session.restrictedConnectedServices).toBeUndefined();
+                  expect(defaultReopen?.ok && defaultReopen.session.options.connectedServiceMaterializationIdentityV1).toBeUndefined();
 
                   await saveDefault(true);
                   expect(await keepScopedSessionRespawnChoices(trackingKey, sessionId, {
@@ -1118,6 +1121,8 @@ describe('commitDaemonLaunchSession', () => {
                   chooseAutomatic = true;
                   const reopened = await notice('waiting-message');
                   expect(reopened).toMatchObject({ ok: true, session: { sessionId, options: {
+                    resume: 'conversation-before-first-pick',
+                    connectedServiceMaterializationIdentityV1: { v: 1, id: sessionId },
                     connectedServices: { v: 2, bindingsByServiceId: {
                       [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-work' },
                     } },
@@ -1126,6 +1131,27 @@ describe('commitDaemonLaunchSession', () => {
                     account: { service, accountId: 'member-work' }, content: connectedContent,
                   });
                   expect(reopened?.ok && reopened.session.restrictedConnectedServices?.has(anotherService)).toBe(false);
+
+                  if (!reopened?.ok) throw new Error('Expected the connected-account reopen');
+                  const identity = reopened.session.options.connectedServiceMaterializationIdentityV1;
+                  const kept = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(reopened.session.options);
+                  if (!kept) throw new Error('Expected the restart choices to be retained');
+                  await writeSessionMarker({ trackingKey, pid: 12_352, processStartTimeMs: 1, happySessionId: sessionId,
+                    respawn: kept, scopedSessionRequester: requester });
+                  selectedConnectedGrant = await sealConnectedGrant('member-other');
+                  expect(await keepScopedSessionRespawnChoices(trackingKey, sessionId, {
+                    connectedServices: { v: 2, bindingsByServiceId: {
+                      [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-other' },
+                    } },
+                  })).toBe(true);
+                  await removeSessionMarker(trackingKey);
+                  const secondReopen = await notice('waiting-message');
+                  expect(secondReopen).toMatchObject({ ok: true, session: { sessionId, options: {
+                    resume: 'conversation-before-first-pick', connectedServiceMaterializationIdentityV1: identity,
+                    connectedServices: { v: 2, bindingsByServiceId: {
+                      [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-other' },
+                    } },
+                  } } });
                   chooseAutomatic = false;
                   expect(await notice('waiting-message')).toMatchObject({ ok: false, result: {
                     errorDetail: { code: 'connected_account_session_binding_unavailable' },
