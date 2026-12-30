@@ -5471,6 +5471,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.office.inspect'
     | 'plugins.documentPreviews.officePage.addToMessage'
     | 'plugins.documentPreviews.officePage.allChanges'
+    | 'plugins.documentPreviews.officePage.answerFirst'
     | 'plugins.documentPreviews.officePage.applyAgain'
     | 'plugins.documentPreviews.officePage.before'
     | 'plugins.documentPreviews.officePage.cell'
@@ -5521,6 +5522,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.thePicture'
     | 'plugins.documentPreviews.officePage.undo'
     | 'plugins.documentPreviews.officePage.undoAll'
+    | 'plugins.documentPreviews.officePage.viewerSlow'
     | 'plugins.documentPreviews.officePage.was'
     | 'plugins.documentPreviews.officePage.wordsNotSaved'
     | 'plugins.documentPreviews.opening'
@@ -11991,10 +11993,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.viewList'
     | 'plugins.triage.tasks.job.waiting'
     | 'plugins.triage.tasks.job.waitsFor'
+    | 'plugins.triage.tasks.job.waitsForAnswer'
     | 'plugins.triage.tasks.job.waitsForMore.one'
     | 'plugins.triage.tasks.job.waitsForMore.other'
     | 'plugins.triage.tasks.job.waitsUnseen'
     | 'plugins.triage.tasks.job.working'
+    | 'plugins.triage.tasks.job.works'
+    | 'plugins.triage.tasks.job.youWork'
     | 'plugins.triage.tasks.labelColour.amber'
     | 'plugins.triage.tasks.labelColour.blue'
     | 'plugins.triage.tasks.labelColour.green'
@@ -17880,6 +17885,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.office.inspect",
   "plugins.documentPreviews.officePage.addToMessage",
   "plugins.documentPreviews.officePage.allChanges",
+  "plugins.documentPreviews.officePage.answerFirst",
   "plugins.documentPreviews.officePage.applyAgain",
   "plugins.documentPreviews.officePage.before",
   "plugins.documentPreviews.officePage.cell",
@@ -17930,6 +17936,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.thePicture",
   "plugins.documentPreviews.officePage.undo",
   "plugins.documentPreviews.officePage.undoAll",
+  "plugins.documentPreviews.officePage.viewerSlow",
   "plugins.documentPreviews.officePage.was",
   "plugins.documentPreviews.officePage.wordsNotSaved",
   "plugins.documentPreviews.opening",
@@ -24400,10 +24407,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.viewList",
   "plugins.triage.tasks.job.waiting",
   "plugins.triage.tasks.job.waitsFor",
+  "plugins.triage.tasks.job.waitsForAnswer",
   "plugins.triage.tasks.job.waitsForMore.one",
   "plugins.triage.tasks.job.waitsForMore.other",
   "plugins.triage.tasks.job.waitsUnseen",
   "plugins.triage.tasks.job.working",
+  "plugins.triage.tasks.job.works",
+  "plugins.triage.tasks.job.youWork",
   "plugins.triage.tasks.labelColour.amber",
   "plugins.triage.tasks.labelColour.blue",
   "plugins.triage.tasks.labelColour.green",
