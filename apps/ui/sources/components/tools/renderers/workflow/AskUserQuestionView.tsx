@@ -13,6 +13,7 @@ import { resolveAgentRequestKind } from '@/utils/sessions/permissions/permission
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     hasClaudeUnifiedOpenTerminalSecondaryAction,
+    hasClaudeUnifiedTerminalOnlyOptions,
     isClaudeUnifiedOpenTerminalNotice,
     resolveClaudeUnifiedDialogQuestionPresentation,
 } from './resolveClaudeUnifiedDialogQuestionPresentation';
@@ -86,6 +87,8 @@ function resolveAttachedTerminalUnavailableMessage(
     reason: AttachedSessionTerminalUnavailableReason | null,
 ): string | null {
     switch (reason) {
+        case 'open_in_herdr':
+            return t('tools.askUserQuestion.claudeDialogNotice.openInHerdr');
         case 'missing_machine':
             return t('terminalEmbedded.errors.missingMachineTarget');
         case 'terminal_disabled_local':
@@ -657,7 +660,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                             <Text style={styles.optionDescription}>{t('tools.askUserQuestion.claudeDialogNotice.description')}</Text>
                         </View>
                     </TouchableOpacity>
-                ) : hasAttachedTerminalSecondaryAction && isRunning && canApprovePermissions && attachedTerminalUnavailableMessage ? (
+                ) : hasAttachedTerminalSecondaryAction
+                    && isRunning
+                    && canApprovePermissions
+                    && (attachedSessionTerminal.unavailableReason !== 'open_in_herdr'
+                        || hasClaudeUnifiedTerminalOnlyOptions(input?.happierDialog))
+                    && attachedTerminalUnavailableMessage ? (
                     <Text
                         testID="ask-user-question.attached-terminal-unavailable"
                         style={styles.optionDescription}

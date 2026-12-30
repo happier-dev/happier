@@ -558,6 +558,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     ['codex', 'failed'], ['claude', 'failed'],
     ['codex', 'newer_work'], ['claude', 'newer_work'],
     ['codex', 'delayed_projection'], ['claude', 'delayed_projection'],
+    ['codex', 'fresh_quota_before_admission'],
   ] as const)('keeps automatic primitive application under recovery identity and admission (%s, %s)', async (agentId, projection) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-continuation-primitive-'));
     const serviceId = agentId === 'codex' ? 'openai-codex' : 'claude-subscription';
@@ -599,6 +600,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     };
     let restarts = 0;
     let generationFanoutEntered = false;
+    let deliverFreshQuota: (() => Promise<unknown>) | undefined;
     const core = createConnectedServiceSessionAuthSwitchCore();
     type Continuation = { interruptedOriginId: string; runtimeAuthRecovery: {
       armedAtMs: number; isCurrent: () => boolean; readActiveTurnId: () => string | null;
@@ -655,6 +657,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
           // Provider adoption, process replacement, and binding persistence are boundaries.
           hotApply: async () => {
             runtime = { ...runtime, profileId: 'B', generation: 2 };
+            await deliverFreshQuota?.();
             // Application has taken effect before its RPC reply. Concurrent generation
             // reconciliation can now observe proof and settle the registered continuation.
             if (!generationFanoutEntered) {
@@ -716,22 +719,30 @@ describe('continueSessionAfterUsageLimitReset', () => {
       await first.beginClassifiedFailure({ reportId: 'runtime-auth-report:primitive', sessionId, switchesThisTurn: 0,
         classification: { kind: 'usage_limit', serviceId, profileId: 'A', groupId: 'pool', groupGeneration: 1,
           credentialRevision: revision, resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
+      if (projection === 'fresh_quota_before_admission') {
+        const recoveryKey = buildRuntimeAuthRecoveryKey({ sessionId, serviceId, groupId: 'pool', profileId: 'B' });
+        deliverFreshQuota = async () => await first.markProviderOutcomeProofByKey({
+          recoveryKey, proofKind: 'quota_probe_fresh', observedAtMs: 111,
+        });
+      }
+      const shouldContinue = projection === 'failed' || projection === 'fresh_quota_before_admission';
       await first.wake({ sessionId, reason: 'manual' });
+      deliverFreshQuota = undefined;
       expect(runtime.profileId).toBe('B');
       expect(restarts).toBe(agentId === 'claude' ? 1 : 0);
-      expect(consumed.size).toBe(projection === 'failed' ? 1 : 0);
+      expect(consumed.size).toBe(shouldContinue ? 1 : 0);
       // A repeated committed-generation application reaches unchanged-binding rematerialization
       // after correlation has settled. The old lower fallback must not gain admission authority.
       await expect(coordinator.applyCommittedGeneration({ sessionId, serviceId, groupId: 'pool', activeProfileId: 'B',
         generation: 2, credentialRevision: revision, reason: 'usage_limit' })).resolves.toMatchObject({ status: 'observed_generation' });
-      expect(consumed.size).toBe(projection === 'failed' ? 1 : 0);
+      expect(consumed.size).toBe(shouldContinue ? 1 : 0);
       first.dispose();
       correlation = createConnectedServiceContinuationApplicationCorrelation<Continuation>();
       replacement = makeScheduler();
       replacement.hydratePassive();
       await replacement.wake({ sessionId, reason: 'manual' });
-      expect(consumed.size).toBe(projection === 'failed' ? 1 : 0);
-      if (projection === 'failed') {
+      expect(consumed.size).toBe(shouldContinue ? 1 : 0);
+      if (shouldContinue) {
         expect(sends.length).toBeGreaterThanOrEqual(2);
         expect(replacement.readForSession(sessionId)[0]).toMatchObject({ status: 'resumed_awaiting_proof' });
       }

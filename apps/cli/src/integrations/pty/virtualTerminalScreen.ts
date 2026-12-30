@@ -14,6 +14,7 @@ type ParserState =
   | { kind: 'normal' }
   | { kind: 'escape' }
   | { kind: 'escapeIntermediate' }
+  | { kind: 'controlString' }
   | { kind: 'csi'; buffer: string }
   | { kind: 'osc'; buffer: string; sawEscape: boolean };
 
@@ -31,7 +32,7 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function parseCsiParams(buffer: string): { privateMarker: string; params: string[]; final: string } | null {
+function parseCsiParams(buffer: string): { privateMarker: string; params: string[]; final: string; isPlain: boolean } | null {
   if (buffer.length === 0) return null;
   const final = buffer[buffer.length - 1] ?? '';
   const body = buffer.slice(0, -1);
@@ -41,6 +42,7 @@ function parseCsiParams(buffer: string): { privateMarker: string; params: string
     privateMarker,
     params: paramsBody.length > 0 ? paramsBody.split(';') : [],
     final,
+    isPlain: /^[\d;]*$/.test(body),
   };
 }
 
@@ -52,10 +54,18 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   let cursorCol = 0;
   let state: ParserState = { kind: 'normal' };
   let savedCursor: { row: number; col: number } | null = null;
+  let lastGlyph: { text: string; width: number } | null = null;
+  // Rows set by DECSTBM; null means the whole screen.
+  let scrollRegion: { top: number; bottom: number } | null = null;
   const displayModes = new Map<string, boolean>();
   // Main screen kept while the alternate screen (1047/1049) is active; Claude's
   // fullscreen renderer enters it at startup and leaves it on exit.
-  let mainScreen: { lines: string[][]; cursorRow: number; cursorCol: number } | null = null;
+  let mainScreen: {
+    lines: string[][];
+    cursorRow: number;
+    cursorCol: number;
+    scrollRegion: { top: number; bottom: number } | null;
+  } | null = null;
 
   const saveCursor = (): void => {
     savedCursor = { row: cursorRow, col: cursorCol };
@@ -68,21 +78,15 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
 
   const setAlternateScreen = (enabled: boolean): void => {
     if (enabled && !mainScreen) {
-      mainScreen = { lines, cursorRow, cursorCol };
+      mainScreen = { lines, cursorRow, cursorCol, scrollRegion };
+      scrollRegion = null;
       clearAll();
     } else if (!enabled && mainScreen) {
       lines = mainScreen.lines;
       cursorRow = clamp(mainScreen.cursorRow, 0, rows - 1);
       cursorCol = clamp(mainScreen.cursorCol, 0, cols - 1);
+      scrollRegion = mainScreen.scrollRegion;
       mainScreen = null;
-    }
-  };
-
-  const scrollIfNeeded = (): void => {
-    while (cursorRow >= rows) {
-      lines.shift();
-      lines.push(blankLine(cols));
-      cursorRow -= 1;
     }
   };
 
@@ -121,8 +125,36 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   };
 
   const newline = (): void => {
-    cursorRow += 1;
-    scrollIfNeeded();
+    const { top, bottom } = scrollRegion ?? { top: 0, bottom: rows - 1 };
+    if (cursorRow === bottom) {
+      lines.splice(top, 1);
+      lines.splice(bottom, 0, blankLine(cols));
+    } else if (cursorRow < rows - 1) {
+      cursorRow += 1;
+    }
+  };
+
+  const placeGlyph = (text: string, width: number): void => {
+    if (cursorCol + width > cols) {
+      cursorCol = 0;
+      newline();
+    }
+    clearLineRange(cursorRow, cursorCol, cursorCol + width - 1);
+    lines[cursorRow]![cursorCol] = text;
+    if (width === 2) lines[cursorRow]![cursorCol + 1] = '';
+    cursorCol += width;
+    lastGlyph = { text, width };
+  };
+
+  const repeatLastGlyph = (count: number): void => {
+    if (!lastGlyph) return;
+    const { text, width } = lastGlyph;
+    // A wide glyph can leave the last column untouched, so old rows must also scroll out.
+    // After that, another full row of the same glyph changes nothing.
+    const perRow = Math.floor(cols / width);
+    const replacesScreen = (2 * rows + 1) * perRow;
+    const needed = count > replacesScreen ? replacesScreen + ((count - replacesScreen) % perRow) : count;
+    for (let index = 0; index < needed; index += 1) placeGlyph(text, width);
   };
 
   const writePrintable = (char: string, widths: Map<string, number>): void => {
@@ -140,28 +172,25 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
         const glyph = base + char;
         // Presentation marks can widen an already printed glyph. Keep it on
         // its row and clip occupancy to the viewport rather than reflowing.
-        const glyphWidth = Math.min(stringWidth(glyph), cols - baseCol);
+        const fullWidth = stringWidth(glyph);
+        const glyphWidth = Math.min(fullWidth, cols - baseCol);
         clearLineRange(cursorRow, baseCol, baseCol + glyphWidth - 1);
         line[baseCol] = glyph;
         if (glyphWidth === 2) line[baseCol + 1] = '';
         cursorCol = baseCol + glyphWidth;
+        lastGlyph = { text: glyph, width: fullWidth };
         return;
       }
       if (width === 0) return;
     }
-    if (cursorCol + width > cols) {
-      cursorCol = 0;
-      newline();
-    }
-    clearLineRange(cursorRow, cursorCol, cursorCol + width - 1);
-    lines[cursorRow]![cursorCol] = char;
-    if (width === 2) lines[cursorRow]![cursorCol + 1] = '';
-    cursorCol += width;
+    placeGlyph(char, width);
   };
 
   const handleCsi = (buffer: string): void => {
     const parsed = parseCsiParams(buffer);
     if (!parsed) return;
+    // Private markers and intermediates identify different commands with these final bytes.
+    if (!parsed.isPlain && 'LMbr'.includes(parsed.final)) return;
     const first = parsePositiveInt(parsed.params[0], 1);
     switch (parsed.final) {
       case 'A':
@@ -205,13 +234,35 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
         else clearLineRange(cursorRow, cursorCol, cols - 1);
         break;
       }
-      case 'r':
-        // DECSTBM: Claude only resets the scroll region; the reset homes the cursor.
-        if (!parsed.privateMarker) {
-          cursorRow = 0;
-          cursorCol = 0;
+      // Claude scrolls and draws rules with the next three when the terminal supports them.
+      case 'L':
+      case 'M': {
+        const { top, bottom } = scrollRegion ?? { top: 0, bottom: rows - 1 };
+        if (cursorRow < top || cursorRow > bottom) break;
+        const count = Math.min(first, bottom - cursorRow + 1);
+        const blanks = Array.from({ length: count }, () => blankLine(cols));
+        if (parsed.final === 'L') {
+          lines.splice(bottom - count + 1, count);
+          lines.splice(cursorRow, 0, ...blanks);
+        } else {
+          lines.splice(cursorRow, count);
+          lines.splice(bottom - count + 1, 0, ...blanks);
         }
+        cursorCol = 0;
         break;
+      }
+      case 'b':
+        repeatLastGlyph(first);
+        break;
+      case 'r': {
+        // DECSTBM sets the region for line operations, line feeds and autowrap, and homes the cursor.
+        const bottom = Math.min(parsePositiveInt(parsed.params[1], rows), rows) - 1;
+        if (first - 1 >= bottom) break;
+        scrollRegion = { top: first - 1, bottom };
+        cursorRow = 0;
+        cursorCol = 0;
+        break;
+      }
       case 'h':
       case 'l':
         if (parsed.privateMarker.includes('?')) {
@@ -267,10 +318,15 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
             state = { kind: 'csi', buffer: '' };
           } else if (char === ']') {
             state = { kind: 'osc', buffer: '', sawEscape: false };
+          } else if (char === 'P' || char === 'X' || char === '^' || char === '_') {
+            // DCS, SOS, PM and APC carry data, not text; Claude sends image thumbnails this way.
+            state = { kind: 'controlString' };
           } else if (char === 'c') {
             displayModes.clear();
             mainScreen = null;
             savedCursor = null;
+            lastGlyph = null;
+            scrollRegion = null;
             clearAll();
             state = { kind: 'normal' };
           } else if (char >= ' ' && char <= '/') {
@@ -281,6 +337,12 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
             else if (char === '8') restoreCursor();
             state = { kind: 'normal' };
           }
+          continue;
+        }
+        if (state.kind === 'controlString') {
+          // ESC ends the string, either as its terminator (ESC \) or as the next sequence.
+          if (char === '\u001b') state = { kind: 'escape' };
+          else if (char === '\u009c' || char === '\u0018' || char === '\u001a') state = { kind: 'normal' };
           continue;
         }
         if (state.kind === 'escapeIntermediate') {
@@ -319,6 +381,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
     resize(nextCols: number, nextRows: number): void {
       const safeCols = Math.max(2, Math.trunc(nextCols));
       const safeRows = Math.max(2, Math.trunc(nextRows));
+      if (safeCols === cols && safeRows === rows) return;
       const resizeLines = (source: string[][]): string[][] => Array.from({ length: safeRows }, (_, row) => {
         const existing = source[row] ?? [];
         const line = Array.from({ length: safeCols }, (_, col) => existing[col] ?? ' ');
@@ -327,8 +390,9 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
       });
       cols = safeCols;
       rows = safeRows;
+      scrollRegion = null;
       lines = resizeLines(lines);
-      if (mainScreen) mainScreen = { ...mainScreen, lines: resizeLines(mainScreen.lines) };
+      if (mainScreen) mainScreen = { ...mainScreen, lines: resizeLines(mainScreen.lines), scrollRegion: null };
       cursorRow = clamp(cursorRow, 0, rows - 1);
       cursorCol = clamp(cursorCol, 0, cols - 1);
     },

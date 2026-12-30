@@ -1,5 +1,3 @@
-import { resolveCursorSpawnExtrasFromSettings } from '@happier-dev/agents';
-
 import type { SessionConfigOption } from '@/agent/acp/AcpBackend';
 import type { AgentBackend } from '@/agent/core';
 import type { PreflightSessionControlsProbeAdapter, PreflightSessionControlsProbeParams } from '@/capabilities/probes/preflightSessionControlsProbeAdapterTypes';
@@ -12,6 +10,7 @@ import {
 } from '@/backends/cursor/acp/cursorModelConfig';
 import { CursorAcpBackend, createCursorBackend } from '@/backends/cursor/acp/backend';
 import { projectCursorAvailableModels } from '@/backends/cursor/acp/models';
+import { buildCursorAccountSettingsEnv } from '@/backends/cursor/utils/cursorRuntimeEnv';
 import { logger } from '@/ui/logger';
 import {
   mergeCursorCliModelsIntoAcpModels,
@@ -23,22 +22,12 @@ type CursorSessionControlsBackend = AgentBackend & Partial<{
   getCursorAvailableModelsContribution: CursorAcpBackend['getCursorAvailableModelsContribution'];
 }>;
 
-function buildCursorProbeEnv(accountSettings: Readonly<Record<string, unknown>> | null | undefined): NodeJS.ProcessEnv {
-  const extras = resolveCursorSpawnExtrasFromSettings(accountSettings ?? {});
-  return {
-    ...(extras.cursorBinaryPath ? { HAPPIER_CURSOR_PATH: extras.cursorBinaryPath } : {}),
-    ...(extras.cursorAgentFallbackEnabled === false ? { HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: '0' } : {}),
-    ...(extras.cursorApiEndpoint ? { HAPPIER_CURSOR_API_ENDPOINT: extras.cursorApiEndpoint } : {}),
-  };
-}
-
-function createCursorProbeBackend(params: PreflightSessionControlsProbeParams): CursorSessionControlsBackend {
+function createCursorProbeBackend(params: PreflightSessionControlsProbeParams, awaitAvailableModelsOnSessionOpen: boolean): CursorSessionControlsBackend {
   return createCursorBackend({
     cwd: params.cwd,
-    env: {
-      ...(params.processEnv ?? process.env),
-      ...buildCursorProbeEnv(params.accountSettings),
-    },
+    env: params.processEnv ?? process.env,
+    accountSettings: params.accountSettings,
+    awaitAvailableModelsOnSessionOpen,
     mcpServers: {},
     permissionMode: 'default',
     permissionHandler: {
@@ -47,8 +36,8 @@ function createCursorProbeBackend(params: PreflightSessionControlsProbeParams): 
   }) as CursorSessionControlsBackend;
 }
 
-async function startCursorProbeBackend(params: PreflightSessionControlsProbeParams): Promise<CursorSessionControlsBackend> {
-  const backend = createCursorProbeBackend(params);
+async function startCursorProbeBackend(params: PreflightSessionControlsProbeParams, awaitAvailableModelsOnSessionOpen = false): Promise<CursorSessionControlsBackend> {
+  const backend = createCursorProbeBackend(params, awaitAvailableModelsOnSessionOpen);
   const timeoutMs = Math.max(250, params.timeoutMs);
   let timerId: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -67,7 +56,7 @@ async function startCursorProbeBackend(params: PreflightSessionControlsProbePara
 }
 
 async function probeCursorModelsRaw(params: PreflightSessionControlsProbeParams): Promise<ReadonlyArray<ProbedAgentModel> | null> {
-  const backend = await startCursorProbeBackend(params).catch(() => {
+  const backend = await startCursorProbeBackend(params, true).catch(() => {
     logger.infoFile('[cursor] ACP model discovery failed; using the CLI catalog');
     return null;
   });
@@ -77,7 +66,7 @@ async function probeCursorModelsRaw(params: PreflightSessionControlsProbeParams)
       timeoutMs: params.timeoutMs,
       processEnv: {
         ...(params.processEnv ?? process.env),
-        ...buildCursorProbeEnv(params.accountSettings),
+        ...buildCursorAccountSettingsEnv(params.accountSettings),
       },
     }).catch(() => null);
     if (!backend) return cliModels;
@@ -125,7 +114,7 @@ export const cursorPreflightSessionControlsProbeAdapter: PreflightSessionControl
   probeCatalogsRaw: (params) => probeAcpCatalogs({
     ...params,
     agentId: 'cursor',
-    processEnv: { ...(params.processEnv ?? process.env), ...buildCursorProbeEnv(params.accountSettings) },
+    processEnv: { ...(params.processEnv ?? process.env), ...buildCursorAccountSettingsEnv(params.accountSettings) },
   }),
   probeModelsRaw: probeCursorModelsRaw,
   probeModesRaw: probeCursorModesRaw,

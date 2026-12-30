@@ -30,7 +30,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
 }));
 
 vi.mock('@/ui/logger', () => ({
-  logger: { debug: vi.fn() },
+  logger: { debug: vi.fn(), infoFile: vi.fn() },
 }));
 
 vi.mock('@happier-dev/cli-common/process', () => ({
@@ -90,8 +90,11 @@ function createManagedServerProcessHarness(): {
   return { proc };
 }
 
+const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+
 describe('startManagedOpenCodeServer Windows launch cleanup', () => {
   afterEach(() => {
+    Object.defineProperty(process, 'platform', originalPlatformDescriptor);
     vi.restoreAllMocks();
     spawnMock.mockReset();
     resolveWindowsCommandInvocationMock.mockReset();
@@ -110,6 +113,7 @@ describe('startManagedOpenCodeServer Windows launch cleanup', () => {
   });
 
   it('wraps Windows shell shims before spawning the managed server and tracks the real server pid', async () => {
+    Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'win32' });
     const { proc } = createManagedServerProcessHarness();
     spawnMock.mockReturnValue(proc);
     const callOrder: string[] = [];
@@ -118,6 +122,8 @@ describe('startManagedOpenCodeServer Windows launch cleanup', () => {
     // The OS boundary models the tracked native PID; the termination owner stays real.
     vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (Math.abs(pid) !== 48123) return realKill(pid, signal);
+      // Windows has no process groups: a negative PID is ESRCH even while the server is running.
+      if (pid < 0) throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
       if (signal === 0 && !trackedPidAlive) throw Object.assign(new Error('Process exited'), { code: 'ESRCH' });
       if (signal !== 0) trackedPidAlive = false;
       return true;

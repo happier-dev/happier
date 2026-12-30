@@ -237,7 +237,13 @@ runs:
 
         case "$status" in
           200)
-            echo "Actor '${ACTOR}' is a member of '${ORG}/${TEAM_SLUG}'."
+            if jq -es 'length == 1 and .[0].state == "active"' "$resp_file" >/dev/null 2>&1; then
+              echo "Actor '${ACTOR}' is an active member of '${ORG}/${TEAM_SLUG}'."
+            else
+              echo "Active team membership could not be verified for '${ACTOR}'." >&2
+              rm -f "$resp_file"
+              fallback_repo_admin
+            fi
             ;;
           404)
             echo "Actor '${ACTOR}' is not a member of '${ORG}/${TEAM_SLUG}' (or team is not visible to the app)." >&2

@@ -81,8 +81,8 @@ function pickProviderRunOptions(extras: Record<string, unknown>): Pick<CommonBac
     if (cursorBinaryPath) out.cursorBinaryPath = cursorBinaryPath;
   }
 
-  if (extras.cursorAgentFallbackEnabled === false) {
-    out.cursorAgentFallbackEnabled = false;
+  if (typeof extras.cursorAgentFallbackEnabled === 'boolean') {
+    out.cursorAgentFallbackEnabled = extras.cursorAgentFallbackEnabled;
   }
 
   if (typeof extras.cursorApiEndpoint === 'string') {

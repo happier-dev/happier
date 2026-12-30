@@ -669,6 +669,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             ...(needsUuidPatch ? { uuid: nextUuid } : null),
             ...(needsModelPatch
                 ? {
+                    hasRequestedModelFallback: true,
                     message: {
                         ...(message as any).message,
                         model: preferredModelId,

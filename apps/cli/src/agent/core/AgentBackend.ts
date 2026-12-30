@@ -76,6 +76,8 @@ export interface StartSessionResult {
 export type AgentSessionOpenOptions = Readonly<{
   /** Cancellation owned by the enclosing runner/session-open lifecycle. */
   signal?: AbortSignal;
+  /** Configure a newly opened session before it becomes ready or sends its first prompt. */
+  beforeReady?: (sessionId: SessionId) => Promise<void>;
 }>;
 
 export type AgentTurnLivenessProbeResult = Readonly<{

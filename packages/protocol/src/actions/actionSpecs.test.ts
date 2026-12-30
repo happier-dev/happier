@@ -1499,4 +1499,66 @@ describe('Action Spec Registry', () => {
       expect((spec.inputSchema as any).safeParse(parsedJson).success).toBe(true);
     }
   });
+
+  it('supports optional boolean notifyParentOnCompletion without exposing a misleading binary toggle inputHint', () => {
+    const startCases = [
+      {
+        id: 'review.start',
+        baseInput: { engineIds: ['codex'], instructions: 'Review changes.' },
+      },
+      {
+        id: 'subagents.plan.start',
+        baseInput: { backendTargetKeys: ['agent:codex'], instructions: 'Plan changes.' },
+      },
+      {
+        id: 'subagents.delegate.start',
+        baseInput: { backendTargetKeys: ['agent:codex'], instructions: 'Delegate task.' },
+      },
+      {
+        id: 'voice_agent.start',
+        baseInput: { backendTargetKeys: ['agent:codex'], instructions: 'Start voice agent.' },
+      },
+      {
+        id: 'execution.run.start',
+        baseInput: {
+          intent: 'delegate',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          instructions: 'Run task.',
+          permissionMode: 'workspace_write',
+          retentionPolicy: 'ephemeral',
+          runClass: 'bounded',
+          ioMode: 'request_response',
+        },
+      },
+    ] as const;
+
+    for (const { id, baseInput } of startCases) {
+      const spec = getActionSpec(id);
+      const schema = spec.inputSchema as any;
+
+      const omitted = schema.safeParse(baseInput);
+      expect(omitted.success).toBe(true);
+      if (omitted.success) {
+        expect(omitted.data.notifyParentOnCompletion).toBeUndefined();
+      }
+
+      const whenTrue = schema.safeParse({ ...baseInput, notifyParentOnCompletion: true });
+      expect(whenTrue.success).toBe(true);
+      if (whenTrue.success) {
+        expect(whenTrue.data.notifyParentOnCompletion).toBe(true);
+      }
+
+      const whenFalse = schema.safeParse({ ...baseInput, notifyParentOnCompletion: false });
+      expect(whenFalse.success).toBe(true);
+      if (whenFalse.success) {
+        expect(whenFalse.data.notifyParentOnCompletion).toBe(false);
+      }
+
+      expect(schema.safeParse({ ...baseInput, notifyParentOnCompletion: 'true' }).success).toBe(false);
+      expect(schema.safeParse({ ...baseInput, notifyParentOnCompletion: 1 }).success).toBe(false);
+
+      // Binary toggle chips cannot represent tri-state inherit-default semantics in UI forms.
+      expect(spec.inputHints?.fields.find((field) => field.path === 'notifyParentOnCompletion')).toBeUndefined();
+    }
+  });
 });

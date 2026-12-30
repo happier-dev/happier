@@ -164,6 +164,10 @@ concurrency:
   group: ${{ inputs.nodes != '' && format('release-node-{0}-{1}-{2}', inputs.hmaint_operation_id, inputs.placement, fromJSON(inputs.nodes).ids) || format('release-unified-{0}', (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && 'dev' || inputs.environment) }}
   cancel-in-progress: false
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   hotfix_analysis:
     name: Analyze hotfix scope and native baselines

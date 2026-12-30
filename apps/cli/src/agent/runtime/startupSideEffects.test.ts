@@ -243,6 +243,51 @@ describe('startup side effects: daemon session reporting retry', () => {
     expect(calls).toBeGreaterThan(1);
   });
 
+  it('backs off while the daemon keeps rejecting the report', async () => {
+    const delays: number[] = [];
+    let now = 0;
+
+    await reportSessionToDaemonIfRunning(
+      { sessionId: 'session-backoff', metadata: { startedBy: 'daemon' } as Metadata },
+      {
+        notifyDaemonSessionStartedFn: async () => ({
+          error: 'Request failed: /session-started, HTTP 503 (session_startup_reconciliation_failed)',
+          errorCode: 'session_startup_reconciliation_failed',
+        }),
+        sleepFn: async (ms) => {
+          delays.push(ms);
+          now += ms;
+        },
+        nowFn: () => now,
+        retryTimeoutMs: 90_000,
+        retryIntervalMs: 250,
+      },
+    );
+
+    expect(delays.slice(0, 5)).toEqual([250, 500, 1_000, 2_000, 2_000]);
+    expect(delays.length).toBeLessThan(60);
+    expect(now).toBe(90_000);
+  });
+
+  it('keeps daemon discovery responsive when no daemon is running yet', async () => {
+    let now = 0;
+    const attempts: number[] = [];
+    await reportSessionToDaemonIfRunning(
+      { sessionId: 'session-discovery', metadata: metadataStub, requireDaemonAck: true },
+      {
+        notifyDaemonSessionStartedFn: async () => {
+          attempts.push(now);
+          return now >= 750 ? { status: 'ok' } : { error: 'No daemon running' };
+        },
+        sleepFn: async (ms) => { now += ms; },
+        nowFn: () => now,
+        retryTimeoutMs: 2_000,
+        retryIntervalMs: 250,
+      },
+    );
+    expect(attempts).toEqual([0, 250, 500, 750]);
+  });
+
   it('uses a bounded HTTP timeout per daemon-report attempt', async () => {
     const observedTimeouts: Array<number | null | undefined> = [];
 

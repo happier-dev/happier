@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import YAML from 'yaml';
-import { dirname, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +42,41 @@ test('release-actor-guard fails over from exhausted collaborator REST failures t
   assert.match(raw, /"ADMIN"/);
 });
 
+
+test('only an active team membership authorizes; an open invitation needs repository admin', { skip: process.platform === 'win32' }, (t) => {
+  const action = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github', 'actions', 'release-actor-guard', 'action.yml'), 'utf8'));
+  const guard = action.runs.steps.find((step) => step.name === 'Verify triggering actor is in release admin team');
+  const bin = fs.mkdtempSync(join(tmpdir(), 'happier-actor-guard-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  // curl is the GitHub boundary; the step's own script stays real.
+  fs.writeFileSync(join(bin, 'curl'), `#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    https://*) url="$1" ;;
+  esac
+  shift
+done
+case "$url" in
+  */memberships/*) printf '%s' "$MEMBERSHIP" > "$out" ;;
+  */permission) printf '{"permission":"%s"}' "$PERMISSION" > "$out" ;;
+esac
+printf 200
+`, { mode: 0o755 });
+  const authorize = (membership, permission) => spawnSync('bash', ['-c', guard.run], {
+    encoding: 'utf8',
+    env: { PATH: bin + delimiter + process.env.PATH, ACTOR: 'octo', ORG: 'happier-dev', TEAM_SLUG: 'release-admins',
+      INPUT_TRUSTED_ACTORS: '', APP_TOKEN: 'app-token-for-test', REPO: 'happier-dev/happier', REPO_TOKEN: 'repo-token-for-test',
+      MEMBERSHIP: membership, PERMISSION: permission },
+  });
+  assert.equal(authorize('{"state":"active","role":"member"}', 'read').status, 0);
+  for (const membership of ['{"state":"pending","role":"member"}', '{"role":"member"}', 'not json', '{"state":"active"}\ninvalid']) {
+    const refused = authorize(membership, 'write');
+    assert.equal(refused.status, 1, membership);
+    assert.match(refused.stderr, /not authorized/);
+    assert.equal(authorize(membership, 'admin').status, 0, membership);
+  }
+});
 
 test('release actor admission restricts the Actions bot to schedule and admits the release App', (t) => {
   const action = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/actions/release-actor-guard/action.yml'), 'utf8'));

@@ -9,6 +9,12 @@ import {
 } from './effort.js';
 
 describe('claude effort support', () => {
+  it.each(['claude-opus-5-6', 'claude-opus-5-6[1m]'])('uses the documented effort controls for %s', (modelId) => {
+    expect(resolveClaudeEffortLevelsForModelId(modelId)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(resolveClaudeDefaultEffortLevelForModelId(modelId)).toBe('medium');
+    expect(isClaudeUltracodeSupportedModelId(modelId)).toBe(true);
+  });
+
   it('uses the documented effort controls for Fable 5.1 and Opus 5.5', () => {
     expect(resolveClaudeEffortLevelsForModelId('claude-fable-5-1')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(resolveClaudeDefaultEffortLevelForModelId('claude-fable-5-1')).toBe('high');

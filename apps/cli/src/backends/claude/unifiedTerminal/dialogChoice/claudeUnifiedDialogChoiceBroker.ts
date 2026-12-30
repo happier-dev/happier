@@ -38,6 +38,7 @@ import type {
 } from '../tuiControls/dialogRegistry';
 import {
   buildClaudeUnifiedDialogQuestionInput,
+  resolveClaudeUnifiedAppAnswerOptions,
   getClaudeUnifiedDialogIdentity,
   resolveClaudeUnifiedDialogSelectedOption,
   resolveClaudeUnifiedVisibleDialog,
@@ -99,7 +100,7 @@ type RequestOption = Readonly<{
 }>;
 
 function requestOptions(dialog: ClaudeUnifiedVisibleDialog): readonly RequestOption[] {
-  return dialog.options.map(({ choice, label, description, settingMutation }) => ({
+  return resolveClaudeUnifiedAppAnswerOptions(dialog).map(({ choice, label, description, settingMutation }) => ({
     choice,
     label,
     description,

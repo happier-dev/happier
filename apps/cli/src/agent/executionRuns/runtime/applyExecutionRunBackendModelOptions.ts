@@ -28,6 +28,7 @@ export function withExecutionRunBackendModelOptions(
   backend: AgentBackend,
   options: Readonly<{
     modelId?: string;
+    configureBeforeReady?: boolean;
     modelApply?: AcpModelApply;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     resolveSessionModelConfigUpdate?: (params: Readonly<{
@@ -107,16 +108,25 @@ export function withExecutionRunBackendModelOptions(
   };
 
   const originalStartSession = backend.startSession.bind(backend);
-  target.startSession = async (initialPrompt?: string): Promise<StartSessionResult> => {
-    const started = await originalStartSession(initialPrompt);
+  target.startSession = async (initialPrompt, openOptions) => {
+    if (options.configureBeforeReady) {
+      return await originalStartSession(initialPrompt, {
+        ...openOptions,
+        beforeReady: async (sessionId) => {
+          await applyOptions(sessionId);
+          await openOptions?.beforeReady?.(sessionId);
+        },
+      });
+    }
+    const started = await originalStartSession(initialPrompt, openOptions);
     await applyOptions(started.sessionId);
     return started;
   };
 
   if (typeof backend.loadSession === 'function') {
     const originalLoadSession = backend.loadSession.bind(backend);
-    target.loadSession = async (existingSessionId: SessionId): Promise<StartSessionResult> => {
-      const loaded = await originalLoadSession(existingSessionId);
+    target.loadSession = async (existingSessionId, openOptions) => {
+      const loaded = await originalLoadSession(existingSessionId, openOptions);
       await applyOptions(loaded.sessionId);
       return loaded;
     };

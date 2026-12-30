@@ -68,6 +68,7 @@ export async function writeExecutionRunActivityMarker(args: Readonly<{
     ioMode: run.ioMode,
     retentionPolicy: run.retentionPolicy,
     status: run.status,
+    ...(run.notifyParentOnCompletion === true ? { notifyParentOnCompletion: true } : {}),
     startedAtMs: run.startedAtMs,
     updatedAtMs: args.nowMs,
     lastActivityAtMs: args.nowMs,

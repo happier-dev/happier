@@ -338,6 +338,7 @@ import {
 } from './sessionMessageCommitRetry';
 import {
     createTranscriptMessageAppendMutation,
+    type TranscriptMessageAppendMutationV1,
 } from './mutations/sessionMutationTypes';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
@@ -616,6 +617,8 @@ function createSessionSocketNotReadyError(params: Readonly<{
     return error;
 }
 
+type ClaudeSidechainRowAdmission = { createdAt: number; retained: boolean };
+
 export class ApiSessionClient extends EventEmitter {
     private static readonly STARTUP_MESSAGE_CATCH_UP_RETRY_DELAYS_MS = [250, 1_000, 2_500] as const;
 
@@ -669,6 +672,8 @@ export class ApiSessionClient extends EventEmitter {
     private readonly pendingMaterializedLocalIds = new Set<string>();
     private readonly committedLocalIdsAwaitingEcho = new Set<string>();
     private readonly pendingClaudeJsonlConsumedKeysByLocalId = new Map<string, string>();
+    // Live and archived remote child rows share the first source creation time for this client.
+    private readonly claudeSidechainRows = new Map<string, ClaudeSidechainRowAdmission>();
     private readonly pendingQueueMaterializedLocalIds = new Set<string>();
     private readonly canonicalPendingDeliveryByLocalId = new Map<string, Readonly<{
         state: PendingMaterializationDeliveryState;
@@ -4269,12 +4274,28 @@ export class ApiSessionClient extends EventEmitter {
             operation: 'claude-transcript-admission',
             details: { count: observations.length },
         }, async () => {
-            const admitted = [];
+            const admitted: Array<{
+                localId: string;
+                sidechainId: string | null;
+                text: ReturnType<typeof extractTurnAssistantTextFromSessionContent>;
+                observeCommit: (() => void) | undefined;
+                mutation: TranscriptMessageAppendMutationV1;
+                observeCommitSignal?: AbortSignal;
+            }> = [];
+            const sidechainAdmissions = new Set<ClaudeSidechainRowAdmission>();
             const preparationErrors: unknown[] = [];
-            for (const { message, meta } of observations) {
+            for (const { message, meta, sidechainSource } of observations) {
                 try {
-                    if (isToolTraceEnabled()) recordClaudeToolTraceEvents({ sessionId: this.sessionId, body: message });
                     const localId = requireExactCommitLocalId(buildClaudeJsonlLocalId(message));
+                    const isKeyedSidechainRow = sidechainSource !== undefined
+                        && readNonBlankOpaqueIdentifier(message.sidechainId) !== null
+                        && extractClaudeJsonlMessageKeyFromLocalId(localId) !== null;
+                    let sidechainRow = isKeyedSidechainRow ? this.claudeSidechainRows.get(localId) : undefined;
+                    // Files fill gaps. A later live observation may enrich an imported row, but
+                    // an archived copy cannot replace live data such as permission details.
+                    if (sidechainSource === 'archive' && sidechainRow && (sidechainRow.retained || sidechainAdmissions.has(sidechainRow))) continue;
+
+                    if (isToolTraceEnabled()) recordClaudeToolTraceEvents({ sessionId: this.sessionId, body: message });
                     const { body, content, sidechainId } = await this.prepareClaudeSessionMessage(message, meta);
                     const text = turnToken ? extractTurnAssistantTextFromSessionContent(content) : null;
                     const observeCommit = this.createClaudeTranscriptCommitObserver(body);
@@ -4290,33 +4311,44 @@ export class ApiSessionClient extends EventEmitter {
                             localId,
                             sidechainId,
                             messageRole: resolveClaudeSessionMessageRole(message),
-                            createdAt: observedAt,
+                            createdAt: sidechainRow?.createdAt ?? observedAt,
                             updatedAt: observedAt,
                             provenance: { kind: 'non_dependent', source: sidechainId ? 'sidechain' : 'external' },
                         }),
                         ...(observeCommit ? { observeCommitSignal: this.sessionClosedAbortController.signal } : {}),
                     });
+                    if (isKeyedSidechainRow) {
+                        if (!sidechainRow) {
+                            sidechainRow = { createdAt: observedAt, retained: false };
+                            this.claudeSidechainRows.set(localId, sidechainRow);
+                        }
+                        sidechainAdmissions.add(sidechainRow);
+                    }
                 } catch (error) {
                     preparationErrors.push(error);
                 }
             }
 
-            const commits = await this.sessionMutationOutbox.enqueueLiveTranscriptMessages(admitted);
-            if (!commits) throw new Error('Claude transcript observations did not reach durable custody');
-            for (const [index, commit] of commits.entries()) {
-                const { localId, sidechainId, text, observeCommit } = admitted[index];
-                if (turnToken) {
+            const persisted = await this.sessionMutationOutbox.enqueueLiveTranscriptMessages(admitted, (commits) => {
+                for (const row of sidechainAdmissions) row.retained = true;
+                for (const [index, commit] of commits.entries()) {
+                    const { localId, observeCommit } = admitted[index];
+                    void commit?.then((receipt) => {
+                        if (receipt) observeCommit?.();
+                    }).catch((error) => {
+                        logger.warnFile('[SOCKET] Failed to apply committed Claude transcript observation', {
+                            localId, error: serializeAxiosErrorForLog(error),
+                        });
+                    });
+                }
+            });
+            if (!persisted) throw new Error('Claude transcript observations did not reach durable custody');
+            if (turnToken) {
+                for (const { localId, sidechainId, text } of admitted) {
                     this.observeExtractedTurnAssistantText(text, {
                         source: 'admitted', turnToken, observedAtMs: observedAt, localId, sidechainId, provider: 'claude',
                     });
                 }
-                void commit?.then((receipt) => {
-                    if (receipt) observeCommit?.();
-                }).catch((error) => {
-                    logger.warnFile('[SOCKET] Failed to apply committed Claude transcript observation', {
-                        localId, error: serializeAxiosErrorForLog(error),
-                    });
-                });
             }
             if (preparationErrors.length === 1) throw preparationErrors[0];
             if (preparationErrors.length > 1) throw new AggregateError(preparationErrors, 'Failed to prepare Claude transcript observations');
