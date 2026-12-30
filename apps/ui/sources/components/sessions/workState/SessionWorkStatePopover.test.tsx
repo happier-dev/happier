@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { WorkflowWaitSummary } from '@happier-dev/plugin-ui/presentation';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { SessionTaskListContent } from './SessionTaskListContent';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 
@@ -321,6 +323,62 @@ describe('SessionWorkStatePopover', () => {
         expect(text).toContain('☐ Draft implementation');
 
         act(() => tree?.unmount());
+    });
+
+    it('offers Make it a task on an open step when the popover has a Session', async () => {
+        const session = { sessionId: 'session-with-steps', serverId: 'steps-home' };
+        const account = await activateStorageAccountScope({ accountId: 'steps-account', serverId: session.serverId });
+        const props = {
+            open: true,
+            anchorRef: { current: null },
+            snapshot: {
+                v: 1,
+                backendId: 'opencode',
+                updatedAt: 10,
+                items: [{ id: 'todo:active', kind: 'todo', origin: 'vendor', status: 'active', title: 'Run focused tests', updatedAt: 9 }],
+            } as const,
+            onRequestClose: vi.fn(),
+        };
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            await act(async () => { tree = renderer.create(<SessionWorkStatePopover {...props} />); });
+            expect(collectText(tree?.toJSON())).toContain('Run focused tests');
+            expect(collectText(tree?.toJSON())).not.toContain('taskFromStep.makeTask');
+            await act(async () => { tree?.update(<SessionWorkStatePopover {...props} session={session} />); });
+            expect(collectText(tree?.toJSON())).toContain('taskFromStep.makeTask');
+        } finally {
+            act(() => tree?.unmount());
+            account.dispose();
+        }
+    });
+
+    it('offers Make it a task on open steps only', async () => {
+        const session = { sessionId: 'session-with-steps', serverId: 'steps-home' };
+        const account = await activateStorageAccountScope({ accountId: 'steps-account', serverId: session.serverId });
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            await act(async () => {
+                tree = renderer.create(<SessionTaskListContent
+                    session={session}
+                    snapshot={{
+                        v: 1,
+                        backendId: 'opencode',
+                        updatedAt: 10,
+                        items: [
+                            { id: 'todo:active', kind: 'todo', origin: 'vendor', status: 'active', title: 'Run tests', updatedAt: 9 },
+                            { id: 'todo:complete', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Read brief', updatedAt: 8 },
+                            { id: 'todo:cancelled', kind: 'todo', origin: 'vendor', status: 'cancelled', title: 'Rework setup', updatedAt: 7 },
+                        ],
+                    }}
+                />);
+            });
+            expect(tree?.root.findAllByProps({ testID: 'session-work-state-item-todo-active-make-task' }).length).toBeGreaterThan(0);
+            expect(tree?.root.findAllByProps({ testID: 'session-work-state-item-todo-complete-make-task' })).toHaveLength(0);
+            expect(tree?.root.findAllByProps({ testID: 'session-work-state-item-todo-cancelled-make-task' })).toHaveLength(0);
+        } finally {
+            act(() => tree?.unmount());
+            account.dispose();
+        }
     });
 
     it.each([false, true])('shows an unclassified task with completed work present: %s', async (includeComplete) => {

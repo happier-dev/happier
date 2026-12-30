@@ -46,6 +46,7 @@ import {
 export function SessionWorkStatePopover(props: Readonly<{
     open: boolean;
     anchorRef: React.RefObject<any>;
+    session?: SessionAddress;
     snapshot: SessionWorkStateSnapshot | null;
     /**
      * The workers this Session leads, by state (Work's own `groupWorkByState`): the popover names each one that
@@ -131,6 +132,7 @@ export function SessionWorkStatePopover(props: Readonly<{
     const { content, guardedRequestClose } = useSessionWorkStateGoalController({
         open: props.open,
         snapshot: props.snapshot,
+        session: props.session,
         editableGoal: props.editableGoal === true,
         goalActionCapabilityProfile: props.goalActionCapabilityProfile ?? null,
         workersSection,

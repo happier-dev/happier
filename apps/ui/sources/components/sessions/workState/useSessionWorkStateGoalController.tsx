@@ -11,6 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { resolveSessionGoalFailurePresentation } from '@/sync/ops/sessionGoalOperationFailure';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 
 import type { GoalActionCapabilities } from './goalActionVisibility';
@@ -54,6 +55,7 @@ export type { SessionWorkStateGoalOperationResult, SessionWorkStateGoalSetReques
 export function useSessionWorkStateGoalController(params: Readonly<{
     open: boolean;
     snapshot: SessionWorkStateSnapshot | null;
+    session?: SessionAddress | undefined;
     editableGoal: boolean;
     /**
      * Provider capability profile for the set-first-goal form (no goal item yet). Restricts the
@@ -389,13 +391,14 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         mainSections.push({ key: 'workflow', node: params.workflowSection });
     }
     if (hasTasks) {
+        const session = params.session ?? (continuation ? { sessionId: continuation.sessionId, serverId: continuationServerId } : undefined);
         mainSections.push({
             key: 'tasks',
             node: (
                 <SessionTaskListContent
                     snapshot={taskListSnapshot}
                     primaryItemId={taskListSnapshot?.primaryItemId ?? null}
-                    {...(continuation ? { session: { sessionId: continuation.sessionId, serverId: continuationServerId } } : {})}
+                    {...(session ? { session } : {})}
                 />
             ),
         });

@@ -2223,6 +2223,7 @@ export function useSessionComposerController({
                 <SessionWorkStatePopover
                     open={open}
                     anchorRef={anchorRef}
+                    session={{ sessionId, serverId: sessionRouteServerId }}
                     snapshot={sessionWorkStateSnapshot}
                     workflowActivity={sessionWorkflowActivity}
                     managedWorkflowRuns={sessionManagedWorkflowRuns}
@@ -2238,7 +2239,7 @@ export function useSessionComposerController({
                 />
             ) }),
         }];
-    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, openSessionWork, sessionGoalActionCapabilityProfile, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workOverview, workSummary]);
+    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, openSessionWork, sessionGoalActionCapabilityProfile, sessionId, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionRouteServerId, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workOverview, workSummary]);
     const usageLimitRecoverySettings: UsageLimitRecoverySettings = React.useMemo(() => {
         return normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1);
     }, [settings.usageLimitRecoverySettingsV1]);

@@ -186,15 +186,17 @@ describe('SessionView (right pane auto-open)', () => {
             storage.getState().applySessions([{ ...lead, metadata: { ...lead.metadata!, sessionWorkStateV1: {
                 v: 1, backendId: 'codex', updatedAt: now, items: [
                     { id: 'goal:review', kind: 'goal', origin: 'vendor', status: 'active', title: 'Review the work', updatedAt: now },
+                    { id: 'todo:review', kind: 'todo', origin: 'vendor', status: 'pending', title: 'Read the diff', updatedAt: now },
                 ],
             } } }]);
         });
         expect(screen.findHostByTestId(badgeId)?.props.accessibilityState?.expanded).toBe(false);
         await screen.pressByTestIdAsync(badgeId);
         expect(screen.findHostByTestId(badgeId)?.props.accessibilityState?.expanded).toBe(true);
-        expect(screen.findByType(SessionWorkStatePopover).props).toMatchObject({ open: true, snapshot: { items: [
-            expect.objectContaining({ id: 'goal:review' }),
-        ] } });
+        const popover = screen.findByType(SessionWorkStatePopover);
+        expect(popover.props.session).toEqual({ sessionId: lead.id, serverId: account.home.id });
+        expect(popover.props.open).toBe(true);
+        expect(screen.findHostByTestId('session-work-state-item-todo-review-make-task')).not.toBeNull();
         expect(pane.scopeState?.right?.isOpen).toBe(false);
 
         await act(async () => storage.getState().applySessions([{ ...worker, agentState: { requests: {

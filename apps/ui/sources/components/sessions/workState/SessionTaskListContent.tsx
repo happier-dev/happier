@@ -33,7 +33,7 @@ function WorkStateGroup(props: Readonly<{
             <TodoChecklist
                 items={props.items.map((item) => ({
                     id: item.id,
-                    ...(makeTask && isSessionPlanItem(item) ? { onMakeTask: () => makeTask(item) } : {}),
+                    ...(makeTask && isSessionPlanItem(item) && item.status !== 'complete' && item.status !== 'cancelled' ? { onMakeTask: () => makeTask(item) } : {}),
                     title: item.title,
                     status: item.status,
                     selected: item.id === props.primaryItemId,
