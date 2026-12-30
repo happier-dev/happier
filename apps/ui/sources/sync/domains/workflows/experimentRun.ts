@@ -17,7 +17,7 @@ import { WorkflowExperimentKeepDecisionV1Schema } from '@happier-dev/protocol/wo
 import { WorkflowAddressedReadingV1Schema, type WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { compareInvocationOrder } from '@/sync/store/domains/workflowRuns';
 
-type ExperimentBest = ReturnType<typeof WorkflowAcceptedInvocationAddressV1Schema.parse>;
+type ExperimentBest = WorkflowAddressedReadingV1['source']['invocation'];
 type ExperimentLoop = 'trials' | 'compare-trials';
 type ExperimentStepName = 'what-counts-now' | 'build' | 'measure' | 'evaluate';
 type ExperimentState = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'skipped' | 'outcome_uncertain';
