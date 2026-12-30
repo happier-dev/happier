@@ -5348,6 +5348,40 @@ it('preserves Pi and its Session tab on a viewer-qualified own Task address', as
     } finally { await graph.kit.dispose(); }
 });
 
+it('still says who did a Task and leads to that chat after it was marked as done', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const { linkedSessions: _links, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = task;
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
+        await pressGraphButton(page, 'Mark as done');
+        await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
+        await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Pi’s work'));
+        await expect(page.findByRole('button', { name: 'Open Pi work' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Start a Session' })).resolves.toBeUndefined();
+        expect(document.querySelector('[data-testid="triage-session-card-session"]')).not.toBeNull();
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([true, false])('gives a viewer of a finished Task no way to a chat that is not shared with them (earlier workers in the answer: %s)', async named => {
+    const graph = await graphFixture({ childOnly: true, access: 'view' });
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'completed', done: true, completedAt: 3,
+            assignee: { kind: 'session', sessionId: 'session' }, ...(named ? { previousWorkerSessionIds: ['session'] } : {}) };
+        const readIds: string[] = [];
+        const page = await openGraphPage(graph, 'old', { readSession: input => { readIds.push(input.sessionId); return graphPiSession()(input); } });
+        await expect(page.findByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Done'));
+        expect(document.querySelector('[data-testid="triage-session-card-session"]')).toBeNull();
+        await expect(page.queryByRole('button', { name: 'Open Pi work' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('tab', { name: 'Session' })).resolves.toBeUndefined();
+        expect(readIds).not.toContain('session');
+    } finally { await graph.kit.dispose(); }
+});
+
 it('shows the worker on the Task and the earlier permission on its own Session card', async () => {
     const graph = await graphFixture();
     try {
@@ -5394,6 +5428,8 @@ it('keeps a late permission on the returned Session card while the Task stays Re
         await expect(page.findByRole('button', { name: 'Open Returned work' })).resolves.toBeDefined();
         const card = document.querySelector('[data-testid="triage-session-card-session"]');
         expect(card?.textContent).toContain('Pi needs you');
+        // The one who brought it back still gives the work its name.
+        expect(document.body.textContent).toContain('Pi’s work');
         await expect(page.queryByRole('button', { name: 'Allow once' })).resolves.toBeUndefined();
     } finally { await graph.kit.dispose(); }
 });

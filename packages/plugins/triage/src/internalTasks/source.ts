@@ -755,6 +755,10 @@ export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): 
   const returnedBy = task.lastReturned?.by;
   if (ownerAccountId === scope.accountId && takenBySessionId === undefined && returnedBy !== undefined && returnedBy.runId === undefined
     && !links.has(returnedBy.sessionId)) links.set(returnedBy.sessionId, task.updatedAt);
+  // Finishing a held Task by hand ends the hold without a return. Its last worker is then only named by the assignee.
+  const lastWorker = task.assignee?.kind === 'session' && task.group !== true ? task.assignee.sessionId : undefined;
+  if (ownerAccountId === scope.accountId && takenBySessionId === undefined && hasEarlierWork && lastWorker !== undefined
+    && lastWorker !== returnedBy?.sessionId && !links.has(lastWorker)) links.set(lastWorker, task.updatedAt);
   return { links, ...(takenBySessionId === undefined ? {} : { takenBySessionId }),
     ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
     ...(task.assignee?.kind === 'session' && !links.has(task.assignee.sessionId)

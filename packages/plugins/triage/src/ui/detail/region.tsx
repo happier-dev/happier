@@ -1449,6 +1449,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     includeWaitingAnswer: true,
   }).sessions;
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
+  // Whose work the story shows: whoever has the Task now, otherwise its last worker. A former worker names the work and
+  // leads to its chat; only the present one says how the Task is going.
+  const workSessionId = liveSessionId ?? [taskReview?.assignedAgent?.sessionId, taskReview?.earlierResult?.by.sessionId, ...linkedSessionIds]
+    .find(sessionId => sessionId !== undefined && linkedSessionIds.includes(sessionId));
+  const workSession = linkedSessionStates.get(workSessionId ?? '') ?? liveSession;
   const startedTaskReadyForReview = React.useMemo(() => {
     if (taskReview?.state !== 'started' || claimedSessionId === undefined || liveSession.state === null) return false;
     return readTriageStartedTaskGroup(selectAgentState(liveSession.state), snapshot?.taskReadiness) === 'ready_for_review';
@@ -1766,7 +1771,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             onSelectSession={selectInlineSession}
             sessions={header.linkedSessions}
             hasMore={header.linkedSessionsHasMore}
-            live={liveSession}
+            live={workSession}
             sessionStates={linkedSessionStates}
             reviewEntry={reviewEntry} reviewId={reviewId}
             {...(detail?.kind === 'ready' ? {
