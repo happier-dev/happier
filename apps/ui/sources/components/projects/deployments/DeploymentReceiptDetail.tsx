@@ -558,8 +558,9 @@ export const DeploymentReceiptDetail = React.memo(
     const target = facts.rollbackTarget;
     const restored = facts.restoration.kind === 'succeeded';
     // A release started after this failed attempt serves now: the page is history, and going back from here would undo it.
-    const laterReleaseServes = deployment.state === 'failed' && facts.servingVersion !== undefined
-      && facts.servingVersion.requestedAtMs > deployment.requestedAtMs;
+    const laterReleaseServes = deployment.state === 'failed' && (facts.servingMembers
+      ? Object.values(facts.servingMembers).some(({ version }) => version && version.requestedAtMs > deployment.requestedAtMs)
+      : facts.servingVersion !== undefined && facts.servingVersion.requestedAtMs > deployment.requestedAtMs);
     const migrationRan = content.steps.some(step => step.id === 'own-server-migration' && step.state !== 'skipped');
     const migrationPolicy = content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
     const backupCopy = content.ownServer?.preMigrationBackup;

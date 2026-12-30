@@ -1126,6 +1126,25 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
         expect(await tools.get('machine-a')!.readRunningImageConfig('app')).toBe(partial.image.configDigest);
         expect(await tools.get('machine-c')!.readRunningImageConfig('app')).toBe(partial.image.configDigest);
         expect(link.activeDeploymentId).toBe('v1');
+
+        const host = hosts.get('machine-a')!;
+        const readRequest = { environmentId: environment.environment.id, context: {} };
+        const reopened = await host.readReceipt({ ...readRequest, deploymentId: partial.receipt.deployment.id });
+        const history = [];
+        for await (const row of host.readBuildHistory!(readRequest)) {
+            history.push(projectOpenedDeploymentHistoryEntryV1(row, environment.content.name));
+        }
+        const { servingVersion, servingMembers, source } = projectDeploymentReceiptFactsV1(reopened, {
+            receipt: reopened.deployment, items: history, complete: true, runtime: link, targetLinks: [link],
+            retainPreviousDeployments: environment.content.retainPreviousDeployments,
+        });
+        expect.soft(servingVersion).toBeUndefined();
+        expect.soft(servingMembers).toMatchObject({
+            'machine-a': { version: { deploymentId: 'v2', revision: source }, health: 'healthy' },
+            'machine-b': { version: null, health: 'unhealthy' },
+            'machine-c': { version: { deploymentId: 'v2', revision: source }, health: 'healthy' },
+        });
+
         link.machines = [...machineIds];
         link.members = link.machines.map(machineId => link.members.find(member => member.machineId === machineId)!);
         link.revision++;

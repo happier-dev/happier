@@ -1,4 +1,4 @@
-import type { DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentReceiptFailureV1, DeploymentStepV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptHistoryV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentMachineResultV1, DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentReceiptFailureV1, DeploymentStepV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptHistoryV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -10,8 +10,11 @@ import { getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1,
 import { areDeploymentSourceLabelsEqualV1, projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
 import type { HostedDeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { deriveDeploymentMemberVersionsV1 } from './deploymentStepProjection.js';
 
 type Version = Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 }>;
+type ServingVersion = Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 | null; requestedAtMs: number }>;
+type ServingMember = Readonly<{ version: ServingVersion | null; health: DeploymentMachineResultV1['health'] }>;
 type HostedPrior = NonNullable<HostedDeploymentReviewV1['priorDeployment']>;
 type RetainedRollbackTarget = (Version & Readonly<{ hostedPrior?: HostedPrior }>)
     | Readonly<{ deploymentId: string; revision: null; hostedPrior: HostedPrior }>;
@@ -40,7 +43,7 @@ export type DeploymentReceiptRetainedHistoryV1 = Readonly<{
     placement: DeploymentReceiptFactsV1['placement'];
 }>;
 
-type RetainedHistoryFacts = Pick<DeploymentReceiptFactsV1, 'previousVersion' | 'servingVersion' | 'retainedPreviousCount'
+type RetainedHistoryFacts = Pick<DeploymentReceiptFactsV1, 'previousVersion' | 'servingVersion' | 'servingMembers' | 'retainedPreviousCount'
     | 'retainedRollbackTarget' | 'retainedRollbackContentMissing' | 'releasePruned' | 'automaticRecovery'>;
 
 /** Every displayed retained-history fact comes from the same opened history prefix. */
@@ -84,8 +87,14 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const activation = readFailedDeploymentActivationV1(input.runtime, latest);
     const serving = activation ? activation.runningDeploymentId ? latest : undefined
         : active?.id === input.receipt.id ? undefined : active;
-    const servingVersion = failed && serving && (serving.source || serving === active && activeProviderDeploymentId)
-        ? { deploymentId: serving.id, revision: serving.source ?? null, requestedAtMs: serving.requestedAtMs } : undefined;
+    const servingMembers = failed && input.runtime.source.kind === 'host' && input.runtime.members.length > 1
+        ? projectFleetServingMembers(input.runtime, entries, input.targetLinks) : undefined;
+    const versions = servingMembers && Object.values(servingMembers);
+    const uniform = versions?.[0]?.version;
+    const servingVersion = versions
+        ? uniform && versions.every(member => member.version?.deploymentId === uniform.deploymentId) ? uniform : undefined
+        : failed && serving && (serving.source || serving === active && activeProviderDeploymentId)
+            ? { deploymentId: serving.id, revision: serving.source ?? null, requestedAtMs: serving.requestedAtMs } : undefined;
     const usesPrevious = input.receipt.id === input.runtime.activeDeploymentId || !released;
     // The latest failure can leave the recorded active release displaced or no workload running.
     const displaced = latest?.id === input.receipt.id && activation
@@ -145,8 +154,27 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         retainedRollbackTarget,
         ...(releasePruned ? { releasePruned: true } : {}),
         ...(servingVersion ? { servingVersion } : {}),
+        ...(servingMembers ? { servingMembers } : {}),
         ...(automaticRecovery ? { automaticRecovery } : {}),
         ...(missingContent ? { retainedRollbackContentMissing: missingContent } : {}) } };
+}
+
+function projectFleetServingMembers(
+    runtime: DeploymentTargetLinkHeaderV1,
+    entries: DeploymentReceiptHistoryV1['items'],
+    targetLinks: readonly DeploymentTargetLinkHeaderV1[],
+): Readonly<Record<string, ServingMember>> {
+    const rows = new Map(entries.map(row => [row.id, row]));
+    const receipts = entries.flatMap(row => openedHistoryReceipts.get(row) ?? []);
+    const members = deriveDeploymentMemberVersionsV1(runtime, receipts, targetLinks);
+    return Object.fromEntries(Object.values(members).map(member => {
+        const health = member.health ?? 'unknown';
+        const serving = !member.uncertain && member.deploymentId && (health === 'healthy' || health === 'unverified')
+            ? rows.get(member.deploymentId) : undefined;
+        const version = serving ? { deploymentId: serving.id, revision: serving.source ?? null,
+            requestedAtMs: serving.requestedAtMs } : null;
+        return [member.machineId, { health, version }];
+    }));
 }
 
 /** Exact operands for the existing deployments.logs.read stage-log owner. */
@@ -178,7 +206,9 @@ export type DeploymentReceiptFactsV1 = Readonly<{
     rollbackTarget: Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 }> | null | undefined;
     previousVersion: Version | null | undefined;
     /** The target's currently serving release beside a failed attempt, with its source label when captured. */
-    servingVersion?: Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 | null; requestedAtMs: number }>;
+    servingVersion?: ServingVersion;
+    /** For a failed fleet, settled evidence by current Machine. A null version means serving was not established. */
+    servingMembers?: Readonly<Record<string, ServingMember>>;
     /** The rollback requested by this failed deploy, as recorded on the rollback receipt. */
     automaticRecovery?: Readonly<{
         deploymentId: string;

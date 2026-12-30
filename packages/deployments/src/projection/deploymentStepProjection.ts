@@ -7,6 +7,8 @@ export type DeploymentMemberVersionV1 = Readonly<{
     state: 'joining' | 'active';
     deploymentId: string | null;
     uncertain: boolean;
+    /** Latest applicable member receipt health evidence, rather than a live health observation. */
+    health?: DeploymentMachineResultV1['health'];
     /** Positive proof only: a newer certain active member version exists in demanded history. */
     behind?: true;
 }>;
@@ -46,7 +48,7 @@ export function createDeploymentMemberVersionProjectionV1(link: DeploymentTarget
                 // Completion proves absence for these installations. Older
                 // activation proof must not revive a removed generation.
                 if (removed?.get(machineId) === member.installationId) {
-                    versions[machineId] = { ...member, deploymentId: null };
+                    versions[machineId] = { ...member, deploymentId: null, health: 'unknown' };
                     unresolved.delete(machineId);
                     continue;
                 }
@@ -58,7 +60,11 @@ export function createDeploymentMemberVersionProjectionV1(link: DeploymentTarget
                     || result?.restoration === 'outcome_unknown' || result?.restoration === 'failed'
                     || ((result?.activation === 'succeeded' || result?.restoration === 'succeeded') && !version)
                     || (unknownMachines?.has(machineId) === true && (!result || result.activation === 'pending')));
-                versions[machineId] = { ...member, deploymentId: version ?? null, uncertain };
+                // Keep newer health evidence even if identity needs proof from an older receipt.
+                const health = member.health ?? (result?.activation === 'pending' && result.restoration === undefined
+                    && result.health === 'unknown' ? undefined : result?.health);
+                versions[machineId] = { ...member, deploymentId: version ?? null, uncertain,
+                    ...(health === undefined ? {} : { health }) };
                 if (version) unresolved.delete(machineId);
             }
             return unresolved.size === 0;
