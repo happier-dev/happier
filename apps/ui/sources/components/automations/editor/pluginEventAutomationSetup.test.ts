@@ -1,3 +1,5 @@
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { MachineResourcesPolicyGetResultV1Schema } from '@happier-dev/protocol';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -751,6 +753,10 @@ describe('Plugin Event Automation setup orchestration', () => {
         onTestFinished(() => kit.dispose());
         const origin = executionOrigin(MATERIALIZATION_ID, eventRef.pluginId);
         const present = vi.fn<NonNullable<Parameters<typeof configurePluginEventAutomationSetup>[0]['present']>>(({ form }) => form.cancel());
+        const unexpectedActionCall = (): never => { throw new Error('Unexpected host Action call in Machine outcome setup'); };
+        const readMachinePolicy = async () => MachineResourcesPolicyGetResultV1Schema.parse({
+            status: 'ready', policy: { v: 1 }, revision: 0, source: 'default',
+        });
         const dispatch: PluginContributedActionDispatch = async ({ input, contributedAction }) => {
             if (!contributedAction) throw new Error('Expected the setup Action to target the watcher');
             if (input === undefined) throw new Error('Expected input for the Machine outcome setup Action');
@@ -758,7 +764,15 @@ describe('Plugin Event Automation setup orchestration', () => {
                 surface: 'ui',
                 chosenMachine: { machineId: contributedAction.machineId, installationId: 'watcher-installation',
                     serverIdentityId: origin.origin.serverIdentityId },
-                services: { actions: { execute: async () => ({ status: 'ready' }) } },
+                services: { actions: {
+                    // This testkit boundary supplies only the Machine policy read.
+                    execute: readMachinePolicy as ActionsService['execute'],
+                    observe: unexpectedActionCall,
+                    executeAdmittedTargetedOperation: unexpectedActionCall,
+                    observeAdmittedTargetedOperation: unexpectedActionCall,
+                    executeWithExecutionOrigin: unexpectedActionCall,
+                    executeAdmittedTargetedOperationWithExecutionOrigin: unexpectedActionCall,
+                } },
             });
             return { ok: true, result: PluginUiJsonValueV1Schema.parse(result) };
         };

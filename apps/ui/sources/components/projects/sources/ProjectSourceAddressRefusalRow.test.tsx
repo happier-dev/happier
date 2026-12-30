@@ -4,6 +4,7 @@ import {
     QualifiedConnectedAccountConfigurationSnapshotV4Schema,
     QualifiedConnectedAccountCredentialSnapshotV4Schema,
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 
@@ -74,7 +75,7 @@ const [
     import('@/components/plugins/reactNative/clientExecutableContributions'),
 ]);
 
-const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors![0]!;
+const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.[0]);
 const provider = PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!;
 const mode = descriptor.authentication.modes.find(candidate => 'configuration' in candidate
     && candidate.configuration?.fields.some(field => 'semantic' in field && field.semantic === 'connectedAccountBase'))!;

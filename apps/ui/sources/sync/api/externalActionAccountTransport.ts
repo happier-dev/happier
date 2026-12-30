@@ -1935,7 +1935,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         },
         readSavedSecretValues: (refs: readonly string[]) => readSavedSecretValuesInContext(account, refs, computer, params.signal),
     };
-    if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
+    if (foreignSessionSpawn && computer && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
         type StartDefaultsReader = ReturnType<typeof import('@/sync/ops/connectedAccounts/lendConnectedAccounts').createSessionStartAgentDefaultsReaderInContext>;
         let defaultsReader: Promise<StartDefaultsReader> | undefined;

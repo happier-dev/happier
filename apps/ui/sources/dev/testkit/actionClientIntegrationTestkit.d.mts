@@ -298,7 +298,7 @@ export function connectUiActionClient(params: Readonly<{
     submitSessionMessage(sessionId: string, text: string, file?: Readonly<{ name: string; bytes: Uint8Array<ArrayBuffer> }>,
         recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1,
         metaOverrides?: Record<string, unknown>):
-        Promise<Readonly<{ type: string; localId?: string; errorCode?: string; errorMessage?: string }>>;
+        Promise<import('../../sync/domains/session/input/types.js').SubmitSessionUserMessageResult>;
     openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
         status(): Promise<Readonly<{ state: string; stop: boolean; active: boolean; presence: unknown; latestTurnStatus: unknown; followEnded: string | null }>>;
         settledQuestion(request: Readonly<{ id: string; createdAt: number }>): Promise<string | null>;
