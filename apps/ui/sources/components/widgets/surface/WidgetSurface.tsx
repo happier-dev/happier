@@ -179,7 +179,7 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
     // A Session's Board and companion hold that Session's content; every other surface is its Account's.
     // A surface or saved definition another person can edit can hold their HTML even for its owner.
     const owner = props.scope.owner;
-    const declaration = props.body.requestedCapabilities ?? props.body.source.requestedCapabilities;
+    const declaration = props.body.requestedCapabilities;
     const target = props.resolution?.target;
     const sessionWork = props.resolution === undefined;
     const sessionId = sessionWork && (owner.kind === 'sessionBoard' || owner.kind === 'companion') ? owner.sessionId
@@ -232,8 +232,7 @@ function AuthoredInstanceBody(props: WidgetSurfaceProps): React.ReactElement {
         unresolved={{ state: opened.state === 'loading' ? 'loading' : 'unavailable', reasonCode: opened.reasonCode ?? 'widget_type_unavailable' }}
         definitionOwner={props.scope} testID={props.testID} />;
     if (definition.body.kind === 'html') {
-        const declaration = definition.body.requestedCapabilities ?? definition.body.source.requestedCapabilities;
-        if (declaresSessionWork(declaration?.resources)) {
+        if (declaresSessionWork(definition.body.requestedCapabilities?.resources)) {
             if (props.reference !== undefined) return <>{props.reference}</>;
             const owner = props.scope.owner;
             if (owner.kind !== 'sessionBoard' && owner.kind !== 'companion') return <SurfaceStateCard

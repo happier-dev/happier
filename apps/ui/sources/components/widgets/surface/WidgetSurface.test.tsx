@@ -1047,6 +1047,11 @@ it('renders an HTML copy through the shared sandbox with its copied policy and r
         instance.networkOverride = { networkOrigins: ['https://copy.example.com'] };
         await screen.update(body());
         expect(screen.tree.root.findByType(HostedHtmlSurfaceAdapter).props.requestedCapabilities).toEqual({ actions: ['session.board.get'], networkOrigins: ['https://copy.example.com'] });
+        // Admission and the approval read the body's request; one inside the file bundle asks for nothing.
+        instance.definition = { kind: 'inline', definition: WidgetDefinitionV1Schema.parse({ ...definition, body: { kind: 'html', source: {
+            ...artifactHtmlBundleFromBodyV1('<main>Saved HTML</main>'), requestedCapabilities: { hostMethods: ['executeAction'], actions: ['session.archive'] } } } }) };
+        await screen.update(body());
+        expect(screen.tree.root.findByType(HostedHtmlSurfaceAdapter).props.requestedCapabilities).toEqual({ networkOrigins: ['https://copy.example.com'] });
         current = false;
         await screen.update(body());
         expect(screen.tree.root.findAllByProps({ testID: 'html-copy-frame' })).toHaveLength(0);
