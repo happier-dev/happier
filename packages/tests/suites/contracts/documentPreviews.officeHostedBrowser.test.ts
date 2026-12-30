@@ -186,7 +186,8 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
                     bootstrapKey: PLUGIN_UI_HOST_API_CLIENT_BOOTSTRAP_KEY,
                     controllerKey: Symbol.keyFor(PLUGIN_UI_PRIVATE_HOSTED_WEB_GUEST_CONTROLLER_KEY)!,
                     apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
-                    methods: renderer.requiredHostMethods,
+                    // Optional for the page; without it nothing can be typed.
+                    methods: [...renderer.requiredHostMethods ?? [], 'saveOpenableContent'],
                     authorPlugin: { id: manifest.id, version: manifest.version },
                     launchInput: { ...ref, ref, workspaceFile: file },
                     surfaceJson: JSON.stringify(createSurfaceContextFixture({
@@ -230,6 +231,19 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
                     await browserExpect(reviewCard).toBeHidden();
                     await selectPrices(page);
                     await expect.poll(() => composerAttachments[1]?.address).toEqual(composerAttachments[0]?.address);
+
+                    // Somebody types slowly: the sheet is worked out again between two digits, and the window loses the focus once.
+                    await page.locator('.office-viewer').click({ position: { x: 254, y: 126 } });
+                    await page.getByTestId('office-edit').click();
+                    const field = page.getByTestId('office-typing-field');
+                    await browserExpect(field).toBeFocused();
+                    await page.keyboard.press('1');
+                    await browserExpect(page.getByTestId('office-typing-hint')).toBeVisible();
+                    await page.keyboard.press('9');
+                    await browserExpect(field).toHaveValue('19');
+                    await field.evaluate(element => { (element as HTMLInputElement).blur(); (element as HTMLInputElement).focus(); });
+                    await page.keyboard.press('5');
+                    await browserExpect(field).toHaveValue('195');
                     expect(errors).toEqual([]);
                 } catch (error) {
                     throw appendBrowserDiagnostics(error, diagnostics());

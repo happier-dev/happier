@@ -4,9 +4,9 @@
 .office-typing-actions { flex: none; margin-left: auto; padding: 0 14px; display: flex; align-items: center; gap: 8px; }
 
 .office-typing-in-place {
-    position: absolute; z-index: 9; box-sizing: border-box; margin: 0; padding: 0 5px; border: 2px solid var(--happier-plugin-color-focus); border-radius: 0; outline: 0;
+    position: absolute; z-index: 9; box-sizing: border-box; margin: 0; padding: 0; border: 2px solid var(--happier-plugin-color-focus); border-radius: 0; outline: 0;
     /* It lies on the paper; on a dark sheet it is turned with it (office.css). */
-    background: #fff; color: #17191d; color-scheme: light; font: 14px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; resize: none;
+    background: #fff; color: #17191d; color-scheme: light; font: 14px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; resize: none;
 }
 .office-typing-in-place[data-input=number] { text-align: right; }
 .office-typing-in-place[data-input=lines] { padding: 4px 8px; font-size: 15px; line-height: 1.5; field-sizing: content; overflow: hidden; overflow-wrap: anywhere; }

@@ -174,14 +174,13 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         let next: OfficeSelection | null = null;
         if (pointed && native?.cells) {
             const sheet = sheets[index];
-            const geometry = ctx.geometry?.getAnchorGeometry({ kind: 'selection' });
+            // The selection's anchor is withheld while the viewer reads its proposals again; the cells' own place isn't.
+            const rect = ctx.geometry?.getRangeRect({ sheetId: sheet.sheetId, range: bounds(native.cells) });
             const layer = container.querySelector(overlaySelector)?.getBoundingClientRect();
             const frame = layer && container.getBoundingClientRect();
             next = {
                 kind: 'cells', place: { format: 'xlsx', sheet: sheet.name, range: rangeAddress(native.cells) },
-                rects: geometry?.ok && layer && frame ? geometry.rects.map(rect => ({
-                    ...rect, x: rect.x + layer.left - frame.left, y: rect.y + layer.top - frame.top,
-                })) : [],
+                rects: rect && layer && frame ? [{ ...rect, x: rect.x + layer.left - frame.left, y: rect.y + layer.top - frame.top }] : [],
                 ...(sheet.kind && sheet.kind !== 'worksheet' ? { readOnlyReason: 'unsupported-sheet' } : {}),
             };
         }

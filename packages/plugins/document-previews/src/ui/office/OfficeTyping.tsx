@@ -56,7 +56,8 @@ function useTypedField({ typing, state }: Props, editable: Editable) {
         'data-input': editable.input,
         'aria-label': draft?.name ?? editable.name ?? draft?.label ?? copy('typing.field'),
         onChange: (event: { currentTarget: { value: string } }) => typing.type(event.currentTarget.value),
-        onFocus: (event: { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => { if (editable.input !== 'lines') event.currentTarget.select(); },
+        // The first key replaces the old value. Coming back to the field must not make the next one replace what is typed.
+        onFocus: (event: { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => { if (editable.input !== 'lines' && !draft) event.currentTarget.select(); },
         onKeyDown: (event: KeyboardEvent) => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === 'Escape') { event.preventDefault(); void typing.cancel(); }
@@ -98,7 +99,7 @@ function InPlace({ editable, rect, look, typing, state }: InPlaceProps & Readonl
     if (editable.input === 'lines') return <textarea className="office-typing-in-place" style={lineStyle(rect, look)} {...field} />;
     // A cell's words stand at its foot, so what is typed doesn't jump.
     return <input className="office-typing-in-place" autoComplete="off" {...field}
-        style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, paddingTop: Math.max(0, rect.height - 24) }} />;
+        style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, paddingTop: Math.max(0, rect.height - 15) }} />;
 }
 
 function UnderThumb({ editable, ...props }: Props & Readonly<{ editable: Editable }>) {
