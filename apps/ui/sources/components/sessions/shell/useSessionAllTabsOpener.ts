@@ -101,7 +101,7 @@ export function readSessionAllTabs(params: Readonly<{
     });
     return {
         currentKey,
-        sections: buildSessionAllTabsSections({ rows, synced: state.settings.workspaceTabsSyncEnabled !== false }),
+        sections: buildSessionAllTabsSections({ rows, synced: false }),
         rowsByKey: new Map(rows.map((row) => [row.key, row])),
     };
 }

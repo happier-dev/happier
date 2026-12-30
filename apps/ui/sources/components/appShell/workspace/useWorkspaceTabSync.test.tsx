@@ -113,7 +113,7 @@ async function mountHome(serverUrl: string) {
         return Response.json({}, { status: 404 });
     } });
     expect(getActiveServerSnapshot().serverId).toBe(connection.home.id);
-    getStorage().setState({ profileScope: { serverId: connection.home.id, accountId: 'alice' } });
+    getStorage().setState({ socketStatus: 'connected', profileScope: { serverId: connection.home.id, accountId: 'alice' } });
     expect(getActiveServerAccountScope()?.accountId).toBe('alice');
     return connection.home;
 }

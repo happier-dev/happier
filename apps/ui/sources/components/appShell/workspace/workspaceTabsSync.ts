@@ -171,6 +171,10 @@ export function createWorkspaceTabsSync(input: Readonly<{
         queue = operation.catch(() => {});
         return operation;
     };
+    const updateStatusFromQueue = () => {
+        if (!pending.length) status = 'synced';
+        else if (status !== 'unavailable') status = 'pending';
+    };
     const read = async () => {
         const result = await input.transport.read();
         if (!current()) return;
@@ -183,7 +187,7 @@ export function createWorkspaceTabsSync(input: Readonly<{
             pending = [...enrollment, ...pending];
         }
         record = parsed; version = result.version;
-        status = pending.length ? 'pending' : 'synced';
+        updateStatusFromQueue();
         project();
     };
     return {
@@ -221,7 +225,7 @@ export function createWorkspaceTabsSync(input: Readonly<{
                 }
                 project();
             }
-            status = pending.length ? 'pending' : 'synced';
+            updateStatusFromQueue();
             if (!pending.length) {
                 const local = input.getLocalRecord?.();
                 for (const id of tabAliases.keys()) {
@@ -238,7 +242,9 @@ export function createWorkspaceTabsSync(input: Readonly<{
                 enrollmentCount = enrollment.length;
                 pending.push(...enrollment);
             }
-            pending.push(...intents); status = 'pending'; notify();
+            pending.push(...intents);
+            updateStatusFromQueue();
+            notify();
         },
         stop: () => { stopped = true; pending = []; tabAliases.clear(); },
         getVersion: () => version,

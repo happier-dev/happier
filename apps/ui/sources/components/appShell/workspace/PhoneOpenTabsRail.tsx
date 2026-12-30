@@ -22,7 +22,7 @@ import { t } from '@/text';
 import { Modal } from '@/modal';
 import { hrefForDestinationRef, resolveCurrentAppDestination, useDestinationInstanceTitles } from '../destinations/compactAppDestinationCatalog';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { useOptionalWorkspaceNavigation, type WorkspacePhoneControls } from './WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, useWorkspaceTabSyncStatus, type WorkspacePhoneControls } from './WorkspaceNavigationContext';
 import { usePhoneWorkspaceTabs, type PhoneWorkspaceTab } from './usePhoneWorkspaceTabs';
 import { resolveWorkspaceDestinationEntityItem } from './workspaceEntitySource';
 
@@ -109,7 +109,7 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
     const runtime = useEntityDragDropRuntime();
     const dragBindingId = React.useId();
     const workspace = useOptionalWorkspaceNavigation();
-    const syncStatus = useOptionalWorkspaceNavigation()?.tabSyncStatus;
+    const syncStatus = useWorkspaceTabSyncStatus();
     const { theme } = useUnistyles();
     // Keep only the rail's own visible facts, not the upstream pane/state objects.
     // A different active tab or one changed title must not replace every strip row.
@@ -144,7 +144,7 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
         if (item.sessionId !== null) return <RailSessionMark sessionId={item.sessionId} serverId={item.serverId} />;
         return <Icon name={item.icon} size={14} color={color} />;
     }, [theme.colors.text.primary, theme.colors.text.secondary, theme.colors.text.tertiary]);
-    const synced = syncStatus === 'synced' || syncStatus === 'pending';
+    const synced = syncStatus === 'synced';
     const trailing = React.useMemo(() => (synced ? (
         <View style={styles.synced} accessible accessibilityLabel={t('phoneNav.rail.syncedA11y')}>
             <Icon name="arrows-clockwise" size={13} color={theme.colors.text.tertiary} />

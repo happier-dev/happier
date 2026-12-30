@@ -15,6 +15,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 
+import { useWorkspaceTabSyncStatus } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useCockpitBarScrolls } from '@/components/navigation/mobile/chrome/bars/cockpitBarScrollState';
 import { useSessionSwitcherState } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -305,7 +306,7 @@ export function SessionSwitcherBand(props: Readonly<{
     const dragUpEnabled = useSetting('sessionSwitcherDragUpEnabled') !== false;
     const flickEnabled = useSetting('sessionSwitcherFlickEnabled') !== false;
     const holdEnabled = useSetting('sessionSwitcherHoldToDockEnabled') !== false;
-    const syncOn = useSetting('workspaceTabsSyncEnabled') !== false;
+    const syncOn = useWorkspaceTabSyncStatus() === 'synced';
     const switcher = useSessionSwitcher({ sessionId: props.sessionId, serverId: props.serverId });
     const shared = useSessionSwitcherState();
     const { open, ghost, lift, index, scroll } = shared;

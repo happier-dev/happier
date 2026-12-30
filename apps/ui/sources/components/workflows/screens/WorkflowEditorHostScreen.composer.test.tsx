@@ -15,7 +15,7 @@ import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/work
 import { createCompleteWorkflowDefinitionFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture as createRunFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useWorkspaceTabSyncStatus, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { teamSummaryFixture, teamCapabilitiesFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
@@ -457,6 +457,11 @@ describe('editor workflow composer', () => {
         workspaceLayoutsState.set(scopeKey, serializeWorkspaceLayout(createWorkspaceState(pinned)));
         getStorage().setState({ isDataReady: admission === 'shell' });
         let workspace: WorkspaceNavigationContextValue | undefined;
+        let tabSyncStatus: ReturnType<typeof useWorkspaceTabSyncStatus>;
+        function ObserveTabSyncStatus() {
+            tabSyncStatus = useWorkspaceTabSyncStatus();
+            return null;
+        }
         function Body() {
             const params = useDestinationParams<Record<string, string>>();
             return <WorkflowEditorHostScreen source={{ kind: 'new', [param]: params[param] }} />;
@@ -477,6 +482,7 @@ describe('editor workflow composer', () => {
                 deferred={deferred} catalog={catalog}>{navigation => {
             workspace = navigation;
             return <>
+                <ObserveTabSyncStatus />
                 <ExpoScene />
                 {navigation.active ? Object.values(navigation.state.tabs).filter(tab => tab.target.params[param]).map(tab => <DestinationInstanceHost key={tab.id}
                     tabId={tab.id} ref={tab.target} pathname="/workflows/new" focused visible navigation={navigation.navigationForTab(tab.id)}>
@@ -509,7 +515,10 @@ describe('editor workflow composer', () => {
         }
         expect(screen.root.findByType(AgentInput).props.value).toBe('FIRST');
         expect(workspace?.state.tabs['pinned-editor'].pinned).toBe(true);
-        if (admission === 'remote') await vi.waitFor(() => expect(workspace?.tabSyncStatus).toBe('synced'));
+        if (admission === 'remote') {
+            await vi.waitFor(() => expect(kvReadVersion).toBe(1));
+            expect(tabSyncStatus).toBe('pending');
+        }
         const second = seed('SECOND');
         await act(async () => {
             workspace?.navigationForTab('pinned-editor').setParams?.({ [param]: second });

@@ -1050,17 +1050,16 @@ export function WorkspaceProvider(props: Readonly<{
         state: displayedState,
         catalog: renderCatalog,
         readDestinationTitles, publishDestinationTitle,
-        tabSyncStatus: owner.tabSyncStatus,
         canvasControlsRef,
         canGoBack: runtime.adapter.canGoBack, canGoForward: runtime.adapter.canGoForward,
         openHref, navigationForTab,
         findOpenHref, registerBackStep, activateTab,
         closeTab, closeTabs: closeTabsTogether, dispatch, back, forward,
-    }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, launchPathname, phoneControls, owner.isRestored, displayedState, inputPending, owner.tabSyncStatus, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, renderCatalog, runtime, scope]);
+    }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, launchPathname, phoneControls, owner.isRestored, displayedState, inputPending, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, renderCatalog, runtime, scope]);
     hostsActiveRoute.current = navigation.active;
     const content = <><WorkspaceWindowTitle />{typeof props.children === 'function' ? props.children(navigation) : props.children}</>;
     return <WorkspaceRouteHostingContext.Provider value={ownsHref}>
-        <WorkspaceNavigationProvider value={navigation} routePathname={pathname} routeParams={params} destinationTitles={destinationTitles}>
+        <WorkspaceNavigationProvider value={navigation} tabSyncStatus={owner.tabSyncStatus} routePathname={pathname} routeParams={params} destinationTitles={destinationTitles}>
             {props.appWindow ? <AppWindowCurrentRouteLocation>{content}</AppWindowCurrentRouteLocation>
                 : <CurrentRouteLocationProvider value={currentRouteLocation}>{content}</CurrentRouteLocationProvider>}
         </WorkspaceNavigationProvider>

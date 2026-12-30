@@ -61,7 +61,6 @@ export type WorkspaceNavigationContextValue = Readonly<{
      */
     readDestinationTitles?: () => WorkspaceDestinationTitles;
     publishDestinationTitle?: (tabId: string, ref: DestinationRef, title: string | null, source?: WorkspaceDestinationTitle['source']) => () => void;
-    tabSyncStatus?: WorkspaceTabSyncStatus;
     canvasControlsRef?: React.MutableRefObject<SplitCanvasHostControls | null>;
     canGoBack: boolean;
     canGoForward: boolean;
@@ -84,6 +83,11 @@ type WorkspaceNavigationSubscription = Readonly<{
     subscribe(listener: () => void): () => void;
 }>;
 const WorkspaceNavigationContext = React.createContext<WorkspaceNavigationSubscription | null>(null);
+const WorkspaceTabSyncStatusContext = React.createContext<WorkspaceTabSyncStatus>('off');
+
+export function useWorkspaceTabSyncStatus(): WorkspaceTabSyncStatus {
+    return React.useContext(WorkspaceTabSyncStatusContext);
+}
 const WorkspaceFileNavigationContext = React.createContext<Readonly<{ canOpen: boolean; phone: boolean }>>({ canOpen: false, phone: false });
 /** The target the active workspace presents in its focused group, with the catalog that resolves it. */
 export type WorkspaceFocusedRoute = Readonly<{ target: DestinationRef; catalog: readonly CompactAppDestination[] }>;
@@ -133,6 +137,7 @@ export function useWorkspacePresentationVisibility(desktop: WorkspaceNavigationC
 /** Stable navigation capability facts for frequently mounted file-link consumers and the app shell. */
 export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
     value: WorkspaceNavigationContextValue;
+    tabSyncStatus?: WorkspaceTabSyncStatus;
     /** The router's own path, republished for readers while no workspace tab is focused. */
     routePathname?: string;
     /** The router’s own params, used while no workspace tab is focused. */
@@ -207,7 +212,11 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
                 <WorkspaceFocusedPathnameStoreContext.Provider value={focusedPathnameStore}>
                 <WorkspaceFocusedPathnameContext.Provider value={focusedPathname}>
                     <WorkspaceFileNavigationContext.Provider value={capabilities}>
-                        <WorkspaceDestinationTitlesContext.Provider value={props.destinationTitles ?? NO_DESTINATION_TITLES}>{props.children}</WorkspaceDestinationTitlesContext.Provider>
+                        <WorkspaceDestinationTitlesContext.Provider value={props.destinationTitles ?? NO_DESTINATION_TITLES}>
+                            <WorkspaceTabSyncStatusContext.Provider value={props.tabSyncStatus ?? 'off'}>
+                                {props.children}
+                            </WorkspaceTabSyncStatusContext.Provider>
+                        </WorkspaceDestinationTitlesContext.Provider>
                     </WorkspaceFileNavigationContext.Provider>
                 </WorkspaceFocusedPathnameContext.Provider>
                 </WorkspaceFocusedPathnameStoreContext.Provider>

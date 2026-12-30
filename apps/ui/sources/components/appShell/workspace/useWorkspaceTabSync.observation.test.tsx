@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
 import { encodeBase64StoredJsonContentEnvelope, decodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import type { CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
@@ -35,6 +35,117 @@ describe('workspace tab sync observed Account request', () => {
     beforeEach(async () => { await homes.reset(); await homes.startFocused(); });
     afterEach(async () => { vi.useRealTimers(); await standardCleanup(); await homes.cleanup(); });
     afterAll(async () => { await homes.dispose(); });
+
+    it.each(['socket gap', 'verified candidate swap'] as const)(
+        'withdraws Synced during a %s until the shared tab record has been observed again',
+        async (handover) => {
+        const credentials = { token: homes.homeA.token };
+        const gapRead = createDeferred<void>();
+        let behind = false;
+        let reads = 0;
+        homes.setResponder(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/kv/bulk') return null;
+            const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+            if (!keys.includes('workspace:tabs:v1')) return null;
+            reads++;
+            if (behind) {
+                await gapRead.promise;
+            }
+            return Response.json({ values: [{
+                key: 'workspace:tabs:v1',
+                value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: sharedRecord(behind ? 'peer' : 'remote') }),
+                version: behind ? 2 : 1,
+            }] });
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe catalog={noDestinations} /></InjectedAuthProvider>);
+        const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
+        try {
+            await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+            const socket = homes.socket(homes.homeA);
+            behind = true;
+            if (handover === 'socket gap') {
+                await act(async () => { socket.trigger('disconnect', 'transport close'); });
+                expect(owner().tabSyncStatus).toBe('pending');
+                expect(owner().sharedTabs?.order).toEqual(['remote']);
+                await act(async () => { socket.trigger('connect'); });
+            } else {
+                const silent = createDeferred<never>();
+                const emit = socket.socket.emitWithAck.bind(socket.socket);
+                vi.spyOn(socket.socket, 'emitWithAck').mockImplementation((event, ...args) =>
+                    event === 'ping' ? silent.promise : emit(event, ...args));
+                const reconnected = vi.fn();
+                const stop = apiSocket.onReconnected(reconnected);
+                const statuses: string[] = [];
+                const stopStatuses = apiSocket.onStatusChange(status => { statuses.push(status); });
+                try {
+                    await act(async () => { apiSocket.connect({ verifyExisting: true }); });
+                    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledTimes(1));
+                    expect(statuses.every(status => status === 'connected')).toBe(true);
+                } finally {
+                    stop();
+                    stopStatuses();
+                }
+            }
+            await vi.waitFor(() => expect(reads).toBe(2));
+            expect(owner().tabSyncStatus).toBe('pending');
+            expect(owner().sharedTabs?.order).toEqual(['remote']);
+
+            await act(async () => { gapRead.resolve(); });
+            await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+            expect(owner().sharedTabs?.order).toEqual(['peer']);
+            expect(reads).toBe(2);
+        } finally {
+            gapRead.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it.each([false, true])('settles a pushed tab deletion after a successful absence read (newer push: %s)', async (newerPush) => {
+        const credentials = { token: homes.homeA.token };
+        const key = 'workspace:tabs:v1';
+        const deletionRead = createDeferred<void>();
+        const laterRead = createDeferred<void>();
+        let reads = 0;
+        homes.setResponder(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/kv/bulk') return null;
+            const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+            if (!keys.includes(key)) return null;
+            const read = ++reads;
+            if (read === 2) {
+                await deletionRead.promise;
+                return Response.json({ values: [] });
+            }
+            if (read === 3) await laterRead.promise;
+            return Response.json({ values: [{ key, version: read,
+                value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: sharedRecord(read === 1 ? 'remote' : 'peer') }),
+            }] });
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe catalog={noDestinations} /></InjectedAuthProvider>);
+        const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
+        const push = (version: number) => dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key, version, value: null }] },
+            credentials, shouldContinue: () => true });
+        try {
+            await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+            await act(async () => { await push(2); });
+            await vi.waitFor(() => expect(reads).toBe(2));
+            expect(owner().tabSyncStatus).toBe('pending');
+
+            if (newerPush) await act(async () => { await push(3); });
+            await act(async () => { deletionRead.resolve(); });
+            if (newerPush) {
+                await vi.waitFor(() => expect(reads).toBe(3));
+                expect(owner().tabSyncStatus).toBe('pending');
+                await act(async () => { laterRead.resolve(); });
+            }
+            await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+            if (newerPush) expect(owner().sharedTabs?.order).toEqual(['peer']);
+            expect(reads).toBe(newerPush ? 3 : 2);
+        } finally {
+            await screen.unmount();
+            deletionRead.resolve();
+            laterRead.resolve();
+        }
+    });
 
     it('borrows the warm Home observation for mount and KV refreshes, re-projects on policy, and keeps sealing fresh', async () => {
         const credentials = { token: homes.homeA.token };
