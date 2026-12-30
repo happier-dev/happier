@@ -78,6 +78,25 @@ describe('Internal Task Action revisions', () => {
     expect(f.rows.get('todo.phase')?.value).not.toHaveProperty('hold');
   });
 
+  it('takes the reason afterwards from whoever paused, and from nobody else', async () => {
+    const f = planGraphFixture();
+    const mine = { at: 5, by: { kind: 'person' as const, accountId: 'account' } };
+    const agents = { at: 5, by: { kind: 'session' as const, sessionId: 'worker' }, reason: 'Finish the review' };
+    f.rows.set('todo.mine', { key: 'todo.mine', value: { ...createTodoItemV1({ id: 'mine', title: 'Mine' }, 1), hold: mine }, version: 1 });
+    f.rows.set('todo.agents', { key: 'todo.agents', value: { ...createTodoItemV1({ id: 'agents', title: 'Agents' }, 1), hold: agents }, version: 1 });
+    const pause = (taskId: string, hold: { reason?: string }) => executeInternalTaskAction({
+      actionId: 'tasks.internal.edit', input: { taskId, fields: { hold } }, scope: { serverId: 'home', accountId: 'account' },
+      port: f.port, requireCurrent() {}, createId: () => 'unused',
+    });
+    await pause('mine', { reason: 'Until Sam has read it' });
+    expect(f.rows.get('todo.mine')?.value).toMatchObject({ hold: { ...mine, reason: 'Until Sam has read it' } });
+    // Pausing again without words keeps the ones that stand there.
+    await pause('mine', {});
+    expect(f.rows.get('todo.mine')?.value).toMatchObject({ hold: { ...mine, reason: 'Until Sam has read it' } });
+    await pause('agents', { reason: 'Something else' });
+    expect(f.rows.get('todo.agents')?.value).toMatchObject({ hold: agents });
+  });
+
   it('uses visible open children as foreign phase evidence and requires owner completeness to settle it', () => {
     const group = createTodoItemV1({ id: 'phase', title: 'Phase', group: true }, 1);
     const project = (...children: ReturnType<typeof createTodoItemV1>[]) => createTodoBlockerStateReaderV1(

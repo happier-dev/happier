@@ -563,10 +563,16 @@ export async function executeInternalTaskAction(args: Readonly<{
         if (reason) return { ok: false as const, reason };
         const clearedHold = holdEdit === null ? existing.hold : undefined;
         if (holdEdit === null) delete todo.hold;
-        else if (holdEdit !== undefined && todo.hold === undefined) {
+        else if (holdEdit !== undefined) {
           const by = args.claimant ? { kind: 'session' as const, sessionId: args.claimant.sessionId }
             : { kind: 'person' as const, accountId: args.scope.accountId };
-          todo.hold = { at: now, by, ...holdEdit };
+          // The first pause stands; whoever made it may still say why.
+          if (todo.hold === undefined) todo.hold = { at: now, by, ...holdEdit };
+          else if (holdEdit.reason !== undefined && (by.kind === 'session'
+            ? todo.hold.by.kind === 'session' && todo.hold.by.sessionId === by.sessionId
+            : todo.hold.by.kind === 'person' && todo.hold.by.accountId === by.accountId)) {
+            todo.hold = { ...todo.hold, reason: holdEdit.reason };
+          }
         }
         return { ok: true as const, todo: retainTaskLabelChange(todo, existing, version + 1),
           ...(clearedHold === undefined ? {} : { clearedHold }) };
