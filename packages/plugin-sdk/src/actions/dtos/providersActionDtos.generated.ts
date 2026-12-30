@@ -83,8 +83,8 @@ export type ProvidersActionInputById = {
         action: 'createCustom';
         template: ActionDtoShape_606eac3cdd2b56d4;
         connectionId: string;
-        enable: boolean;
         manualModels?: undefined | ActionDtoShape_171788ee781709df[];
+        enable: boolean;
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
@@ -110,8 +110,8 @@ export type ProvidersActionInputById = {
         connectionId: string;
         roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
-        displayNameMode?: 'automatic' | 'custom' | undefined;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
+        displayNameMode?: 'automatic' | 'custom' | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
@@ -160,9 +160,9 @@ export type ProvidersActionInputById = {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
+        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
-        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         teamCredentialResources?: ActionDtoShape_327a751be7510dc7;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
@@ -215,8 +215,8 @@ export type ProvidersActionInputById = {
         forceRefresh: true;
     };
     readonly "providers.models.manual.add": {
-        action: 'manualAdd';
         models: ActionDtoShape_171788ee781709df[];
+        action: 'manualAdd';
         connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
@@ -246,11 +246,11 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.models.visibility.bulk": {
+        action: 'bulkVisibility';
         changes: {
             ref: ActionDtoShape_a38ff1c41c256523;
             hidden: boolean;
         }[];
-        action: 'bulkVisibility';
         machineId?: string | undefined;
     };
     readonly "providers.models.source_visibility.set": {

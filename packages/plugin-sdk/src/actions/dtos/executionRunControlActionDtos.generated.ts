@@ -500,11 +500,11 @@ export type ExecutionRunControlActionResultById = {
                 authSelectionKind: 'group' | 'native' | 'profile';
                 status: 'armed' | 'cancelled' | 'checking' | 'exhausted' | 'paused' | 'waiting';
                 v: 1;
+                attemptCount: number;
                 resetAtMs: null | number;
                 issueFingerprint: string;
                 armedAtMs: number;
                 nextCheckAtMs: null | number;
-                attemptCount: number;
                 maxAttempts: number;
                 lastProbeError: null | string;
             };

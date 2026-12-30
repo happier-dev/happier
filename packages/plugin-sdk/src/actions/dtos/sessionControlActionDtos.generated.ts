@@ -257,16 +257,39 @@ export type SessionControlActionInputById = {
     readonly "session.goal.set": {
         [x: string]: unknown;
         sessionId: SessionTargetV1<true>;
-        objective?: string | undefined;
-        status?: 'active' | 'blocked' | 'cancelled' | 'complete' | 'paused' | 'pending' | 'unknown' | undefined;
-        expectedRevision?: null | string | undefined;
         expectedContinuation?: undefined | {
             automationId: string;
             triggerId: string;
             expectedRevision: number;
         };
-        tokenBudget?: null | number | undefined;
         resumeInactiveWithInitialGoal?: boolean | undefined;
+        conditions?: ({
+            measure: string;
+            subject: string;
+            unit: string;
+            comparator: 'eq' | 'gt' | 'gte' | 'lt' | 'lte';
+            target: string;
+            precision: number;
+            id: string;
+            name: string;
+            mustStay: boolean;
+            proof: 'independent' | 'person' | 'self';
+            kind: 'measure';
+            caseIds?: string[] | undefined;
+        } | {
+            words: string;
+            id: string;
+            name: string;
+            mustStay: boolean;
+            proof: 'independent' | 'person' | 'self';
+            kind: 'qualitative';
+            caseIds?: string[] | undefined;
+        })[] | undefined;
+        conditionChangeReason?: string | undefined;
+        objective?: string | undefined;
+        status?: 'active' | 'blocked' | 'cancelled' | 'complete' | 'paused' | 'pending' | 'unknown' | undefined;
+        tokenBudget?: null | number | undefined;
+        expectedRevision?: null | string | undefined;
     };
     readonly "session.tasks.set": {
         items: {
