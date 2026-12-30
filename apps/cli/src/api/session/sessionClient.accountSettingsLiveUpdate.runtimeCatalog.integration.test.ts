@@ -632,7 +632,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         }] } };
         expect(await client.observePendingSessionFollow(options)).toMatchObject({ wakeAdmission: { status: 'allowed' } });
         expect(requestDiscussion).toHaveBeenCalledWith(expect.objectContaining({
-            url: 'http://discussion-wake.test/v1/discussions/originating-discussion/settings',
+            url: 'http://discussion-wake.test/v1/discussions/originating-discussion/settings?responderSlots=1',
         }));
         override = { afterTurns: 5 };
         expect(await client.observePendingSessionFollow(options)).toMatchObject({
