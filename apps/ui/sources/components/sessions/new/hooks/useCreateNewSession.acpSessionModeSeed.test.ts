@@ -1377,9 +1377,17 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         ...(homeId ? { selectedMachineId: null, selectedMachine: null, selectedPath: '', directoryKind: 'managed', agentType: 'cursor',
           authoringDraft: homeAuthoringDraft, allowedTargetServerIds: [scope.serverId], launchUserAttemptId: undefined } : {}),
       });
-      const hook = await renderHook(() => useCreateNewSession(params as never), docked ? {
+      let drawNow: ((change: () => void) => void) | undefined;
+      const hook = await renderHook(() => {
+        // The screen holds the launch id and draws itself again as soon as this start lets go of it.
+        const [launchUserAttemptId, setLaunchUserAttemptId] = React.useState(params.launchUserAttemptId);
+        return useCreateNewSession((fileInputRefused ? { ...params, launchUserAttemptId,
+          onLaunchUserAttemptIdChange: (next: string | null) => drawNow?.(() => setLaunchUserAttemptId(next)) } : params) as never);
+      }, docked ? {
         wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
       } : undefined);
+      // `act` would hold the new drawing back until the whole start is over.
+      drawNow = Reflect.get(hook.tree, 'unstable_flushSync') as typeof drawNow;
       const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
       const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
       const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');

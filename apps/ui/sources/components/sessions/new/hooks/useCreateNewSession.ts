@@ -3721,6 +3721,8 @@ export function useCreateNewSession(params: Readonly<{
                     });
                 }
                 let postSpawnFollowUpError: unknown = null;
+                // Set once the Task went back with its refused first message: this start is over and the next Send begins a new one.
+                let firstMessageReturned = false;
                 let deferredTemplateDeliveryFailed = false;
                 const postSpawnFollowUpRetryRef: { current: (() => Promise<void>) | null } = { current: null };
                 let suppressPostSpawnFollowUpAlert = false;
@@ -3829,6 +3831,7 @@ export function useCreateNewSession(params: Readonly<{
                         const releaseRefusedInput = prerequisite && (async () => {
                             if (!await prerequisite.releaseStartPrerequisite()) return false;
                             endLaunchAttempt(launchAttempt.attemptId);
+                            firstMessageReturned = true;
                             return true;
                         });
                         if (beforeFirstMessage) await runBuiltInPostSpawnFollowUp();
@@ -3854,7 +3857,7 @@ export function useCreateNewSession(params: Readonly<{
                         } else if (hasSeededPostCreateAction) await settleSeededAction();
                     } catch (error) {
                         postSpawnFollowUpError = error;
-                        postSpawnFollowUpRetryRef.current = invalidatedLaunchUserAttemptIdRef.current === launchAttempt.attemptId
+                        postSpawnFollowUpRetryRef.current = firstMessageReturned
                             ? null : runAfterCreatedFollowUp;
                         throw error;
                     } finally {
@@ -4034,7 +4037,7 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     const retryFailureClassification = classifyCurrentPostSpawnFailure(postSpawnFollowUpError);
                     const homeUnavailable = readRpcErrorCode(postSpawnFollowUpError) === 'target_unavailable';
-                    if (invalidatedLaunchUserAttemptIdRef.current !== launchAttempt.attemptId) {
+                    if (!firstMessageReturned) {
                         launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                             phase: postSpawnFailurePhase,
                             error: postSpawnFollowUpError,
@@ -4052,7 +4055,7 @@ export function useCreateNewSession(params: Readonly<{
                             }, true);
                         } else {
                             launchDialogs.alert(
-                                t(invalidatedLaunchUserAttemptIdRef.current === launchAttempt.attemptId
+                                t(firstMessageReturned
                                     ? 'newSession.initialInputRejectedTitle' : 'common.error'),
                                 postSpawnFollowUpError instanceof Error ? postSpawnFollowUpError.message : t('common.error'),
                             );
