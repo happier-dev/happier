@@ -268,17 +268,31 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         return { enrollment, recipient, encryptedDataKey };
     }
 
-    it.each([false, true])("transitions current run content with legacy duplicate %s and advances the invocation token", async legacyDuplicate => {
+    it.each([
+        ["current", false], ["legacy duplicate", true], ["pressed Automation", false],
+    ] as const)("transitions %s run content and advances the invocation token", async (kind, legacyDuplicate) => {
         const f = await fixture();
+        // A Run pressed for a rented computer belongs to its Automation and keeps only its accepted definition.
+        const automationId = randomUUID();
+        const template = JSON.stringify({ kind: "happier_automation_template_encrypted_v1", payloadCiphertext: "sealed-template" });
+        if (kind === "pressed Automation") {
+            await db.automation.create({ data: { id: automationId, accountId: f.account.id, name: "Rented computer", targetType: "new_session",
+                templateVersion: 1, templateCiphertext: JSON.stringify({ kind: "happier_automation_template_plain_v1", payload: { directory: "/repo", prompt: "Review" } }) } });
+            await db.automationRun.update({ where: { id: f.runId }, data: { originKind: "automation", automationId,
+                automationScopeCaptured: true, causeInvokedByOwner: true, causeKind: "manual", causeOccurredAt: new Date() } });
+        }
         const own = await sealOwnRunKey(f);
         f.directive.runs[0]!.workflow.recipientKeyEnvelopes = [{ recipientAccountId: f.account.id,
             recipientContentPublicKeyFingerprint: own.recipient.bindingFingerprint, encryptedDataKey: own.encryptedDataKey }];
         if (!legacyDuplicate) {
             await db.automationRun.update({ where: { id: f.runId }, data: { executionInputEnvelope: null } });
         }
-        const directive = { ...f.directive, runs: f.directive.runs.map(item => ({
-            ...item, executionInputEnvelope: legacyDuplicate ? item.executionInputEnvelope : null,
-        })) };
+        const directive = { ...f.directive,
+            templates: kind === "pressed Automation"
+                ? [{ automationId, expectedTemplateVersion: 1, templateCiphertext: template, triggerDefinitionEnvelopes: [] }] : [],
+            runs: f.directive.runs.map(item => ({
+                ...item, executionInputEnvelope: legacyDuplicate ? item.executionInputEnvelope : null,
+            })) };
         const result = await inTx(tx => migrateAutomationAccountEncryptionInTx({
             tx, accountId: f.account.id, toMode: "e2ee", directive,
             ownerContentPublicKeyFingerprint: own.recipient.bindingFingerprint,

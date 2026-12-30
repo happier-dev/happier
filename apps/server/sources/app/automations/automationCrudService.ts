@@ -2734,9 +2734,10 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     }
 
     if (isWorkflowRun) {
+        // An accepted Run keeps its whole definition in the accepted snapshot, checked below.
         // An occurrence skipped at admission is settled at once and never has an input.
         const mayLackInput = params.row.workflowCustodyState === "settled"
-            && params.row.workflowAcceptedSnapshotEnvelope === null;
+            || params.content.workflowAcceptedSnapshotEnvelope !== null;
         if (
             params.row.originKind !== "automation"
             || (params.content.executionInputEnvelope === null && !mayLackInput)
