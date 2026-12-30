@@ -20,8 +20,10 @@ import {
     isExecutionRunNotRunningMutationError,
     isExecutionRunMutationCancelled,
     isExecutionRunMutationForbidden,
+    isSessionRunHostAbsentFailure,
     sessionExecutionRunGet,
 } from '@/sync/ops/sessionExecutionRuns';
+import { readRetainedRunSidechainId } from '@/sync/api/session/readRetainedRunSidechainId';
 import {
     useMessage,
     useResolvedSessionMessageRouteId,
@@ -47,6 +49,7 @@ import {
 } from '@/components/sessions/runs/details/resolveDaemonExecutionRunFallback';
 import { resolveExecutionRunGetFailureLoadedState } from '@/components/sessions/runs/details/resolveExecutionRunGetFailureLoadedState';
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
+import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
 import { TranscriptFailureNotice } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import { StructuredResultView } from '@/components/tools/renderers/system/StructuredResultView';
 import { WorkflowReviewValue } from '@/components/workflows/run/WorkflowReviewCard';
@@ -97,6 +100,12 @@ import { useSessionMachineNotShared } from '@/components/sessions/model/useSessi
 import { useSessionBrowserContextRuntimeContext } from '@/components/sessions/browser/sessionBrowserContextRuntime';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import {
+    captureServerCredentialAccountScopeLifetime,
+    readCurrentServerCredentialAccountScopeLifetime,
+    resolveServerCredentialAccountScope,
+} from '@/sync/domains/scope/serverCredentialAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { ExecutionRunPromptSource } from '@/components/tools/shell/permissions/ExecutionRunPromptSource';
@@ -200,7 +209,7 @@ function DetachedRunTranscriptSource(props: Readonly<{
 
 type LoadState =
     | { status: 'loading' }
-    | { status: 'error'; error: string }
+    | { status: 'error'; error: string; retainedTranscript?: { sidechainId: string; addressKey: string; lifetime: ServerAccountScopeLifetime } }
     /** Neither the Run's host nor the loaded transcript has it (agents lab ST "gone", audit B16). */
     | { status: 'gone' }
     | {
@@ -388,6 +397,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         return next;
     }, [props.runId, sessionMessages]);
     const readTranscript = useEventCallback(() => ({ source, sessionMessagesLoaded, transcriptFallback }));
+    const readRunHome = useEventCallback(() => pendingScopeServerId);
 
     // One Run address owns the loaded tree. A load for the address already on
     // screen is a background refresh: it must not replace the loaded surface
@@ -474,6 +484,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             setState({ status: 'loaded', ...openingTranscript, source: 'transcript_fallback' });
             return;
         }
+        const runHome = props.sessionId !== null ? readRunHome() : null;
+        // Start from the opening's credential so a late refusal cannot read as a replacement Account.
+        const transcriptScope = runHome ? readCurrentServerCredentialAccountScopeLifetime(runHome) ?? resolveServerCredentialAccountScope(runHome).then(
+            resolution => resolution.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(resolution) : null,
+        ).catch(() => null) : null;
         const first = await getRun();
         if (!isCurrentRequest()) return;
         const result =
@@ -523,6 +538,21 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 return;
             }
             loadedRunAddressRef.current = null;
+            const error = String(result.error ?? t('runs.runDetails.failedToLoad'));
+            if (isSessionRunHostAbsentFailure(result.errorCode) || result.errorCode === 'execution_run_not_found') {
+                const lifetime = await transcriptScope;
+                if (lifetime?.isCurrent() && isCurrentRequest()) {
+                    const sidechainId = await readRetainedRunSidechainId({
+                        scope: lifetime.scope, sessionId, runId: props.runId, signal: controller.signal,
+                        isCurrent: () => lifetime.isCurrent() && isCurrentRequest(),
+                    });
+                    if (sidechainId && lifetime.isCurrent() && isCurrentRequest()) {
+                        setState({ status: 'error', error, retainedTranscript: { sidechainId, addressKey: runAddressKey, lifetime } });
+                        return;
+                    }
+                }
+                if (!isCurrentRequest()) return;
+            }
             // The host no longer has the Run and the loaded transcript does not hold it either: say
             // so, instead of a generic failure (or the endless spinner of audit B16). Only a loaded
             // transcript can vouch for that; an unloaded one is still a failure to read.
@@ -530,7 +560,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 setState({ status: 'gone' });
                 return;
             }
-            setState({ status: 'error', error: String(result.error ?? t('runs.runDetails.failedToLoad')) });
+            setState({ status: 'error', error });
             return;
         }
         if (!('run' in result)) {
@@ -569,7 +599,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             }
         }
         return result;
-    }, [readWorkspaceRun, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript, setState]);
+    }, [readWorkspaceRun, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readRunHome, readTranscript, setState]);
 
     const readOlderDetachedRun = useEventCallback(async (): Promise<TranscriptOlderPageLoadResult> => {
         const current = latestState.current;
@@ -695,13 +725,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
     }, [hasQualifiedSession, observeRun, onRunActivity, props.sessionId, runActivityMachineId, runActivityServerId]);
 
-    const transcriptToolId = React.useMemo(() => {
-        if (state.status !== 'loaded') return null;
-        return resolveExecutionRunTranscriptToolId({
-            run: state.run,
-            latestToolResult: state.latestToolResult,
-        });
-    }, [state]);
+    const retainedTranscript = state.status === 'error' ? state.retainedTranscript : undefined;
+    const retainedSidechainId = retainedTranscript?.addressKey === runAddressKey && retainedTranscript.lifetime.isCurrent()
+        && areServerAccountScopesEqual(retainedTranscript.lifetime.scope, pendingOutboxScope) ? retainedTranscript.sidechainId : null;
+    const transcriptToolId = state.status === 'loaded' ? resolveExecutionRunTranscriptToolId(state) : retainedSidechainId;
     const transcriptToolRouteId = React.useMemo(() => buildToolCallMessageRouteId({ toolId: transcriptToolId }), [transcriptToolId]);
     const { snapshot: acpCatalog } = useAcpCatalog(pendingOutboxScope);
     const acpCatalogSnapshot = acpCatalog?.catalog.status === 'ready' && !acpCatalog.stale ? acpCatalog.catalog : undefined;
@@ -1431,12 +1458,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             datasetKey={props.sessionId === null ? runAddressKey : runTranscriptDatasetKey}
             messages={runTranscriptMessages}
             metadata={session?.metadata ?? null}
-            interaction={interaction}
+            interaction={deriveReadOnlyTranscriptInteraction(interaction, state.status === 'error')}
             isInitialLoadInFlight={isRunSidechainHydrating}
             loadOlder={props.sessionId === null ? readOlderDetachedRun : loadOlderRunSidechain}
             header={notifyScrolls && notifyChoice ? <View style={{ paddingBottom: theme.space.s12 }}>{notifyChoice}</View> : null}
-            pendingMessages={targetPending.messages}
-            discardedMessages={targetPending.discarded}
+            pendingMessages={state.status === 'loaded' ? targetPending.messages : undefined}
+            discardedMessages={state.status === 'loaded' ? targetPending.discarded : undefined}
             pendingRecipient={executionRunRecipient}
             pendingRunTurnInFlight={targetRunTurnInFlight}
             activity="run"
@@ -1444,6 +1471,15 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         />
     ) : null;
     const hasLoadedRun = state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey;
+    const loadErrorCard = state.status === 'error' ? (
+        <SurfaceStateCard
+            testID="session-run-details-load-error"
+            kind="error"
+            title={t('runs.runDetails.failedToLoad')}
+            diagnosticCode={state.error === t('runs.runDetails.failedToLoad') ? null : state.error}
+            action={{ label: t('surfaceState.tryAgain'), onPress: () => load() }}
+        />
+    ) : null;
     const content = detachedMachineOffline && !hasLoadedRun && state.status !== 'gone' ? (
         <SurfaceStateCard
             testID="session-run-details-offline"
@@ -1482,13 +1518,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         // loader, which re-enters the loading state above — no reconnect
         // subscription, retry timer or second load owner. The failure text may be
         // transport vocabulary, so it is the diagnostic behind Details.
-        <SurfaceStateCard
-            testID="session-run-details-load-error"
-            kind="error"
-            title={t('runs.runDetails.failedToLoad')}
-            diagnosticCode={state.error === t('runs.runDetails.failedToLoad') ? null : state.error}
-            action={{ label: t('surfaceState.tryAgain'), onPress: () => load() }}
-        />
+        chainTranscript ? (
+            <ConversationDetailsFrame>
+                {loadErrorCard}
+                <View style={{ flex: 1, minHeight: 0 }}>{chainTranscript}</View>
+            </ConversationDetailsFrame>
+        ) : loadErrorCard
     ) : (
         <ConversationDetailsFrame composer={conversationFoot}>
                 {props.showInfoCard === false ? null : (

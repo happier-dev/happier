@@ -19,6 +19,7 @@ import {
 import {
     SessionAgentActivityHeadlineV1Schema} from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionMessagesPageV1Schema} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { SessionStoredMessageContentSchema} from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
@@ -505,6 +506,12 @@ beforeEach(async ({ task }) => {
             }
             if (request.path.includes('/messages') || request.path.includes('/pending')) {
                 httpReads.push(request);
+                const byLocalId = '/v2/sessions/s1/messages/by-local-id/';
+                if (request.path.startsWith(byLocalId) && request.method === 'GET') {
+                    const row = sidechainHistory?.messages.find(message =>
+                        message.localId === decodeURIComponent(request.path.slice(byLocalId.length)));
+                    if (row) return Response.json({ message: { ...row, accountActor: null, updatedAt: row.createdAt } });
+                }
                 if (request.path.includes('/messages/by-local-id/')) return Response.json({ error: 'message_not_found' }, { status: 404 });
                 if (request.url.searchParams.get('scope') === 'sidechain' && sidechainHistory) return Response.json(sidechainHistory);
                 if (request.path.includes('/messages') && initialHistoryResponse) return initialHistoryResponse;
@@ -3043,51 +3050,75 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(sentMessages[1]).toMatchObject({ message: 'Then update the index', recipient, requestedAction: { v: 1, kind: 'steer_if_active' } });
     });
 
-    it('hydrates both retained Run turns from the canonical sidechain on a cold open', async () => {
-        recyclerBoundary.measured = true;
-        runState = liveRun({ intent: 'agent', ioMode: 'request_response', turnInFlight: false });
-        const before = getStorage().getState().sessionMessages.s1!;
-        const mainMessagesVersion = before.messagesVersion;
-        const reducerVersion = before.reducerVersion;
-        sidechainHistory = SessionMessagesPageV1Schema.parse({
-            messages: [
-                { role: 'user', text: 'Reply exactly QAC68_INITIAL_OK.' },
-                { role: 'agent', text: 'QAC68_INITIAL_OK' },
-                { role: 'user', text: 'Reply exactly QAC68_CONTINUE_OK.' },
-                { role: 'agent', text: 'QAC68_CONTINUE_OK' },
-            ].map(({ role, text }, index) => ({
-                id: `cold-row-${index}`, seq: index + 6, createdAt: index + 6,
-                sidechainId: runState.sidechainId, messageRole: role,
-                content: { t: 'plain', v: {
-                    role,
-                    content: role === 'user' ? { type: 'text', text } : {
-                        type: 'acp', agentId: 'codex', data: { type: 'message', message: text, sidechainId: runState.sidechainId },
-                    },
-                    isSidechain: true, sidechainId: runState.sidechainId,
-                } },
-            })), hasMore: false, nextBeforeSeq: null,
-        });
-        await mount(); await loaded();
-        await vi.waitFor(() => expect(httpReads.filter(request => request.url.searchParams.get('scope') === 'sidechain'
-            && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1));
-        await vi.waitFor(() => expect(getStorage().getState().sessionMessages.s1?.reducerState?.sidechains.get(runState.sidechainId)
-            ?.map(row => row.text)).toEqual([
-            'Reply exactly QAC68_INITIAL_OK.', 'QAC68_INITIAL_OK', 'Reply exactly QAC68_CONTINUE_OK.', 'QAC68_CONTINUE_OK',
-        ]));
-        expect(getStorage().getState().sessionMessages.s1?.messagesVersion).toBe(mainMessagesVersion);
-        expect(getStorage().getState().sessionMessages.s1?.reducerVersion).toBeGreaterThan(reducerVersion ?? 0);
-        await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
-            expect.objectContaining({ kind: 'user-text', text: 'Reply exactly QAC68_INITIAL_OK.' }),
-            expect.objectContaining({ kind: 'agent-text', text: 'QAC68_INITIAL_OK' }),
-            expect.objectContaining({ kind: 'user-text', text: 'Reply exactly QAC68_CONTINUE_OK.' }),
-            expect.objectContaining({ kind: 'agent-text', text: 'QAC68_CONTINUE_OK' }),
-        ]));
-        expect(screen.getTextContent()).toContain('QAC68_INITIAL_OK');
-        expect(screen.getTextContent()).toContain('QAC68_CONTINUE_OK');
-        expect(screen.findByTestId('session-run-details-pre-marker-state')).toBeNull();
-        expect(httpReads.filter(request => request.url.searchParams.get('scope') === 'sidechain'
-            && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1);
-    });
+    it.each(['reachable', 'unavailable', 'unavailable with another Run’s input'] as const)(
+        'reads only the addressed Run’s retained turns on a cold open with the computer %s', async reachability => {
+            recyclerBoundary.measured = true;
+            runState = liveRun({ intent: 'agent', ioMode: 'request_response', turnInFlight: false });
+            if (reachability !== 'reachable') {
+                getReply = async () => ({ ok: false, errorCode: 'target_unavailable', error: 'Computer unavailable' });
+            }
+            const before = getStorage().getState().sessionMessages.s1!;
+            const mainMessagesVersion = before.messagesVersion;
+            const reducerVersion = before.reducerVersion;
+            sidechainHistory = SessionMessagesPageV1Schema.parse({
+                messages: [
+                    { role: 'user', text: 'Reply exactly QAC68_INITIAL_OK.' },
+                    { role: 'agent', text: 'QAC68_INITIAL_OK' },
+                    { role: 'user', text: 'Reply exactly QAC68_CONTINUE_OK.' },
+                    { role: 'agent', text: 'QAC68_CONTINUE_OK' },
+                ].map(({ role, text }, index) => ({
+                    id: `cold-row-${index}`, seq: index + 6, createdAt: index + 6,
+                    ...(index === 0 ? { localId: 'execution-run-initial:run_1' } : {}),
+                    sidechainId: runState.sidechainId, messageRole: role,
+                    content: { t: 'plain', v: {
+                        role,
+                        content: role === 'user' ? { type: 'text', text } : {
+                            type: 'acp', agentId: 'codex', data: { type: 'message', message: text, sidechainId: runState.sidechainId },
+                        },
+                        isSidechain: true, sidechainId: runState.sidechainId,
+                        ...(index === 0 ? { meta: withParticipantRecipientV1({}, {
+                            kind: 'execution_run', runId: reachability === 'unavailable with another Run’s input' ? 'run_other' : 'run_1',
+                        }) } : {}),
+                    } },
+                })), hasMore: false, nextBeforeSeq: null,
+            });
+            await mount({ serverId });
+            if (reachability === 'reachable') {
+                await loaded();
+            } else {
+                await vi.waitFor(() => expect(httpReads.some(request =>
+                    request.path.endsWith('/by-local-id/execution-run-initial%3Arun_1'))).toBe(true));
+            }
+            if (reachability === 'unavailable with another Run’s input') {
+                await vi.waitFor(() => expect(screen.findByTestId('session-run-details-load-error')).toBeTruthy());
+                expect(httpReads.some(request => request.url.searchParams.get('scope') === 'sidechain')).toBe(false);
+                return;
+            }
+            await vi.waitFor(() => expect(httpReads.filter(request => request.url.searchParams.get('scope') === 'sidechain'
+                && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1));
+            await vi.waitFor(() => expect(getStorage().getState().sessionMessages.s1?.reducerState?.sidechains.get(runState.sidechainId)
+                ?.map(row => row.text)).toEqual([
+                'Reply exactly QAC68_INITIAL_OK.', 'QAC68_INITIAL_OK', 'Reply exactly QAC68_CONTINUE_OK.', 'QAC68_CONTINUE_OK',
+            ]));
+            expect(getStorage().getState().sessionMessages.s1?.messagesVersion).toBe(mainMessagesVersion);
+            expect(getStorage().getState().sessionMessages.s1?.reducerVersion).toBeGreaterThan(reducerVersion ?? 0);
+            await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
+                expect.objectContaining({ kind: 'user-text', text: 'Reply exactly QAC68_INITIAL_OK.' }),
+                expect.objectContaining({ kind: 'agent-text', text: 'QAC68_INITIAL_OK' }),
+                expect.objectContaining({ kind: 'user-text', text: 'Reply exactly QAC68_CONTINUE_OK.' }),
+                expect.objectContaining({ kind: 'agent-text', text: 'QAC68_CONTINUE_OK' }),
+            ]));
+            expect(screen.getTextContent()).toContain('QAC68_INITIAL_OK');
+            expect(screen.getTextContent()).toContain('QAC68_CONTINUE_OK');
+            expect(screen.findByTestId('session-run-details-pre-marker-state')).toBeNull();
+            if (reachability === 'unavailable') {
+                expect(composer()).toHaveLength(0);
+                expect(screen.findAllByType(SessionExecutionRunInfoCard)).toHaveLength(0);
+            }
+            expect(httpReads.filter(request => request.url.searchParams.get('scope') === 'sidechain'
+                && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1);
+        },
+    );
 
     it('refreshes the live Run transcript when the Home saved rows after the opening read', async () => {
         recyclerBoundary.measured = true;

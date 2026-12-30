@@ -9,6 +9,11 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 
+/** Default identity shared by initial input publication and retained transcript reads. */
+export function resolveExecutionRunInitialInputLocalId(runId: string, localInputId?: string): string {
+  return localInputId ?? `execution-run-initial:${runId}`;
+}
+
 export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string, fanoutIndex?: number): string {
   const requestId = actionRequestId.trim();
   const place = fanoutIndex ? `${requestId}:${fanoutIndex}` : requestId;
