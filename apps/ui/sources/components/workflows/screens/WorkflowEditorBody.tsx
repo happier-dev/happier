@@ -443,6 +443,8 @@ export type WorkflowEditorBodyProps = Readonly<{
     highlightedBlockIds?: readonly string[];
     /** The header's quiet **Edit with an agent** (07 §3); absent where the editor cannot offer it. */
     onEditWithAgent?: () => void;
+    /** This workflow's agent chat is open beside it, so its button reads as on. */
+    agentChatOpen?: boolean;
     onChange: (next: WorkflowEditorDraft, label?: string, committed?: boolean) => void;
     onBlockRemoved?: (removal: WorkflowBlockRemoval) => void;
     /** The Host commits the inserted definition, source trigger and placement in one history edit. */
@@ -2114,10 +2116,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 {/* Beside an open pane the band compacts: Edit with an agent keeps its place as its icon. */}
                 {props.onEditWithAgent === undefined ? null : headerCompact ? (
                     <IconButton testID={`${testIDPrefix}-edit-with-agent`} accessibilityLabel={t('workflows.authoring.edit')}
-                        tooltip={t('workflows.authoring.edit')} iconName="sparkle" variant="plain" onPress={props.onEditWithAgent} />
+                        tooltip={t('workflows.authoring.edit')} iconName="sparkle" variant="plain" selected={props.agentChatOpen === true} onPress={props.onEditWithAgent} />
                 ) : (
                     <RoundButton testID={`${testIDPrefix}-edit-with-agent`} display="ghost" title={t('workflows.authoring.edit')}
                         leading={<Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+                        selected={props.agentChatOpen === true} style={props.agentChatOpen === true ? { backgroundColor: theme.colors.surface.selected } : undefined}
                         onPress={props.onEditWithAgent} />
                 )}
                 {menu}
@@ -2179,6 +2182,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                                 tooltip={t('workflows.authoring.edit')}
                                 iconName="sparkle"
                                 variant="plain"
+                                selected={props.agentChatOpen === true}
                                 onPress={props.onEditWithAgent}
                             />
                         ) : (
@@ -2187,6 +2191,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                                 display="inverted"
                                 title={t('workflows.authoring.edit')}
                                 leading={<Icon name="sparkle" size={14} color={theme.colors.text.secondary} />}
+                                selected={props.agentChatOpen === true}
+                                style={props.agentChatOpen === true ? { backgroundColor: theme.colors.surface.selected } : undefined}
                                 onPress={props.onEditWithAgent}
                             />
                         )}

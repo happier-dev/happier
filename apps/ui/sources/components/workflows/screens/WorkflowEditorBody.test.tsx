@@ -1617,6 +1617,12 @@ describe('workflow editor body', () => {
         await header.pressByTestIdAsync('workflow-editor-edit-with-agent');
         expect(onEditWithAgent).toHaveBeenCalledTimes(1);
         expect(header.visibleModals()).toEqual([]);
+        // While that chat stands open its button reads as on.
+        const pressed = (screen: typeof header) => screen.findAll((node) => node.props.testID === 'workflow-editor-edit-with-agent'
+            && node.props.selected === true).length > 0;
+        expect(pressed(header)).toBe(false);
+        const open = await renderBody(harness, { onEditWithAgent, agentChatOpen: true, onSave: () => {}, triggersSummary: 'Manual' });
+        expect(pressed(open)).toBe(true);
     });
     it('can suppress only its title field when a wrapper owns the visible name', async () => {
         const harness = await loadHarness();

@@ -180,7 +180,7 @@ import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/
 import { SIDE_CHAT_RECORD_MISMATCH } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
+import { useSideChat, useSideChatOpenForRecord, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
@@ -702,10 +702,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const authoringSourceKey = String(sourceGenerationRef.current);
     const sideChat = useSideChat();
     const executeSideChatAction = React.useMemo(() => createFrontDoorActionExecute(), []);
-    const selectedRecordSession = useSideChatRecordSession(sideChat,
-        editableDefinitionId !== null && activeAccountScope && focusedAccountScope
-            && areServerAccountScopesEqual(activeAccountScope, focusedAccountScope)
-            ? workflowSideChatRecord(editableDefinitionId) : null);
+    const sideChatRecord = editableDefinitionId !== null && activeAccountScope && focusedAccountScope
+        && areServerAccountScopesEqual(activeAccountScope, focusedAccountScope)
+        ? workflowSideChatRecord(editableDefinitionId) : null;
+    const selectedRecordSession = useSideChatRecordSession(sideChat, sideChatRecord);
+    const agentChatOpen = useSideChatOpenForRecord(sideChat, sideChatRecord);
     const [agentSession, setAgentSession] = React.useState<Readonly<{ sessionId: string; serverId: string; scopeKey: string | null; definitionId: string; sourceKey: string }> | null>(null);
     const locallyCreatedSession = agentSession?.scopeKey === accountScopeKey && agentSession.sourceKey === authoringSourceKey
         && agentSession.definitionId === editableDefinitionId ? agentSession : null;
@@ -3588,7 +3589,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 onBlockRemoved={onBlockRemoved}
                 focusNameOnMount={newSource !== null && (catalogSeed !== undefined || newSource.exampleKey !== undefined)}
                 documentPresentation={documentPresentation}
-                {...(!canEditDefinition || saved === null || !detailsPaneAvailable ? {} : { onEditWithAgent: editWithAgent })}
+                {...(!canEditDefinition || saved === null || !detailsPaneAvailable ? {} : { onEditWithAgent: editWithAgent, agentChatOpen })}
                 debugRun={debugRun}
                 {...(debugRunSeed === null ? {} : {
                     onSelectDebugOccurrence: selectDebugOccurrence,

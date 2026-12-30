@@ -572,9 +572,10 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 ? { ...draft, frame: { ...draft.frame, zOrder: raised.zOrder } } : draft);
         }
     });
+    const draftRecordRef = activeDraft?.seed.recordRef ?? null;
     const value = React.useMemo(() => lifetime && presentation ? {
-        serverId: lifetime.scope.serverId, presentation, open, openDraft, resumeDraft, toggleSwitcher,
-    } : null, [lifetime, presentation, open, openDraft, resumeDraft, toggleSwitcher]);
+        serverId: lifetime.scope.serverId, presentation, draftRecordRef, open, openDraft, resumeDraft, toggleSwitcher,
+    } : null, [lifetime, presentation, draftRecordRef, open, openDraft, resumeDraft, toggleSwitcher]);
     const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => (
         lifetime ? openDraft(lifetime.scope, {
             params: { draftId: options.draftId },

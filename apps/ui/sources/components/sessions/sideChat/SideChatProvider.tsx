@@ -11,6 +11,8 @@ export type SideChatTarget = SessionAddress;
 type SideChatControls = Readonly<{
     serverId: string;
     presentation?: SideChatPresentation;
+    /** The record the open, unsent chat was opened for. */
+    draftRecordRef?: CurrentUiContextRecordRef | null;
     open(target: SideChatTarget, recordRef?: CurrentUiContextRecordRef, isCurrent?: () => boolean): Promise<SideChatOpenResult>;
     openDraft(scope: ServerAccountScope, input: Readonly<{
         params: NewSessionHostParams;
@@ -50,4 +52,11 @@ export function useSideChatRecordSession(sideChat: SideChatControls | null, reco
         read,
         readNoRecordSession,
     );
+}
+
+/** Whether this record has a chat open, sent or not. */
+export function useSideChatOpenForRecord(sideChat: SideChatControls | null, record: CurrentUiContextRecordRef | null): boolean {
+    const session = useSideChatRecordSession(sideChat, record);
+    const draft = sideChat?.draftRecordRef;
+    return session !== null || Boolean(record && draft && draft.kind === record.kind && draft.id === record.id);
 }

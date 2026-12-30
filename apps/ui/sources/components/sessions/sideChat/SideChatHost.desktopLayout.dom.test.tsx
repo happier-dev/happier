@@ -74,7 +74,7 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 }));
 
 import { SideChatHost } from './SideChatHost';
-import { SideChatContext, useSideChatRecordSession } from './SideChatProvider';
+import { SideChatContext, useSideChatOpenForRecord, useSideChatRecordSession } from './SideChatProvider';
 import { SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
 import { serverAccountScopedStorageKey } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -179,7 +179,13 @@ async function renderDesktopHost(children: React.ReactNode) {
 describe('SideChatHost on a desktop window', () => {
   it('hands the unsaved Document pin to the new Session', async () => {
     let context: React.ContextType<typeof SideChatContext> = null;
-    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    const open: Record<string, boolean> = {};
+    function CaptureContext() {
+      context = React.useContext(SideChatContext);
+      open.notes = useSideChatOpenForRecord(context, { kind: 'artifact', id: 'release-notes' });
+      open.other = useSideChatOpenForRecord(context, { kind: 'artifact', id: 'other' });
+      return null;
+    }
     getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
     const host = await renderDesktopHost(<CaptureContext />);
     const draftPin = { kind: 'artifact', id: 'release-notes' };
@@ -190,11 +196,15 @@ describe('SideChatHost on a desktop window', () => {
         await vi.dynamicImportSettled();
       });
       expect(composer()?.getAttribute('data-record-kind')).toBe('artifact');
+      expect(open).toEqual({ notes: true, other: false });
       await act(async () => namedButton(composer()!, 'First send').click());
       expect(context!.presentation!.read()).toEqual([expect.objectContaining({
         address: { serverId: scope.serverId, sessionId: 'created' },
         recordRef: { kind: 'artifact', id: 'release-notes' },
       })]);
+      expect(open).toEqual({ notes: true, other: false });
+      await act(async () => { context!.presentation!.close('created'); });
+      expect(open).toEqual({ notes: false, other: false });
     } finally { await host.dispose(); }
   });
 
