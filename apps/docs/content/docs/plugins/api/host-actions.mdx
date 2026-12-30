@@ -2667,6 +2667,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `boardId` (text): Board id — Optional; must match the intent target when supplied.
 - `intent` (json, required): Board intent — Use kind create, delete, update, add_items, remove_item, set_positions, board_inputs &#123;boardId, bindings, paths?&#125; to set Board-wide widget bindings, or board_inputs_reset &#123;boardId, paths?&#125; to reset them. References include kind and qualifiedId &#123;serverId, id&#125;.
+- `expectedPages` (json): Expected pages
 
 ## `boards.list`
 
@@ -10910,6 +10911,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Input guidance**
 
 - `intent` (json, required): Customization intent — Use move, move_to (sectionId, position: anchorId and before/after placement), reorder, visibility, frameStyle (card/plain/null), setup_visibility (stepId, hidden), restore_setup, reset, widget_add (instance, optional size, position and destination groupId), widget_remove (instanceId), widget_rename (instanceId, optional displayName), widget_inputs (instanceId, bindings) or widget_size (instanceId, declared size). Shared item intents include group_create, group_add, group_ungroup, group_set, group_inputs, remove, rename, size, width, frame, inputs, inputs_reset and move (instanceId, toIndex, optional groupId; null moves out). move_to preserves concurrent additions. Read the current layout first; reorder lists all sections returned by that read.
+- `expectedPages` (json): Expected pages
 
 ## `home.identity.connections.create`
 
@@ -33769,6 +33771,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `automationId` (text, required): Saved Workflow trigger set — Use automationId from workflow.trigger.list. Admits a manual occurrence of that retained Workflow without editing or converting it.
 - `idempotencyKey` (text): Manual occurrence identity — Reuse the same key only to reconcile this same requested occurrence after an uncertain response.
+- `checkTriggerId` (text): Check trigger id
 - `scheduledSocialPostId` (text): Scheduled social post id
 - `scheduledSocialDraftRevision` (integer): Scheduled social draft revision
 

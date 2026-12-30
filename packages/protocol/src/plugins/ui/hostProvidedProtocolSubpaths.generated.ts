@@ -3819,6 +3819,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/widgets/widgetLayoutFragmentArtifactV1',
     '@happier-dev/protocol/widgets/widgetLayoutFragmentV1',
     '@happier-dev/protocol/widgets/widgetLayoutItemV1',
+    '@happier-dev/protocol/widgets/widgetPageChangeV1',
     '@happier-dev/protocol/widgets/widgetPresentationV1',
     '@happier-dev/protocol/widgets/widgetPublicProfileAdmissionV1',
     '@happier-dev/protocol/widgets/widgetPublicSnapshotPreparationV1',

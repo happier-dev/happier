@@ -865,6 +865,7 @@ export type WorkflowsActionInputById = {
     readonly "workflow.trigger.run_now": {
         automationId: string;
         idempotencyKey?: string | undefined;
+        checkTriggerId?: string | undefined;
         scheduledSocialPostId?: string | undefined;
         scheduledSocialDraftRevision?: number | undefined;
     };
