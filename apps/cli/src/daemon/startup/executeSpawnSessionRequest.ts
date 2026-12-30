@@ -1139,7 +1139,7 @@ export async function executeSpawnSessionRequest(
                             connectedServices: poolConnectedServices, lease: appliedPluginRuntimeLease, homeDomainAction, privateLabelOpen,
                             directory, agentId: catalogAgentId, agentTargetKey: buildBackendTargetKeyV2(effectiveBackendTargetV2),
                             executionMachineId: options.machineId, signal: params.signal });
-                        if (!poolRef) {
+                        if (nativePoolTarget) {
                             // Persist the native model separately from the Team binding that pays for this start.
                             const { agentTargetKey, modelId } = poolTeamLaunch.modelSelection.ref;
                             modelSelection = { v: 2, updatedAt: modelSelection?.updatedAt ?? poolTeamLaunch.modelSelection.updatedAt,

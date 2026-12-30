@@ -91,7 +91,8 @@ import { logger } from '@/ui/logger';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerOpenResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
-import { buildMachineResumeRequest } from '@/session/services/requestInactiveSessionResume';
+import { buildMachineResumeRequest, requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { PRIVATE_SPAWN_SESSION_RPC_METHODS, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
 import { buildPluginHostSessionRuntimeOptions, buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -900,6 +901,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               expect(readSessionModelRefProviderConnectionId(launch.modelSelection!.ref)).toBeNull();
               expect(savedRef).toMatchObject({ modelId: offered.descriptor.id });
               expect(readSessionModelRefProviderConnectionId(savedRef!)).toBeNull();
+              if (acceptedTeamBinding?.resourceId) expect(savedRef).toMatchObject({ source: 'native' });
             } else {
               const choice = ownPool === 'gateway' ? { providerConnectionId: 'run-gateway' } : { source: 'connected_account', purpose: ownPoolPurpose };
               expect(launch.modelSelection?.ref).toMatchObject(choice);
@@ -1413,8 +1415,12 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
                   credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', values: { scopes: [] } } } });
             const ownGroup = await db.connectedServiceAuthGroup.create({ data: { accountId: recipient.id, servicePluginId: service.pluginId,
               serviceLocalId: service.localId, ...digests, groupId: 'own-pool', policyJson: '{}' } });
-            await db.connectedServiceAuthGroupMember.create({ data: { groupDbId: ownGroup.id, accountId: recipient.id, ...digests,
-              credentialId: ownCredential.id, qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(ownAccount), priority: 0 } });
+            const addOwnedMember = () => db.connectedServiceAuthGroupMember.create({ data: {
+              groupDbId: ownGroup.id, accountId: recipient.id, ...digests,
+              credentialId: ownCredential.id, qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(ownAccount), priority: 0,
+            } });
+            const sharedOnly = bundledAgent === 'pi' && accountMode === 'plain';
+            if (!sharedOnly) await addOwnedMember();
             const borrowedMember = await db.connectedServiceAuthGroupMember.create({ data: { groupDbId: ownGroup.id,
               accountId: recipient.id, ...digests, teamCredentialResourceId: resource.id, priority: 1 } });
             const makeActive = async (member: 'own' | 'borrowed') => { borrowedActive = member === 'borrowed'; await db.connectedServiceAuthGroup.update({ where: { id: ownGroup.id },
@@ -1424,15 +1430,18 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             const poolStart = { directory, machineId: worker.machineId, permissionMode: 'default' as const,
               agentTarget,
               connectedServices: ownPoolServices,
-              ...(!bundledAgent ? { modelSelection: explicitPoolSelection } : {}) };
+              ...(!bundledAgent || bundledAgent === 'codex' ? { modelSelection: explicitPoolSelection } : {}) };
             /** The Home's record of the shared account this Session runs on. */
             const savedAccount = async () => (await db.sessionTeamCredentialBinding.findMany({ where: { sessionId } }))
               .map(row => ({ slotKind: row.slotKind, resourceId: row.resourceId }));
             const borrowed = [{ slotKind: 'provider_model:brokered', resourceId: resource.id }];
-            const launchPool = async (start: Partial<SpawnSessionOptions> = {}) => {
+            const stopPoolRunner = async () => {
               await closePublisher?.(); closePublisher = undefined;
               await closeControlledRunner(); await Promise.all(exitTasks); tracked.clear();
               runner = undefined; os.runner = runControlledRunner;
+            };
+            const launchPool = async (start: Partial<SpawnSessionOptions> = {}) => {
+              await stopPoolRunner();
               const result = await spawnSession({ ...poolStart, ...(sessionId ? { existingSessionId: sessionId }
                 : { sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'own-pool' }) }), ...start });
               await runner;
@@ -1450,10 +1459,52 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             if (!bundledAgent) expect(requests).toEqual([{ model: 'gpt-5.6-luna', input: 'TEAM_POOL_NATIVE_PROMPT' }]);
 
             phase = 'own-pool:reopen';
-            await launched();
+            if (bundledAgent && accountMode === 'plain') {
+              await stopPoolRunner();
+              await db.machine.update({ where: { id: worker.machineId }, data: {
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+                operationProtocolCapabilitiesRevision: { increment: 1 },
+              } });
+              const localId = crypto.randomUUID();
+              const sent = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`, payload: {
+                localId, targetMachineId: worker.machineId, requestedAction: { v: 1, kind: 'send_now' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'TEAM_POOL_RESTART_PROMPT' } } },
+              } });
+              expect(sent.statusCode, sent.body).toBe(200);
+              const accepted = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+              expect(accepted).toMatchObject({ active: false, pendingActivationStatus: 'waiting', pendingActivationRequestId: localId });
+              let reopened: Awaited<ReturnType<typeof spawnSession>> | undefined;
+              const activation = await activatePendingInactiveSession({
+                credentials, machineId: worker.machineId, sessionId, requestId: localId, pendingVersion: accepted.pendingVersion,
+                spawnSessionForInternalResume: async options => {
+                  reopened = await spawnSession(options);
+                  return reopened;
+                },
+              });
+              expect(activation, JSON.stringify(reopened)).toEqual({ status: 'activated' });
+              expect(reopened).toMatchObject({ type: 'success', sessionId });
+              expect(runner).toBeDefined();
+              await expect(runner).resolves.toBeUndefined();
+            } else if (bundledAgent) {
+              await stopPoolRunner();
+              const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId });
+              if (!rawSession) throw new Error('Missing committed Session');
+              const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: accountMode });
+              if (!metadata) throw new Error('Missing committed Session metadata');
+              const resumed = await requestInactiveSessionResume({
+                credentials, sessionId, requestId: crypto.randomUUID(), rawSession, metadata,
+                executionAuthority: 'present_user', spawnSession,
+              });
+              expect(resumed, JSON.stringify(resumed)).toEqual({ ok: true });
+              expect(runner).toBeDefined();
+              await expect(runner).resolves.toBeUndefined();
+            } else {
+              await launched();
+            }
             if (!bundledAgent) expect(requests).toHaveLength(2);
             expect(await savedAccount()).toEqual(borrowed);
             if (bundledAgent) {
+              if (sharedOnly) await addOwnedMember();
               phase = 'own-pool:requested-switch';
               const selector = { serviceId: service, groupId: 'own-pool' };
               const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
@@ -2017,7 +2068,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'native'));
   for (const agent of ['codex', 'claude', 'pi'] as const) {
     for (const accountMode of ['plain', 'e2ee'] as const) {
-      it(`hands the active Team account to the ${agent} Session process without a model choice, then switches to and reopens on the owned account for a ${accountMode} Account`,
+      it(`starts and reopens a ${agent} Session on the shared account in a pool before switching to an owned account for a ${accountMode} Account`,
         ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'native', agent, accountMode));
     }
   }
