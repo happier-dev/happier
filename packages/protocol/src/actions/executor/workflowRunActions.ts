@@ -308,6 +308,13 @@ function normalizeProjectTargetForComparison(target: NonNullable<WorkflowMachine
   };
 }
 
+/** A start may name only the computer and the folder. Its Run also saved the Workspace admission found for them. */
+function isAcceptedProjectPlace(requested: ReturnType<typeof normalizeProjectTargetForComparison>, accepted: typeof requested): boolean {
+  return requested !== null && accepted !== null
+    && requested.machineId === accepted.machineId && requested.directory === accepted.directory
+    && (requested.workspaceRefId === undefined || requested.workspaceRefId === accepted.workspaceRefId);
+}
+
 async function admitRunTriageSubject(input: NonNullable<WorkflowActionExecuteArgs<'workflow.run.start'>['input']['subject']>,
   context: ActionExecutorContext, hasRequesterPress: boolean): Promise<TriageEntryRefV1> {
   const action = parseQualifiedPluginActionId(PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS.reobserve);
@@ -1991,8 +1998,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         || !sameStrictJsonValue(existing.accepted.origin.discussion ? { kind: 'discussion',
           discussion: existing.accepted.origin.discussion.discussion, addressingMessageId: existing.accepted.origin.discussion.messageId } : undefined, requestedDiscussion)
         || existing.accepted.resultDelivery?.kind !== resultDelivery?.kind
-        || !normalizedExpectedTarget
-        || !sameStrictJsonValue(acceptedProjectTarget, normalizedExpectedTarget)) {
+        || !isAcceptedProjectPlace(normalizedExpectedTarget, acceptedProjectTarget)) {
         throw workflowError('currentness_conflict');
       }
       if (requestedDiscussion && !sameStrictJsonValue(existing.accepted.origin.discussion, await resolveDiscussion())) {
@@ -3225,7 +3231,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : source.kind === 'repo' && earlier.kind === 'repo' && source.workflow === earlier.workflow
         && earlierProject !== undefined
         && (project.workspaceRefId !== undefined ? project.workspaceRefId === earlierProject.workspaceRefId
-          : sameStrictJsonValue(normalizeProjectTargetForComparison(project, deps.normalizeAbsolutePath),
+          : isAcceptedProjectPlace(normalizeProjectTargetForComparison(project, deps.normalizeAbsolutePath),
             normalizeProjectTargetForComparison(earlierProject, deps.normalizeAbsolutePath)));
     if (!sameSuite || prior.accepted.definition.purpose !== 'suite'
       || !isTerminalAutomationRunStateV3(prior.snapshot.run.state)) throw workflowError('invalid_input');

@@ -5565,6 +5565,8 @@ it.each([
   ['retained failures', undefined, ['setup-step', 'first', 'cleanup']],
   // The App sends the reviewed steps themselves, bound to the saved suite they come from.
   ['retained failures of an App start', undefined, ['setup-step', 'first', 'cleanup']],
+  // CI names only the computer and the folder. The first Run saved the Workspace found for them.
+  ['retained failures of a repository suite', undefined, ['setup-step', 'first', 'cleanup']],
   ['explicit', { kind: 'exact', tests: [{ blockId: 'second' }] }, ['setup-step', 'second', 'cleanup']],
   ['loop row', { kind: 'exact', tests: [{ blockId: 'second', scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }] }] },
     ['setup-step', 'second', 'cleanup']],
@@ -5594,14 +5596,20 @@ it.each([
   const saved = structuredClone(definition);
   let currentDefinition = definition;
   const retainedFailures = testSelection === undefined;
-  const source = () => scenario === 'retained failures of an App start'
+  const workflow = 'repo:.happier/workflows/suite.yaml';
+  const fromRepository = scenario === 'retained failures of a repository suite';
+  const source = () => fromRepository ? { kind: 'repo', workflow } : scenario === 'retained failures of an App start'
     ? { kind: 'inline', sourceArtifactId: definitionId, definition: currentDefinition } : { kind: 'saved', definitionId, revision };
   const nextRunId = randomUUID();
   const next = createWorkflowRunStorageTestkit({ runId: nextRunId, machineId, origin: { kind: 'direct' } });
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
   const prepareWorkspace = vi.fn(async () => ({ ok: true as const,
-    workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }));
-  const admitProjectWorkspace = vi.fn(async () => ({ ok: true as const, prepareWorkspace }));
+    workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory,
+      ...(fromRepository ? { workspaceRefId: 'suite-checkout' } : {}) } } }));
+  const admitProjectWorkspace = vi.fn(async () => ({ ok: true as const, prepareWorkspace,
+    ...(fromRepository ? { openRepository: async () => ({ get: async () => ({ workflow, path: '.happier/workflows/suite.yaml',
+      digest: 'a'.repeat(64), consent: 'trusted' as const, yaml: 'suite',
+      document: { kind: 'happier.workflow' as const, version: 1 as const, definition: currentDefinition } }) }) } : {}) }));
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => accountId, storage: { execute: async (operation, options) =>
       await (operation.runId === nextRunId ? next : storage).execute(operation, options) },

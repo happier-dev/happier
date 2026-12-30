@@ -18,9 +18,12 @@ result using the same Actions as an explicit Run.
 - An online Happier Machine with the repository checked out at the Project
   directory you will target. Its Agent and model credentials must be ready.
 - An [API Token](/security/api-tokens) allowed to start and read Workflow Runs on
-  that Machine. For an E2EE Account, create a full-access token with **Encryption access** and
-  keep the complete `hapc_v1` credential. Workflow Action commands use the
+  that Machine. For an E2EE Account, keep the complete
+  `hapc_v1` credential. A **Limited** token is enough; a full-access token needs
+  **Encryption access**. Workflow Action commands use the
   in-process SDK transport; they do not start an interactive CLI session.
+- The Project opened once on that Machine through **Projects** → **Open Project**,
+  so its directory can be found without a Workspace ID.
 - The Home URL, Machine ID, absolute Project directory, and a fresh UUID for
   each intentional Run. Retain that UUID with the CI job so a retry can reuse it.
 
@@ -28,6 +31,18 @@ Choose the token's grant and the Actions' **External API & SDK** settings before
 running CI. An **Ask first** setting needs a person to approve; a token does not
 bypass it. See [API Tokens](/security/api-tokens#choose-what-automation-and-plugins-may-do)
 for access and approval controls.
+
+A **Limited** token needs these Actions, chosen under **Create token** →
+**Limited** → **Actions** → **Custom selection**, and the Machine it may use:
+
+| For | Actions |
+| --- | --- |
+| Every Run | `workflow.run.start`, `workflow.run.wait`, `workflow.run.get`, `workflow.run.invocations.list` |
+| Command steps | `machines.command.run` |
+| Browser steps | `browser.view.open`, `browser.automation.check`, and `browser.requestRules.set` when a test prepares answers |
+
+If your settings ask first for one of these Actions and nobody can answer, the
+step ends **Not set up** and names that Action.
 
 Set a permission on every Agent step. A Run started with an API Token can't read
 your personal defaults. A Session step without a permission therefore starts with
@@ -60,33 +75,116 @@ and `HAPPIER_RUN_ID` variables for this job. Do not echo the token, put it in a
 URL, or enable shell tracing. Keep result files private too: they can contain
 project content.
 
+Save this script with your CI job, for example as `happier-workflow.sh`:
+
 ```bash
+#!/usr/bin/env bash
 set +x
-set -eu
+set -u
 umask 077
 
-hdev workflow run start \
-  --run-id "$HAPPIER_RUN_ID" \
-  --source-json '{"kind":"repo","workflow":"repo:.happier/workflows/ci.yaml"}' \
-  --machine-id "$HAPPIER_MACHINE_ID" \
-  --project-directory "$HAPPIER_PROJECT_DIRECTORY" \
-  --json > workflow-start.json
-jq -e '.ok == true' workflow-start.json > /dev/null
+# Run in a private job directory. Inject HAPPIER_TOKEN using the CI secret store.
+# Set HAPPIER_SERVER_URL, HAPPIER_MACHINE_ID and HAPPIER_PROJECT_DIRECTORY.
+# Allocate one UUID for HAPPIER_RUN_ID and keep it when retrying a lost response.
+result=workflow-result.json
+run=${HAPPIER_RUN_ID:?Set HAPPIER_RUN_ID}
+machine=${HAPPIER_MACHINE_ID:?Set HAPPIER_MACHINE_ID}
+directory=${HAPPIER_PROJECT_DIRECTORY:?Set HAPPIER_PROJECT_DIRECTORY}
+source=${HAPPIER_WORKFLOW_SOURCE:-repo:.happier/workflows/ci.yaml}
+selection=()
+if [[ -n ${HAPPIER_TEST_SELECTION_JSON:-} ]]; then
+  selection=(--test-selection-json "$HAPPIER_TEST_SELECTION_JSON")
+fi
 
-hdev workflow run wait \
-  --run-id "$HAPPIER_RUN_ID" \
+finish() {
+  printf 'Happier Run %s: %s (%s)\n' "$run" "$2" "$result"
+  exit "$1"
+}
+
+source_json=${HAPPIER_WORKFLOW_SOURCE_JSON:-}
+if [[ -z "$source_json" ]]; then
+  source_json=$(jq -nc --arg workflow "$source" '{kind:"repo",$workflow}')
+fi
+if ! jq -e 'type == "object"' <<< "$source_json" >/dev/null 2>&1; then
+  printf '%s\n' '{"ok":false,"error":{"code":"could_not_encode_source"}}' > "$result"
+  finish 20 "start refused"
+fi
+
+hdev workflow run start --run-id "$run" --source-json "$source_json" \
+  --machine-id "$machine" --project-directory "$directory" \
+  "${selection[@]}" --json > workflow-start.json 2> workflow-start.stderr
+if ! jq -e 'type == "object"' workflow-start.json >/dev/null 2>&1; then
+  printf '%s\n' '{"ok":false,"error":{"code":"missing_start_response"}}' > "$result"
+  finish 20 "start response unavailable"
+fi
+
+cp workflow-start.json "$result" || finish 25 "could not save the start response"
+if jq -e '.data.kind == "approval_request_created" or .error.code == "approval_required"' "$result" >/dev/null; then
+  finish 24 "needs a person"
+fi
+if ! jq -e '.ok == true and (.data.run.id == $run or .data.run.runId == $run)' --arg run "$run" "$result" >/dev/null; then
+  code=$(jq -r '.error.code // "run_not_admitted"' "$result")
+  finish 20 "start refused [$code]"
+fi
+
+hdev workflow run wait --run-id "$run" --machine-id "$machine" \
   --conditions-json '["terminal","attention","paused"]' \
-  --machine-id "$HAPPIER_MACHINE_ID" \
-  --json > workflow-wait.json
-jq -e '.ok == true and .data.observation == "terminal" and .data.run.state == "succeeded"' \
-  workflow-wait.json > /dev/null
+  --json > workflow-wait.json 2> workflow-wait.stderr
+hdev workflow run get --run-id "$run" --machine-id "$machine" \
+  --json > workflow-get.json 2> workflow-get.stderr
 
-hdev workflow run get \
-  --run-id "$HAPPIER_RUN_ID" \
-  --machine-id "$HAPPIER_MACHINE_ID" \
-  --json > workflow-result.json
-jq -e '.ok == true' workflow-result.json > /dev/null
+if ! jq -s '.' workflow-wait.json workflow-get.json >/dev/null 2>&1; then
+  finish 25 "could not read the Run result"
+fi
+if ! jq -en --slurpfile wait workflow-wait.json --slurpfile get workflow-get.json \
+  --slurpfile start workflow-start.json \
+  '{start:$start[0],wait:$wait[0],get:$get[0]}' > workflow-collected.json; then
+  finish 25 "could not save the Run result"
+fi
+mv workflow-collected.json "$result" || finish 25 "could not save the Run result"
+
+if ! jq -e '.wait.ok == true and .get.ok == true' "$result" >/dev/null; then
+  finish 25 "could not observe the Run"
+fi
+observation=$(jq -r '.wait.data.observation' "$result")
+state=$(jq -r '.wait.data.run.state' "$result")
+reason=$(jq -r '.wait.data.run.errorCode // .wait.data.run.skippedReason // ""' "$result")
+case "$observation/$state/$reason" in
+  terminal/succeeded/*) finish 0 "passed" ;;
+  */*/workflow_tests_failed) finish 21 "tests failed" ;;
+  */*/workflow_not_set_up)
+    hdev workflow run invocations list --run-id "$run" --machine-id "$machine" \
+      --include-content --json > workflow-invocations.json 2> workflow-invocations.stderr
+    if jq -e --slurpfile invocations workflow-invocations.json \
+      '.invocations = $invocations[0]' "$result" > workflow-collected.json; then
+      mv workflow-collected.json "$result" || finish 25 "could not save the Run invocations"
+    fi
+    action=$(jq -r 'first(.invocations.data.invocationDetails[]?.progress.reason |
+      select(.code == "approval_requester_unavailable") |
+      .failureCause.phase | strings) // empty' "$result")
+    if [[ -n "$action" ]]; then
+      finish 22 "needs approval for $action [approval_requester_unavailable]"
+    fi
+    finish 22 "not set up"
+    ;;
+  */*/no_matching_tests) finish 23 "no matching tests" ;;
+  needs_attention/*/*|paused/*/*) finish 24 "needs a person" ;;
+  *) finish 25 "ended without a pass [$observation/$state${reason:+/$reason}]" ;;
+esac
 ```
+
+The script prints one line and leaves the full answer in `workflow-result.json`,
+also when the start is refused. Its exit code tells CI what happened:
+
+| Exit code | Meaning | What to do |
+| --- | --- | --- |
+| `0` | The Run succeeded | Nothing |
+| `20` | The start was refused | Read the code in the printed line. No confirmed Run |
+| `21` | A test failed | Open the Run to see which one |
+| `22` | The test couldn't be set up, so it says nothing about your app | Fix the setup, Machine or approval it names |
+| `23` | No test matched the selection | Check the changed files or the chosen tests |
+| `24` | The Run needs a person | Approve or answer it in Happier |
+| `25` | The Run ended another way, or its result couldn't be read | Open the Run before starting another |
 
 The Project directory selects the execution workspace; `source.workflow` names a
 `repo:.happier/workflows/<name>.yaml` (or `.yml`) file within it. Add `--inputs-json` with values keyed by the Workflow's declared input
@@ -97,9 +195,29 @@ source and a Machine target containing the Project. CI can invoke the same Actio
 In the CLI JSON envelope, the Run is under `.data.run` and its selected final
 value, when the Workflow produces one, is under `.data.result`. SDK Action
 results expose `run` and `result` directly. A successful start confirms admission,
-not completion. The example explicitly checks for a successful terminal Run;
-attention, pause, failure, or an observation timeout must not mark CI successful.
+not completion. Only exit code `0` is a pass.
 Waiting observes the existing Run and does not cancel it when CI stops waiting.
+
+## Run a test suite
+
+Point `HAPPIER_WORKFLOW_SOURCE` at a suite the same way as at any other
+Workflow. To run only some of its tests, set `HAPPIER_TEST_SELECTION_JSON`:
+
+```bash
+# Only the tests that failed in an earlier Run
+export HAPPIER_TEST_SELECTION_JSON='{"kind":"failed_in_run","runId":"<run-uuid>"}'
+
+# Only the tests whose paths match the files this commit changed
+export HAPPIER_TEST_SELECTION_JSON="$(git diff --name-only -z "$BASE_COMMIT" HEAD |
+  jq -Rsc '{kind: "changed_files", complete: true, paths: (split("\u0000") | map(select(. != "")))}')"
+```
+
+Two settings in a suite's definition decide what follows a result:
+
+| Setting | When you leave it out |
+| --- | --- |
+| `pullRequests` | A suite started for a GitHub pull request sets a status there, and comments when something fails. Use `status: false` or `comment: 'off'` to stop either |
+| `automaticLocatorRepair` | After a red Run, Happier looks for a repair to a control it no longer finds and proposes it for review. Use `false` to stop it. Runs started with an API Token or for a fork never start this search |
 
 ## Retry or investigate
 
