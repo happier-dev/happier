@@ -13,7 +13,8 @@ import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVis
 import { t } from '@/text';
 
 import { discussionWaitingSessionName } from './discussionSessionLabel';
-import { projectDiscussionMessageReferences, readDiscussionMessagePreview, readDiscussionQuotedAnswer, resolveDiscussionMessageSpeakerLabel } from './discussionTimelineProjection';
+import { projectDiscussionMessageReferences, readDiscussionMessagePreview, readDiscussionQuotedAnswer, resolveDiscussionMessageSpeakerKind,
+    resolveDiscussionMessageSpeakerLabel } from './discussionTimelineProjection';
 
 export type DiscussionRowLabels = Readonly<{
     you: string;
@@ -82,6 +83,11 @@ export function buildDiscussionRowSubtitle(input: Readonly<{
     ].filter((value) => value.length > 0);
 }
 
+/** An outside sender's message is posted by the viewer's Account when the connection is theirs; it is still not the viewer speaking. */
+function isLatestSpeakerViewer({ latestMessage }: DiscussionOpenedSummaryV1, viewerAccountId: string): boolean {
+    return latestMessage.authorAccountId === viewerAccountId && resolveDiscussionMessageSpeakerKind(latestMessage) === 'person';
+}
+
 /** Who wrote last; null for an Agent this device can't name, whose words then stand alone instead of behind a kind word. */
 function readLatestSpeakerName(discussion: DiscussionOpenedSummaryV1, sessionName: (sessionId: string) => string | null = () => null): string | null {
     const producer = discussion.latestMessage.producerV1;
@@ -127,8 +133,7 @@ export function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerA
     if (text === null) return null;
     const author = quoted && !quoted.remark
         ? sessionName?.(quoted.sessionId) ?? null
-        : discussion.latestMessage.producerV1 === null
-        && discussion.latestMessage.authorAccountId === viewerAccountId
+        : isLatestSpeakerViewer(discussion, viewerAccountId)
         ? discussionRowLabels.you
         : readLatestSpeakerName(discussion, sessionName);
     return author ? `${author}: ${text}` : text;
@@ -142,8 +147,7 @@ export function readConversationLine(discussion: DiscussionOpenedSummaryV1, conv
 export function readDiscussionRowSubtitle(discussion: DiscussionOpenedSummaryV1, viewerAccountId: string): readonly string[] {
     return buildDiscussionRowSubtitle({
         latestAuthor: readLatestSpeakerName(discussion),
-        latestIsViewer: discussion.latestMessage.producerV1 === null
-            && discussion.latestMessage.authorAccountId === viewerAccountId,
+        latestIsViewer: isLatestSpeakerViewer(discussion, viewerAccountId),
         producedByAgent: discussion.latestMessage.producerV1?.kind === 'agent',
         messageCount: discussion.messageSeq,
         labels: discussionRowLabels,

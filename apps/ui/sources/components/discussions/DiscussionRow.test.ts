@@ -110,6 +110,39 @@ describe('DiscussionRow presentation', () => {
         expect(screen.findByTestId('session-discussion-row-subtitle-unavailable')?.props.children).toContain('250');
     });
 
+    it('attributes the preview and spoken subtitle to the person who sent the message', async () => {
+        const base = discussionFixture();
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Read the findings' }] };
+        const ownMessage = { ...base.latestMessage, authorAccountId: 'viewer',
+            accountActor: { v: 1 as const, accountId: 'viewer', profile: null }, content };
+        const rows: readonly { id: string; author: string; latestMessage: DiscussionOpenedSummaryV1['latestMessage'] }[] = [
+            { id: 'channel', author: 'Jordan from Acme', latestMessage: { ...ownMessage,
+                content: { ...content, externalSource: {
+                    kind: 'channel', providerPluginId: 'happier.channel.email', senderDisplayName: 'Jordan from Acme',
+                } },
+            } },
+            { id: 'guest', author: 'Marta', latestMessage: { ...ownMessage, authorAccountId: null, accountActor: null,
+                producerV1: { v: 1, kind: 'public_share_guest', shareId: 'share' },
+                content: { ...content, publicReview: { name: 'Marta' } },
+            } },
+            { id: 'self', author: 'session.collaboration.pane.you', latestMessage: ownMessage },
+        ];
+        const screen = await renderScreen(React.createElement(React.Fragment, null,
+            rows.map(({ id, latestMessage }) => React.createElement(DiscussionRow, {
+                key: id, discussion: { ...base, id, latestMessage }, viewerAccountId: 'viewer', serverId: 'home',
+                onOpenDiscussion: () => {}, geometry: 'pane', attentionReason: null, attentionType: null,
+            })),
+        ));
+
+        expect(rows.map(({ id }) => ({
+            preview: screen.findByTestId(`session-discussion-row-subtitle-${id}`)?.props.children,
+            spoken: screen.findByTestId(`session-discussion-row-${id}`)?.props.accessibilityLabel,
+        }))).toEqual(rows.map(({ author }) => ({
+            preview: `${author}: Read the findings`,
+            spoken: expect.stringContaining(author),
+        })));
+    });
+
     it('names the Session whose answer a Discussion is about, never the person who quoted it', async () => {
         const discussion = discussionFixture();
         const session = createSessionFixture({ id: 'worker', serverId: 'home', metadata: { name: 'Payments worker', path: '/pay', host: 'box' } });
