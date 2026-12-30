@@ -7,7 +7,8 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portab
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
-import { isMtlsLinkRefusedAtSignIn } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { isMtlsLinkBindingRefused, isMtlsLinkRefusedAtSignIn } from "@/app/auth/providers/mtls/mtlsIdentity";
 import type { HomeAuthenticationAvailabilityCapture, HomeLoginDecisions } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { isAuthMethodActionEnabled, type EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 
@@ -104,7 +105,11 @@ export function buildAccountLoginViabilityFactsAfterProviderRemoval(
             .filter(({ provider }) => methodIdByProvider.get(provider) !== "email_password")
             .map(({ provider, eligibilityStatus, providerUserId, profile }) => Object.freeze({
                 providerId: methodIdByProvider.get(provider) ?? provider,
-                blocked: input.identityEligibility === "current" && eligibilityStatus === "ineligible",
+                blocked: input.identityEligibility === "current"
+                    ? eligibilityStatus === "ineligible"
+                    // Team proof can recover upstream eligibility, but cannot satisfy a refused certificate binding.
+                    : provider === "mtls" && providerUserId !== undefined
+                        && isMtlsLinkBindingRefused(input.env, { providerUserId, profile, eligibilityStatus }, readAuthMtlsFeatureEnv(input.env)),
                 ...(provider === "mtls" && input.identityEligibility === "current" && providerUserId !== undefined
                     ? { refusedAtSignIn: isMtlsLinkRefusedAtSignIn(input.env, { providerUserId, profile, eligibilityStatus }) }
                     : {}),
@@ -382,7 +387,8 @@ export type LoginStrandingVerdict =
  * Lane 01 owns policy persistence and CAS, but it must not duplicate the rules
  * that decide whether an Account's installed credentials and identities still
  * have a usable login route. An active Account is affected only when it has a
- * current route that the prospective policy would remove. Already-inactive or
+ * current route that the prospective policy would remove. For Certificate
+ * withdrawal, a binding that can still sign in also counts as a current route. Already-inactive or
  * already-stranded rows cannot block a policy repair, while the last current
  * administrative route is still protected. Authentication internals do not
  * escape to the policy writer.
@@ -395,13 +401,20 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
         prospectiveDecisions: HomeLoginDecisions;
     }>,
 ): Promise<LoginStrandingVerdict> {
+    const { running, afterRestart } = input.prospectiveDecisions;
+    const prospectiveViews = afterRestart === null ? [running] : [running, afterRestart];
+    const currentCertificateLogin = resolveMtlsHomeAdmissionForDecisions(input.currentDecisions).keylessLogin;
+    const views = prospectiveViews.map(decisions => ({
+        decisions,
+        withdrawsCertificate: currentCertificateLogin && !resolveMtlsHomeAdmissionForDecisions(decisions).keylessLogin,
+    }));
+
     const candidates = (["plain", "e2ee"] as const).flatMap(mode => {
         const loginMethods = (decisions: readonly EffectiveAuthMethodDecision[]) => decisions
             .filter(decision => decision.actions.some(action => action.id === "login"
                 && action.enabled && matchesAccountLoginActionMode(action, decision.id, mode)))
             .map(decision => decision.id);
-        const { running, afterRestart } = input.prospectiveDecisions;
-        const prospective = (afterRestart === null ? [running] : [running, afterRestart])
+        const prospective = prospectiveViews
             .map(decisions => new Set(loginMethods(decisions)));
         const removed = loginMethods(input.currentDecisions).filter(methodId => prospective.some(methods => !methods.has(methodId)));
         if (removed.length === 0) return [];
@@ -422,6 +435,8 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
         }];
     });
     if (candidates.length === 0) return Object.freeze({ ok: true });
+
+    const certificateSettings = views.some(view => view.withdrawsCertificate) ? readAuthMtlsFeatureEnv(input.env) : null;
 
     // Relation hydration binds Account IDs. Page by the existing portable bind
     // budget so broad route removals can stop at the first stranded Account.
@@ -448,9 +463,18 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
                 hasPasswordCredential: account.AccountPasswordCredential !== null,
                 identities: account.AccountIdentity,
             }, { env: input.env, excludedProviderId: null, identityEligibility: "current" });
-            if (!resolveEffectiveAccountLoginMethodsForDecisions(input.currentDecisions, facts).viable) continue;
-            const verdict = checkAccountRetainsLoginRouteForDecisions(input.prospectiveDecisions, facts);
-            if (!verdict.ok) return verdict;
+            const current = resolveEffectiveAccountLoginMethodsForDecisions(input.currentDecisions, facts);
+            // An old presentation can fail even though a fresh certificate can still satisfy the binding.
+            const viableBeforeCertificateWithdrawal = certificateSettings && facts.encryptionMode === "plain"
+                ? current.routes.some(route => route.kind !== "mtls")
+                    || account.AccountIdentity.some(link => link.provider === "mtls"
+                        && !isMtlsLinkBindingRefused(input.env, link, certificateSettings))
+                : current.viable;
+            if (views.some(({ decisions, withdrawsCertificate }) =>
+                (withdrawsCertificate ? viableBeforeCertificateWithdrawal : current.viable)
+                && !resolveEffectiveAccountLoginMethodsForDecisions(decisions, facts).viable)) {
+                return { ok: false, reason: "account_would_lose_all_login_routes" };
+            }
         }
         if (accounts.length < batchSize) return Object.freeze({ ok: true });
         afterId = accounts[accounts.length - 1]!.id;

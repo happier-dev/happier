@@ -6,6 +6,7 @@ import {
     AccountSecurityRouteErrorV1Schema,
     PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
 } from "@happier-dev/protocol";
+import type { TeamAuthenticationPolicyComparisonBasisV1 } from "@happier-dev/protocol/teams";
 import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 
 import { registerAccountSecurityRoutes } from "./registerAccountSecurityRoutes";
@@ -82,7 +83,7 @@ describe("saved certificate gateway withdrawal (integration)", () => {
 
     async function startHomeWithSavedGateway(
         github = false,
-        mapping: Readonly<{ allowedIssuers?: string; identitySource?: "san_email" | "san_upn" }> = {},
+        mapping: Readonly<{ allowedIssuers?: string; identitySource?: "san_email" | "san_upn" | "fingerprint" }> = {},
     ) {
         harness.resetEnv({
             ...(github ? {
@@ -125,12 +126,13 @@ describe("saved certificate gateway withdrawal (integration)", () => {
             const app = createTestApp();
             registerMtlsAuthRoutes(app);
             await app.ready();
-            type CertificateFields = Readonly<{ upn?: string; issuer?: string }>;
+            type CertificateFields = Readonly<{ upn?: string; issuer?: string; fingerprint?: string }>;
             const certificate = (subject: string, fields: CertificateFields = {}) => ({
                 headers: {
                     "x-happier-client-cert-email": subject,
                     ...(fields.upn === undefined ? {} : { "x-happier-client-cert-upn": fields.upn }),
                     ...(fields.issuer === undefined ? {} : { "x-happier-client-cert-issuer": fields.issuer }),
+                    ...(fields.fingerprint === undefined ? {} : { "x-happier-client-cert-sha256": fields.fingerprint }),
                 },
                 remoteAddress: "127.0.0.1",
             });
@@ -270,6 +272,68 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         }
         await expect(db.accountIdentity.findUniqueOrThrow({ where: { id: link.id } }))
             .resolves.toMatchObject({ accountId: link.accountId, providerUserId: email });
+    });
+
+    it.each(["older link", "refreshed link", "ineligible link", "excluded domain", "refused mapping"] as const)(
+        "checks a certificate-only Account before withdrawing policy sign-in (%s)", async scenario => {
+            const issuer = "CN=Current Test CA";
+            const identitySource = scenario === "refused mapping" ? "san_upn" : "san_email";
+            const { owner, enter, restart } = await startHomeWithSavedGateway(false, { allowedIssuers: issuer, identitySource });
+            const email = "member@example.test";
+            const providerUserId = identitySource === "san_upn" ? "member@directory.example.test" : email;
+            const presentation = { issuer, upn: providerUserId };
+            const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+            await db.accountIdentity.create({ data: {
+                accountId: account.id, provider: "mtls", providerUserId,
+                eligibilityStatus: scenario === "ineligible link" ? "ineligible" : "eligible",
+                profile: scenario === "refused mapping" ? {} : {
+                    email, upn: providerUserId, subject: null, fingerprint: null, issuer: null,
+                },
+            } });
+            const allowedDomains = scenario === "excluded domain" ? "other.example.test" : undefined;
+            const enterBeforePolicy = allowedDomains ? await restart(allowedDomains) : enter;
+            const protect = scenario === "older link" || scenario === "refreshed link";
+            if (scenario !== "older link") {
+                const before = await enterBeforePolicy(email, undefined, presentation);
+                expect(before.statusCode, before.body).toBe(protect ? 200 : 403);
+                if (protect) expect(await auth.verifyToken(before.json().token)).toMatchObject({ userId: account.id });
+            }
+
+            const result = await setHomeGovernancePolicy({
+                actorAccountId: owner.id,
+                env: await readHomeConfigEnv(),
+                patch: {
+                    expectedRevision: 1,
+                    authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "email_password"], permittedAccountModes: ["e2ee", "plain"] },
+                },
+            });
+            if (protect) {
+                expect(result).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+                await expect(db.homeGovernancePolicy.findUniqueOrThrow({ where: { id: "home" } })).resolves.toMatchObject({ revision: 1 });
+                const enterAfterRestart = await restart();
+                const after = await enterAfterRestart(email, undefined, presentation);
+                expect(after.statusCode, after.body).toBe(200);
+                expect(await auth.verifyToken(after.json().token)).toMatchObject({ userId: account.id });
+            } else {
+                expect(result).toMatchObject({ status: "applied" });
+            }
+        },
+    );
+
+    it("signs in to the same fingerprint-linked Account after the issuer spelling changes", async () => {
+        const issuer = "CN=Test Issuing CA,O=Example";
+        const { enter } = await startHomeWithSavedGateway(false, { allowedIssuers: issuer, identitySource: "fingerprint" });
+        const email = "member@example.test";
+        const fingerprint = "ab".repeat(32);
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        await db.accountIdentity.create({ data: {
+            accountId: account.id, provider: "mtls", providerUserId: fingerprint, eligibilityStatus: "eligible",
+            profile: { email, upn: null, subject: null, fingerprint, issuer: "/O=Example/CN=Test Issuing CA" },
+        } });
+
+        const response = await enter(email, undefined, { fingerprint, issuer });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(await auth.verifyToken(response.json().token)).toMatchObject({ userId: account.id });
     });
 
     it("protects the last link when a certificate with the matching subject can still sign in", async () => {
@@ -586,6 +650,62 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         );
     });
 
+
+    it("retains a password when a restricted Team cannot use the linked certificate", async () => {
+        const { enter, restart } = await startHomeWithSavedGateway();
+        const email = "member@example.test";
+        const password = "Team member password fixture";
+        const certificateLogin = await enter(email, true);
+        expect(certificateLogin.statusCode).toBe(200);
+        const { accountId } = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls", providerUserId: email } });
+        await db.account.update({ where: { id: accountId }, data: { publicKey: "a1".repeat(32) } });
+        await db.accountIdentity.create({ data: { accountId, provider: "email", providerUserId: email } });
+        const { kdf, authKey } = passwordSignInFixture(password);
+        await db.accountPasswordCredential.create({ data: { accountId, credential: {
+            v: 1, kind: "password_verifier", kdf,
+            authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) },
+        } } });
+        const team = await db.team.create({ data: { name: "Restricted Team" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId, role: "owner" } });
+        const restrict = (methodIds: string[], previousAuthenticationPolicy: TeamAuthenticationPolicyComparisonBasisV1) => inTx(tx => setTeamPolicyInTx(tx, {
+            teamId: team.id, actorAccountId: accountId, previousAuthenticationPolicy,
+            authenticationPolicy: {
+                v: 1, mode: "restricted",
+                accepted: methodIds.map(methodId => ({ kind: "home_method" as const, methodId })),
+            },
+            authentication: {
+                authenticationAuthority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
+            },
+        }));
+        expect(await restrict(["mtls", "email_password"], null)).toMatchObject({ ok: true });
+
+        const enterAfterRestart = await restart("other.example.test");
+        expect((await enterAfterRestart(email)).json()).toEqual({ error: "not-eligible" });
+        const app = createTestApp();
+        enableAuthentication(app);
+        registerNativeEmailPasswordRoutes(app);
+        const signIn = () => app.inject({
+            method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email, authKey },
+        });
+        const login = await signIn();
+        expect(login.statusCode, login.body).toBe(200);
+        const remove = (token: string) => app.inject({
+            method: "POST", url: "/v1/account/password/remove", headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: authKey },
+        });
+        const refused = await remove(login.json().token);
+        expect(refused.statusCode, refused.body).toBe(409);
+        expect(AccountSecurityRouteErrorV1Schema.parse(refused.json())).toEqual({ error: "last_login_method" });
+        const reopened = await signIn();
+        expect(reopened.statusCode, reopened.body).toBe(200);
+        expect(await auth.verifyToken(reopened.json().token)).toMatchObject({ userId: accountId });
+
+        expect(await restrict(["mtls", "email_password", "key_challenge"], { v: 1, mode: "restricted", accepted: ["mtls", "email_password"].map(methodId => ({ kind: "home_method", methodId })) })).toMatchObject({ ok: true });
+        const removed = await remove(reopened.json().token);
+        expect(removed.statusCode, removed.body).toBe(200);
+        expect(AccountPasswordMutationResponseV1Schema.parse(removed.json())).toEqual({ v: 1, status: "removed" });
+    });
 
     it.each(["gateway first", "password first"])("preserves the final sign-in method when both changes overlap (%s)", async (first) => {
         const { enter, restart, withdraw } = await startHomeWithSavedGateway();
