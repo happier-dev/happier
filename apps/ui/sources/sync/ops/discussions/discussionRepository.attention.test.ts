@@ -582,7 +582,7 @@ const twoQuestions: AskedRequest = { questions: [{ question: 'Can we ship?', opt
 
 function askedWaitFixture(kinds: readonly ('request' | 'two questions' | 'mention' | 'update')[]) {
     const discussionId = 'discussion-a';
-    const rows = kinds.map((kind, index) => {
+    const rows = kinds.map<ReturnType<typeof message>>((kind, index) => {
         const row = message(index + 1);
         const mention = { t: 'mention' as const, participant: { kind: 'account' as const, accountId: scope.accountId } };
         return { ...row, authorAccountId: 'nora', accountActor: null,
@@ -600,10 +600,10 @@ function askedWaitFixture(kinds: readonly ('request' | 'two questions' | 'mentio
         lastReadSeq: cursor, unreadCount: pending().length,
         unreadMentionCount: pending().filter(row => row.mentionedAccountIds.includes(scope.accountId)).length });
     const details = () => ({ kind: 'succeeded' as const, value: { v: 1 as const, serverId: address.serverId, discussion: currentSummary() } });
-    const readState = vi.fn<DiscussionRepositoryClient['readState']>(async (_, next) => {
+    const readState = vi.fn<DiscussionRepositoryClient['readState']>(async (discussionId, next) => {
         const didChange = next > cursor;
         cursor = Math.max(cursor, next);
-        return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, cursor: { lastReadSeq: cursor, didChange } } };
+        return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, cursor: { discussionId, lastReadSeq: cursor, didChange } } };
     });
     const network = client({
         get: async () => details(),
