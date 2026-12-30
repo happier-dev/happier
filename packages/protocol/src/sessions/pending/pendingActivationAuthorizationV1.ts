@@ -54,6 +54,12 @@ export type PendingActivationFailureDetailsV1 = z.infer<typeof PendingActivation
 
 /** A Session collaborator can see the failed start without learning the sharer's sign-in state. */
 export function projectPendingActivationFailureDetailsForRecipient(
+  details: PendingActivationFailureDetailsV1 | undefined, isOwner: boolean,
+): PendingActivationFailureDetailsV1 | undefined;
+export function projectPendingActivationFailureDetailsForRecipient(
+  details: PendingActivationFailureDetailsV1 | null | undefined, isOwner: boolean,
+): PendingActivationFailureDetailsV1 | null | undefined;
+export function projectPendingActivationFailureDetailsForRecipient(
   details: PendingActivationFailureDetailsV1 | null | undefined, isOwner: boolean,
 ): PendingActivationFailureDetailsV1 | null | undefined {
   if (isOwner || details?.runtimeReason !== TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1) return details;
