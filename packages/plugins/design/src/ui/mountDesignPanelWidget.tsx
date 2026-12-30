@@ -488,7 +488,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     const chosenReach = visitorDraft?.visitorReach ?? visitorTest?.reach;
     const reach = visitorTest ? fitting(chosenReach) ?? 'release' : undefined;
     const onBuildThese = visitorTest && onBuildVersions && buildRows.length ? () => {
-        void runControl(async () => {
+        return runControl(async () => {
             const candidates = await Promise.all(buildRows.map(async ({ index }) => {
                 const candidate = await refreshSelected(index);
                 if (!candidate || candidate.retainedDraft) {
@@ -504,7 +504,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             };
             if (draft && reach) {
                 const saved = await draft.handoffVisitorTest(chosenReach, async selected => await handOver(selected) !== false);
-                if (!signal.aborted) setVisitorDraft(saved);
+                if (saved && !signal.aborted) setVisitorDraft(saved);
             } else await handOver(chosenReach);
         });
     } : undefined;

@@ -7,7 +7,7 @@ import {
     DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelCandidateSchema,
     designPanelImproveEvaluationProjection,
 } from '../workflows/designPanelResults.js';
-import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
+import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiDeviceStateRequestV1, type PluginUiDeviceStateResultV1 } from '@happier-dev/plugin-sdk/ui';
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext } from '../artifacts/designExplore.js';
@@ -28,6 +28,7 @@ import {
 } from '@happier-dev/plugin-sdk/actions';
 import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { createPluginDeviceState } from '../../../../../apps/ui/sources/components/plugins/surfaces/pluginDeviceState';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowContextInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { materializeWorkflowStepInput } from '../../../../../apps/cli/src/daemon/workflows/input.js';
@@ -2764,6 +2765,72 @@ describe('Design Panel journeys from the mounted card', () => {
         await act(async () => panel.close());
         panel = await mountJourney(runId, hostApi);
         expect(panel.element.querySelector('button[aria-label="Change"]')).toBeNull();
+    });
+
+    it('can retry a declined visitor build after deduping a press while approval is pending', async () => {
+        const { home, result, visitorTest, handleDeviceState } = await createVisitorBuildFixture();
+        const approvals = ['approval-first', 'approval-retry'].map(artifactId => ({
+            receipt: { kind: 'approval_request_created', artifactId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 },
+            decision: Promise.withResolvers<boolean>(),
+        }));
+        const handoffs: Parameters<typeof home.invoke>[1][] = [];
+        const hostApi: Parameters<typeof mountJourney>[1] = {
+            async deviceState(request) { return handleDeviceState(request); },
+            async readResource(reference) {
+                if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result') {
+                    throw new Error('Unexpected Resource in this journey');
+                }
+                const attempt = approvals.findIndex(({ receipt }) => receipt.artifactId === reference.input.artifactId
+                    && receipt.actionId === reference.input.actionId);
+                const approval = approvals[attempt];
+                if (!approval) throw new Error('Unexpected Approval in this journey');
+                const approved = await approval.decision.promise;
+                const approvalResource = (result: unknown) => ({
+                    bytes: new TextEncoder().encode(JSON.stringify({ settled: true, result })),
+                    contentType: 'application/json', digest: 'sha256:fixture',
+                });
+                if (!approved) return approvalResource({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
+                const sent = SessionInputHandoffResultV1Schema.parse(await home.invoke(DESIGN_ACTION_IDS.mixHandoff, handoffs[attempt]!));
+                if (sent.kind !== 'sendResult') throw new Error('The approved request must reach the Session');
+                // The native child settles with the message result, while Mix returns the outer handoff.
+                return approvalResource({ ok: true, result: sent.result });
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: { visitorTest }, output: result });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.mixHandoff) {
+                    const handoff = input as Parameters<typeof home.invoke>[1];
+                    const approval = approvals[handoffs.length];
+                    handoffs.push(handoff);
+                    if (approval) return { kind: 'approvalPending', phase: 'send', result: approval.receipt };
+                    return home.invoke(id, handoff);
+                }
+                return home.executeNative(id, input);
+            }) as NonNullable<Parameters<typeof mountJourney>[1]['executeAction']>,
+        };
+        let panel = await mountJourney(runId, hostApi);
+        const build = () => [...panel.element.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Build this');
+        const change = () => panel.element.querySelector('button[aria-label="Change"]');
+
+        await panel.click('Build this');
+        expect(handoffs).toHaveLength(1);
+        expect(home.messageWrites).toHaveLength(0);
+        await act(async () => build()?.click());
+        expect.soft(handoffs).toHaveLength(1);
+        await act(async () => approvals[0]!.decision.resolve(false));
+        expect.soft(change()).toBeTruthy();
+
+        await panel.click('Build this');
+        expect.soft(home.messageWrites).toHaveLength(0);
+        expect.soft(change()).toBeTruthy();
+        await act(async () => approvals[1]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(home)).toMatchObject({ reach: 'page' });
+        expect.soft(change()).toBeNull();
+        expect(handoffs).toEqual([handoffs[0], handoffs[0]]);
+        await act(async () => panel.close());
+        panel = await mountJourney(runId, hostApi);
+        expect(change()).toBeNull();
     });
 
     it('retains the original Panel Mix selection across a Details launch and reopen', async () => {

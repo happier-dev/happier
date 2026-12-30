@@ -233,14 +233,19 @@ export function designMarkupApprovalInbox(outcome?: string): string {
         ? `${outcome} ${DESIGN_MARKUP_APPROVAL_INBOX}` : DESIGN_MARKUP_APPROVAL_INBOX;
 }
 
-export function readDesignMarkupApproval(observation: unknown): DesignMarkupApprovalObservation {
+export function readDesignHandoffApproval(
+    observation: unknown, childSendSession?: ActionSessionAddressV1,
+): DesignMarkupApprovalObservation {
     if (typeof observation !== 'object' || observation === null || !('settled' in observation)
         || typeof observation.settled !== 'boolean' || !('result' in observation)) {
         return { settled: false, handoff: { delivered: false, outcome: DESIGN_MARKUP_APPROVAL_INBOX } };
     }
     const { settled, result } = observation;
     if (typeof result === 'object' && result !== null && 'ok' in result && result.ok === true && 'result' in result) {
-        return { settled, handoff: readDesignHandoff(result.result) };
+        const handoff = childSendSession
+            ? { kind: 'sendResult', session: childSendSession, result: result.result }
+            : result.result;
+        return { settled, handoff: readDesignHandoff(handoff) };
     }
     return { settled, handoff: readDesignHandoff({ kind: 'failed', phase: 'compose', failure: result }) };
 }

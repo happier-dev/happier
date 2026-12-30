@@ -48,7 +48,8 @@ export function designPanelMixDraft(host: Pick<PluginUiHostApi, 'deviceState'>, 
             const current = await read();
             // A device that can't read its draft goes with what the panel shows.
             const selected = current?.visitorReach ?? fallback;
-            if (!await send(selected) || !current || current.visitorHandedOff) return current;
+            if (!await send(selected) || !current) return undefined;
+            if (current.visitorHandedOff) return current;
             const handedOff = { visitorHandedOff: true, ...(selected ? { visitorReach: selected } : {}) };
             await update(handedOff);
             return { ...current, ...handedOff };

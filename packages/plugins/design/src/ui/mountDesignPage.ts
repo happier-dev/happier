@@ -34,7 +34,7 @@ import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js'
 import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
-import { designActionFailureWords, designCheckoutOfflineMessage, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { designActionFailureWords, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, readDesignHandoff, readDesignHandoffApproval, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
@@ -228,14 +228,21 @@ export async function mountDesignPage(context: RenderContext) {
             return session?.agentTarget && { agentTarget: session.agentTarget,
                 ...(session.modelSelection ? { modelSelection: session.modelSelection } : {}) };
         } : undefined;
-    const waitForMarkupApproval: NonNullable<DesignEditorMountInput['waitForMarkupApproval']> = async (receipt, signal) => {
-        if (receipt.actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+    const waitForHandoffApproval: NonNullable<DesignEditorMountInput['waitForMarkupApproval']> = async (receipt, signal) => {
+        // A build reaches the Session through the host's handoff or as a sent message.
+        if (receipt.actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1 && receipt.actionId !== 'session.message.send') {
             throw new PluginError({ code: 'approval_binding_mismatch' });
         }
         const { bytes } = await hostApi.readResource({
             hostRead: 'approval.result', input: { artifactId: receipt.artifactId, actionId: receipt.actionId },
         }, { signal });
         return JSON.parse(new TextDecoder().decode(bytes));
+    };
+    const waitForMarkupApproval: NonNullable<DesignEditorMountInput['waitForMarkupApproval']> = async (receipt, signal) => {
+        if (receipt.actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+            throw new PluginError({ code: 'approval_binding_mismatch' });
+        }
+        return waitForHandoffApproval(receipt, signal);
     };
     const baseEditor = {
         readSessionEngine,
@@ -1166,7 +1173,14 @@ export async function mountDesignPage(context: RenderContext) {
                 const input = prepareDesignVisitorTestHandoff({ ...visitorTest, versions }, session.sessionId, runId);
                 const handoff = await deliverToAgent(input);
                 showOutcome(handoff.outcome);
-                return handoff.delivered || Boolean(handoff.approvalPending);
+                if (!handoff.approvalPending) return handoff.delivered;
+
+                const receipt = handoff.approvalPending;
+                const observation = readDesignHandoffApproval(await waitForHandoffApproval(receipt, panelSignal),
+                    receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : session);
+                panelSignal.throwIfAborted();
+                showOutcome(observation.settled ? observation.handoff.outcome : designMarkupApprovalInbox(handoff.outcome));
+                return observation.settled && observation.handoff.delivered;
             },
             onRefine: refine,
             onPreviewDraft(opened, frameId) {

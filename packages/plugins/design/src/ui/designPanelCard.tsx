@@ -8,7 +8,7 @@
  * Previews draw through the same frame renderer as the canvas, scaled, so the card and Details show the same design.
  * The card owns no data: every state arrives in its props, and every press is a callback.
  */
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type MouseEventHandler, type ReactNode } from 'react';
 
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -152,7 +152,7 @@ export type DesignPanelCardProps = Readonly<{
   pagePlaces?: number;
   onReach?: (reach: DesignPanelVisitorReach) => void;
   /** Builds every ready design; absent while one is still being drawn. */
-  onBuildThese?: () => void;
+  onBuildThese?: () => void | Promise<void>;
   onRefine?: (variantId: string) => void;
   /** Starts selecting, from a part when one was pressed; `selecting` is set while the preview is a picker over `mixParts`. */
   onSelectToMix?: (part?: DesignMixPart) => void;
@@ -817,7 +817,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       event.currentTarget.querySelectorAll<HTMLElement>('[role=tab]')[next]?.focus();
       pickTab(to.id);
     };
-    const button = (text: string, look: string, icon: DesignIconName | null, onPress: () => void, disabled = false) => (
+    const button = (text: string, look: string, icon: DesignIconName | null, onPress: MouseEventHandler<HTMLButtonElement>, disabled = false) => (
       <button type="button" className={`dce-btn ${look}`} disabled={disabled} onClick={onPress}>
         {icon ? <DesignIcon name={icon} /> : null}
         <span className="lb">{text}</span>
@@ -1004,7 +1004,11 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           ]} />
           {rounds && ready ? <span className="dpc-sends dpc-wide">{say('plugins.design.ui.sends', 'Sends {title}', { title: inSentence(focus.title) })}</span> : null}
           {visitorTest
-            ? button(props.variants.length > 1 && !rounds ? say('plugins.design.ui.buildThese', 'Build these') : say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', () => props.onBuildThese?.(), !props.onBuildThese)
+            ? button(props.variants.length > 1 && !rounds ? say('plugins.design.ui.buildThese', 'Build these') : say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', async ({ currentTarget }) => {
+              currentTarget.disabled = true;
+              try { await props.onBuildThese?.(); }
+              finally { currentTarget.disabled = false; }
+            }, !props.onBuildThese)
             : button(say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', () => props.onImplement(focus.id), !ready)}
         </div>
       );
