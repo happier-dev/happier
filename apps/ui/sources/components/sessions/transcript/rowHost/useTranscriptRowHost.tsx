@@ -979,8 +979,9 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
     } = deps;
     const loading = olderPaginationIsLoadingOlder || isLoadingOlder;
     const showHistory = !showFirstPaintPlaceholder && !loading;
-    const startOf = React.useMemo(() => showHistory && historyStartReached ? { sessionId, serverId: serverId ?? null } : null,
-        [historyStartReached, serverId, sessionId, showHistory]);
+    // Not held back for the first paint: a beginning that arrives while the list goes to its end would push the end away.
+    const startOf = React.useMemo(() => !loading && historyStartReached ? { sessionId, serverId: serverId ?? null } : null,
+        [historyStartReached, loading, serverId, sessionId]);
     const listHeaderNode = React.useMemo(() => (
         <>
             <ListHeader startOf={startOf} />

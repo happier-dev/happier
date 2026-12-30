@@ -11,7 +11,8 @@ import { useCallback } from 'react';
 import { buildMessageRouteId, type Message } from "@happier-dev/session-core/messages";
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
-import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
+import { useSessionCatchingUpNewer, useSessionSelector, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
+import { isSessionBornAsBot } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { useSessionScreenFocusSignal } from '@/components/sessions/shell/useSessionScreenIsFocused';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useTranscriptMotionConfig } from '@/components/sessions/transcript/motion/useTranscriptMotionConfig';
@@ -1529,12 +1530,15 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         recordStablePaintTelemetry,
         resolveEffectiveListPaintMetrics,
     } = paintTelemetry;
+    // A Bot's conversation begins with the Bot itself, so its first messages stand right below it.
+    const bornAsBot = useSessionSelector(props.sessionId, props.sessionServerId, isSessionBornAsBot);
     const mainTranscriptListShellFrame = useMainTranscriptRendererFrameHost({
         chatListNativeId,
         layoutHeight: listLayoutHeight,
         pinThresholdPx,
         platformOS: Platform.OS,
         sessionEntryShouldFollowBottom: entryShouldFollowBottomForRender,
+        shortContentAt: bornAsBot ? 'start' : 'end',
     });
     const initialRichContentPresentationEnabled =
         Platform.OS === 'web' &&

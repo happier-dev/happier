@@ -1100,6 +1100,11 @@ describe('Legend transcript renderer adapter', () => {
 
         await renderWith(resolveMainTranscriptListShellFrame({ nativeID: 'legend-main-native-id', platformOS: 'web' }));
         expect(capturedLegendListProps.alignItemsAtEnd).toBe(true);
+
+        // A conversation that begins with its Bot asks for the same, and still follows its end.
+        await renderWith(resolveMainTranscriptListShellFrame({ nativeID: 'legend-main-native-id', platformOS: 'web', shortContentAt: 'start' }));
+        expect(capturedLegendListProps.alignItemsAtEnd).toBe(false);
+        expect(capturedLegendListProps.maintainScrollAtEnd).not.toBe(false);
     });
 
     it('keeps edge slots unprojected on oldest-first frames (web standard space)', async () => {

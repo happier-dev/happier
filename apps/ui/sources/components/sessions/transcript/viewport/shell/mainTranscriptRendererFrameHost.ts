@@ -33,6 +33,7 @@ export function resolveMainTranscriptRendererFrameHost(params: Readonly<{
      * entries at the tail and started a scroll war against the entry restore.
      */
     sessionEntryShouldFollowBottom: boolean;
+    shortContentAt?: 'start' | 'end';
 }>): TranscriptListShellFrame {
     return resolveMainTranscriptListShellFrame({
         legendInitialScrollAtEnd: params.sessionEntryShouldFollowBottom,
@@ -42,5 +43,6 @@ export function resolveMainTranscriptRendererFrameHost(params: Readonly<{
         }),
         nativeID: params.nativeID,
         platformOS: params.platformOS,
+        shortContentAt: params.shortContentAt,
     });
 }

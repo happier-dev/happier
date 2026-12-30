@@ -4,6 +4,8 @@ import { getSessionAvatarId } from '@/utils/sessions/sessionUtils';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { deriveSessionReadState } from '@/sync/domains/session/readState/sessionReadState';
 import { readSessionTurnCompletedAt } from '@/sync/domains/session/sessionLifecycleProjection';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import type { BotFaceMood } from './botFaceGeometry';
 
 type SessionFaceSource = Parameters<typeof getSessionAvatarId>[0]
@@ -20,6 +22,11 @@ export type SessionBotFaceFacts = Readonly<{
 /** Whether a Session is a Bot: the same reading `readSessionBotFaceFacts` starts from, without building the face. */
 export function isSessionBot(identity: Parameters<typeof readSessionListRenderableSharedMetadata>[0]): boolean {
   return readSessionBotV1(readSessionListRenderableSharedMetadata(identity)?.bot) !== null;
+}
+
+/** Made as a Bot, not turned into one later: its conversation begins with the Bot. */
+export function isSessionBornAsBot(session: Session | null): boolean {
+  return session !== null && isSessionBot(session) && readSessionOwnerMetadataView(session)?.createdAsBot === true;
 }
 
 /**

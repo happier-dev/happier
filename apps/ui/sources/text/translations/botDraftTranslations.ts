@@ -14,6 +14,7 @@ type Words = Readonly<{
     instructionsYours: string; instructionsChange: string; ruleLater: string;
     byTheClock: string; sourceStarts: string; upkeepWeekly: string; upkeepTidies: string;
     tryAsk: string; tryAnother: string; tryRunsOnce: string; triedJustNow: string; triedWith: string; youAsked: string;
+    tryAppClosed: string; tryComputerStopped: string; tryAskAgain: string;
     needGive: string; giveNamed: string; computerOff: string; computerOffStarts: string; useComputer: string; startRefused: string;
     waitingOff: string; waitingFor: string; waitingHere: string; takeBack: string; useInstead: string; needNotGiven: string; giveAndSend: string;
 }>;
@@ -35,6 +36,7 @@ const draftWords = {
         instructionsYours: 'Yours to change', instructionsChange: 'You can change them on the next page, and any time later.', ruleLater: 'What it learns later stands beside this one. You can take it out.',
         byTheClock: 'By the clock', sourceStarts: '{source} starts it', upkeepWeekly: 'Once a week', upkeepTidies: 'Tidies what it remembers',
         tryAsk: 'Ask it something yourself', tryAnother: 'Another question', tryRunsOnce: 'A question you ask runs once, with {agent}, on your account.', triedJustNow: 'Tried just now', triedWith: 'With {agent}, on your account', youAsked: 'You asked',
+        tryAppClosed: 'The App was closed before it could answer.', tryComputerStopped: 'The computer stopped before it could answer.', tryAskAgain: 'Ask again',
         needGive: 'Give', giveNamed: 'Give {name}', computerOff: '{machine} is off. Your message waits here until it’s on.', computerOffStarts: '{machine} is off. Your message waits, and it starts when the computer is on.', useComputer: 'Use {name}', startRefused: 'It couldn’t start on {machine}.',
         waitingOff: '{machine} is off.', waitingFor: 'Waiting for {machine}.', waitingHere: 'It starts when that’s on. Your message is here and waits.', takeBack: 'Take it back', useInstead: 'Use {name} instead', needNotGiven: 'It can’t use {name} yet.', giveAndSend: 'Give {name} and send',
     },
@@ -54,6 +56,7 @@ const draftWords = {
         instructionsYours: 'À modifier comme vous voulez', instructionsChange: 'Vous pourrez les modifier à la page suivante, et à tout moment ensuite.', ruleLater: 'Ce qu’il apprendra plus tard s’ajoute à cette règle. Vous pouvez la retirer.',
         byTheClock: 'À heure fixe', sourceStarts: 'Déclenché par {source}', upkeepWeekly: 'Une fois par semaine', upkeepTidies: 'Range ce dont il se souvient',
         tryAsk: 'Posez-lui votre propre question', tryAnother: 'Une autre question', tryRunsOnce: 'Votre question est traitée une seule fois, avec {agent}, sur votre compte.', triedJustNow: 'Essayé à l’instant', triedWith: 'Avec {agent}, sur votre compte', youAsked: 'Votre question',
+        tryAppClosed: 'L’app a été fermée avant qu’il puisse répondre.', tryComputerStopped: 'L’ordinateur s’est arrêté avant qu’il puisse répondre.', tryAskAgain: 'Redemander',
         needGive: 'Donner', giveNamed: 'Donner {name}', computerOff: '{machine} est éteinte. Votre message attend ici qu’elle soit rallumée.', computerOffStarts: '{machine} est éteinte. Votre message attend et part dès que la machine est allumée.', useComputer: 'Utiliser {name}', startRefused: 'Impossible de démarrer sur {machine}.',
         waitingOff: '{machine} est éteinte.', waitingFor: 'En attente de {machine}.', waitingHere: 'Il démarre dès que la machine est allumée. Votre message est ici et attend.', takeBack: 'Le reprendre', useInstead: 'Utiliser plutôt {name}', needNotGiven: 'Il ne peut pas encore utiliser {name}.', giveAndSend: 'Donner {name} et envoyer',
     },
@@ -73,6 +76,7 @@ const draftWords = {
         instructionsYours: 'Von dir änderbar', instructionsChange: 'Du kannst sie auf der nächsten Seite ändern, und auch später jederzeit.', ruleLater: 'Was er später lernt, kommt neben diese Regel. Du kannst sie herausnehmen.',
         byTheClock: 'Nach der Uhr', sourceStarts: '{source} startet es', upkeepWeekly: 'Einmal pro Woche', upkeepTidies: 'Räumt auf, was er sich merkt',
         tryAsk: 'Frag es selbst etwas', tryAnother: 'Andere Frage', tryRunsOnce: 'Deine Frage läuft einmal, mit {agent}, über dein Konto.', triedJustNow: 'Gerade ausprobiert', triedWith: 'Mit {agent}, über dein Konto', youAsked: 'Deine Frage',
+        tryAppClosed: 'Die App wurde geschlossen, bevor es antworten konnte.', tryComputerStopped: 'Der Computer wurde angehalten, bevor es antworten konnte.', tryAskAgain: 'Noch einmal fragen',
         needGive: 'Geben', giveNamed: '{name} geben', computerOff: '{machine} ist aus. Deine Nachricht wartet hier, bis der Rechner an ist.', computerOffStarts: '{machine} ist aus. Deine Nachricht wartet, und es geht los, sobald der Rechner an ist.', useComputer: '{name} verwenden', startRefused: 'Auf {machine} ging der Start nicht.',
         waitingOff: '{machine} ist aus.', waitingFor: 'Wartet auf {machine}.', waitingHere: 'Es geht los, sobald der Rechner an ist. Deine Nachricht ist hier und wartet.', takeBack: 'Zurücknehmen', useInstead: 'Stattdessen {name} verwenden', needNotGiven: 'Er kann {name} noch nicht verwenden.', giveAndSend: '{name} geben und senden',
     },
@@ -92,6 +96,7 @@ const draftWords = {
         instructionsYours: 'Puedes cambiarlas', instructionsChange: 'Puedes cambiarlas en la página siguiente y en cualquier momento.', ruleLater: 'Lo que aprenda después se suma a esta regla. Puedes quitarla.',
         byTheClock: 'A una hora fija', sourceStarts: 'Lo inicia {source}', upkeepWeekly: 'Una vez por semana', upkeepTidies: 'Ordena lo que recuerda',
         tryAsk: 'Pregúntale algo tú', tryAnother: 'Otra pregunta', tryRunsOnce: 'Tu pregunta se ejecuta una vez, con {agent}, en tu cuenta.', triedJustNow: 'Probado ahora mismo', triedWith: 'Con {agent}, en tu cuenta', youAsked: 'Tu pregunta',
+        tryAppClosed: 'La app se cerró antes de que pudiera responder.', tryComputerStopped: 'El ordenador se detuvo antes de que pudiera responder.', tryAskAgain: 'Volver a preguntar',
         needGive: 'Dar', giveNamed: 'Dar {name}', computerOff: '{machine} está apagada. Tu mensaje espera aquí hasta que se encienda.', computerOffStarts: '{machine} está apagada. Tu mensaje espera y empieza cuando se encienda.', useComputer: 'Usar {name}', startRefused: 'No se pudo iniciar en {machine}.',
         waitingOff: '{machine} está apagada.', waitingFor: 'Esperando a {machine}.', waitingHere: 'Empieza cuando se encienda. Tu mensaje está aquí y espera.', takeBack: 'Retirarlo', useInstead: 'Usar {name} en su lugar', needNotGiven: 'Todavía no puede usar {name}.', giveAndSend: 'Dar {name} y enviar',
     },
@@ -111,6 +116,7 @@ const draftWords = {
         instructionsYours: 'Puoi cambiarle', instructionsChange: 'Puoi cambiarle nella pagina successiva e in qualsiasi momento.', ruleLater: 'Quello che imparerà si aggiunge a questa regola. Puoi toglierla.',
         byTheClock: 'A un orario fisso', sourceStarts: 'Lo avvia {source}', upkeepWeekly: 'Una volta a settimana', upkeepTidies: 'Riordina ciò che ricorda',
         tryAsk: 'Chiedigli qualcosa tu', tryAnother: 'Un’altra domanda', tryRunsOnce: 'La tua domanda viene eseguita una volta, con {agent}, sul tuo account.', triedJustNow: 'Provato ora', triedWith: 'Con {agent}, sul tuo account', youAsked: 'La tua domanda',
+        tryAppClosed: 'L’app è stata chiusa prima che potesse rispondere.', tryComputerStopped: 'Il computer si è fermato prima che potesse rispondere.', tryAskAgain: 'Chiedi di nuovo',
         needGive: 'Dai', giveNamed: 'Dai {name}', computerOff: '{machine} è spento. Il tuo messaggio aspetta qui finché non si accende.', computerOffStarts: '{machine} è spento. Il tuo messaggio aspetta e parte quando il computer si accende.', useComputer: 'Usa {name}', startRefused: 'Non è stato possibile avviarlo su {machine}.',
         waitingOff: '{machine} è spento.', waitingFor: 'In attesa di {machine}.', waitingHere: 'Parte quando il computer si accende. Il tuo messaggio è qui e aspetta.', takeBack: 'Ritiralo', useInstead: 'Usa invece {name}', needNotGiven: 'Non può ancora usare {name}.', giveAndSend: 'Dai {name} e invia',
     },
@@ -130,6 +136,7 @@ const draftWords = {
         instructionsYours: 'Você pode alterar', instructionsChange: 'Você pode alterá-las na próxima página e a qualquer momento.', ruleLater: 'O que ele aprender depois fica ao lado desta regra. Você pode tirá-la.',
         byTheClock: 'Pelo relógio', sourceStarts: '{source} inicia', upkeepWeekly: 'Uma vez por semana', upkeepTidies: 'Organiza o que ele lembra',
         tryAsk: 'Pergunte-lhe algo', tryAnother: 'Outra pergunta', tryRunsOnce: 'A sua pergunta é executada uma vez, com {agent}, na sua conta.', triedJustNow: 'Experimentado agora', triedWith: 'Com {agent}, na sua conta', youAsked: 'A sua pergunta',
+        tryAppClosed: 'A app foi fechada antes de poder responder.', tryComputerStopped: 'O computador parou antes de poder responder.', tryAskAgain: 'Perguntar de novo',
         needGive: 'Dar', giveNamed: 'Dar {name}', computerOff: '{machine} está desligada. A sua mensagem espera aqui até ser ligada.', computerOffStarts: '{machine} está desligada. A sua mensagem espera e começa quando for ligada.', useComputer: 'Usar {name}', startRefused: 'Não foi possível iniciar em {machine}.',
         waitingOff: '{machine} está desligada.', waitingFor: 'À espera de {machine}.', waitingHere: 'Começa quando for ligada. A sua mensagem está aqui e espera.', takeBack: 'Retirá-la', useInstead: 'Usar antes {name}', needNotGiven: 'Ainda não pode usar {name}.', giveAndSend: 'Dar {name} e enviar',
     },
@@ -149,6 +156,7 @@ const draftWords = {
         instructionsYours: 'Les pots canviar', instructionsChange: 'Les pots canviar a la pàgina següent i en qualsevol moment.', ruleLater: 'El que aprengui més endavant s’afegeix a aquesta regla. La pots treure.',
         byTheClock: 'A una hora fixa', sourceStarts: 'Ho inicia {source}', upkeepWeekly: 'Un cop per setmana', upkeepTidies: 'Endreça el que recorda',
         tryAsk: 'Pregunta-li alguna cosa', tryAnother: 'Una altra pregunta', tryRunsOnce: 'La teva pregunta s’executa una vegada, amb {agent}, al teu compte.', triedJustNow: 'Provat ara mateix', triedWith: 'Amb {agent}, al teu compte', youAsked: 'La teva pregunta',
+        tryAppClosed: 'L’app es va tancar abans que pogués respondre.', tryComputerStopped: 'L’ordinador es va aturar abans que pogués respondre.', tryAskAgain: 'Torna a preguntar',
         needGive: 'Dona', giveNamed: 'Dona {name}', computerOff: '{machine} està apagada. El teu missatge espera aquí fins que s’engegui.', computerOffStarts: '{machine} està apagada. El teu missatge espera i comença quan s’engegui.', useComputer: 'Utilitza {name}', startRefused: 'No s’ha pogut iniciar a {machine}.',
         waitingOff: '{machine} està apagada.', waitingFor: 'Esperant {machine}.', waitingHere: 'Comença quan s’engegui. El teu missatge és aquí i espera.', takeBack: 'Retira’l', useInstead: 'Utilitza {name} en lloc seu', needNotGiven: 'Encara no pot utilitzar {name}.', giveAndSend: 'Dona {name} i envia',
     },
@@ -168,6 +176,7 @@ const draftWords = {
         instructionsYours: '自由に変更できます', instructionsChange: '次のページで、またその後もいつでも変更できます。', ruleLater: '後から覚えることはこのルールに並びます。このルールは外せます。',
         byTheClock: '決まった時刻に', sourceStarts: '{source} が開始します', upkeepWeekly: '週に 1 回', upkeepTidies: '覚えていることを整理します',
         tryAsk: '自分で質問してみる', tryAnother: '別の質問', tryRunsOnce: '質問は{agent}で1回だけ、あなたのアカウントで実行されます。', triedJustNow: '今試した結果', triedWith: '{agent}、あなたのアカウントで', youAsked: 'あなたの質問',
+        tryAppClosed: '回答する前にアプリが閉じられました。', tryComputerStopped: '回答する前にコンピューターが停止しました。', tryAskAgain: 'もう一度質問',
         needGive: '渡す', giveNamed: '{name}を渡す', computerOff: '{machine}の電源が切れています。電源が入るまで、メッセージはここで待ちます。', computerOffStarts: '{machine}の電源が切れています。メッセージは待機し、電源が入ると始まります。', useComputer: '{name}を使う', startRefused: '{machine}で開始できませんでした。',
         waitingOff: '{machine}の電源が切れています。', waitingFor: '{machine}を待っています。', waitingHere: '電源が入ると始まります。メッセージはここで待っています。', takeBack: '取り消す', useInstead: '代わりに{name}を使う', needNotGiven: 'まだ{name}を使えません。', giveAndSend: '{name}を渡して送信',
     },
@@ -187,6 +196,7 @@ const draftWords = {
         instructionsYours: 'Можно изменить', instructionsChange: 'Их можно изменить на следующей странице и в любое время позже.', ruleLater: 'То, что он узнает позже, добавится к этому правилу. Его можно убрать.',
         byTheClock: 'По расписанию', sourceStarts: 'Запускает {source}', upkeepWeekly: 'Раз в неделю', upkeepTidies: 'Приводит в порядок то, что помнит',
         tryAsk: 'Спросите сами', tryAnother: 'Другой вопрос', tryRunsOnce: 'Ваш вопрос выполняется один раз, с {agent}, в вашем аккаунте.', triedJustNow: 'Только что проверено', triedWith: 'С {agent}, в вашем аккаунте', youAsked: 'Ваш вопрос',
+        tryAppClosed: 'Приложение закрылось до того, как пришёл ответ.', tryComputerStopped: 'Компьютер остановился до того, как пришёл ответ.', tryAskAgain: 'Спросить снова',
         needGive: 'Дать', giveNamed: 'Дать {name}', computerOff: '{machine} не в сети. Сообщение подождёт здесь, пока компьютер не включится.', computerOffStarts: '{machine} не в сети. Сообщение подождёт, и работа начнётся, когда компьютер включится.', useComputer: 'Использовать {name}', startRefused: 'Не удалось запустить на {machine}.',
         waitingOff: '{machine} не в сети.', waitingFor: 'Ожидание: {machine}.', waitingHere: 'Работа начнётся, когда компьютер включится. Сообщение здесь и ждёт.', takeBack: 'Забрать обратно', useInstead: 'Использовать {name} вместо него', needNotGiven: '{name} ему пока недоступен.', giveAndSend: 'Дать {name} и отправить',
     },
@@ -206,6 +216,7 @@ const draftWords = {
         instructionsYours: 'Możesz je zmienić', instructionsChange: 'Możesz je zmienić na następnej stronie i w dowolnej chwili później.', ruleLater: 'To, czego nauczy się później, stanie obok tej zasady. Możesz ją usunąć.',
         byTheClock: 'O ustalonej porze', sourceStarts: 'Uruchamia: {source}', upkeepWeekly: 'Raz w tygodniu', upkeepTidies: 'Porządkuje to, co pamięta',
         tryAsk: 'Zapytaj o coś', tryAnother: 'Inne pytanie', tryRunsOnce: 'Twoje pytanie jest wykonywane raz, z {agent}, na Twoim koncie.', triedJustNow: 'Przed chwilą wypróbowano', triedWith: 'Z {agent}, na Twoim koncie', youAsked: 'Twoje pytanie',
+        tryAppClosed: 'Aplikacja została zamknięta przed odpowiedzią.', tryComputerStopped: 'Komputer zatrzymał się przed odpowiedzią.', tryAskAgain: 'Zapytaj ponownie',
         needGive: 'Daj', giveNamed: 'Daj {name}', computerOff: '{machine} jest wyłączony. Wiadomość czeka tutaj, aż się włączy.', computerOffStarts: '{machine} jest wyłączony. Wiadomość czeka, a praca zacznie się, gdy komputer się włączy.', useComputer: 'Użyj {name}', startRefused: 'Nie udało się uruchomić na {machine}.',
         waitingOff: '{machine} jest wyłączony.', waitingFor: 'Czeka na {machine}.', waitingHere: 'Zacznie, gdy komputer się włączy. Twoja wiadomość jest tutaj i czeka.', takeBack: 'Cofnij', useInstead: 'Użyj zamiast tego {name}', needNotGiven: 'Nie może jeszcze używać {name}.', giveAndSend: 'Daj {name} i wyślij',
     },
@@ -225,6 +236,7 @@ const draftWords = {
         instructionsYours: '可由你修改', instructionsChange: '你可以在下一页修改，之后也随时可以改。', ruleLater: '它以后学到的内容会与这条并列。你可以去掉这条。',
         byTheClock: '按时间运行', sourceStarts: '由 {source} 触发', upkeepWeekly: '每周一次', upkeepTidies: '整理它记住的内容',
         tryAsk: '自己问它一个问题', tryAnother: '换一个问题', tryRunsOnce: '你的问题只运行一次，使用{agent}和你的账户。', triedJustNow: '刚刚试过', triedWith: '使用{agent}和你的账户', youAsked: '你的问题',
+        tryAppClosed: '应用在它回答之前关闭了。', tryComputerStopped: '计算机在它回答之前停止了。', tryAskAgain: '再问一次',
         needGive: '提供', giveNamed: '提供{name}', computerOff: '{machine}已关机。你的消息会在这里等到它开机。', computerOffStarts: '{machine}已关机。你的消息会等待，开机后就开始。', useComputer: '使用{name}', startRefused: '无法在{machine}上启动。',
         waitingOff: '{machine}已关机。', waitingFor: '正在等待{machine}。', waitingHere: '开机后就开始。你的消息在这里等待。', takeBack: '撤回', useInstead: '改用{name}', needNotGiven: '它还不能使用{name}。', giveAndSend: '提供{name}并发送',
     },
@@ -244,6 +256,7 @@ const draftWords = {
         instructionsYours: '可由你修改', instructionsChange: '你可以在下一頁修改，之後也隨時可以改。', ruleLater: '它以後學到的內容會與這條並列。你可以去掉這條。',
         byTheClock: '按時間執行', sourceStarts: '由 {source} 觸發', upkeepWeekly: '每週一次', upkeepTidies: '整理它記住的內容',
         tryAsk: '自己問它一個問題', tryAnother: '換一個問題', tryRunsOnce: '你的問題只執行一次，使用{agent}和你的帳戶。', triedJustNow: '剛剛試過', triedWith: '使用{agent}和你的帳戶', youAsked: '你的問題',
+        tryAppClosed: '應用程式在它回答之前關閉了。', tryComputerStopped: '電腦在它回答之前停止了。', tryAskAgain: '再問一次',
         needGive: '提供', giveNamed: '提供{name}', computerOff: '{machine}已關機。你的訊息會在這裡等到它開機。', computerOffStarts: '{machine}已關機。你的訊息會等待，開機後就開始。', useComputer: '使用{name}', startRefused: '無法在{machine}上啟動。',
         waitingOff: '{machine}已關機。', waitingFor: '正在等待{machine}。', waitingHere: '開機後就開始。你的訊息在這裡等待。', takeBack: '收回', useInstead: '改用{name}', needNotGiven: '它還不能使用{name}。', giveAndSend: '提供{name}並傳送',
     },

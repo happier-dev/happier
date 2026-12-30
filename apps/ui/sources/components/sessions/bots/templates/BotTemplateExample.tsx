@@ -52,10 +52,12 @@ export function BotTemplateExampleRequest(props: Readonly<{ caption: string; req
 export function BotTemplateExample({ content, tryIt }: Readonly<{ content: BotTemplateContentV1; tryIt?: BotTemplateTryModel }>) {
     const { workedExample, moreExamples, identity, pet } = content;
     const examples: readonly Example[] = [...(workedExample ? [workedExample] : []), ...(moreExamples?.items ?? [])];
-    const [shown, setShown] = React.useState<number | 'tried'>(0);
+    // Until the person picks one, the first example shows, or the question they left without an answer.
+    const [picked, setShown] = React.useState<number | 'tried' | null>(null);
     const [question, setQuestion] = React.useState('');
     if (examples.length === 0 && !tryIt) return null;
 
+    const shown = picked ?? (tryIt?.state.kind === 'interrupted' ? 'tried' : 0);
     const tried = tryIt && shown === 'tried' && tryIt.state.kind !== 'idle' ? tryIt.state : undefined;
     const index = shown === 'tried' ? 0 : shown;
     const asking = tryIt?.state.kind === 'asking';
@@ -92,10 +94,12 @@ export function BotTemplateExample({ content, tryIt }: Readonly<{ content: BotTe
                         <Reply face={face(tried.kind === 'asking')}>
                             {tried.kind === 'asking' ? <ReplyCard><ThinkingDots /></ReplyCard>
                                 : tried.kind === 'answered' ? <ReplyCard><MarkdownView markdown={tried.answer} selectable /></ReplyCard>
-                                    // Happier says why it couldn't be asked; the Bot said nothing.
+                                    // Happier says why there is no answer; the Bot said nothing.
                                     : <View style={styles.failed}>
-                                        <Text variant="body" style={styles.quiet}>{presentExecutionRunFailureSummary({ code: tried.reason }, tryIt.agentName).summary}</Text>
-                                        <TextLinkButton testID="bot-template-try-again" size="body" label={t('common.retry')} onPress={() => tryIt.ask(tried.question)} />
+                                        <Text variant="body" style={styles.quiet}>{tried.kind === 'interrupted'
+                                            ? t(tried.reason === 'app_closed' ? 'botTemplates.tryAppClosed' : 'botTemplates.tryComputerStopped')
+                                            : presentExecutionRunFailureSummary({ code: tried.reason }, tryIt.agentName).summary}</Text>
+                                        <TextLinkButton testID="bot-template-try-again" size="body" label={t(tried.kind === 'interrupted' ? 'botTemplates.tryAskAgain' : 'common.retry')} onPress={() => { setShown('tried'); tryIt.ask(tried.question); }} />
                                     </View>}
                         </Reply>
                     </View> : null}

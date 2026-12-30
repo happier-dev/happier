@@ -89,7 +89,9 @@ export type BotTemplateTryModel = Readonly<{
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'asking'; question: string }>
     | Readonly<{ kind: 'answered'; question: string; answer: string }>
-    | Readonly<{ kind: 'failed'; question: string; /** The Run's own error code. */ reason: string }>;
+    | Readonly<{ kind: 'failed'; question: string; /** The Run's own error code. */ reason: string }>
+    /** Asked before the App or the computer went away; nobody answers it any more. */
+    | Readonly<{ kind: 'interrupted'; question: string; reason: 'app_closed' | 'computer_stopped' }>;
   ask: (question: string) => void;
 }>;
 

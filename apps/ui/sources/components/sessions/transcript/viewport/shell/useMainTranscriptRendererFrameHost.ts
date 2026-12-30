@@ -9,6 +9,7 @@ export function useMainTranscriptRendererFrameHost(params: Readonly<{
     pinThresholdPx: number;
     platformOS: string;
     sessionEntryShouldFollowBottom: boolean;
+    shortContentAt?: 'start' | 'end';
 }>) {
     const {
         chatListNativeId,
@@ -16,6 +17,7 @@ export function useMainTranscriptRendererFrameHost(params: Readonly<{
         pinThresholdPx,
         platformOS,
         sessionEntryShouldFollowBottom,
+        shortContentAt,
     } = params;
     return React.useMemo(() => resolveMainTranscriptRendererFrameHost({
         layoutHeight,
@@ -23,11 +25,13 @@ export function useMainTranscriptRendererFrameHost(params: Readonly<{
         pinThresholdPx,
         platformOS,
         sessionEntryShouldFollowBottom,
+        shortContentAt,
     }), [
         chatListNativeId,
         layoutHeight,
         pinThresholdPx,
         platformOS,
         sessionEntryShouldFollowBottom,
+        shortContentAt,
     ]);
 }

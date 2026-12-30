@@ -1949,6 +1949,7 @@ function LegendListTranscriptRendererInner<TItem>(
     }, [isWebFrame, retainedWebMount?.seed, retainedEntryIndex, retainedAnchorOffsetPx]);
     const legendListHeaderSlot = toLegendSlot(projectChronologicalIndex ? props.footer : props.header);
     const isSidechain = props.frame.capability.kind === 'sidechain';
+    const shortContentAt = props.frame.rendererOptions.shortContentAt;
     const keyboardDismissMode = props.frame.rendererOptions.interaction.keyboardDismissMode;
     const keyboardShouldPersistTaps = props.frame.rendererOptions.interaction.keyboardShouldPersistTaps;
     const maintainScrollAtEndThreshold = props.frame.rendererOptions.continuousFollow.endThresholdRatio;
@@ -1981,10 +1982,8 @@ function LegendListTranscriptRendererInner<TItem>(
             ...nativeScrollInteractionAndLifecycleProps,
             style: LEGEND_LIST_STYLE,
             contentContainerStyle: legendContentContainerStyle,
-            // Tail alignment hugs rows to the bottom edge, which suits a chat with its composer. A
-            // sidechain is a detail page (a Run's result, a subagent's transcript): short content reads
-            // from the top under its header instead of sinking to the bottom edge under a void.
-            alignItemsAtEnd: !isSidechain,
+            // Tail alignment only pads content shorter than the page; once it fills, both read the same.
+            alignItemsAtEnd: shortContentAt === 'end',
             ...(isWebFrame && isSidechain ? { showsHorizontalScrollIndicator: false } : {}),
             data,
             dataKey: props.dataKey,
@@ -2078,6 +2077,7 @@ function LegendListTranscriptRendererInner<TItem>(
         props.viewabilityConfig,
         renderItem,
         scrollEventThrottle,
+        shortContentAt,
     ]);
     const handleLayoutCommit = React.useCallback(() => {
         invalidateNativePhysicalViewportCapture();

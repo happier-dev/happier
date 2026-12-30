@@ -201,6 +201,21 @@ describe('BotTemplatePreview', () => {
         expect(ask.mock.calls).toEqual([['Is it broken?'], ['Is it broken?']]);
     });
 
+    it('shows a question left without an answer when the preview opens again, and asks it again', async () => {
+        const ask = vi.fn();
+        const at = (state: BotTemplateTryModel['state']) => <BotTemplatePreview content={release.content} tryIt={{ agentName: 'Claude', state, ask }} />;
+        const screen = await renderScreen(at({ kind: 'interrupted', question: 'Is it broken?', reason: 'computer_stopped' }));
+        const exchange = () => screen.findByTestId('bot-template-try-exchange');
+        expect(screen.getTextContent()).toContain('Is it broken?');
+        expect(screen.getTextContent()).toContain(t('botTemplates.tryComputerStopped'));
+        await screen.pressByTestIdAsync('bot-template-try-again');
+        expect(ask).toHaveBeenCalledExactlyOnceWith('Is it broken?');
+        await screen.update(at({ kind: 'asking', question: 'Is it broken?' }));
+        expect(exchange()).not.toBeNull();
+        await screen.update(at({ kind: 'answered', question: 'Is it broken?', answer: 'It waits for the clock.' }));
+        expect(screen.getTextContent()).toContain('It waits for the clock.');
+    });
+
     it('gives a need from its own row, and takes it back there', async () => {
         const onRepair = vi.fn(), onRemove = vi.fn();
         const need: BotDraftNeed = { key: 'mcp:mcp', kind: 'mcp', name: 'Review server', requirement: 'optional', state: 'missing', canRepair: true };
