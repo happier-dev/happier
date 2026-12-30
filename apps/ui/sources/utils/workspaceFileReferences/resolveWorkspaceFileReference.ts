@@ -21,6 +21,8 @@ export type ResolvedWorkspaceFileReference = Readonly<{
     column?: number;
 }>;
 
+const SANDBOX_ARTIFACT_ROOT = '/mnt/data/';
+
 function normalizeRelativePath(value: string): string {
     return normalizeRelativeLocalPath(value.trim());
 }
@@ -31,7 +33,7 @@ function splitLineSuffix(value: string, urlHash?: string): Readonly<{
     endLine?: number;
     column?: number;
 }> {
-    // URL input supplies its authored fragment separately from the decoded filename.
+    // URL input supplies its authored fragment separately from the path.
     const hashIndex = urlHash === undefined ? value.lastIndexOf('#') : -1;
     const hash = urlHash ?? (hashIndex < 0 ? '' : value.slice(hashIndex));
     const hashPath = hashIndex < 0 ? value : value.slice(0, hashIndex);
@@ -82,7 +84,9 @@ function hasNonFilePathScheme(path: string): boolean {
 
 /** Authored links may name files without extensions or line numbers. */
 export function isWorkspaceFileLinkTarget(value: string, allowUnqualifiedPath: boolean): boolean {
-    if (hasNonFilePathScheme(value)) return allowUnqualifiedPath && readInlineCodeWorkspaceFileReference(value) !== null;
+    if (hasNonFilePathScheme(value)) {
+        return allowUnqualifiedPath && (readSandboxArtifactLocation(value) !== null || readInlineCodeWorkspaceFileReference(value) !== null);
+    }
     return pathSeparator.test(value) || allowUnqualifiedPath && (
         value.startsWith('#') || resolveWorkspaceFileReference({ url: value, workspacePath: null }) !== null
     );
@@ -122,17 +126,36 @@ function withOptionalAnchor(
     };
 }
 
-function readUrlLocation(rawUrl: string): ReturnType<typeof splitLineSuffix> | null {
+type UrlLocation = ReturnType<typeof splitLineSuffix> & Readonly<{ sandboxArtifact?: true }>;
+
+function readEncodedLocation(path: string, hash: string): UrlLocation {
+    // Decode after parsing anchors so encoded colons stay in the filename.
+    const location = splitLineSuffix(path, decodeURIComponent(hash));
+    return { ...location, path: decodeURIComponent(location.path) };
+}
+
+function readSandboxArtifactLocation(url: string): UrlLocation | null {
+    const sandbox = /^sandbox:\/{1,3}mnt\/data\/([^?#]+)(#[^?]*)?$/.exec(url);
+    if (!sandbox) return null;
+    try {
+        const location = readEncodedLocation(sandbox[1], sandbox[2] ?? '');
+        if (!isSafeWorkspaceRelativePath(location.path) || /[\u0000-\u001f\u007f]/.test(location.path)) return null;
+        return { ...location, path: SANDBOX_ARTIFACT_ROOT + location.path, sandboxArtifact: true };
+    } catch {
+        return null;
+    }
+}
+
+function readUrlLocation(rawUrl: string): UrlLocation | null {
     const trimmed = unquoteGitPath(String(rawUrl ?? '').trim());
     if (!trimmed) return null;
+    if (trimmed.startsWith('sandbox:')) return readSandboxArtifactLocation(trimmed);
 
     if (/^file:\/\//i.test(trimmed)) {
         try {
             const parsed = new URL(trimmed);
-            const pathname = decodeURIComponent(parsed.pathname);
-            const hash = parsed.hash ? decodeURIComponent(parsed.hash) : '';
-            const path = parsed.host ? `//${parsed.host}${pathname}` : pathname;
-            return splitLineSuffix(path, hash);
+            const path = parsed.host ? `//${parsed.host}${parsed.pathname}` : parsed.pathname;
+            return readEncodedLocation(path, parsed.hash);
         } catch {
             return null;
         }
@@ -146,7 +169,7 @@ function readUrlLocation(rawUrl: string): ReturnType<typeof splitLineSuffix> | n
     const path = (hashIndex < 0 ? trimmed : trimmed.slice(0, hashIndex)).replace(/\?.*$/, '');
     const hash = hashIndex < 0 ? '' : trimmed.slice(hashIndex);
     try {
-        return splitLineSuffix(decodeURIComponent(path), decodeURIComponent(hash));
+        return readEncodedLocation(path, hash);
     } catch {
         return splitLineSuffix(path, hash);
     }
@@ -243,19 +266,20 @@ export function hasMarkdownPathCharacterReference(value: string): boolean {
 function resolveMarkdownLocalReference(input: WorkspaceMarkdownReferenceInput): ResolvedWorkspaceFileReference | null {
     const raw = input.destination.trim();
     if (hasMarkdownPathCharacterReference(raw)) return null;
-    if (!raw || /^(?:data|javascript|vbscript|mailto):/i.test(raw)
-        || /^[a-z][a-z\d+.-]*:\/\//i.test(raw) && !/^file:\/\//i.test(raw)) return null;
+    if (!raw || /^(?:data|javascript|vbscript|mailto):/i.test(raw)) return null;
     if ((raw.startsWith('//') || raw.startsWith('\\\\'))
         && resolvePathRelativeToRoot({ path: raw, root: input.workspacePath ?? '' }) === null) return null;
     const parsed = readUrlLocation(raw);
     const root = normalizeLocalPathForComparison(input.workspacePath ?? '');
     if (!parsed || !root) return null;
+    const machineFileUrl = parsed.sandboxArtifact || /^file:\/\//i.test(raw);
+    if (!machineFileUrl && /^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return null;
     const rootPrefix = root.endsWith('/') ? root : `${root}/`;
     const candidate = parsed.path.replace(/\\/g, '/');
     if (!candidate || candidate.includes('\0') || candidate.startsWith('~')) return null;
     const absolute = isAbsoluteLocalPath(candidate);
     let joined: string;
-    if (/^file:\/\//i.test(raw) || /^[A-Za-z]:\//.test(candidate) || candidate.startsWith('//')) {
+    if (machineFileUrl || /^[A-Za-z]:\//.test(candidate) || candidate.startsWith('//')) {
         joined = candidate;
     } else if (absolute) {
         // Existing absolute workspace paths retain their meaning; other slash-prefixed Markdown paths are root-relative.
@@ -282,7 +306,7 @@ export function resolveWorkspaceMarkdownImage(input: WorkspaceMarkdownReferenceI
         } catch { /* Invalid URLs stay inert. */ }
         return { kind: 'blocked' };
     }
-    if (/^(?:data|javascript|mailto):/i.test(destination)) return { kind: 'blocked' };
+    if (/^(?:data|javascript|mailto|sandbox):/i.test(destination)) return { kind: 'blocked' };
     const resolved = resolveMarkdownLocalReference(input);
     return resolved ? { kind: 'workspace', path: resolved.filePath } : { kind: 'blocked' };
 }

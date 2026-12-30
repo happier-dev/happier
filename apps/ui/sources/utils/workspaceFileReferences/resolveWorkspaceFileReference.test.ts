@@ -40,6 +40,14 @@ describe('workspace Markdown references', () => {
         expect(resolveWorkspaceMarkdownLink({ ...context, destination: '../README.md:12:3' })).toEqual({ kind: 'markdown', path: 'README.md', line: 12, column: 3 });
         expect(resolveWorkspaceMarkdownLink({ ...context, destination: 'spec:draft.pdf' })).toEqual({ kind: 'file', path: 'docs/spec:draft.pdf' });
     });
+    it('opens artifact links in a document only when the file is in its workspace', () => {
+        const destination = 'sandbox:/mnt/data/July%20report.md#L3';
+        expect(resolveWorkspaceMarkdownLink({ ...context, destination })).toEqual({ kind: 'blocked' });
+        expect(resolveWorkspaceMarkdownLink({ ...context, workspacePath: '/mnt/data', destination }))
+            .toEqual({ kind: 'markdown', path: 'July report.md', line: 3 });
+        expect(resolveWorkspaceMarkdownImage({ ...context, workspacePath: '/mnt/data', destination: 'sandbox:/mnt/data/image.png' }))
+            .toEqual({ kind: 'blocked' });
+    });
     it('normalizes transcript git quoting, query strings and file URLs through the existing owner', () => {
         expect(resolveWorkspaceFileReference({ workspacePath: '/work/repo', url: '"caf\\303\\251.txt"' })?.filePath).toBe('café.txt');
         expect(resolveWorkspaceFileReference({ workspacePath: '/work/repo', url: '"folder\\134test.txt"' })?.filePath).toBe('folder/test.txt');

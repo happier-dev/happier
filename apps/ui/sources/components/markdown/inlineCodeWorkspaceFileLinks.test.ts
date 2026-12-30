@@ -8,6 +8,18 @@ import { parseMarkdownSpans } from './parseMarkdownSpans';
 
 const workspaceFileLinks = { workspaceFileLinks: true };
 
+it('preserves authored artifact links for both renderers only when file links are enabled', async () => {
+    const url = 'sandbox:/mnt/data/July%20report.md#L3';
+    const source = `[Report](${url}) [Other](sandbox://host/mnt/data/report.md)`;
+    const links = (node: ASTNode): string[] => node.type === 'Link'
+        ? [node.attributes?.url ?? '']
+        : (node.children ?? []).flatMap(links);
+
+    expect(parseMarkdownSpans(source, false, workspaceFileLinks).flatMap(span => span.url ?? [])).toEqual([url]);
+    expect(links(await parseEnrichedMarkdown(sanitizeEnrichedMarkdownLinkTargets(source, workspaceFileLinks)))).toEqual([url]);
+    expect(links(await parseEnrichedMarkdown(sanitizeEnrichedMarkdownLinkTargets(source)))).toEqual([]);
+});
+
 describe('inline code workspace file links', () => {
     it('recognizes paths and line anchors while leaving common code and identifiers inert', () => {
         const files = [

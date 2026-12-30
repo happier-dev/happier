@@ -892,7 +892,7 @@ Supported link shapes include:
 - parent-relative links such as `../artifacts/report.md`
 - absolute local paths, including files outside the workspace
 - `file://` URLs
-- loopback-expanded links from the web app, such as `http://localhost:18829/Users/alice/project/src/index.ts:12`
+- artifact links such as `sandbox:/mnt/data/report.pdf`, when the file is readable at `/mnt/data/report.pdf` on the Session's Machine
 - Windows drive paths such as `C:\Users\Alice\project\src\index.ts`
 - Windows `file:///C:/...` links and UNC-style file URLs
 
@@ -901,7 +901,9 @@ read error. File links open in View; available editing, review and download
 actions use that file's retained base and the usual Action permissions. Binary
 files can be downloaded even when an inline preview is unavailable.
 
-Arbitrary non-loopback `http`/`https` URLs remain external links.
+HTTP and HTTPS links, including loopback URLs, follow the web link behavior.
+Artifacts stored in a separate execution environment need to be copied to a
+location the Session's Machine can read before they can open in the file viewer.
 Public or shared transcripts without Machine file access cannot open local files.
 Links inside a rendered Markdown file remain confined to its workspace.
 
