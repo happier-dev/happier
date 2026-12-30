@@ -2436,7 +2436,12 @@ describe('DocumentShareSheet', () => {
             await screen.pressByTestIdAsync('document-shared-folder.remove');
             await settle();
             expect(confirmAction).toHaveBeenLastCalledWith(t('shareSheet.folders.moveOut.titleHidden'), expect.any(String),
-                expect.objectContaining({ facts: [{ label: t('shareSheet.folders.moveOut.loses'), value: 'Mira' }] }));
+                expect.objectContaining({
+                    people: [expect.objectContaining({
+                        label: t('shareSheet.folders.moveOut.loses'),
+                        people: [expect.objectContaining({ name: 'Mira' })],
+                    })],
+                }));
             expect(host.audienceFolder).toBeNull();
             expect(screen.findByTestId('document-shared-folder.current')).toBeNull();
             expect(screen.getTextContent()).toContain(onlyOwner);
