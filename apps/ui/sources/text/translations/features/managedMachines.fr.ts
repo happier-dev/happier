@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier a été réinstallé sur ${controller} et ne peut donc plus gérer cette machine. Supprime-la toi-même sur ${controller}, puis archive-la ici.`,
             unmanaged: "Tu ne peux pas modifier ce réglage tant que rien ne gère la machine.",
             othersMachine: "La machine d’une autre personne",
-            othersMachineDetail: "Elle n’est pas partagée avec toi, tu ne peux donc pas voir si elle est en ligne.",
+            othersMachineDetail: "L’ordinateur qui gère cette machine n’est pas partagé avec toi, tu ne peux donc pas voir s’il est en ligne.",
             othersSetting: "Seule la personne qui gère cette machine peut modifier ce réglage.",
         },
         creation: {
@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Message en file d’attente · l’état de ${machine} n’est pas encore connu`,
         presetAccessEnded: "L’accès au préréglage d’équipe de cette machine a pris fin.",
         presetAccessEndedDetail: "Ton message reste en file d’attente. Demande l’accès à un admin de l’équipe, ou à la personne qui gère la machine de la démarrer.",
+        ownRentalWakeRequired: "Vous avez loué cette machine, vous seul pouvez donc la démarrer.",
         rentalOwnerWakeRequired: "La personne qui a loué cette machine doit la réveiller.",
         refusedDetail: "Il reste en file d’attente. Une personne qui gère la machine peut la démarrer ou vous donner l’accès Gérer.",
     },

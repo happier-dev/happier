@@ -108,8 +108,12 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
     const reportSetupFailure = React.useCallback((
         code: string,
         domainFailure: HomeActionFailure = homeDomainFailureFromActionFailure({ errorCode: code }),
+        homeDirectory = false,
     ) => {
-        const message = isTeamLegacyCredentialRefusalV1(domainFailure.code, domainFailure.details)
+        // The Home owns this WorkOS organization, so a Team administrator alone can't sign for it.
+        const message = homeDirectory && identityAdministrationFailure(code).kind === 'forbidden'
+            ? t('identityAdministration.workosDirectoryHomeOnly')
+            : isTeamLegacyCredentialRefusalV1(domainFailure.code, domainFailure.details)
             ? teamReadFailureLabel(domainFailure)
             : code === 'invalid_team_cursor'
                 ? t('teams.errors.listCursorExpired')
@@ -236,6 +240,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
         };
         setPendingSetup(optionId);
         setSetup((current) => ({ ...current, failure: null }));
+        const homeDirectory = option.kind === 'workos_directory' && option.workosBroker?.owner.kind === 'home';
         try {
             const result = await client.executeDirectory('teams.directory.sources.create', option.kind === 'workos_directory'
                 ? {
@@ -257,13 +262,13 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 onApprovalSucceeded: finishCreation,
                 onApprovalFailed: (code, failure) => setSetup((current) => ({
                     ...current,
-                    failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined),
+                    failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined, homeDirectory),
                     recovery: null,
                 })),
             });
             if (!result.ok) {
                 if ('approvalPending' in result) return;
-                setSetup((current) => ({ ...current, failure: reportSetupFailure(result.failure.code, result.failure.domainFailure), recovery: null }));
+                setSetup((current) => ({ ...current, failure: reportSetupFailure(result.failure.code, result.failure.domainFailure, homeDirectory), recovery: null }));
                 return;
             }
             await finishCreation(result.value);

@@ -81,7 +81,8 @@ function requireBoundWorkosBroker(account: LazyActionAccountContext, signal?: Ab
     const binding = bindUiBrokerAccount(account, signal);
     if (binding.kind !== 'bound' || (platform && (binding.broker.pin.homeId !== platform.homeId
         || binding.broker.pin.brokerId !== platform.brokerId))) {
-        return connectedAccountBrokerFailure('workos_platform_unavailable');
+        // The Home has WorkOS; it's this App that can't sign for it.
+        return connectedAccountBrokerFailure(platform ? 'broker_signer_unavailable' : 'workos_platform_unavailable');
     }
     return binding.broker;
 }

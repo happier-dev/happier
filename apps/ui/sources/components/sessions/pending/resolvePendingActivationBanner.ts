@@ -18,15 +18,16 @@ export type PendingActivationBannerPresentation = Readonly<{
     holdReason?: PendingMessage['pendingActivationHoldReason'];
     /** Whose Stop holds a `held` Session. */
     holdCause?: SessionInputHeldCauseV1;
-    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine' | 'session.pendingActivation.queued.title';
-    detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail' | 'managedWake.rentalOwnerWakeRequired';
+    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine'
+        | 'managedWake.rentalOwnerWakeRequired' | 'managedWake.ownRentalWakeRequired';
+    detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail' | 'session.pendingActivation.queued.title';
 }>;
 
 /** Only somebody else can start the computer: the line says why and whom to ask, and offers no start. */
 const START_REFUSALS: Partial<Record<NonNullable<PendingMessage['pendingActivationHoldReason']>,
     Required<Pick<PendingActivationBannerPresentation, 'titleKey' | 'detailKey'>>>> = {
     [MANAGED_RENTAL_OWNER_WAKE_REQUIRED]: {
-        titleKey: 'session.pendingActivation.queued.title', detailKey: 'managedWake.rentalOwnerWakeRequired',
+        titleKey: 'managedWake.rentalOwnerWakeRequired', detailKey: 'session.pendingActivation.queued.title',
     },
     managed_power_required: { titleKey: 'managedWake.refused', detailKey: 'managedWake.refusedDetail' },
     managed_preset_access_ended: { titleKey: 'managedWake.presetAccessEnded', detailKey: 'managedWake.presetAccessEndedDetail' },
@@ -70,6 +71,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
     canWrite: boolean;
     /** Whether the viewer may start this Session (`canStartSession`); a writer who may not is offered no start. */
     canStart?: boolean;
+    /** The viewer rented this Session's computer, so its Start is theirs. */
+    viewerRentsMachine?: boolean;
     resumingAt?: number | null;
     pendingMessages: readonly PendingMessage[];
     managedWakeProjection?: ManagedWakeProjection | null;
@@ -103,6 +106,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
     if (held) return {
         kind: input.machineReachable === false ? 'queued_offline' : 'queued', row: held, holdReason: held.pendingActivationHoldReason,
         ...startRefusal,
+        ...(input.viewerRentsMachine && held.pendingActivationHoldReason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED
+            ? { titleKey: 'managedWake.ownRentalWakeRequired' as const } : {}),
         primaryAction: input.machineReachable === null || startRefusal ? null : 'process_when_online',
         secondaryAction: null, settingsAction: 'settings',
     };

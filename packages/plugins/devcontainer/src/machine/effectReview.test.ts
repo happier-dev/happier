@@ -151,12 +151,12 @@ describe('Devcontainer public passive effect review', () => {
       workspaceFolder: boundary.workspaceFolder, configuration: { kind: 'inline', config: JSON.stringify(config) },
     }, boundary.context));
     expect(options.base).toMatchObject({
-      available: false, unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/host bind mount/iu) },
+      available: false, unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/mounts a folder from the computer/u) },
     });
     expect(options.base?.unavailableReason?.status).not.toContain(boundary.workspaceFolder);
     expect(projectMachineProvisionerSelectionV1({
       options, selection: {}, launchSchema: DevcontainerReviewQuerySchema.jsonSchema,
-    })).toMatchObject({ unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/mount 1/iu) } });
+    })).toMatchObject({ unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/mounts, entry 1/u) } });
   });
 
   it('names the configuration folder field when it requires an absolute path', async () => {
@@ -225,7 +225,7 @@ describe('Devcontainer public passive effect review', () => {
     if (origin === 'runArgs' || origin === 'opaque') {
       await expect(options(query, boundary.context)).rejects.toMatchObject({ code: 'native_observation_unavailable' });
     } else expect(MachineProvisionerOptionsResultV1Schema.parse(await options(query, boundary.context)).base).toMatchObject({
-      available: false, unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/host bind mount/iu) },
+      available: false, unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/mounts a folder from the computer/u) },
     });
     expect(boundary.requests.some(request => request.args?.[0] === 'up')).toBe(false);
   });

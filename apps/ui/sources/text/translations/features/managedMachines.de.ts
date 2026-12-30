@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier wurde auf ${controller} neu installiert und kann diesen Rechner deshalb nicht mehr verwalten. Lösche ihn selbst auf ${controller} und archiviere ihn dann hier.`,
             unmanaged: "Das lässt sich nicht ändern, solange nichts diesen Rechner verwaltet.",
             othersMachine: "Rechner einer anderen Person",
-            othersMachineDetail: "Er ist nicht mit dir geteilt, daher siehst du nicht, ob er online ist.",
+            othersMachineDetail: "Der Computer, der diesen Rechner verwaltet, ist nicht mit dir geteilt. Deshalb siehst du nicht, ob er online ist.",
             othersSetting: "Das kann nur die Person ändern, die diesen Rechner verwaltet.",
         },
         creation: {
@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Nachricht in der Warteschlange · Zustand von ${machine} noch unbekannt`,
         presetAccessEnded: "Der Zugriff auf die Teamvorlage dieses Rechners ist beendet.",
         presetAccessEndedDetail: "Deine Nachricht bleibt in der Warteschlange. Bitte einen Team-Admin um Zugriff oder die Person, die den Rechner verwaltet, ihn zu starten.",
+        ownRentalWakeRequired: "Du hast diesen Rechner gemietet, deshalb kannst nur du ihn starten.",
         rentalOwnerWakeRequired: "Die Person, die diesen Rechner gemietet hat, muss ihn aufwecken.",
         refusedDetail: "Sie bleibt in der Warteschlange. Wer den Rechner verwaltet, kann ihn starten oder dir Verwaltungszugriff geben.",
     },

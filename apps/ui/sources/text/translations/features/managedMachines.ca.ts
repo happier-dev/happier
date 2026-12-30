@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier s’ha tornat a instal·lar a ${controller} i per això ja no pot gestionar aquesta màquina. Suprimeix-la tu a ${controller} i després arxiva-la aquí.`,
             unmanaged: "No ho pots canviar mentre res no gestioni la màquina.",
             othersMachine: "La màquina d’una altra persona",
-            othersMachineDetail: "No està compartida amb tu, així que no pots veure si està en línia.",
+            othersMachineDetail: "L’ordinador que gestiona aquesta màquina no està compartit amb tu, així que no pots veure si està en línia.",
             othersSetting: "Només ho pot canviar la persona que gestiona aquesta màquina.",
         },
         creation: {
@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Missatge a la cua · encara no se sap l’estat de ${machine}`,
         presetAccessEnded: "L’accés al valor predefinit de l’equip d’aquesta màquina s’ha acabat.",
         presetAccessEndedDetail: "El missatge continua a la cua. Demana accés a un administrador de l’equip, o a qui gestiona la màquina que la iniciï.",
+        ownRentalWakeRequired: "Has llogat aquesta màquina, així que només tu la pots iniciar.",
         rentalOwnerWakeRequired: "La persona que ha llogat aquesta màquina l’ha de despertar.",
         refusedDetail: "Continua a la cua. Qui gestiona la màquina la pot iniciar o donar-te accés de gestió.",
     },

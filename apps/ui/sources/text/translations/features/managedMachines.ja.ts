@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `${controller} に Happier が再インストールされたため、このマシンを管理できなくなりました。${controller} 上で自分で削除してから、ここでアーカイブしてください。`,
             unmanaged: "このマシンを管理するものがない間は変更できません。",
             othersMachine: "ほかの人のマシン",
-            othersMachineDetail: "あなたには共有されていないため、オンラインかどうかは確認できません。",
+            othersMachineDetail: "このマシンを管理しているコンピューターはあなたに共有されていないため、オンラインかどうかは確認できません。",
             othersSetting: "これを変更できるのは、このマシンを管理している人だけです。",
         },
         creation: {
@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `メッセージは待機中 · ${machine} の状態はまだ不明です`,
         presetAccessEnded: "このマシンのチームプリセットへのアクセス権がなくなりました。",
         presetAccessEndedDetail: "メッセージはキューに残ります。チーム管理者にアクセス権を依頼するか、マシンの管理者に起動を依頼してください。",
+        ownRentalWakeRequired: "このマシンはあなたがレンタルしたため、起動できるのはあなただけです。",
         rentalOwnerWakeRequired: "このマシンをレンタルした人が起動する必要があります。",
         refusedDetail: "キューに残ります。このマシンを管理している人が起動するか、管理アクセスを付与できます。",
     },

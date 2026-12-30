@@ -84,6 +84,14 @@ export type ManagedGitHubAppsClient = Readonly<{
     };
 }>;
 
+/** The refusal code of a call to the private credential service; anything else keeps throwing. */
+export function readGitHubAppBrokerFailure(error: unknown): Readonly<{ code: string; retryable: boolean }> {
+    const failure = parseActionExecuteFailure(error);
+    if (!failure) throw error;
+    const refusal = homeDomainFailureFromActionFailure(failure);
+    return { code: homeDomainFailureCode(refusal), retryable: refusal.retryable };
+}
+
 export function createManagedGitHubAppsClient(scope: ServerAccountScope): ManagedGitHubAppsClient {
     const executeManagedAction = scopedHomeActionExecutor(scope);
     /** A Home with a private credential service receives a permission to use the App, never its keys. */
@@ -173,10 +181,7 @@ export function createManagedGitHubAppsClient(scope: ServerAccountScope): Manage
         try {
             actionInput = await keepKeysInCredentialService(actionId, parsedInput.data, options);
         } catch (error) {
-            const failure = parseActionExecuteFailure(error);
-            if (!failure) throw error;
-            const refusal = homeDomainFailureFromActionFailure(failure);
-            return { kind: 'failed', failure: { code: homeDomainFailureCode(refusal), retryable: refusal.retryable } };
+            return { kind: 'failed', failure: readGitHubAppBrokerFailure(error) };
         }
         const actionResult = await executeManagedAction(actionId, actionInput, {
             surface: 'ui',

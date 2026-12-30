@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier se volvió a instalar en ${controller} y por eso ya no puede gestionar esta máquina. Elimínala tú en ${controller} y luego archívala aquí.`,
             unmanaged: "No puedes cambiarlo mientras nada gestione la máquina.",
             othersMachine: "La máquina de otra persona",
-            othersMachineDetail: "No está compartida contigo, así que no puedes ver si está en línea.",
+            othersMachineDetail: "El ordenador que gestiona esta máquina no está compartido contigo, así que no puedes ver si está en línea.",
             othersSetting: "Solo puede cambiarlo la persona que gestiona esta máquina.",
         },
         creation: {
@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Mensaje en cola · aún no se conoce el estado de ${machine}`,
         presetAccessEnded: "El acceso al ajuste predefinido del equipo de esta máquina terminó.",
         presetAccessEndedDetail: "Tu mensaje sigue en cola. Pide acceso a un administrador del equipo, o a quien gestiona la máquina que la inicie.",
+        ownRentalWakeRequired: "Alquilaste esta máquina, así que solo tú puedes iniciarla.",
         rentalOwnerWakeRequired: "La persona que alquiló esta máquina tiene que reactivarla.",
         refusedDetail: "Sigue en cola. Quien gestiona la máquina puede iniciarla o darte acceso de gestión.",
     },

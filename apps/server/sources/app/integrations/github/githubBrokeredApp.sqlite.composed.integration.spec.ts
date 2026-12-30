@@ -747,12 +747,12 @@ it('sends no key to a Home that reports another ID at the pinned address', async
         vi.mocked(config.loadAppConfig).mockReturnValue({ happierCloudBrokerPin: { ...journey.pin, homeId: 'another-home' } });
         const requests = journey.brokerRequests.length;
         const messages = journey.homeMessages.length;
-        const refusal = { kind: 'failed', failure: { code: 'broker_operation_unavailable' } };
+        const refusal = { kind: 'failed', failure: { code: 'broker_signer_unavailable' } };
         await expect(journey.createManually(homeOwner, app)).resolves.toMatchObject(refusal);
         await expect(journey.replaceKeys(registration, createAppKeys('unbound'))).resolves.toMatchObject(refusal);
         const { startGitHubAppBrokerManifest } = await import('../../../../../ui/sources/sync/ops/github/githubBrokerAdministration');
         await expect(startGitHubAppBrokerManifest({ scope: journey.scope, owner: homeOwner, appName: 'Acme App', githubOwner: { kind: 'account' } }))
-            .rejects.toMatchObject({ errorCode: 'broker_operation_unavailable' });
+            .rejects.toMatchObject({ errorCode: 'broker_signer_unavailable' });
         expect(journey.homeMessages).toHaveLength(messages);
         expect(journey.brokerRequests).toHaveLength(requests);
     } finally {

@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `O Happier foi instalado de novo em ${controller} e por isso não pode mais gerenciar esta máquina. Exclua-a você mesmo em ${controller} e depois arquive-a aqui.`,
             unmanaged: "Não dá para mudar isso enquanto nada gerencia a máquina.",
             othersMachine: "Máquina de outra pessoa",
-            othersMachineDetail: "Ela não está compartilhada com você, então não dá para ver se está online.",
+            othersMachineDetail: "O computador que gerencia esta máquina não está compartilhado com você, então não dá para ver se ele está online.",
             othersSetting: "Só quem gerencia esta máquina pode mudar isso.",
         },
         creation: {
@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Mensagem na fila · o estado de ${machine} ainda não é conhecido`,
         presetAccessEnded: "O acesso à predefinição da equipe desta máquina terminou.",
         presetAccessEndedDetail: "Sua mensagem continua na fila. Peça acesso a um admin da equipe, ou a quem gerencia a máquina para iniciá-la.",
+        ownRentalWakeRequired: "Alugaste esta máquina, por isso só tu a podes iniciar.",
         rentalOwnerWakeRequired: "A pessoa que alugou esta máquina precisa despertá-la.",
         refusedDetail: "Ela continua na fila. Quem gerencia a máquina pode iniciá-la ou dar a você acesso de gerenciamento.",
     },

@@ -522,6 +522,8 @@ describe('GitHub App keys on a Home with a private credential service', () => {
         const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const { HOME_BROKER_ENTRIES_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
         const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
+        // Only an installed App signs for an Account; this test runs in no App at all.
+        const installed = vi.spyOn(await import('@/sync/runtime/installedBrokerClient'), 'readInstalledBrokerClient').mockReturnValue('desktop');
         const pin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
             v: 1, brokerId: 'github-broker', homeId: 'srv_service_home', homeOrigin: homeUrl,
             callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
@@ -530,7 +532,7 @@ describe('GitHub App keys on a Home with a private credential service', () => {
         surface.scope.serverId = await harness.addHome({ name: 'Service Home', serverUrl: homeUrl, accountId: 'account-1',
             currentAccount: true, accountEncryptionMode: 'plain', serverIdentityId: reportedHomeId });
         harness.answer(surface.scope.serverId, listPath, { body: apps });
-        return { entriesPath: HOME_BROKER_ENTRIES_PATH_V1, close: () => { pin.mockRestore(); browserStorage.restore(); } };
+        return { entriesPath: HOME_BROKER_ENTRIES_PATH_V1, close: () => { pin.mockRestore(); installed.mockRestore(); browserStorage.restore(); } };
     }
     /** The App as the person sees it, with new keys typed beside it. */
     async function editor(registrationId?: string) {
@@ -556,6 +558,48 @@ describe('GitHub App keys on a Home with a private credential service', () => {
             expect(harness.requestsFor(home.entriesPath)[0]!.input).toMatchObject({
                 entry: { destination: 'https://github.com', settings: { githubAppId: '12' } },
             });
+        } finally {
+            home.close();
+        }
+    });
+
+    it('shows the address GitHub needs before the App is saved', async () => {
+        const home = await openServiceHome('srv_service_home');
+        try {
+            const { resolveBrokerOAuthCallbackV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+            const screen = await editor();
+            const address = resolveBrokerOAuthCallbackV1('https://broker.test/v1/broker/oauth/callback', 'https://github.com')!.href;
+            expect(findTestInstanceByTypeContainingText(screen.findByTestId('github-app-callback-url')!, 'Text', address)).toBeDefined();
+        } finally {
+            home.close();
+        }
+    });
+
+    it('names what is missing instead of replacing only some keys', async () => {
+        const home = await openServiceHome('srv_service_home');
+        try {
+            const screen = await editor('registration-1');
+            await changeText(screen, { 'github-app-webhook-secret': '' });
+            await screen.pressByTestIdAsync('github-app-save');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('identityAdministration.githubKeysMissing'));
+            expect(harness.requestsFor(home.entriesPath)).toHaveLength(0);
+        } finally {
+            home.close();
+        }
+    });
+
+    it('never asks the Home to create the App when the service refuses, and lets the person try again', async () => {
+        const home = await openServiceHome('srv_service_home');
+        try {
+            harness.answer(surface.scope.serverId, `POST ${home.entriesPath}`, { status: 403, body: {} });
+            const screen = await renderReady(<ManagedGitHubAppEditorContent surface={surface}
+                manifestReturn={{ kind: 'home', serverId: surface.scope.serverId }} />);
+            await changeText(screen, { 'github-manifest-app-name': 'Happier' });
+            await screen.pressByTestIdAsync('github-manifest-start');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('identityAdministration.errorKeyServiceRefused'));
+            expect(harness.requestsFor(home.entriesPath)).toHaveLength(1);
+            expect(harness.requestsFor(manifestPath)).toHaveLength(0);
+            expect(screen.findByTestId('github-manifest-start')?.props.disabled).toBeFalsy();
         } finally {
             home.close();
         }

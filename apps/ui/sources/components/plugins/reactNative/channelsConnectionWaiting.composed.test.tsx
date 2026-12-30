@@ -199,15 +199,18 @@ describe('a messaging connection whose machine is off', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('Waiting for '));
     });
 
-    it('shows a queued rental delivery waiting for the renter before any Wake attempt', async () => {
+    it.each([
+        { renter: 'renter', text: 'managedWake.rentalOwnerWakeRequired', offersStep: false },
+        { renter: 'owner', text: 'managedWake.ownRentalWakeRequired', offersStep: true },
+    ] as const)('shows a queued rental delivery waiting for $renter before any Wake attempt', async ({ renter, text, offersStep }) => {
         const deliveryId = 'cjkz31r5v0000t3dbi11c6r15';
         const provider = 'happier.channel.telegram';
         const machineId = 'rental-guest';
         home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
-        answerWebhookStatus(0);
+        answerWebhookStatus(1);
         home.answer(serverId, '/v1/plugins/webhooks/status/read', { body: wakeEndpointStatus(provider, machineId, deliveryId) });
         home.answer(serverId, '/v1/plugins/webhooks/delivery/wake/read', { body: {
-            deliveryId, stages: ['received'], machine: { machineId, managedId: 'rental', power: 'stopped', rentalWakeOwnerAccountId: 'renter' },
+            deliveryId, stages: ['received'], machine: { machineId, managedId: 'rental', power: 'stopped', rentalWakeOwnerAccountId: renter },
             incoming: null, incomingConversation: null, statusNotice: null, automationRunId: null, repliedAt: null, reply: null,
             connectionWake: { receivedAt: 1, agentStartedAt: null, wakeFailed: false, endToEndEncrypted: true },
         } });
@@ -216,7 +219,8 @@ describe('a messaging connection whose machine is off', () => {
         ]);
         const screen = await mountConnection('durablePush', machineId);
         await screen.pressByTestIdAsync('channels-connection-connection-1');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedWake.rentalOwnerWakeRequired')));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t(text)));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('always-on-wake-machine-action') !== null).toBe(offersStep));
         expect(screen.findByTestId('always-on-wake-rail')).not.toBeNull();
     });
 

@@ -569,7 +569,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             const finishRemoval = async (value: TeamIdentityActionOutput<'teams.identity.connections.remove'>) => {
                 if (value.outcome === 'disabled_pending_completion') {
                     refresh();
-                    await Modal.alertAsync(t('identityAdministration.disabled'), t('identityAdministration.removalPending'));
+                    await Modal.alertAsync(t('identityAdministration.disabled'), t(value.reason === 'workos_platform_unavailable' ? 'identityAdministration.removalPendingWorkos' : 'identityAdministration.removalPending'));
                     return;
                 }
                 safeRouterBack({ router, fallbackHref: props.teamId === null

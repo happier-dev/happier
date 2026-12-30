@@ -216,6 +216,7 @@ describe('workflowProblemPresentation', () => {
         ['machine_setup_setup_failed', 'workflows.problem.machineSetupFailed'],
         ['cloud_runs_required', 'workflows.triggers.composerSentence.needsCloudRuns'],
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
+        ['broker_operation_unavailable', 'workflows.triggers.custody.refusals.savedKeyUnusable'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
         ['terms_acceptance_required', 'session.startFailure.cause.terms_acceptance_required'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],

@@ -35,7 +35,7 @@ export type SessionViewConnectionStatus = Pick<SessionInstrumentStripConnectionS
     /** This Session's Home can't be used: the line offers the Home notice's own way out. */
     homeAction?: 'recover';
     /** Recovery for the Machine this Session uses. */
-    machineAction?: 'start' | 'pair_again';
+    machineAction?: 'start' | 'pair_again' | 'open';
 }>;
 
 export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued'
@@ -58,7 +58,7 @@ export type SessionViewPendingQueueLine = Readonly<{
     wrapAction?: boolean;
     /** Null when the queue offers no recovery the viewer can take. */
     action: SessionViewPendingQueueAction | null;
-    machineAction?: 'pair_again';
+    machineAction?: 'pair_again' | 'open';
     color: string;
 }>;
 

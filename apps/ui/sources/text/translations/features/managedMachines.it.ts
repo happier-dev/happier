@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier è stato reinstallato su ${controller} e quindi non può più gestire questa macchina. Eliminala tu su ${controller}, poi archiviala qui.`,
             unmanaged: "Non puoi cambiarlo finché nulla gestisce la macchina.",
             othersMachine: "Macchina di un’altra persona",
-            othersMachineDetail: "Non è condivisa con te, quindi non puoi vedere se è online.",
+            othersMachineDetail: "Il computer che gestisce questa macchina non è condiviso con te, quindi non puoi vedere se è online.",
             othersSetting: "Può cambiarlo solo la persona che gestisce questa macchina.",
         },
         creation: {
@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Messaggio in coda · lo stato di ${machine} non è ancora noto`,
         presetAccessEnded: "L’accesso al preset del team di questa macchina è terminato.",
         presetAccessEndedDetail: "Il messaggio resta in coda. Chiedi l’accesso a un admin del team, o a chi gestisce la macchina di avviarla.",
+        ownRentalWakeRequired: "Hai noleggiato questa macchina, quindi solo tu puoi avviarla.",
         rentalOwnerWakeRequired: "La persona che ha noleggiato questa macchina deve riattivarla.",
         refusedDetail: "Resta in coda. Chi gestisce la macchina può avviarla o darti l’accesso di gestione.",
     },

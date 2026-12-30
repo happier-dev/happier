@@ -390,7 +390,7 @@ export const managedMachinesEn = {
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it can no longer manage this machine. Delete it on ${controller} yourself, then archive it here.`,
             unmanaged: "You can’t change this while nothing manages the machine.",
             othersMachine: "Someone else’s machine",
-            othersMachineDetail: "It isn’t shared with you, so you can’t see whether it’s online.",
+            othersMachineDetail: "The computer that manages this machine isn’t shared with you, so you can’t see whether that computer is online.",
             othersSetting: "Only the person who manages this machine can change this.",
         },
         creation: {
@@ -1067,6 +1067,7 @@ export const managedMachinesEn = {
         unknown: ({ machine }: { machine: string }) => `Message queued · ${machine}’s state isn’t known yet`,
         presetAccessEnded: "Access to this machine’s Team Preset ended.",
         presetAccessEndedDetail: "Your message stays queued. Ask a Team admin for access, or whoever manages the machine to start it.",
+        ownRentalWakeRequired: "You rented this machine, so only you can start it.",
         rentalOwnerWakeRequired: "The person who rented this machine needs to wake it.",
         refusedDetail: "It stays queued. Someone who manages the machine can start it or give you Manage access.",
     },

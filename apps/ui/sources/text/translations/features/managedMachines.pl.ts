@@ -375,7 +375,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier został ponownie zainstalowany na ${controller}, więc nie może już zarządzać tą maszyną. Usuń ją samodzielnie na ${controller}, a potem zarchiwizuj ją tutaj.`,
             unmanaged: "Nie możesz tego zmienić, dopóki nic nie zarządza tą maszyną.",
             othersMachine: "Maszyna innej osoby",
-            othersMachineDetail: "Nie jest ci udostępniona, więc nie widzisz, czy jest online.",
+            othersMachineDetail: "Komputer, który zarządza tą maszyną, nie jest ci udostępniony, więc nie widzisz, czy jest online.",
             othersSetting: "Może to zmienić tylko osoba, która zarządza tą maszyną.",
         },
         creation: {
@@ -1051,6 +1051,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Wiadomość w kolejce · stan ${machine} nie jest jeszcze znany`,
         presetAccessEnded: "Dostęp do ustawienia zespołu dla tej maszyny się skończył.",
         presetAccessEndedDetail: "Wiadomość zostaje w kolejce. Poproś administratora zespołu o dostęp albo osobę zarządzającą maszyną o jej uruchomienie.",
+        ownRentalWakeRequired: "To Ty wynajmujesz tę maszynę, więc tylko Ty możesz ją uruchomić.",
         rentalOwnerWakeRequired: "Osoba, która wynajęła tę maszynę, musi ją wybudzić.",
         refusedDetail: "Zostaje w kolejce. Osoba zarządzająca maszyną może ją uruchomić lub dać ci dostęp do zarządzania.",
     },

@@ -140,6 +140,22 @@ export type Words = LocaleCopyShape<typeof providerWords> & Readonly<{
     workosChange: string;
     errorWorkosPlatformUnavailable: string;
     errorSetupRequired: string;
+    errorKeysOtherDevice: string;
+    errorWorkosLinkRequired: string;
+    workosPortalLinkLost: string;
+    workosDirectoryHomeOnly: string;
+    removalPendingWorkos: string;
+    errorWorkosNotSaved: string;
+    errorKeyServiceRefused: string;
+    githubKeysMissing: (params: { fields: string }) => string;
+    githubKeysReplace: string;
+    githubKeyMismatch: string;
+    githubAppChanged: string;
+    githubSetupUnfinished: string;
+    githubCallbackHint: string;
+    githubOpenAgain: string;
+    githubOpenAgainHint: string;
+    githubStartAgain: string;
     removeTitle: (params: { name: string }) => string;
     removeBody: (params: { name: string }) => string;
     removeBlocked: (params: { accounts: number; connections: number }) => string;
@@ -357,6 +373,22 @@ export const en: Words = {
     workosConnectionNotChosen: 'Not chosen yet',
     workosChange: 'Change',
     errorWorkosPlatformUnavailable: 'WorkOS isn\u2019t set up on this Home yet.',
+    errorKeysOtherDevice: "This device can’t confirm this change for your account, so nothing was changed. Use the Happier app on your computer or phone. If another administrator set this up, ask them to make the change.",
+    errorWorkosLinkRequired: "WorkOS already has an organization for this, but it isn’t linked to this connection. Check it in WorkOS. If nobody uses it, delete it there, then try again.",
+    workosPortalLinkLost: "This setup link only opens where it was requested. Open the portal again to get a new one.",
+    workosDirectoryHomeOnly: "This directory belongs to the Home’s WorkOS organization. Ask a Home administrator to connect it.",
+    removalPendingWorkos: "Sign-in through it is turned off, but the connection still exists in WorkOS. Check WorkOS under Sign-in platforms, then remove the connection again.",
+    errorWorkosNotSaved: "WorkOS wasn’t saved. Check the client ID, that the API key works in WorkOS, and that you opened this Home at its usual address. Then save again.",
+    errorKeyServiceRefused: "The service that keeps these keys didn’t accept the change. Try again in a few minutes.",
+    githubKeysMissing: ({ fields }: { fields: string }) => `Also enter: ${fields}. The keys of an App are replaced together.`,
+    githubKeysReplace: "New keys replace the old ones as soon as you save, even while the change waits for approval. After a leak, also delete the old key on GitHub.",
+    githubKeyMismatch: "GitHub doesn’t accept this key for this App. Check the App ID and use a private key made for that App.",
+    githubAppChanged: "The GitHub address or App ID no longer matches the saved App, so its keys weren’t replaced. Check both, or remove the App and add it again.",
+    githubSetupUnfinished: "Happier couldn’t finish the setup with what GitHub sent back. If the App is already on GitHub, delete it there, then start again.",
+    githubCallbackHint: "Enter this as the callback URL in the App’s settings on GitHub before you save.",
+    githubOpenAgain: "Open GitHub again",
+    githubOpenAgainHint: "Create the App there and keep this page open. It is added here when GitHub sends you back.",
+    githubStartAgain: "Start again",
     errorSetupRequired: 'This needs to be set up before it can be used.',
     removeTitle: ({ name }: { name: string }) => `Remove ${name}?`,
     removeBody: ({ name }: { name: string }) => `${name} stops being offered for sign-in. Accounts that used it are kept.`,

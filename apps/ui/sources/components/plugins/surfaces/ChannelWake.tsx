@@ -83,6 +83,7 @@ export function ChannelWake({ sourceInstanceId, channelTitle, waiting, waitingBa
     const details = snapshot?.connectionWake;
     if (!wake || !snapshot || !details || !lifetime.isCurrent()) return waitingBanner;
     const waitsForRenter = Boolean(snapshot.machine.rentalWakeOwnerAccountId);
+    const viewerIsRenter = snapshot.machine.rentalWakeOwnerAccountId === scope.accountId;
     if (!waitsForRenter && waiting?.tone === 'warning') return waitingBanner;
     if (!waitsForRenter && details.wakeFailed && snapshot.machine.power === 'stopped') return wakeFailureBanner;
     const stages = snapshot.stages.map(stage => stage === 'wakingMachine' ? 'waking' : stage);
@@ -96,7 +97,9 @@ export function ChannelWake({ sourceInstanceId, channelTitle, waiting, waitingBa
         {...(!details.endToEndEncrypted ? { plainMachineLabel: t('common.machine') } : {})}
         machine={{
             title: presence.name ?? waiting?.machineName ?? t('common.machine'),
-            summary: waitsForRenter ? t('managedWake.rentalOwnerWakeRequired') : waiting?.title ?? '',
+            summary: waitsForRenter ? t(viewerIsRenter ? 'managedWake.ownRentalWakeRequired' : 'managedWake.rentalOwnerWakeRequired')
+                : waiting?.title ?? '',
+            ...(viewerIsRenter && waiting?.action ? { action: waiting.action } : {}),
             facts: [],
         }}
         channel={{ title: channelTitle, messages: wake.messages, agentTyping: false }}

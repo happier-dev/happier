@@ -11,6 +11,8 @@ import {
     type ManagedGitHubAppManifestSetupStartInputV1,
 } from '@happier-dev/protocol/identity/githubApps';
 import { HOME_BROKER_ENTRIES_PATH_V1, sameBrokerOwnerV1, type BrokerScopedEntryV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { resolveBrokerOAuthCallbackV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { WEB_APP_GITHUB_APP_START_PATH } from '@happier-dev/protocol/webAppCsp';
 import { z } from 'zod/mini';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -18,7 +20,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { prepareInstalledScopedBrokerOAuthEntry, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { bindUiBrokerAccount, connectedAccountBrokerFailure } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { bindUiBrokerAccount, connectedAccountBrokerFailure, inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import {
     enrollScopedBrokerEntry, grantScopedBrokerPermission, readScopedBrokerEntryDigest, type BoundBroker,
 } from '@/sync/ops/connectedAccounts/scopedBrokerEnrollment';
@@ -41,7 +43,14 @@ async function bindGitHubAppBroker(scope: ServerAccountScope, signal?: AbortSign
     const binding = bindUiBrokerAccount(account, signal);
     if (binding.kind === 'bound') return { account, broker: binding.broker };
     account.dispose();
-    return binding.kind === 'none' ? null : connectedAccountBrokerFailure('broker_operation_unavailable');
+    return binding.kind === 'none' ? null : connectedAccountBrokerFailure('broker_signer_unavailable');
+}
+
+/** The callback address a GitHub App needs when its keys go to the private credential service; undefined when the Home keeps its own keys. */
+export function readGitHubAppBrokerCallbackUrl(scope: ServerAccountScope, githubHost: string): string | null | undefined {
+    const custody = inspectUiDeploymentBrokerProfileCustody(resolveServerProfileScopeIdForIdentifier(scope.serverId));
+    if (custody.kind === 'none') return undefined;
+    return custody.kind === 'bound' ? resolveBrokerOAuthCallbackV1(custody.pin.callbackUrl, githubHost.trim())?.href ?? null : null;
 }
 
 const registrationRef = (registrationId: string) => ({ service: { ...GITHUB_APP_BROKER_SERVICE_V1 }, accountId: registrationId });
@@ -100,6 +109,8 @@ export async function connectGitHubAppBroker(input: Readonly<{
 }
 
 export type GitHubAppBrokerManifestAttempt = Readonly<{
+    /** Open this App page in the person's browser. It posts `manifest` to `submitUrl`; GitHub accepts no plain link. */
+    startUrl: string;
     /** Post `manifest` to this GitHub address in the person's browser. */
     submitUrl: string;
     manifest: string;
@@ -144,8 +155,10 @@ export async function startGitHubAppBrokerManifest(input: ManagedGitHubAppManife
         const start = started.openStart(await broker.post(HOME_BROKER_ENTRIES_PATH_V1, started.enrollment));
         const manifest = start?.form?.manifest;
         if (!start || !manifest) return connectedAccountBrokerFailure('broker_operation_unavailable');
+        const startUrl = new URL(WEB_APP_GITHUB_APP_START_PATH, appCallbackUrl);
+        startUrl.hash = new URLSearchParams({ submitUrl: start.url.href, manifest }).toString();
         return {
-            submitUrl: start.url.href, manifest, returnUrl: appCallbackUrl, entryDigest: started.entryDigest, close,
+            startUrl: startUrl.href, submitUrl: start.url.href, manifest, returnUrl: appCallbackUrl, entryDigest: started.entryDigest, close,
             async complete(returnedUrl) {
                 try {
                     const activation = await started.prepareActivation(returnedUrl);

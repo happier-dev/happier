@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier установлен на ${controller} заново и больше не может управлять этой машиной. Удалите её на ${controller} сами, а затем архивируйте здесь.`,
             unmanaged: "Это нельзя изменить, пока машиной ничто не управляет.",
             othersMachine: "Машина другого человека",
-            othersMachineDetail: "К ней нет общего доступа для тебя, поэтому не видно, в сети ли она.",
+            othersMachineDetail: "Компьютер, который управляет этой машиной, не открыт для тебя, поэтому не видно, в сети ли он.",
             othersSetting: "Это может изменить только тот, кто управляет этой машиной.",
         },
         creation: {
@@ -1050,6 +1050,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Сообщение в очереди · состояние ${machine} пока неизвестно`,
         presetAccessEnded: "Доступ к командному пресету этой машины закончился.",
         presetAccessEndedDetail: "Сообщение остаётся в очереди. Попросите доступ у администратора команды или попросите того, кто управляет машиной, запустить её.",
+        ownRentalWakeRequired: "Вы арендовали эту машину, поэтому запустить её можете только вы.",
         rentalOwnerWakeRequired: "Эту машину должен разбудить тот, кто её арендовал.",
         refusedDetail: "Оно остаётся в очереди. Тот, кто управляет машиной, может запустить её или дать вам доступ на управление.",
     },

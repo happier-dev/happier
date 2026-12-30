@@ -5,6 +5,7 @@ import { encodeBase64 } from './crypto/base64.js';
 
 export const WEB_APP_SANDBOX_PATH = '/mcp-app-sandbox.html';
 export const WEB_APP_DOCUMENT_EDITOR_START_PATH = '/document-editor-start.html';
+export const WEB_APP_GITHUB_APP_START_PATH = '/github-app-start.html';
 export const WEB_APP_EMBED_PATH_PREFIX = '/embed/';
 
 /** Hash the browser-parsed bodies in trusted exported HTML, never guest content. */
@@ -29,14 +30,16 @@ export interface WebAppContentSecurityPolicy {
     reportOnly?: string;
 }
 
+function onlyInlineScripts(html: string): string {
+    const scripts = inlineScriptHashes(html);
+    return `default-src 'none'; script-src ${scripts.length > 0 ? scripts.join(' ') : "'none'"}`;
+}
+
 // These origin-root documents own their response policy, even under a prefixed App.
 const standalonePolicies: ReadonlyMap<string, (html: string) => string> = new Map<string, (html: string) => string>([
     [WEB_APP_SANDBOX_PATH, () => "frame-ancestors 'self'"],
-    [WEB_APP_DOCUMENT_EDITOR_START_PATH, html => {
-        const scripts = inlineScriptHashes(html);
-        const scriptSources = scripts.length > 0 ? scripts.join(' ') : "'none'";
-        return `default-src 'none'; script-src ${scriptSources}; form-action https:; frame-ancestors 'self'; base-uri 'none'`;
-    }],
+    [WEB_APP_DOCUMENT_EDITOR_START_PATH, html => `${onlyInlineScripts(html)}; form-action https:; frame-ancestors 'self'; base-uri 'none'`],
+    [WEB_APP_GITHUB_APP_START_PATH, html => `${onlyInlineScripts(html)}; form-action https://github.com; frame-ancestors 'none'; base-uri 'none'`],
 ]);
 
 export const WEB_APP_STANDALONE_DOCUMENT_PATHS = Object.freeze([...standalonePolicies.keys()]);

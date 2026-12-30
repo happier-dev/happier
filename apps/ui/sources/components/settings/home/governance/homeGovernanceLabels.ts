@@ -355,6 +355,12 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.signInPolicy.withdrawal.teamRequires');
         case 'home_policy_widening_unconfirmed':
             return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
+        case 'workos_platform_unavailable':
+            return t('identityAdministration.errorWorkosNotSaved');
+        case 'broker_signer_unavailable':
+            return t('identityAdministration.errorKeysOtherDevice');
+        case 'broker_operation_unavailable':
+            return t('identityAdministration.errorKeyServiceRefused');
         case 'home_claim_refused':
             return t('homeGovernance.claim.refused');
         case 'community_index_publication_changed':

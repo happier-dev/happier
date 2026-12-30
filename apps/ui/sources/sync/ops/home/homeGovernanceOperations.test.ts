@@ -725,6 +725,8 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
         appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000,
         wrappingKey: { keyId, publicKey: encodeBase64(recipient.publicKey, 'base64url') },
     };
+    // Only an installed App signs for an Account; this test runs in no App at all.
+    const installed = vi.spyOn(await import('@/sync/runtime/installedBrokerClient'), 'readInstalledBrokerClient').mockReturnValue('desktop');
     const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: brokerPin });
     try {
         const serverId = await harness.addHome({ name: 'WorkOS Home', serverUrl, accountId,
@@ -835,7 +837,7 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
         const intent = { v: 1 as const, teamId: null, connectionId, intent: 'sso' as const };
         await expect(client.executeWorkosAdminPortal(intent, projection)).resolves.toEqual({ ok: true, value: { url } });
         await expect(client.executeWorkosAdminPortal(intent, projection)).resolves.toEqual({
-            ok: false, failure: { code: 'invalid_action_output', retryable: false },
+            ok: false, failure: { code: 'workos_portal_link_lost', retryable: true },
         });
         expect(operationIds.size).toBe(2);
 
@@ -949,6 +951,7 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
         expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
         expect(harness.requestsFor(HOME_BROKER_ENTRIES_PATH_V1)).toHaveLength(2);
     } finally {
+        installed.mockRestore();
         config.mockRestore();
         browserStorage.restore();
         Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });

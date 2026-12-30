@@ -25,7 +25,7 @@ export const english = {
         resumePendingMoveSubtitle: ({ count }: { count: number }) => `${count} queued or dead-letter deliveries still use the prior exact target.`,
         configureCredential: 'Configure signing credential',
         rotateCredential: 'Rotate signing credential',
-        enrollPrivateCredential: 'Use a private Broker credential',
+        enrollPrivateCredential: 'Use a credential kept in the private service',
         rotatePrivateCredential: 'Rotate private credential',
         withdrawPrivateCredential: 'Withdraw private credential',
         privateCredentialSecret: 'Provider signing secret',

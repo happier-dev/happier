@@ -348,24 +348,28 @@ export function createIdentityAdministrationClient(
                     intent: input.intent, directorySourceId: input.directorySourceId, displayName: projection.displayName,
                     binding: projection.binding, signal: execution?.signal });
                 let awaitingApproval = false;
+                let linkLost = false;
+                const readCode = (code: string) => linkLost ? 'workos_portal_link_lost' : code;
                 try {
                     const result = await executeDeclared(actionId, { ...portalInput, brokerJob: attempt.job }, execution?.signal, {
                         onSucceeded: execution?.onApprovalSucceeded,
                         onFailed: (code, failure) => {
                             attempt.close();
-                            execution?.onApprovalFailed?.(code, failure);
+                            execution?.onApprovalFailed?.(readCode(code), failure);
                         },
                     }, value => {
                         try {
                             if (!value || typeof value !== 'object' || !('sealedAnswer' in value)
                                 || typeof value.sealedAnswer !== 'string') return null;
-                            return attempt.open(value.sealedAnswer);
+                            const link = attempt.open(value.sealedAnswer);
+                            linkLost = link === null;
+                            return link;
                         } finally {
                             attempt.close();
                         }
                     });
                     awaitingApproval = 'approvalPending' in result && Boolean(options?.onApprovalPending && execution?.onApprovalSucceeded);
-                    return result;
+                    return linkLost && !result.ok ? { ok: false, failure: { code: readCode(result.failure.code), retryable: true } } : result;
                 } finally {
                     if (!awaitingApproval) attempt.close();
                 }

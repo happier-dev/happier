@@ -571,7 +571,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const readinessMessage = readinessHold?.reason === 'machine_delivery_pending'
         ? t('automations.detail.runDetail.waitForMachineEncryption')
         : readinessHold?.reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED
-            ? t('managedWake.rentalOwnerWakeRequired')
+            ? rentalWakeMessage(readinessHold.ownerAccountId, accountLifetime?.scope.accountId)
             : readinessHold?.recipientReason === 'encryption_setup_required'
                 ? t('automations.detail.runDetail.waitForAccountEncryptionSetup')
                 : readinessHold ? t('automations.detail.runDetail.waitForAccountEncryptionRepair') : null;
@@ -660,8 +660,8 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                         >
                             <Item title={formatAutomationRunStateLabel(run)} showChevron={false} mode="info" />
                             {readinessMessage ? (
-                                <Item testID="automation-run-detail-readiness-hold" title={readinessMessage}
-                                    detail={heldMachine ? getMachineDisplayName(heldMachine) : heldMachineId ?? undefined}
+                                <Item testID="automation-run-detail-readiness-hold" title={readinessMessage} titleLines={0}
+                                    detail={heldMachine ? getMachineDisplayName(heldMachine) : heldMachineId ? t('common.machine') : undefined}
                                     showChevron={Boolean(openHeldRental)} mode={openHeldRental ? 'interactive' : 'info'} onPress={openHeldRental} />
                             ) : null}
                             {problem ? (
@@ -1089,6 +1089,12 @@ function WorkflowOccurrenceCauseAndHistory({ run, computerEndsAt, managedRunMach
     </>;
 }
 
+/** A rented computer that is off waits for one person: the renter reads that it is them. */
+function rentalWakeMessage(ownerAccountId: string | undefined, viewerAccountId: string | undefined): string {
+    return t(ownerAccountId !== undefined && ownerAccountId === viewerAccountId
+        ? 'managedWake.ownRentalWakeRequired' : 'managedWake.rentalOwnerWakeRequired');
+}
+
 /** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
 function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRunMachineId, showsPreset }: Readonly<{
     detail: OccurrenceDetail;
@@ -1099,7 +1105,8 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRu
 }>): React.ReactElement {
     const { run, currentDetail, loading, loadFailed, refresh, accountLifetime, readinessHold } = detail;
     const router = useRouter();
-    const heldRentalId = readinessHold?.reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED ? readinessHold.machineId : null;
+    const rentalHold = readinessHold?.reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED ? readinessHold : null;
+    const heldRentalId = rentalHold?.machineId ?? null;
     const heldRental = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', heldRentalId ?? '');
     // The managed Run owns its outcome. The immutable cause identifies the source request,
     // but cannot establish whether a person has answered it since this Run started.
@@ -1115,8 +1122,8 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRu
             body hosts them in its page column and decides their insets there (WorkflowRunContent). */}
         {run === null ? loading ? <ActivitySpinner size="small" /> : null : <>
             {heldRentalId && accountLifetime ? <Item testID="automation-run-detail-readiness-hold"
-                title={t('managedWake.rentalOwnerWakeRequired')}
-                detail={heldRental ? getMachineDisplayName(heldRental) : heldRentalId}
+                title={rentalWakeMessage(rentalHold?.ownerAccountId, accountLifetime.scope.accountId)} titleLines={0}
+                detail={heldRental ? getMachineDisplayName(heldRental) : t('common.machine')}
                 onPress={() => router.push(machinePageHref({ door: 'rail', target: { machineId: heldRentalId,
                     serverId: accountLifetime.scope.serverId } }) as never)} /> : null}
             {attentionSourceSessionId !== null && accountLifetime ? <Item

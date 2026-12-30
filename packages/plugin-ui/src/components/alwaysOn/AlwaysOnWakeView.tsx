@@ -11,6 +11,7 @@ import {
   type HappierMetadataEntry,
 } from '../../presentation/content/Foundation.js';
 import { HappierText } from '../../presentation/text/Text.js';
+import { Button } from '../Button.js';
 import { Icon } from '../Icon.js';
 import { Stack } from '../Layout.js';
 import { usePluginTheme, usePluginTranslation } from '../PluginUiProvider.js';
@@ -53,6 +54,8 @@ export type AlwaysOnWakeViewProps = Readonly<{
     elapsed?: string;
     mark?: ReactNode;
     facts: readonly HappierMetadataEntry[];
+    /** The one step that helps while the machine waits for the reader. */
+    action?: Readonly<{ label: string; onPress(): void }>;
   }>;
   channel: Readonly<{
     mark?: ReactNode;
@@ -176,6 +179,17 @@ export function AlwaysOnWakeView(props: AlwaysOnWakeViewProps): ReactElement {
                   <Text value={props.machine.elapsed} variant="meta" tone="muted" />
                 ) : null}
               </View>
+              {props.machine.action ? (
+                <View style={styles.machineAction}>
+                  <Button
+                    title={props.machine.action.label}
+                    variant="secondary"
+                    size="small"
+                    onPress={props.machine.action.onPress}
+                    testID={`${props.testID ?? 'always-on-wake'}-machine-action`}
+                  />
+                </View>
+              ) : null}
               {hasMachineFacts ? (
                 <>
                   <View style={[styles.rule, { backgroundColor: palette.rowDivider }]} />
@@ -281,6 +295,7 @@ const styles = StyleSheet.create({
     gap: HAPPIER_SPACE_STEPS.s12,
   },
   grow: { flex: 1, gap: HAPPIER_SPACE_STEPS.s2 },
+  machineAction: { flexDirection: 'row' },
   rule: { height: StyleSheet.hairlineWidth },
   chatHead: {
     flexDirection: 'row',

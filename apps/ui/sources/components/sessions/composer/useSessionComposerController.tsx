@@ -1801,12 +1801,19 @@ export function useSessionComposerController({
     const openSessionStartApproval = React.useCallback(() => {
         if (sessionStartApprovalId && sessionRouteServerId) router.push(buildApprovalHref(sessionStartApprovalId, sessionRouteServerId));
     }, [router, sessionRouteServerId, sessionStartApprovalId]);
+    const sessionMachineRecordId = sessionMachineRecord?.id ?? null;
+    const openSessionMachine = React.useCallback(() => {
+        if (sessionMachineRecordId && sessionRouteServerId) router.push(admitInternalRouteHref(
+            machineCollectionHref({ serverId: sessionRouteServerId, machineId: sessionMachineRecordId })));
+    }, [router, sessionMachineRecordId, sessionRouteServerId]);
     // One owner for the managed wake projection, the explicit-stop hold and an in-flight resume: the Inbox's
     // wake row reads the same presentation. A live composer submission owns the moment (`suppressed`).
     const { presentation: pendingActivationPresentation, deliveryFailure: sessionDeliveryFailure, autoResumeAdmission } = useSessionPendingActivationPresentation({
         sessionId, session, ownerMetadata,
         machineReachable: machineReachability === 'unknown' ? null : isMachineReachable,
         canWrite: hasWriteAccess, canStart: canOpenSession, pendingMessages,
+        viewerRentsMachine: Boolean(sessionMachineRecord?.rentalWakeOwnerAccountId)
+            && sessionMachineRecord?.rentalWakeOwnerAccountId === sessionAccountScope?.accountId,
         managedWakeProjection: managedWakePresentation.projection,
         suppressed: isComposerSending,
         machineAccessRemoved: sessionMachineAccessRemoved,
@@ -6710,6 +6717,8 @@ export function useSessionComposerController({
                 ...(presentation.detailKey ? { wrapText: true } : {}),
                 detail: presentation.detailKey ? t(presentation.detailKey) : copy.detail,
                 action,
+                ...(presentation.titleKey === 'managedWake.ownRentalWakeRequired' && !isEmbedWindowContext()
+                    ? { machineAction: 'open' as const } : {}),
                 color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
@@ -7283,6 +7292,8 @@ export function useSessionComposerController({
                         secondaryAction: homeNoticeRetryLabel ? { label: homeNoticeRetryLabel, onPress: () => { void retryHome(); } } : undefined }
                 : connectionStatus.machineAction === 'pair_again'
                     ? { ...connectionStatus, action: { label: t('machineDetailPage.pairAgain.action'), onPress: openMachinePairingHelp } }
+                : connectionStatus.machineAction === 'open'
+                    ? { ...connectionStatus, action: { label: t('runs.openMachine'), onPress: openSessionMachine } }
                 : connectionStatus.machineAction === 'start' && machineStartLabel !== null
                     ? { ...connectionStatus, action: { label: machineStartLabel, onPress: () => { startSleepingMachine(); } } }
                 : connectionStatus.guardAction === 'keep_running' && guardMachineId
@@ -7317,7 +7328,7 @@ export function useSessionComposerController({
                                 } }
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
-        ), [askHappierConnectionStatus, connectionStatus, dismissExactRestart, exactRestart, guardMachineId, homeNoticeActionLabel, recoverHome, homeNoticeRetryLabel, retryHome, machineStartLabel, startSleepingMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
+        ), [askHappierConnectionStatus, connectionStatus, dismissExactRestart, exactRestart, guardMachineId, homeNoticeActionLabel, recoverHome, homeNoticeRetryLabel, retryHome, machineStartLabel, startSleepingMachine, openSessionMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.

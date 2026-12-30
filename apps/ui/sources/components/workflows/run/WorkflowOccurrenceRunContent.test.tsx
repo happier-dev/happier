@@ -1992,8 +1992,9 @@ describe('canonical Run page occurrence target', () => {
 
     it.each([
         { reason: 'machine_delivery_pending', title: 'automations.detail.runDetail.waitForMachineEncryption' },
-        { reason: MANAGED_RENTAL_OWNER_WAKE_REQUIRED, title: 'managedWake.rentalOwnerWakeRequired' },
-    ] as const)('keeps a Run cancellable and clears its $reason hold on the selected Machine change', async ({ reason, title }) => {
+        { reason: MANAGED_RENTAL_OWNER_WAKE_REQUIRED, title: 'managedWake.ownRentalWakeRequired', ownerAccountId: 'account-a' },
+        { reason: MANAGED_RENTAL_OWNER_WAKE_REQUIRED, title: 'managedWake.rentalOwnerWakeRequired', ownerAccountId: 'account-b' },
+    ] as const)('keeps a Run cancellable and clears its $reason hold on the selected Machine change ($title)', async ({ reason, title, ...hold }) => {
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const { storage } = await import('@/sync/domains/state/storage');
         routeParamsState.serverId = serverId;
@@ -2006,7 +2007,7 @@ describe('canonical Run page occurrence target', () => {
         })]);
         harness.answer(serverId, DETAIL_PATH, { body: { ...detail(queuedRun),
             retainedReadinessHold: reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED
-                ? { reason, ownerAccountId: 'account-a', machineId } : { reason, machineId },
+                ? { reason, ...hold, machineId } : { reason, machineId },
         } });
         const screen = await open(queuedRun);
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(readinessRow)?.props).toMatchObject({

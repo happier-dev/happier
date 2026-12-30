@@ -870,6 +870,9 @@ export function describeKnownWorkflowRunFailure(
     });
     const resultContractFailure = describeWorkflowResultContractFailure(code);
     if (resultContractFailure !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: resultContractFailure };
+    if (code === 'broker_operation_unavailable') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.triggers.custody.refusals.savedKeyUnusable',
+    });
     if (code === 'code_step_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.stepTimedOut',
     });

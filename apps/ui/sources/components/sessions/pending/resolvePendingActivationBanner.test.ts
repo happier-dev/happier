@@ -83,7 +83,10 @@ describe('resolvePendingActivationBanner', () => {
         } satisfies Parameters<typeof resolvePendingActivationBanner>[0];
         expect(resolvePendingActivationBanner(input)).toMatchObject({
             kind: 'queued_offline', row: { localId: 'p2' }, primaryAction: null,
-            titleKey: 'session.pendingActivation.queued.title', detailKey: 'managedWake.rentalOwnerWakeRequired',
+            titleKey: 'managedWake.rentalOwnerWakeRequired', detailKey: 'session.pendingActivation.queued.title',
+        });
+        expect(resolvePendingActivationBanner({ ...input, viewerRentsMachine: true })).toMatchObject({
+            primaryAction: null, titleKey: 'managedWake.ownRentalWakeRequired',
         });
     });
     it('keeps unknown Machine queues generic and closed until observed reachability returns', () => {

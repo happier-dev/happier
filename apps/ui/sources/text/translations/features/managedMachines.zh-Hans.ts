@@ -374,7 +374,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             reinstalledLocal: ({ controller }: { controller: string }) => `${controller} 上重新安装了 Happier，因此它无法再管理这台机器。请自行在 ${controller} 上删除它，然后在这里归档。`,
             unmanaged: "没有设备管理这台机器时，无法更改此项。",
             othersMachine: "他人的机器",
-            othersMachineDetail: "它没有与你共享，因此你看不到它是否在线。",
+            othersMachineDetail: "管理这台机器的电脑没有与你共享，因此你看不到那台电脑是否在线。",
             othersSetting: "只有管理这台机器的人才能更改此项。",
         },
         creation: {
@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `消息已排队 · 尚不清楚 ${machine} 的状态`,
         presetAccessEnded: "对这台机器的团队预设的访问权限已结束。",
         presetAccessEndedDetail: "你的消息会继续排队。请向团队管理员申请访问权限，或请管理这台机器的人启动它。",
+        ownRentalWakeRequired: "这台机器由你租用，因此只有你能启动它。",
         rentalOwnerWakeRequired: "租用这台机器的人需要唤醒它。",
         refusedDetail: "消息会继续排队。管理这台机器的人可以启动它，或授予你管理权限。",
     },

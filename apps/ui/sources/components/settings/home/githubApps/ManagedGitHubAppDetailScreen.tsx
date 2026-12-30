@@ -16,6 +16,7 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { HOME_GITHUB_APP_SETTINGS, TEAM_GITHUB_APP_SETTINGS } from '@/components/settings/identity/identitySettings';
 import { Modal } from '@/modal';
+import { readGitHubAppBrokerCallbackUrl } from '@/sync/ops/github/githubBrokerAdministration';
 import { t } from '@/text';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
@@ -234,7 +235,7 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
     // The Home derives this from its public server URL and never persists it; it
     // is absent only when the Home has no public URL to derive one from, and the
     // manifest flow sets its own `redirect_url`, so only manual setup needs it.
-    const callbackUrl = registration.callbackUrl ?? null;
+    const callbackUrl = registration.callbackUrl ?? readGitHubAppBrokerCallbackUrl(props.surface.scope, registration.githubHost) ?? null;
     return (
         <>
             {state.stale ? <ItemGroup description={t('homeGovernance.offlineNotice')}><Item title={t('common.retry')} onPress={refresh} showChevron={false} /></ItemGroup> : null}

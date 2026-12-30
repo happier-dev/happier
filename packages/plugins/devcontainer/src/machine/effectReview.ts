@@ -240,7 +240,7 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
     for (const [index, mount] of value.entries()) {
       const explicitBind = typeof mount === 'string' && mount.split(',').reverse().find(option => option.startsWith('type=')) === 'type=bind';
       if (explicitBind || record(mount).type === 'bind') {
-        throw new DevcontainerReviewRefusal(`Host bind mount ${index + 1} in ${field} is unavailable for managed containers.`);
+        throw new DevcontainerReviewRefusal(`This configuration mounts a folder from the computer (${field}, entry ${index + 1}). Happier’s containers can’t do that. Remove it and try again.`);
       }
       if (!isRecord(mount) || (mount.type !== 'volume' && mount.type !== 'tmpfs')) fail('native_observation_unavailable');
     }
