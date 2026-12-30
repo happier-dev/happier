@@ -966,6 +966,13 @@ start. Hosted jobs such as Cloud Data View refreshes run through their own
 triggers. A channel message sent through an existing binding to a hosted job
 finishes without retrying; choose a different workflow for that binding.
 
+In unreleased 0.3 development source, an encrypted Account can bind an ordinary
+message to a saved workflow on a fixed Restricted computer that someone lends
+them, including a workflow with a schedule. The requester’s channel daemon
+receives the message while the App is offline and sends a reply when final-result
+delivery is enabled. If you replace your
+Account recovery key, save the workflow again to restore this trigger.
+
 Final-result delivery uses the same Conversation result envelope, encrypted
 handoff, and delivery custody as the Session itself. Channels does not keep a
 second result store or plaintext fallback, and it does not impose a separate

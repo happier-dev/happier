@@ -37,6 +37,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type AutomationArmingGrantV1, AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { listEnvironmentSavedHealthWatchersInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { sealHeldRunSignIns } from '@/app/automations/heldRunSignIns';
+import { readAutomationKeptConversationRecipientInTx } from '@/app/automations/automationKeptStart';
 import { loadAutomationArmingReadbacks, readAutomationTriggerRecipientContextInTx, readHostedDataViewDeliveryReviewInTx } from '@/app/automations/automationArmingGrant';
 import { AccountScopedWritePolicyChangedError } from "@/app/encryption/accountScopedWritePolicy";
 import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
@@ -1578,15 +1579,21 @@ export function registerAutomationV3Routes(
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.object({ id: z.string() }),
-            querystring: z.strictObject({
-                triggerId: AutomationTriggerIdSchema,
-                triggerRevision: z.pipe(z.coerce.number(), AutomationTriggerRevisionSchema),
-            }),
+            querystring: z.union([
+                z.strictObject({
+                    triggerId: AutomationTriggerIdSchema,
+                    triggerRevision: z.pipe(z.coerce.number(), AutomationTriggerRevisionSchema),
+                }),
+                z.strictObject({}),
+            ]),
         },
     }, async (request, reply) => {
-        const context = await inReadSnapshot(tx => readAutomationTriggerRecipientContextInTx(tx, {
-            accountId: request.userId, automationId: request.params.id, ...request.query,
-        }));
+        const target = { accountId: request.userId, automationId: request.params.id };
+        const query = request.query;
+        const context = await inReadSnapshot(async tx => {
+            if ('triggerId' in query) return await readAutomationTriggerRecipientContextInTx(tx, { ...target, ...query });
+            return await readAutomationKeptConversationRecipientInTx(tx, target);
+        });
         return context ?? reply.code(404).send({ error: "automation_trigger_recipient_unavailable" });
     });
 

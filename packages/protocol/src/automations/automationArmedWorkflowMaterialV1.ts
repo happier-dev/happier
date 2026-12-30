@@ -51,7 +51,7 @@ import { commitArmedActionOperandV1, commitArmedActionsV1, isArmedActionOperandC
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, AutomationKeptStartGrantRequestV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
   type AutomationScheduledBrokerRentalArmV1, type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type AutomationKeptStartGrantRequestV1, type AutomationKeptStartMaterialV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
-import { openAutomationRunTriggerEvidenceForInstallationV1,
+import { openAutomationRunTriggerEvidenceForInstallationV1, sealAutomationKeptConversationRecipientV1,
   type AutomationTriggerInstallationOccurrenceV1 } from './automationEventTriggerEvidence.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
 import {
@@ -345,6 +345,16 @@ export async function prepareAutomationKeptStartGrantV1(input: PrepareAutomation
     v: 1, issuerMode: 'kept_start', homeId: computer.homeId, automationId: start.automationId, templateVersion: start.templateVersion,
     armingGrantId, resources: [], machineId: computer.machineId, installationId: computer.installationId, stepActionIds,
     keptMaterial: await prepareAutomationKeptStartMaterialV1(input),
+    ...(input.mode === 'e2ee' ? {
+      conversationRecipient: sealAutomationKeptConversationRecipientV1({
+        placement: {
+          homeId: input.computer.homeId, accountId: input.computer.accountId, automationId: start.automationId, armingGrantId,
+          machineId: input.computer.machineId, installationId: input.computer.installationId,
+          installationXWingPublicKey: input.computer.installationXWingPublicKey,
+        },
+        contentRoot: input.contentRoot, randomBytes: input.randomBytes,
+      }),
+    } : {}),
   });
 }
 

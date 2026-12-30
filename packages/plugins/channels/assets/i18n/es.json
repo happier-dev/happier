@@ -349,7 +349,7 @@
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "Este flujo de trabajo no puede devolver un resultado final",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "Elige «No responder» para guardar. El flujo de trabajo se ejecuta igualmente, pero no puede responder en la conversación.",
   "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Las respuestas no están disponibles",
-  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Los flujos de trabajo en equipos con acceso restringido aún no pueden responder a mensajes de cuentas cifradas.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Activa el flujo de trabajo y vuelve a guardarlo para este equipo con acceso restringido antes de vincular una conversación.",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "El bot no pudo buscarlo",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "Revise el bot en su configuración y vuelva a intentarlo.",
   "plugins.channels.surface.bindingCreateFailedTitle": "No se pudo vincular esta conversación",

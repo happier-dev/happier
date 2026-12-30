@@ -35,7 +35,7 @@ import {
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
-import { createAutomationTriggerInstallationEvidenceWriter } from './automationTriggerInstallationEvidence';
+import { createAutomationTriggerInstallationEvidenceWriter, writeAutomationKeptConversationEvidence } from './automationTriggerInstallationEvidence';
 import {
   readCurrentPluginWebhookInvocationReferenceV1,
   readCurrentPluginWebhookInvocationSignalV1,
@@ -114,6 +114,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
   /** Rechecks the exact host-stamped admitted bytes; it never substitutes one. */
   revalidateCallerOccurrence?: RevalidatePluginActionCallerOccurrence;
   resolveAccountId?: (signal?: AbortSignal) => Promise<string>;
+  resolveHomeId?: () => Promise<string | null>;
   resolveAccountEncryptionCurrentness?: (
     signal?: AbortSignal,
   ) => Promise<AccountEncryptionCurrentnessResponse>;
@@ -369,6 +370,22 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       hostEvidence: input.hostEvidence,
     });
     const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
+    const accountEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writePolicy, evidence, randomBytes });
+    const executionEvidence = { ...evidence, observationReceivedAt: Date.now() };
+    let kept: Awaited<ReturnType<typeof writeAutomationKeptConversationEvidence>> | undefined;
+    if (input.hostEvidence === undefined && params.resolveHomeId) {
+      try {
+        const homeId = await params.resolveHomeId();
+        if (homeId) kept = await writeAutomationKeptConversationEvidence(params.credentials, {
+          homeId, accountId, automationId: input.automationId, occurrenceKey, accountEnvelope, material, randomBytes,
+          evidence: executionEvidence, signal: args.signal,
+        });
+      } catch {
+        args.signal?.throwIfAborted();
+      }
+      if (kept?.kind === 'keys_unavailable') return failure('automation_conversation_account_encryption_unavailable');
+      if (kept?.kind === 'unavailable') return failure('automation_rearm_required');
+    }
     const replyHandoff = input.resultDelivery.kind === 'none'
       ? undefined
       : {
@@ -378,7 +395,8 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
           material,
           writePolicy,
           randomBytes,
-          correspondence: { automationId: input.automationId, occurrenceKey },
+          correspondence: { automationId: input.automationId, occurrenceKey,
+            ...(kept?.kind === 'available' ? { keptStartPlacement: kept.placement } : {}) },
           opaqueContext: input.resultDelivery.opaqueContext,
         }),
       };
@@ -386,8 +404,6 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       const { pullRequest: _privateSelection, ...correspondence } = input.hostEvidence;
       return correspondence;
     })();
-    const accountEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writePolicy, evidence, randomBytes });
-    const executionEvidence = { ...evidence, observationReceivedAt: Date.now() };
     const installationEvidence = scopedTrigger && await writeInstallationEvidence?.({
       accountId, automationId: input.automationId, material, writePolicy, randomBytes, accountEnvelope,
       evidence: executionEvidence, signal: args.signal,
@@ -404,8 +420,8 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
         occurrenceKey,
         occurredAt: input.occurredAt,
         ...(scopedTrigger === undefined ? {} : { scopedTrigger }),
-        triggerEvidenceEnvelope: installationEvidence ?? accountEnvelope,
-        executionTriggerEvidenceEnvelope: sealAutomationRunTriggerEvidenceEnvelopeV1({
+        triggerEvidenceEnvelope: kept?.kind === 'available' ? kept.envelope : installationEvidence ?? accountEnvelope,
+        executionTriggerEvidenceEnvelope: kept?.kind === 'available' ? kept.envelope : sealAutomationRunTriggerEvidenceEnvelopeV1({
           material,
           writePolicy,
           randomBytes,

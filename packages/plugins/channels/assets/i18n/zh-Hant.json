@@ -349,7 +349,7 @@
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "此工作流程無法回傳最終結果",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "選擇「不回覆」即可儲存。工作流程仍會執行，但無法在對話中回覆。",
   "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "暫時無法回覆",
-  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "在存取受限的電腦上執行的工作流程暫時無法回覆來自加密帳戶的訊息。",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "連結對話前，請啟用工作流程並為這台存取受限的電腦重新儲存。",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "機器人無法查找此內容",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "請在機器人設定中檢查後重試。",
   "plugins.channels.surface.bindingCreateFailedTitle": "無法關聯此對話",

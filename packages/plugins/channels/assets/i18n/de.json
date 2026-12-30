@@ -349,7 +349,7 @@
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "Dieser Workflow kann kein Endergebnis zurückgeben",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "Wähle „Nicht antworten“, um zu speichern. Der Workflow läuft trotzdem, kann aber nicht in der Unterhaltung antworten.",
   "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Antworten sind nicht verfügbar",
-  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Workflows auf Rechnern mit eingeschränktem Zugriff können noch nicht auf Nachrichten von verschlüsselten Konten antworten.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Aktiviere den Workflow und speichere ihn erneut für diesen Rechner mit eingeschränktem Zugriff, bevor du eine Unterhaltung verknüpfst.",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "Der Bot konnte das nicht nachschlagen",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "Prüfe den Bot in seinen Einstellungen und versuche es dann erneut.",
   "plugins.channels.surface.bindingCreateFailedTitle": "Diese Unterhaltung konnte nicht verknüpft werden",

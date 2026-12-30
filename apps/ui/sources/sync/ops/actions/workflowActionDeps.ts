@@ -374,8 +374,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             machineIds: [input.machineId], includeAccessClass: true, signal: account.invocationSignal })).get(input.machineId);
         account.assertCurrent();
         const restricted = machine?.accessClass === 'restricted';
-        if (options?.keptStartKind === 'plain_message'
-            && (!restricted || await account.resolveAccountMode(account.invocationSignal) !== 'plain')) return;
+        if (options?.keptStartKind === 'conversation' && !restricted) return;
         const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine,
             scopedStart: readKeptWorkflow !== undefined && (!restricted || options?.keptStartKind !== undefined),
             accountEncryptionMode: () => account.resolveAccountMode(account.invocationSignal), keptStartRefusal: options?.keptStartRefusal });

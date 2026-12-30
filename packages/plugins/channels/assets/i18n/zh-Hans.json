@@ -349,7 +349,7 @@
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "此工作流无法返回最终结果",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "选择“不回复”即可保存。工作流仍会运行，但无法在对话中回复。",
   "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "暂时无法回复",
-  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "在访问受限的电脑上运行的工作流暂时无法回复来自加密账户的消息。",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "关联会话之前，请启用工作流并为这台访问受限的电脑重新保存。",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "机器人无法查找此内容",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "请在机器人设置中检查后重试。",
   "plugins.channels.surface.bindingCreateFailedTitle": "无法关联此对话",

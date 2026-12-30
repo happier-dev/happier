@@ -349,7 +349,7 @@
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "Esta Automatização não pode devolver um resultado final",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "Escolha «Não responder» para salvar. O fluxo de trabalho roda mesmo assim, mas não pode responder na conversa.",
   "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "As respostas não estão disponíveis",
-  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Os fluxos de trabalho em computadores com acesso restrito ainda não podem responder a mensagens de contas criptografadas.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Ative o fluxo de trabalho e salve-o novamente para este computador com acesso restrito antes de vincular uma conversa.",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "O bot não conseguiu buscar isso",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "Verifique o bot nas configurações dele e tente novamente.",
   "plugins.channels.surface.bindingCreateFailedTitle": "Não foi possível vincular esta conversa",

@@ -2108,8 +2108,7 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
-    it.each(['plain', 'e2ee'] as const)('saves a %s Account schedule on an offline Restricted Machine with a kept arm', async mode => {
-        const home = await createArmingHome('e2ee', undefined, mode);
+    function answerOfflineRestrictedMachine(serverId: string) {
         const machineId = 'restricted-computer';
         const installationId = 'restricted-installation';
         const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
@@ -2118,9 +2117,15 @@ describe('saving an unattended trigger held by Happier', () => {
             access: { custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
         }) });
-        harness.answer(home.serverId, 'POST /v1/machines/read-batch', { body: MachineReadBatchResponseV1Schema.parse({
+        harness.answer(serverId, 'POST /v1/machines/read-batch', { body: MachineReadBatchResponseV1Schema.parse({
             results: [{ machineId, status: 'found', machine }],
         }) });
+        return { machineId, installationId };
+    }
+
+    it.each(['plain', 'e2ee'] as const)('saves a %s Account schedule on an offline Restricted Machine with a kept arm', async mode => {
+        const home = await createArmingHome('e2ee', undefined, mode);
+        const { machineId, installationId } = answerOfflineRestrictedMachine(home.serverId);
         if (mode === 'plain') harness.answer(home.serverId, 'POST /v3/automations/runs/workflow-storage', { status: 500, body: {} });
 
         try {
@@ -2131,6 +2136,33 @@ describe('saving an unattended trigger held by Happier', () => {
                 issuerMode: 'kept_start', machineId, installationId, keptMaterial: expect.objectContaining({ mode }),
             }) }) }]);
             expect(home.writes[0]?.input.restrictedArmingGrant).not.toHaveProperty('triggerId');
+            const grant = home.writes[0]?.input.restrictedArmingGrant;
+            if (mode === 'e2ee') expect(grant).toHaveProperty('conversationRecipient', expect.any(String));
+            else expect(grant).not.toHaveProperty('conversationRecipient');
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('saves an encrypted conversation Workflow on an offline Restricted Machine with a kept recipient', async () => {
+        const home = await createArmingHome();
+        const { machineId, installationId } = answerOfflineRestrictedMachine(home.serverId);
+        serveSavedWorkflows(home.serverId);
+        const definitionId = randomUUID();
+        try {
+            await createWorkflowDefinition({ definitionId, definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }), metadata: { title: 'Help desk' }, schedule: { project: { machineId, directory: '/repo' }, triggers: [] } });
+            const [set] = await listWorkflowTriggerSets({ workflow: definitionId });
+            expect(set).toMatchObject({ automationId: definitionId, enabled: false, triggers: [] });
+
+            await updateWorkflowTrigger({ automationId: definitionId, expectedRevision: set!.revision, patch: { enabled: true } });
+            expect(home.writes.at(-1)).toMatchObject({ method: 'PUT', input: {
+                enabled: true, triggers: [], restrictedArmingGrant: {
+                    issuerMode: 'kept_start', automationId: definitionId, machineId, installationId,
+                    keptMaterial: { mode: 'e2ee' }, conversationRecipient: expect.any(String),
+                },
+            } });
         } finally {
             home.encryption.retireAccountMaterial();
         }

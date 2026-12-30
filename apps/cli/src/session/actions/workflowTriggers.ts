@@ -83,7 +83,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
         observedMode = mode;
         return mode;
       };
-      if (keptStartKind === 'plain_message' && (!restricted || await readAccountMode() !== 'plain')) return;
+      if (keptStartKind === 'conversation' && !restricted) return;
       const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId, machine: observed.row,
         scopedStart: readKeptWorkflow !== undefined && (!restricted || keptStartKind !== undefined),
         accountEncryptionMode: readAccountMode, keptStartRefusal,

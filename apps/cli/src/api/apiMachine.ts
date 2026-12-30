@@ -2816,6 +2816,7 @@ export class ApiMachineClient {
         });
         registerAutomationReplyHandoffRpcHandler(this.rpcHandlerManager, {
             machineId: this.machine.id,
+            resolveHomeServerIdentityId: this.machineRpcAdmissionBoundary.resolveHomeServerIdentityId,
             workflowRunStorage: createWorkflowRunStorageClient({ token: this.token, machineId: this.machine.id }),
             resolveAccountId: async (signal) => await this.getAccountId(signal),
             resolveInstallationId: () =>

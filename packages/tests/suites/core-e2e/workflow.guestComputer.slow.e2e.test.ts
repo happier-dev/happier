@@ -4,8 +4,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
-import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
+import { connectUiPersonActionClient, readUiTargetedPluginProjection, installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
+import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
+  ConversationBindingCreateResultV1Schema, ConversationBindingResolveResultV1Schema,
+  ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -13,6 +17,7 @@ import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/a
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
@@ -25,6 +30,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -45,6 +51,7 @@ import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createOwnAcpAgent } from '../../src/testkit/ownAcpAgent';
 import { repoRootDir } from '../../src/testkit/paths';
+import { startChannelTransportBoundary } from '../../src/testkit/providers/channelTransportBoundary';
 import { pairRecoveryMachineFixture } from '../../src/testkit/recoveryMachinePairing';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
@@ -798,6 +805,241 @@ it.each(modes)('runs a kept guest schedule on a Restricted computer and reopens 
     expect(await owner.executeAsPerson('workflow.run.get', { runId })).toMatchObject({ ok: false });
     expect((await filesContaining(machine.homeDir, keys)).filter(path => path.endsWith('.log'))).toEqual([]);
   } finally { database.close(); }
+}, 600_000);
+
+it.each(modes)('replies to chat from a kept guest Workflow on a Restricted computer (%s)', async mode => {
+  const { guest, machine, act, step, agent, namedAccount, database } =
+    await guestSchedules(`restricted-chat-${mode}`, mode, 'restricted');
+  let socket: WebSocket | undefined;
+  const acknowledged = new Set<string>();
+  const channelDir = join(testDir, `restricted-chat-${mode}`);
+  await mkdir(channelDir, { recursive: true });
+  const transport = await startChannelTransportBoundary({
+    testDir: channelDir,
+    connected(connection) {
+      socket = connection;
+      connection.on('message', bytes => {
+        const { envelope_id } = JSON.parse(String(bytes));
+        if (typeof envelope_id === 'string') acknowledged.add(envelope_id);
+      });
+      connection.send(JSON.stringify({ type: 'hello', connection_info: { app_id: 'A1' } }));
+    },
+    respond(request) {
+      const url = new URL(request.path, `https://${request.host}`);
+      switch (url.pathname) {
+        case '/api/auth.test': return { ok: true, team_id: 'T1', user_id: 'U0', bot_id: 'B1', user: 'journey-bot' };
+        case '/api/bots.info': return { ok: true, bot: { id: 'B1', user_id: 'U0', app_id: 'A1', name: 'journey-bot' } };
+        case '/api/apps.connections.open': return { ok: true, url: 'wss://socket.slack.com/journey' };
+        case '/api/conversations.info': return { ok: true, channel: { id: 'C1', name: 'journey', is_im: false,
+          is_mpim: false, is_private: false, is_archived: false } };
+        case '/api/users.info': return { ok: true, user: { id: url.searchParams.get('user'), team_id: 'T1',
+          is_bot: false, deleted: false, name: 'journey-sender' } };
+        case '/api/chat.postMessage': return { ok: true, channel: 'C1', ts: '1700000001.000001' };
+        default: throw new Error(`Unexpected Slack operation ${request.method} ${url.pathname}`);
+      }
+    },
+  });
+  const definition = (prompt: string, wait: boolean) => ({
+    version: 1, inputs: [{ name: 'text', valueType: 'string', required: true }],
+    defaults: { agentTarget, permissionMode: 'read-only' },
+    blocks: [{ ...step('answer', prompt, namedAccount.choice), input: [{ kind: 'input', name: 'text' }] },
+      ...(wait ? [{ kind: 'wait', id: 'pause', document: document('Continue after the lent computer restarts') }] : [])],
+    finalOutput: { kind: 'result', producer: { blockId: 'answer' }, path: [] },
+  });
+  const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+  const firstPrompt = `First saved Workflow ${randomUUID()}`;
+  const secondPrompt = `Edited Workflow ${randomUUID()}`;
+  const ref = { service: { pluginId: 'happier.channel.slack', localId: 'slack-bot' }, accountId: randomUUID() };
+
+  async function sendMessage(text: string) {
+    await waitFor(() => socket?.readyState === 1, { context: 'the guest’s Slack connection opens' });
+    if (!socket) throw new Error('The guest’s Slack connection did not open');
+    const envelopeId = randomUUID();
+    const timestamp = (Date.now() / 1000).toFixed(3);
+    socket.send(JSON.stringify({ type: 'events_api', envelope_id: envelopeId, payload: {
+      type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: randomUUID(), event: {
+        type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', text, ts: timestamp,
+      },
+    } }));
+    await waitFor(() => acknowledged.has(envelopeId), { context: 'Slack acknowledges the actual incoming message' });
+    return timestamp;
+  }
+
+  function replies(thread: string) {
+    return transport.requests().filter(request => request.method === 'POST' && request.path === '/api/chat.postMessage')
+      .map(request => JSON.parse(request.body)).filter(body => body.thread_ts === thread);
+  }
+
+  async function readPlacement(execute: Execute, definitionId: string) {
+    const { sets } = WorkflowTriggerListResultV1Schema.parse(await act(execute, 'workflow.trigger.list', { workflow: definitionId }));
+    const saved = sets.find(set => set.automationId === definitionId);
+    if (!saved) throw new Error('The saved Workflow has no Runs on placement');
+    return saved;
+  }
+
+  try {
+    const saved = await guest.withPersonActionClient(async execute => {
+      const definitionMetadata = { title: 'Guest Slack Workflow' };
+      const workflow = WorkflowDefinitionCreateResultV1Schema.parse(await act(execute, 'workflow.definition.create', {
+        definitionId: randomUUID(), metadata: definitionMetadata, definition: definition(firstPrompt, true),
+        schedule: { project, triggers: [] },
+      }));
+      const placement = await readPlacement(execute, workflow.definitionId);
+      expect(placement).toMatchObject({ enabled: false, triggers: [] });
+      const { set } = WorkflowTriggerWriteResultV1Schema.parse(await act(execute, 'workflow.trigger.update', {
+        automationId: placement.automationId, expectedRevision: placement.revision,
+        patch: { enabled: true, approvalProfileChoice: null },
+      }));
+      expect(set).toMatchObject({ automationId: workflow.definitionId, enabled: true, triggers: [] });
+      return { workflow, set };
+    });
+
+    // The guest’s own event host has the Account content root. The lent computer uses only its kept-start grant.
+    const eventHostHome = join(channelDir, 'event-host');
+    const pairedHome = mode === 'encrypted' ? await pairRecoveryMachineFixture({
+      homeUrl: fixture.actionServerApiUrl, cliHome: eventHostHome, accountId: accountIdOf(guest),
+      recoverySeed: guest.auth.accountSigningSeed,
+      login: async (args, stdin) => {
+        const login = await runCliJson({ testDir: channelDir, cliHomeDir: eventHostHome, label: 'slack-host-recovery',
+          serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl, env: { NODE_OPTIONS: fixture.sourceOptions },
+          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, args: [...args, '--json'], stdin, acceptedExitCodes: [1] });
+        if (!login.ok) throw new Error(`Guest event host recovery refused: ${JSON.stringify(login.error)}`);
+        return login.data;
+      },
+    }) : undefined;
+    const eventHost = await fixture.enrollDaemon(guest, {
+      ...(pairedHome ? { pairedHome: { homeDir: eventHostHome, ...pairedHome } } : {}),
+      env: { ...FEATURES, ...transport.env, NODE_OPTIONS: `${fixture.sourceOptions} ${transport.env.NODE_OPTIONS}` },
+    });
+    const http = { Authorization: `Bearer ${guest.credentials.token}` };
+    const { mode: accountMode, accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
+      new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, fixture.server.baseUrl).href, { headers: http })).data);
+    const metadata = { displayName: 'Journey Slack bot', scopes: [], providerIdentity: { accountId: ref.accountId } };
+    const authenticationModeId = 'bot-tokens';
+    const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId,
+      payload: { v: 1, values: { botToken: 'xoxb-journey-test', appToken: 'xapp-journey-test' } }, metadata, now: Date.now() });
+    const content = sealQualifiedConnectedAccountContentEnvelope(accountMode === 'plain' ? { kind: 'credential', accountMode, payload, randomBytes }
+      : { kind: 'credential', accountMode, material: { type: 'dataKey', machineKey: guest.auth.accountMachineKey,
+        contentRoot: deriveAccountContentRootV2(guest.auth.accountSigningSeed) }, payload, randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }) });
+    const imported = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, { method: 'POST',
+      headers: { ...http, 'Content-Type': 'application/json' },
+      body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId, content, metadata,
+        expectedCredentialRevision: null, directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 })) });
+    expect(imported.status, JSON.stringify(imported.data)).toBe(200);
+    QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(imported.data);
+
+    const ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
+      accountSecret: guest.auth.accountSigningSeed, ...(mode === 'plain' ? { accountEncryptionMode: 'plain' } : {}) });
+    try {
+      const { machineId } = eventHost.target;
+      const invoke = async (localId: string, input: unknown) => {
+        const result = await ui.executeConfirmed('action.invoke', { action: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId }, input }, {
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: ui.serverId, serverIdentityId: eventHost.target.serverId, actionRequestId: randomUUID(),
+          externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: eventHost.workspaceDir } },
+        });
+        if (!result.ok) throw new Error(`Channel setup ${localId} refused: ${result.errorCode}`);
+        const outcome = result.result;
+        if (outcome && typeof outcome === 'object' && 'kind' in outcome && outcome.kind === 'approval_request_created') {
+          throw new Error(`Channel setup ${localId} is still waiting for the guest’s approval`);
+        }
+        return outcome;
+      };
+      let providerSelection: ReturnType<typeof PluginTargetedContributionSelectionV1Schema.parse> | undefined;
+      await waitFor(async () => {
+        if (!ui.isMachineActive(machineId)) return false;
+        const projection = await readUiTargetedPluginProjection(machineId, { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, serverId: ui.serverId });
+        if (!projection.supported || !('targetedContributions' in projection)) return false;
+        const { target, points } = projection.targetedContributions;
+        const setup = points.flatMap(point => point.protocols.flatMap(protocol => protocol.contributions
+          .filter(contribution => contribution.contributor.pluginId === ref.service.pluginId)
+          .flatMap(contribution => contribution.operations))).find(operation => operation.role === 'setup');
+        if (!setup) return false;
+        providerSelection = PluginTargetedContributionSelectionV1Schema.parse({
+          target: { pluginId: target.pluginId, sourceCustody: target.sourceCustody }, point: setup.point,
+          contributor: { pluginId: setup.contributor.pluginId, contributionId: setup.contributor.contributionId,
+            sourceCustody: setup.contributor.sourceCustody },
+        });
+        return true;
+      }, { timeoutMs: 60_000, context: 'the guest’s event host admits Slack setup' });
+      const connection = ConversationConnectionCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate,
+        { providerSelection, providerSetupInput: { credentialRef: ref }, credentialRef: ref, selectedTransport: 'socket' }));
+      if (connection.kind !== 'created') throw new Error(`Slack connection refused: ${connection.kind}`);
+      const connections = ConversationConnectionListResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList, {}));
+      const current = connections.connections.find(item => item.connectionId === connection.connectionId);
+      if (!current) throw new Error('The new Slack connection is missing from the guest’s Account');
+      const resolved = ConversationBindingResolveResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve,
+        { kind: 'endpoint', connectionId: connection.connectionId, expectedConnectionRevision: current.revision, query: 'C1' }));
+      if (resolved.kind !== 'endpointCandidates' || !resolved.candidates[0]) throw new Error(`Slack lookup refused: ${resolved.kind}`);
+      const { kind, audience, id } = resolved.candidates[0];
+      const binding = ConversationBindingCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
+        { connectionId: connection.connectionId, expectedConnectionRevision: current.revision,
+          endpointSelection: { query: 'C1', selected: { kind, audience, id } },
+          principalSelection: { query: 'U1', selected: [{ id: 'slack:T1:user:U1', kind: 'human' }] },
+          target: { kind: 'automation', automationId: saved.set.automationId, policy: { resultDelivery: 'finalResult' } },
+          inputMode: 'allAllowedMessages', enabled: true }));
+      expect(binding, 'Save the message binding to the kept guest Workflow').toMatchObject({ kind: 'created' });
+    } finally { await ui.close(); }
+
+    const readReply = async (prompt: string, alreadySeen?: string) => {
+      const message = `Incoming Slack message ${randomUUID()}`;
+      // There is no guest App connected during ingestion or the initial step.
+      const thread = await sendMessage(message);
+      const sent = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(message));
+      expect(sent).toContain(prompt);
+      const answer = fakeClaudeEchoResponseText(sent);
+      const runId = await guest.withPersonActionClient(async execute => {
+        const accountAction = async (actionId: ActionId, input: unknown) => {
+          const result = await execute(actionId, input);
+          if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode}`);
+          return result.result;
+        };
+        let runId: string | undefined;
+        await waitFor(async () => {
+          const page = await accountAction('workflow.run.list', { automationId: saved.set.automationId });
+          runId = WorkflowRunListResultV1Schema.parse(page).runs.find(run => run.id !== alreadySeen)?.id;
+          return runId !== undefined;
+        }, { context: 'the Slack message admits a new guest Workflow Run' });
+        if (!runId) throw new Error('The Slack message did not admit its guest Workflow Run');
+        const wait = (conditions: readonly string[]) => accountAction('workflow.run.wait', { runId, conditions, timeoutSeconds: 180 });
+        if (!alreadySeen) {
+          expect(await wait(['attention', 'terminal'])).toMatchObject({ observation: 'needs_attention' });
+          const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(
+            await act(execute, 'workflow.run.invocations.list', { runId, includeContent: true }));
+          const gate = invocationDetails?.find(row => row.progress.invocationPath.blockId === 'pause');
+          if (!gate) throw new Error('The guest Workflow did not reach its wait step');
+          expect(replies(thread)).toEqual([]);
+          await machine.restart();
+          await act(execute, 'workflow.run.invocations.complete_review', { runId, invocation: { recordId: gate.index.id },
+            expectedContentRevision: gate.index.contentRevision, mode: 'use_result' });
+        }
+        expect(await wait(['terminal', 'attention'])).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
+        const { result } = WorkflowRunGetResultV1Schema.parse(await act(execute, 'workflow.run.get', { runId }));
+        expect(result).toBe(answer);
+        return runId;
+      });
+      await waitFor(() => replies(thread).length > 0, { context: 'Slack receives the Workflow result on the original message thread' });
+      expect(replies(thread)).toEqual([expect.objectContaining({ text: answer, channel: 'C1' })]);
+      return runId;
+    };
+    const first = await readReply(firstPrompt);
+    await guest.withPersonActionClient(async execute => {
+      const { definitionId, revision, metadata } = saved.workflow;
+      await act(execute, 'workflow.definition.update', {
+        definitionId, expectedRevision: revision, metadata, definition: definition(secondPrompt, false),
+      });
+      const placement = await readPlacement(execute, definitionId);
+      await act(execute, 'workflow.trigger.update', {
+        automationId: placement.automationId, expectedRevision: placement.revision,
+        patch: { target: { kind: 'workflow', ref: definitionId } },
+      });
+    });
+    expect(await readReply(secondPrompt, first)).not.toBe(first);
+  } finally {
+    database.close();
+    await transport.stop();
+  }
 }, 600_000);
 
 it("runs an encrypted guest's schedule with their own Agent and its saved key on somebody else's computer, also after both changed", async () => {

@@ -297,8 +297,8 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
   /** Only replay admission can use its invocation's source key. */
   readReplaySource?: true;
-  /** For work that starts without a person: only a key made with the Account's own secret opens the Run. */
-  accountMadeOnly?: true;
+  /** Unattended work requires an Account-made key. A kept Run must also prove the exact deterministic key. */
+  accountMadeOnly?: true | Readonly<{ verifyRunKey: (runDataKey: Uint8Array) => boolean }>;
   /** The authenticated writer of this Run's content, when resolving a write. */
   writeAsAccountId?: string;
 }>): Promise<Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
@@ -330,9 +330,21 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   const { material } = params.encryption;
   try {
     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(census.callerDataEncryptionKey);
-    if (params.accountMadeOnly && envelope?.[0] !== ENCRYPTED_DATA_KEY_SELF_TAG) return { kind: 'unavailable', reason: 'waiting_for_keys' };
+    const verifyRunKey = typeof params.accountMadeOnly === 'object'
+      ? params.accountMadeOnly.verifyRunKey
+      : undefined;
+    if (params.accountMadeOnly && envelope?.[0] !== ENCRYPTED_DATA_KEY_SELF_TAG
+      && !(verifyRunKey && envelope?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)) {
+      return { kind: 'unavailable', reason: 'waiting_for_keys' };
+    }
     const runDataKey = envelope && (params.openOwnerKey ? await params.openOwnerKey(envelope, material)
       : await withWorkflowRunOwnerKeyOpenerV1(params.encryption, open => open(envelope, material)));
+    if (runDataKey && verifyRunKey) {
+      let verified = false;
+      try { verified = verifyRunKey(runDataKey); }
+      finally { if (!verified) runDataKey.fill(0); }
+      if (!verified) return { kind: 'unavailable', reason: 'waiting_for_keys' };
+    }
     if (runDataKey) return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness,
       runCrypto: { mode: 'e2ee', runDataKey } } };
   } catch { /* Malformed or unavailable recipient material stays locked. */ }

@@ -349,7 +349,7 @@
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "このワークフローは最終結果を返せません",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "保存するには「返信しない」を選んでください。ワークフローは実行されますが、会話には返信できません。",
   "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "返信できません",
-  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "アクセスが制限されたコンピューターで動くワークフローは、まだ暗号化されたアカウントからのメッセージに返信できません。",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "会話をリンクする前に、ワークフローを有効にして、このアクセス制限付きコンピューター向けに保存し直してください。",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "ボットはこれを検索できませんでした",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "ボットの設定を確認してから、もう一度お試しください。",
   "plugins.channels.surface.bindingCreateFailedTitle": "この会話をリンクできませんでした",

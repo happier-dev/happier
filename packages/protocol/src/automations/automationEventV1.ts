@@ -3,7 +3,7 @@ import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifie
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
-import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
+import { MachineTargetV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
 import { PluginSubjectProjectionV1Schema } from '../plugins/actions/subjectProjectionV1.js';
 import { AutomationSubjectV1Schema, WorkflowRunTriageSubjectIndexV1Schema } from './automationSubjectV1.js';
@@ -1092,6 +1092,9 @@ export type AutomationRunResultCorrespondenceV1 = z.infer<
 export const AutomationConversationReplyContextCorrespondenceV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
   occurrenceKey: AutomationOccurrenceKeyV1Schema,
+  keptStartPlacement: z.optional(z.pick(SocketRpcMachineAdmissionContextV1Schema, {
+    machineId: true,
+  })),
 }));
 export type AutomationConversationReplyContextCorrespondenceV1 = z.infer<
   typeof AutomationConversationReplyContextCorrespondenceV1Schema

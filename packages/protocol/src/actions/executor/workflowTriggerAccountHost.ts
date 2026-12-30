@@ -1199,7 +1199,7 @@ if (trigger.kind === 'sessionLifecycle') {
       recipe: AutomationDefinitionCreateRequest['executionRecipe'] | AutomationDefinitionDetail['executionRecipe'];
       triggers: readonly RequesterScopeTrigger[];
       fixedMachineId?: string;
-      plainMessageScope?: WorkflowRequesterScopeTarget;
+      conversationScope?: WorkflowRequesterScopeTarget;
     }>;
   const fixedMachine = (assignments: readonly Readonly<{ machineId: string; enabled?: boolean }>[]) => {
     const enabled = assignments.filter(assignment => assignment.enabled !== false);
@@ -1210,7 +1210,7 @@ if (trigger.kind === 'sessionLifecycle') {
     left: (versions: ArmedWorkflowVersionsV1) => void, signal?: AbortSignal) => {
     const recipe = kept?.recipe;
     if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget
-      || (scope !== kept.plainMessageScope && kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule')) return undefined;
+      || (scope !== kept.conversationScope && kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule')) return undefined;
     return async (computer: Parameters<NonNullable<ReadKeptWorkflow>>[0], readSignIns: ReadKeptWorkflowSignInsV1,
       readSessionKey: Parameters<NonNullable<ReadKeptWorkflow>>[2]): Promise<KeptWorkflowStartV1> => {
       const { context } = sealedWorkflowRecipes.get(recipe) ?? await openWorkflowDefinition(recipe);
@@ -1283,14 +1283,14 @@ if (trigger.kind === 'sessionLifecycle') {
     const publications: Array<(templateVersion: number) => Promise<void>> = [];
     const rollback = new Map<string, () => Promise<void>>();
     try {
-      const messageScope = kept?.plainMessageScope;
-      for (const scope of messageScope ? [...next, messageScope] : next) {
+      const conversationScope = kept?.conversationScope;
+      for (const scope of conversationScope ? [...next, conversationScope] : next) {
         const existing = keptBefore.has(requesterScopeKey(scope));
         if (existing && preserveExistingCustody) continue;
         const readKeptWorkflow = keptWorkflowReader(kept, scope, versions => { armedWorkflow = versions; }, signal);
-        if (scope === messageScope && !readKeptWorkflow) continue;
+        if (scope === conversationScope && !readKeptWorkflow) continue;
         const keptStartKind = readKeptWorkflow && !kept?.scopeSessionId && kept?.fixedMachineId === scope.machineId
-          ? scope === messageScope ? 'plain_message' : 'schedule' : undefined;
+          ? scope === conversationScope ? 'conversation' : 'schedule' : undefined;
         if (keptGrant?.machineId === scope.machineId && keptStartKind) continue;
         const retained = await params.workflowRequesterCustody?.retain(scope, { signal,
           ...(isRepositoryWorkflowBindingV1(kept?.workflowDefinitionId)
@@ -1587,7 +1587,7 @@ if (trigger.kind === 'sessionLifecycle') {
         const fixedMachineId = fixedMachine(input.assignments);
         const scopeSessionId = input.scopeSessionId === undefined ? row.scopeSessionId : input.scopeSessionId;
         // A conversation invokes an active Workflow directly. Deleting its last schedule still withdraws the schedule's grant.
-        const plainMessageScope = fixedMachineId && !scopeSessionId && input.enabled && row.triggers.length === 0 && nextTriggers.length === 0
+        const conversationScope = fixedMachineId && !scopeSessionId && input.enabled && row.triggers.length === 0 && nextTriggers.length === 0
           ? { scopeId: automationId, machineId: fixedMachineId, automationId } : undefined;
         const reconciled: AutomationDefinitionReconcileRequest = { ...input, triggers };
         const committed = await commitRequesterScopes(requesterScopes(row), nextScopes, async (armedWorkflow, keptGrant) =>
@@ -1597,7 +1597,7 @@ if (trigger.kind === 'sessionLifecycle') {
         beforeWrite, signal, { recipe: input.executionRecipe ?? row.executionRecipe, triggers: nextTriggers,
           templateVersion: input.executionRecipe?.templateVersion ?? row.templateVersion + 1,
           workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,
-          scopeSessionId, fixedMachineId, plainMessageScope }, preserveExistingCustody);
+          scopeSessionId, fixedMachineId, conversationScope }, preserveExistingCustody);
         await reconcileWebhookPermissions(row, committed, signal);
         return materializePrivateDetail(committed);
       },

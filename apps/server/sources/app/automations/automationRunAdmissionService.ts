@@ -2,7 +2,7 @@ import { derivePrivateProvisionBrokerIdsV1, namesPrivateProvisionBrokerArmV1, ty
 import type { Prisma } from "@prisma/client";
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
 import { storeKeptWorkflowRunAssignment } from "@/app/workflows/pressedWorkflowRunAdmission";
-import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from "./automationKeptStart";
+import { matchesAutomationKeptStartPlacement, readAutomationKeptConversationRecipient, readAutomationKeptStartGrant } from "./automationKeptStart";
 import { prismaRuntime } from "@/storage/prisma";
 import type { WorkflowRunCustodyState } from "@/storage/enums.generated";
 import { isDeepStrictEqual } from 'node:util';
@@ -15,7 +15,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
-import { StoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { AutomationEncryptedTriggerEvidenceEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { automationReplyHandoffIdForRunV1 } from '@happier-dev/protocol/automations/automationReplyHandoffIdentityV1';
@@ -222,8 +222,8 @@ function parseTriggerEvidenceEnvelope(raw: string | null | undefined): unknown |
 
 function readAdmissionCiphertext(raw: string | null | undefined): string | null {
     if (raw == null) return null;
-    const parsed = StoredContentEnvelopeV1Schema.safeParse(parseTriggerEvidenceEnvelope(raw));
-    return parsed.success && parsed.data.t === "encrypted" ? parsed.data.c : null;
+    const parsed = AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.safeParse(parseTriggerEvidenceEnvelope(raw));
+    return parsed.success ? parsed.data.c : null;
 }
 
 export function causeCarriesOccurrenceEvidence(cause: AutomationRunCause): cause is Extract<AutomationRunCause,
@@ -744,11 +744,17 @@ function prepareAutomationRunAdmission(params: Readonly<{
     }
     const botPaused = cause.kind !== "manual" && automation.scopeSessionId !== null
         && params.pausedBotSessionIds.has(automation.scopeSessionId);
+    const keptConversationRecipient = cause.kind === 'conversation' && cause.triggerId === undefined
+        ? readAutomationKeptConversationRecipient(automation.armedWorkflowGrant) : null;
+    const keptConversationEvidence = keptConversationRecipient
+        ? AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.safeParse(parseTriggerEvidenceEnvelope(params.request.triggerEvidenceEnvelope)).data
+            ?.installationRecipient : undefined;
     const assignmentMayBeFrozen = (assignment: AutomationAdmissionDefinition["assignments"][number]): boolean => {
         if (assignment.restricted && (!assignment.keptStart || !(
             (cause.kind === 'trigger' && cause.triggerKind === 'schedule' && !isPullRequestWatchDeadlineId(cause.triggerId))
             || (cause.kind === 'conversation' && cause.triggerId === undefined
-                && assignment.keptStart.keptStart.encryptionMode === 'plain')
+                && (assignment.keptStart.keptStart.encryptionMode === 'plain'
+                    || (keptConversationEvidence && 'keptTag' in keptConversationEvidence)))
         ))) return false;
         const availability = classifyMachineAvailabilityState(assignment.machine);
         return availability === "available"

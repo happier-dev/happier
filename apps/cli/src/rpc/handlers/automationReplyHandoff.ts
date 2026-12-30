@@ -7,6 +7,7 @@ import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialS
 import { openWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { projectWorkflowFinalResultDeliverableTextV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { matchesArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -31,6 +32,8 @@ export type AutomationReplyHandoffRpcRegistrationOptions = Readonly<{
     resolveAccountId: (signal?: AbortSignal) => Promise<string | null>;
     /** The persisted daemon-installation identity; absent identity fails closed. */
     resolveInstallationId: () => string | null | Promise<string | null>;
+    /** The current authenticated Home, used to prove an unattended kept Workflow Run key. */
+    resolveHomeServerIdentityId?: (signal?: AbortSignal) => Promise<string | null>;
     /** Canonical server Account-currentness endpoint; never substitute cached mode. */
     resolveAccountEncryptionCurrentness: (
         signal?: AbortSignal,
@@ -237,6 +240,15 @@ export function registerAutomationReplyHandoffRpcHandler(
                 });
             }
         }
+        const contextContent = openAutomationConversationReplyContextStoredEnvelopeV1({
+            mode: encryptionAtOpen.witness.mode,
+            ...(encryptionAtOpen.material ? { material: encryptionAtOpen.material.material } : {}),
+            envelope: request.handoff.replyContextEnvelope,
+        });
+        const contextCorresponds = contextContent.kind === 'available' && sameReplyContextCorrespondence(
+            contextContent.correspondence,
+            expectedReplyContextCorrespondence,
+        );
         // Each recipe opens a different envelope and proves its correspondence
         // differently: the workflow-v2 binding seals the Account and Run into the
         // envelope, while a legacy envelope carries the correspondence as opened
@@ -246,7 +258,24 @@ export function registerAutomationReplyHandoffRpcHandler(
         const resultContent = recipeKind === 'workflow-v2'
             ? await (async () => {
                 if (!workflowCensus) return { kind: 'unavailable' as const, causeCode: 'targetUnavailable' as const };
-                const resolved = await resolveWorkflowRunDataKeyV1({ encryption: encryptionAtOpen, census: workflowCensus, accountMadeOnly: true });
+                const keptStartPlacement = contextCorresponds ? contextContent.correspondence.keptStartPlacement : undefined;
+                const contentRoot = encryptionAtOpen.material?.material.contentRoot;
+                const homeId = keptStartPlacement && contentRoot
+                    ? await options.resolveHomeServerIdentityId?.(signal).catch(() => null)
+                    : null;
+                const resolved = await resolveWorkflowRunDataKeyV1({
+                    encryption: encryptionAtOpen,
+                    census: workflowCensus,
+                    accountMadeOnly: keptStartPlacement ? {
+                        verifyRunKey: runDataKey => !!contentRoot && !!homeId && matchesArmedWorkflowRunKeyV1(contentRoot, {
+                            homeId,
+                            accountId: expectedCorrespondence.accountId,
+                            automationId: expectedCorrespondence.automationId,
+                            machineId: keptStartPlacement.machineId,
+                            runId: expectedCorrespondence.runId,
+                        }, runDataKey),
+                    } : true,
+                });
                 if (resolved.kind !== 'available') return { kind: 'unavailable' as const, causeCode: resolved.reason };
                 const opened = openWorkflowFinalResultStoredEnvelopeV1({
                     ...resolved.encryption.runCrypto,
@@ -270,19 +299,7 @@ export function registerAutomationReplyHandoffRpcHandler(
                     ? { kind: 'available' as const, result: opened.result }
                     : { kind: 'unavailable' as const, causeCode: 'targetMismatch' as const };
             })();
-        const contextContent = openAutomationConversationReplyContextStoredEnvelopeV1({
-            mode: encryptionAtOpen.witness.mode,
-            ...(encryptionAtOpen.material ? { material: encryptionAtOpen.material.material } : {}),
-            envelope: request.handoff.replyContextEnvelope,
-        });
-        if (
-            resultContent.kind !== 'available'
-            || contextContent.kind !== 'available'
-            || !sameReplyContextCorrespondence(
-                contextContent.correspondence,
-                expectedReplyContextCorrespondence,
-            )
-        ) {
+        if (resultContent.kind !== 'available' || !contextCorresponds) {
             // A transition can win after the claim-time/current-open witness
             // but before content opening. Re-read before classifying an
             // unreadable claim as terminally invalid: current authority wins

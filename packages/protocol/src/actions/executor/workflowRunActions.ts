@@ -847,10 +847,10 @@ export type WorkflowAccountRunActionDeps = Readonly<{
       options?: Readonly<{ signal?: AbortSignal;
         keptStartRefusal?: string;
         /** A fixed placement whose Automation can hold the encrypted or plain start at the Home. */
-        keptStartKind?: 'schedule' | 'plain_message';
+        keptStartKind?: 'schedule' | 'conversation';
         /** Present when this computer already holds the schedule: retain prepares the private start, and it is published after the Home accepts the edit. */
         publishKeptWorkflowAfterCommit?: (publish: (templateVersion: number) => Promise<void>) => void;
-        /** Present for a schedule. Read only for a computer that can't open the person's Library: it keeps this start. */
+        /** Present for a schedule or an ordinary message. Read only for a computer that can't open the person's Library: it keeps this start. */
         readKeptWorkflow?: (computer: Readonly<{ accountId: string; installationId: string; installationXWingPublicKey: string }>,
           readSignIns: ReadKeptWorkflowSignInsV1,
           /** The key of a Session that is the person's own and runs on that computer, or `null` for every other. It is cleared here. */

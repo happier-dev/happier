@@ -1814,7 +1814,6 @@ it('arms an explicitly activated Plain Workflow for a conversation without writi
   const reconcile = vi.fn(f.deps.automations.reconcile);
   const retain = vi.fn<NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['workflowRequesterCustody']>['retain']>(
     async ({ machineId }, options) => {
-      expect(options?.keptStartKind).toBe('plain_message');
       const start = await options!.readKeptWorkflow!({ accountId: 'friend', installationId: 'installed', installationXWingPublicKey: 'key' },
         async () => ({ accounts: [] }), async () => null);
       return {

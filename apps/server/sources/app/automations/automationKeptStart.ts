@@ -34,6 +34,24 @@ export function readAutomationKeptStartGrant(value: unknown): AutomationKeptStar
     return AutomationKeptStartGrantV1Schema.safeParse(value).data ?? null;
 }
 
+export function readAutomationKeptConversationRecipient(value: unknown) {
+    const grant = readAutomationKeptStartGrant(value);
+    if (grant?.keptMaterial.mode !== 'e2ee' || !grant.conversationRecipient) return null;
+    const { homeId, accountId, automationId, machineId, installationId, armingGrantId, conversationRecipient } = grant;
+    return { homeId, accountId, automationId, machineId, installationId, armingGrantId, conversationRecipient };
+}
+
+export async function readAutomationKeptConversationRecipientInTx(
+    tx: Tx, input: Readonly<{ accountId: string; automationId: string }>,
+) {
+    const row = await tx.automation.findFirst({
+        where: { id: input.automationId, accountId: input.accountId, enabled: true, deletedAt: null, scopeSessionId: null },
+        select: { armedWorkflowGrant: true },
+    });
+    const recipient = readAutomationKeptConversationRecipient(row?.armedWorkflowGrant);
+    return recipient?.accountId === input.accountId && recipient.automationId === input.automationId ? recipient : null;
+}
+
 export function matchesAutomationKeptStartPlacement(grant: KeptStartPlacement, placement: KeptStartPlacement): boolean {
     return grant.machineId === placement.machineId && grant.installationId === placement.installationId;
 }
@@ -92,7 +110,8 @@ export async function prepareAutomationKeptStartGrantInTx(tx: Tx, input: Readonl
         || parsedRecipe.kind !== 'available' || choosesComputerAtAdmission(parsedRecipe.recipe)
         || parsedRecipe.recipe.placement !== undefined
         || (parsedRecipe.recipe.workflow.t === 'plain' ? 'plain' : 'e2ee') !== grant.keptMaterial.mode) throw invalid();
-    if (grant.keptMaterial.mode === 'plain' && grant.keptMaterial.partA.scope.accountId !== accountId) throw invalid();
+    if (grant.keptMaterial.mode === 'plain'
+        && (grant.keptMaterial.partA.scope.accountId !== accountId || grant.conversationRecipient !== undefined)) throw invalid();
     const [home, account, machine, runOnly] = await Promise.all([
         readCurrentServerIdentityId(process.env, tx),
         tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true, tokenEpoch: true, status: true } }),

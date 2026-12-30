@@ -4009,7 +4009,7 @@ function encryptedKeptStartUnsupportedCopy(t: Translate): readonly [string, stri
     t('plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle', 'Replies are unavailable'),
     t(
       'plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription',
-      'Workflows on Restricted computers can’t reply to messages from encrypted Accounts yet.',
+      'Enable the Workflow and save it again for this Restricted computer before linking a conversation.',
     ),
   ];
 }

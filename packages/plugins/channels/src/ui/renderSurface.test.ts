@@ -5708,7 +5708,7 @@ describe('Channels mounted binding creation', () => {
       bindingCreateRefusal = 'encryptedKeptStartUnsupported';
       await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
       await expect(fixture.getByText(
-        'Workflows on Restricted computers can’t reply to messages from encrypted Accounts yet.',
+        'Enable the Workflow and save it again for this Restricted computer before linking a conversation.',
       )).resolves.toBeDefined();
       expect(document.body.textContent).not.toContain('The selected target is no longer available');
       expect(executeAction.mock.calls.map(([request]) => request.action)).not.toContain(

@@ -10,6 +10,7 @@ import {
   verifyPinnedHostedRestrictedRunGrantOriginV2,
   type RestrictedArmingDelegationV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { openAutomationKeptConversationEvidenceV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { openAutomationRunSignInsV1, type HandedOverRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { isWorkflowProjectFilesCopyRefusalV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -336,6 +337,16 @@ export async function coordinateInstalledKeptWorkflowClaim(
     }
     if (!seed) return unavailable;
     const { material } = opened;
+    let trigger: Awaited<ReturnType<typeof openAutomationKeptConversationEvidenceV1>> = null;
+    if (workflow.acceptedEnvelope === undefined && run.cause?.kind === 'conversation' && run.cause.triggerId === undefined) {
+      let envelope: unknown;
+      try { envelope = JSON.parse(run.automationEvidenceEnvelope ?? 'null'); } catch { return unavailable; }
+      trigger = await openAutomationKeptConversationEvidenceV1({
+        envelope, occurrenceKey: run.cause.occurrenceKey, runKeySeed: material.runKeySeed,
+        placement: { homeId, accountId, automationId, machineId, installationId }, installationXWingSeed: seed,
+      });
+      if (!trigger) return rearmRequired;
+    }
     const cause = workflow.automationCause;
     const keptClaim = cause?.kind === 'trigger'
       ? { ...workflow, deriveObservationReservationKey: () => deriveKeptWorkflowObservationKeyV1(material.runKeySeed, {
@@ -343,7 +354,8 @@ export async function coordinateInstalledKeptWorkflowClaim(
       }) }
       : workflow;
     const makeRandomBytes = (length: number) => new Uint8Array(randomBytes(length));
-    return await useArmedWorkflowRunClaimV1({ material, runId: run.id, accountCurrentness, randomBytes: makeRandomBytes,
+    return await useArmedWorkflowRunClaimV1({
+      material, runId: run.id, accountCurrentness, randomBytes: makeRandomBytes, trigger,
       use: async start => {
         workflow.signal?.throwIfAborted();
         const signIns = start.signIns && readKeptSignInsForStart(start.signIns, Date.now(), accountId === custodianAccountId);

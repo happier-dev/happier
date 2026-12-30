@@ -1151,6 +1151,14 @@ The first installed claim freezes both parts in the Run assignment, which
 limits later requests to that active Run. The Machine gets no requester Happier
 sign-in. For encrypted Accounts, the installed worker derives the Run key from
 the saved seed and Run ID and uses the existing accepted-snapshot recovery path.
+An ordinary Channel message can use that kept start on a fixed
+Restricted Machine, including when that Workflow has a schedule. For an
+encrypted Account, the person's own Channel daemon
+opens the saved installation recipient with the Account content root and seals
+the message for that installation. It verifies the returned Run key against the
+key derived from the current root and the saved placement before sending a reply.
+After replacing the recovery key, save the Workflow again before using that
+trigger. A reply host without the content root reports `waiting_for_keys`.
 In 0.3 development, the App also converts a retained Workflow Run's ordered
 step destination rows with their root invocation. The Home writes both in the
 Account conversion transaction. The digest stays valid because it covers the

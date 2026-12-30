@@ -734,6 +734,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ? createAutomationConversationActionExecutor({
       credentials: params.credentials,
       ...(resolveAutomationAccountId ? { resolveAccountId: resolveAutomationAccountId } : {}),
+      resolveHomeId: async () => {
+        if (params.serverIdentityId) return params.serverIdentityId;
+        const { resolveServerProfileHomeIdentityId } = await import('@/server/serverProfiles');
+        return await resolveServerProfileHomeIdentityId(projectHomeId);
+      },
       ...(params.revalidatePluginActionCallerMaterialization
         ? { revalidateCallerMaterialization: params.revalidatePluginActionCallerMaterialization }
         : {}),

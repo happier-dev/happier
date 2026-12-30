@@ -53,7 +53,7 @@ import {
   AutomationEventSourceStatusV1Schema,
   MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
 } from './automationEventV1.js';
-import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
+import { AutomationStoredContentEnvelopeV1Schema, ENCRYPTED_STORED_CONTENT_SCHEMA } from './automationStoredContentEnvelopeV1.js';
 import { AutomationKeptStartPlainPartAV1Schema, AutomationKeptStartPartBV1Schema } from './automationArmedWorkflowMaterialSchemaV1.js';
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import { AutomationSourceSelectorIdV1Schema } from './automationEventJsonBoundsV1.js';
@@ -418,6 +418,7 @@ const keptStartPlainMaterialFields = () => ({
 const keptStartGrantFields = () => ({
   ...automationArmingGrantFields(),
   issuerMode: z.literal('kept_start'),
+  conversationRecipient: z.optional(ENCRYPTED_STORED_CONTENT_SCHEMA.shape.c),
   machineId: SocketRpcMachineAdmissionContextV1Schema.shape.machineId,
   installationId: SocketRpcMachineAdmissionContextV1Schema.shape.installationId,
   stepActionIds: z.array(ExternalActionActionIdV1Schema),
@@ -436,13 +437,19 @@ function matchesKeptStartMaterialScope(scope: z.infer<typeof AutomationKeptStart
     && scope.templateVersion === grant.templateVersion && scope.armingGrantId === grant.armingGrantId;
 }
 
+const keptStartRequestMaterial = () => z.discriminatedUnion('mode', [
+  z.strictObject({ ...keptStartEncryptedMaterialFields(), partB: z.union([z.nullable(keptStartCiphertextSchema), keptStartPartBReference]) }),
+  z.strictObject({ ...keptStartPlainMaterialFields(), partB: z.union([z.nullable(AutomationKeptStartPartBV1Schema), keptStartPartBReference]) }),
+]);
+
+export interface AutomationKeptStartGrantRequestSchemaType extends z.ZodMiniObject<ReturnType<typeof keptStartGrantFields> & {
+  keptMaterial: ReturnType<typeof keptStartRequestMaterial>;
+}, z.core.$strict> {}
+
 /** Saving a start may keep the readable or sealed B part from the arm being replaced. */
-export const AutomationKeptStartGrantRequestV1Schema = lazyZodSchema(() => z.strictObject({
+export const AutomationKeptStartGrantRequestV1Schema: AutomationKeptStartGrantRequestSchemaType = lazyZodSchema(() => z.strictObject({
   ...keptStartGrantFields(),
-  keptMaterial: z.discriminatedUnion('mode', [
-    z.strictObject({ ...keptStartEncryptedMaterialFields(), partB: z.union([z.nullable(keptStartCiphertextSchema), keptStartPartBReference]) }),
-    z.strictObject({ ...keptStartPlainMaterialFields(), partB: z.union([z.nullable(AutomationKeptStartPartBV1Schema), keptStartPartBReference]) }),
-  ]),
+  keptMaterial: keptStartRequestMaterial(),
 }).check(z.refine(grant => grant.keptMaterial.mode !== 'plain' || matchesKeptStartMaterialScope(grant.keptMaterial.partA.scope, grant))));
 export type AutomationKeptStartGrantRequestV1 = z.infer<typeof AutomationKeptStartGrantRequestV1Schema>;
 
@@ -452,12 +459,16 @@ export const AutomationKeptStartStoredMaterialV1Schema = lazyZodSchema(() => z.d
   z.strictObject({ mode: z.literal('plain'), partA: keptStartCiphertextSchema, partB: z.nullable(keptStartCiphertextSchema) }),
 ]));
 
-export const AutomationKeptStartGrantV1Schema = lazyZodSchema(() => z.strictObject({
+const keptStartStoredGrantFields = () => ({
   ...keptStartGrantFields(),
   accountId: IDENTIFIER_SCHEMA,
   tokenEpoch: z.number().check(z.int(), z.nonnegative()),
   keptMaterial: AutomationKeptStartStoredMaterialV1Schema,
-}));
+});
+
+export interface AutomationKeptStartGrantSchemaType extends z.ZodMiniObject<ReturnType<typeof keptStartStoredGrantFields>, z.core.$strict> {}
+
+export const AutomationKeptStartGrantV1Schema: AutomationKeptStartGrantSchemaType = lazyZodSchema(() => z.strictObject(keptStartStoredGrantFields()));
 export type AutomationKeptStartGrantV1 = z.infer<typeof AutomationKeptStartGrantV1Schema>;
 
 const automationRecipientBindingDigest = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/));

@@ -349,7 +349,7 @@
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "Aquest flux de treball no pot retornar un resultat final",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "Tria «No responguis» per desar. El flux de treball s’executa igualment, però no pot respondre a la conversa.",
   "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Les respostes no estan disponibles",
-  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Els fluxos de treball que s’executen en ordinadors amb accés restringit encara no poden respondre als missatges de comptes xifrats.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Activa el flux de treball i torna a desar-lo per a aquest ordinador amb accés restringit abans d’enllaçar-hi una conversa.",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "El bot no ho ha pogut cercar",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "Revisa el bot a la seva configuració i torna-ho a provar.",
   "plugins.channels.surface.bindingCreateFailedTitle": "No s’ha pogut vincular aquesta conversa",
