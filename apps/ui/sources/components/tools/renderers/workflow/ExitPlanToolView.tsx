@@ -24,7 +24,7 @@ import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissi
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
 import { readExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
-import { buildOfferedPlanRevisionAnswer, changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer, selectOfferedPlanDecline } from '@/components/sessions/plans/offeredPlanAnswer';
+import { buildOfferedPlanRevisionAnswer, changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer, readWaitingPlanAnswer, selectOfferedPlanDecline } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks, savedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { PlanTasksNotSent } from '@/components/sessions/plans/PlanTaskSave';
@@ -385,7 +385,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const taskSave = approval?.taskSave ?? null;
     const overtaken = attempt?.status === 'overtaken';
     const showAnswer = isResponded || tool.state === 'completed' || attempt?.status === 'started';
-    const queued = Boolean(waitingAnswer && waitingAnswer !== 'loading') || attempt?.status === 'queued';
+    const waitingChoice = waitingAnswer && waitingAnswer !== 'loading' ? readWaitingPlanAnswer(waitingAnswer, offered?.start) : null;
+    const queued = waitingChoice ? waitingChoice === 'start' : attempt?.status === 'queued';
     const replacement = approval?.currentRequestId;
     const address = replacement ? normalizeSessionAddress(source.serverId, source.sessionId) : null;
     const state: PlanCardState = attempt?.status === 'overtaken' ? {
@@ -426,7 +427,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="exit-plan" /> : null}
             {answersHere && waitingAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
                 loading={waitingAnswer === 'loading'}
-                answer={waitingAnswer === 'loading' ? undefined : t(waitingAnswer.approved ? 'tools.exitPlanMode.approve' : 'tools.exitPlanMode.reject')} /> : null}
+                answer={waitingChoice ? t(waitingChoice === 'start' ? 'tools.exitPlanMode.approve'
+                    : waitingChoice === 'change' ? 'tools.exitPlanMode.requestChanges' : 'session.planOutput.decline') : undefined} /> : null}
             {canInteract && isRequestingChanges && !mountedComposer ? (
                 <View>
                     <PermissionFeedbackInput

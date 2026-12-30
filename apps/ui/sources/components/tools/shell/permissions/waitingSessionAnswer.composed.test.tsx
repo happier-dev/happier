@@ -357,6 +357,29 @@ describe('an answer the Home keeps until the computer is back', () => {
             }
         });
 
+        it.each([
+            ['Start', { choiceId: 'once' }, () => t('tools.exitPlanMode.approve'), true],
+            ['Don\u2019t do this', { choiceId: 'no' }, () => t('session.planOutput.decline'), false],
+            ['a written change', { choiceId: 'no', feedback: 'Open the sale on Saturday.' }, () => t('tools.exitPlanMode.requestChanges'), false],
+        ] as const)('names %s while the agent\u2019s own offered answer to a plan waits', async (_name, choice, words, starts) => {
+            const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+            const { ExitPlanToolView } = await import('@/components/tools/renderers/workflow/ExitPlanToolView');
+            const serverId = home.homes.a!.id;
+            // The Home keeps a native answer with the compatibility bit older computers need; it says nothing about the choice.
+            await publish([{ ...homeKeeps[2], content: { t: 'plain', v: { id: 'plan', turnId: 'turn-1', approved: false, requestCreatedAt: 1,
+                nativeChoice: { requirementId: 'permission', ...choice } } } }]);
+            const screen = await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
+                <ExitPlanToolView {...makeToolViewProps(makeToolCall({ name: 'ExitPlanMode', state: 'running', input: PLAN.arguments,
+                    permission: { id: 'plan', status: 'pending', kind: 'user_action', turnId: 'turn-1', nativeChoices: PERMISSION.nativeChoices } }),
+                { sessionId: SESSION_ID, serverId })} />
+            </AppSessionTranscriptSourceProvider></AppPaneProvider>);
+            await vi.waitFor(async () => {
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+                expect(screen.getTextContent()).toContain(`${t('tools.askUserQuestion.answered')}: ${words()}`);
+            });
+            expect(screen.getTextContent().includes(t('session.planOutput.startQueued'))).toBe(starts);
+        });
+
         it('still shows on a worker in Needs you the kept answers it lists', async () => {
             const { WorkNeedsYouCard } = await import('@/components/sessions/work/WorkNeedsYouCard');
             const item = { key: 'worker', title: 'Builder', agentId: null, status: { word: 'Question' } } as unknown as React.ComponentProps<typeof WorkNeedsYouCard>['item'];

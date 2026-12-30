@@ -5,6 +5,7 @@ import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKin
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
+import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 
 const CHANGED_PLAN_OPENING = 'The person changed your plan.';
@@ -52,6 +53,17 @@ export function buildOfferedPlanRevisionAnswer(choice: SessionPermissionChoice |
 
 export function selectOfferedPlanDecline(choices: readonly SessionPermissionChoice[]): SessionPermissionChoice | undefined {
     return choices.find(choice => getSessionPermissionChoiceKind(choice) === 'deny');
+}
+
+/**
+ * What a kept answer to a plan does once the Agent gets it. An Agent's own choice counts by its id: its `approved` is
+ * only there for older computers.
+ */
+export function readWaitingPlanAnswer(given: PendingNativeAnswerContent, start: SessionPermissionChoice | undefined): 'start' | 'change' | 'decline' {
+    const choice = given.nativeChoice;
+    if (choice ? choice.choiceId === start?.response.nativeChoice?.choiceId : given.approved) return 'start';
+    const words = choice?.feedback ?? given.reason;
+    return words?.trim() && !words.startsWith(DECLINED_PLAN_OPENING) ? 'change' : 'decline';
 }
 
 /** Read the person's words from the settled answer, including a legacy reply. */
