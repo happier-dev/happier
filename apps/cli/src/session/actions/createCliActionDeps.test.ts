@@ -5625,6 +5625,8 @@ describe('createCliActionDeps hook dispatch', () => {
       machineId: 'target-machine',
       method: RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
       request: { sessionId: 'sess-remote', agentId: 'codex', resumePromptMode: 'off' },
+      serverUrl: undefined,
+      ...(active ? { timeoutMs: null } : {}),
     });
     expect(routeSessionUsageLimitRecoveryCheckNow).not.toHaveBeenCalled();
   });
