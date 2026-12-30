@@ -64,6 +64,7 @@ describe('claude 1m context facts', () => {
     'claude-opus-4-1-20250805',
     'claude-sonnet-4-5-20250929',
     'claude-haiku-4-5-20251001',
+    'claude-haiku-5-6',
     'claude-3-opus-20240229',
     'claude-opus-5-preview',
     'opus',

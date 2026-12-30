@@ -7,7 +7,7 @@
  * Agent SDK `model` option.
  *
  * Capability facts (per the official model-config docs):
- * - Always-1M (no opt-in needed): Fable models, Sonnet 5 and later, Haiku 5.5 and later, Opus 4.7 and later.
+ * - Always-1M (no opt-in needed): Fable models, Sonnet 5 and later, Haiku 5.5, Opus 4.7 and later.
  * - Opt-in through the `[1m]` variant: Opus 4.6 and Sonnet 4.6.
  */
 
@@ -23,7 +23,6 @@ const CLAUDE_1M_ALWAYS_ON_SINCE: Readonly<Record<string, readonly [major: number
   fable: [5, 0],
   opus: [4, 7],
   sonnet: [5, 0],
-  haiku: [5, 5],
 };
 
 /** `claude-<family>-<major>[-<minor>][-<yyyymmdd>]`; a snapshot date is never read as the minor version. */
@@ -60,6 +59,7 @@ export function isClaude1mContextSupportedModelId(modelIdRaw: unknown): boolean 
 export function isClaude1mAlwaysOnModelId(modelIdRaw: unknown): boolean {
   const match = CLAUDE_VERSIONED_MODEL_ID.exec(normalizeForLookup(modelIdRaw));
   if (!match) return false;
+  if (match[1] === 'haiku') return match[2] === '5' && match[3] === '5';
   const [sinceMajor, sinceMinor] = CLAUDE_1M_ALWAYS_ON_SINCE[match[1]];
   const major = Number(match[2]);
   return major > sinceMajor || (major === sinceMajor && Number(match[3] ?? 0) >= sinceMinor);

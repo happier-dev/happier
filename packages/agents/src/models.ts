@@ -7,6 +7,7 @@ import {
 } from './providers/claude/effort.js';
 import {
   isClaude1mContextOptInModelId,
+  resolveClaudeContextWindowTokensForModelId,
   toClaude1mModelId,
 } from './providers/claude/contextWindow.js';
 
@@ -139,7 +140,9 @@ function withClaudeEffortModelOptions(model: AgentModelDescriptor): AgentModelDe
   return { ...model, modelOptions };
 }
 
-function withClaude1mContextVariant(model: AgentModelDescriptor): AgentModelDescriptor {
+function withClaudeContextCapabilities(model: AgentModelDescriptor): AgentModelDescriptor {
+  const contextWindowTokens = resolveClaudeContextWindowTokensForModelId(model.id);
+  if (contextWindowTokens !== null) return { ...model, contextWindowTokens };
   if (!isClaude1mContextOptInModelId(model.id)) return model;
   return { ...model, extendedContextModelId: toClaude1mModelId(model.id) };
 }
@@ -149,55 +152,46 @@ const CLAUDE_STATIC_MODELS = Object.freeze(([
     id: 'claude-fable-5-1',
     name: 'Fable 5.1',
     description: 'Latest Claude model for demanding reasoning and long-running agentic work.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-opus-5-6',
     name: 'Opus 5.6',
     description: 'Latest Opus model for long-running agentic coding and knowledge work.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-opus-5-5',
     name: 'Opus 5.5',
     description: 'Prior Opus model for long-running agentic coding and knowledge work.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-sonnet-5-5',
     name: 'Sonnet 5.5',
     description: 'Latest balanced Claude model with the best combination of speed and intelligence.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-opus-5',
     name: 'Opus 5',
     description: 'Prior Opus model for complex coding and reasoning tasks.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-sonnet-5',
     name: 'Sonnet 5',
     description: 'Prior Sonnet model for complex coding and reasoning tasks.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-fable-5',
     name: 'Fable 5',
     description: 'Prior Fable model for demanding coding and reasoning tasks.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-opus-4-8',
     name: 'Opus 4.8',
     description: 'Prior highest-capability Claude model for the hardest coding and reasoning tasks.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-opus-4-7',
     name: 'Opus 4.7',
     description: 'Earlier highest-capability Claude model for hard coding and reasoning tasks.',
-    contextWindowTokens: 1_000_000,
   },
   {
     id: 'claude-opus-4-6',
@@ -224,7 +218,7 @@ const CLAUDE_STATIC_MODELS = Object.freeze(([
     name: 'Sonnet 4.5',
     description: 'Prior Sonnet generation alias for compatibility with existing Claude setups.',
   },
-] satisfies readonly AgentModelDescriptor[]).map(withClaudeEffortModelOptions).map(withClaude1mContextVariant));
+] satisfies readonly AgentModelDescriptor[]).map(withClaudeEffortModelOptions).map(withClaudeContextCapabilities));
 
 const GEMINI_STATIC_MODELS = Object.freeze([
   {

@@ -1134,13 +1134,16 @@ export async function claudeRemoteLauncher(
             }
         }
 
-        const logMessage = sdkToLogConverter.convert(msg);
-        if (message.type === 'result' && !isReplaySdkMessage(message)) {
+        if (message.type === 'result' && !message.parent_tool_use_id && !isReplaySdkMessage(message)) {
             applyClaudeResultContextWindow({
-                client: session.client, reconcileModels: session.reconcileSessionModels,
-                modelUsage: (message as SDKResultMessage).modelUsage, logPrefix: '[remote]',
+                client: session.client,
+                reconcileModels: session.reconcileSessionModels,
+                modelId: sdkToLogConverter.readTurnMainModelId(),
+                modelUsage: (message as SDKResultMessage).modelUsage,
+                logPrefix: '[remote]',
             });
         }
+        const logMessage = sdkToLogConverter.convert(msg);
         if (logMessage) {
             try {
                 teamInboxBridge.observe(logMessage);

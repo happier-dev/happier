@@ -2,8 +2,6 @@ import type { Usage } from '@/api/usage'
 import type { SDKResultMessage } from '@/backends/claude/sdk'
 import { providers } from '@happier-dev/agents'
 
-type ClaudeResultModelUsageEntry = NonNullable<SDKResultMessage['modelUsage']>[string]
-
 export type ClaudeSdkResultUsageTelemetry = Readonly<{
     modelId?: string
     usage: Usage
@@ -26,73 +24,41 @@ function readPositiveInteger(value: unknown): number | undefined {
     return normalized !== undefined && normalized > 0 ? normalized : undefined
 }
 
-function sumDefinedNumbers(values: Array<number | undefined>): number {
-    return values.reduce<number>((total, value) => total + (value ?? 0), 0)
+export function readClaudeSdkResultWindowForModel(
+    modelUsage: SDKResultMessage['modelUsage'],
+    exactModelId: string,
+): number | undefined {
+    return readPositiveInteger(modelUsage?.[exactModelId]?.contextWindow)
 }
 
-function selectResultModelUsage(
+function selectResultModelId(
     modelUsage: SDKResultMessage['modelUsage'],
     contextModelId: string | null | undefined,
-): Readonly<{
-    modelId: string
-    usage: ClaudeResultModelUsageEntry
-    contextWindowTokens: number
-}> | null {
-    if (!modelUsage) return null
-    // Claude replies with the base id but keys `modelUsage` by the `[1m]` variant when that is what runs.
-    const mainModelIds = contextModelId ? [contextModelId, providers.claude.toClaude1mModelId(contextModelId)] : []
-    for (const modelId of mainModelIds) {
-        const usage = modelUsage[modelId]
-        const contextWindowTokens = readPositiveInteger(usage?.contextWindow)
-        if (usage && contextWindowTokens !== undefined) return { modelId, usage, contextWindowTokens }
+): string | undefined {
+    if (contextModelId) {
+        if (modelUsage?.[contextModelId]) return contextModelId
+        // Assistants can report the base ID while Claude keys result usage by its [1m] variant.
+        // This is a per-result match. The exact-ID metadata observation stays separate.
+        const variantId = providers.claude.toClaude1mModelId(contextModelId)
+        if (modelUsage?.[variantId]) return variantId
+        return contextModelId
     }
 
-    let selected: Readonly<{
-        modelId: string
-        usage: ClaudeResultModelUsageEntry
-        contextWindowTokens: number
-        effectiveInputTokens: number
-    }> | null = null
-
-    for (const [modelIdRaw, usage] of Object.entries(modelUsage)) {
-        const modelId = modelIdRaw.trim()
-        if (!modelId) continue
-        const contextWindowTokens = readPositiveInteger(usage.contextWindow)
-        if (contextWindowTokens === undefined) continue
-        const effectiveInputTokens = sumDefinedNumbers([
-            readNonNegativeInteger(usage.inputTokens),
-            readNonNegativeInteger(usage.cacheCreationInputTokens),
-            readNonNegativeInteger(usage.cacheReadInputTokens),
-        ])
-        if (
-            selected === null
-            || contextWindowTokens > selected.contextWindowTokens
-            || (
-                contextWindowTokens === selected.contextWindowTokens
-                && effectiveInputTokens > selected.effectiveInputTokens
-            )
-        ) {
-            selected = { modelId, usage, contextWindowTokens, effectiveInputTokens }
-        }
-    }
-
-    if (selected === null) return null
-    return {
-        modelId: selected.modelId,
-        usage: selected.usage,
-        contextWindowTokens: selected.contextWindowTokens,
-    }
+    // Tool agents can also appear in modelUsage. A multi-model result alone cannot name the main model.
+    const modelIds = Object.keys(modelUsage ?? {})
+    return modelIds.length === 1 ? modelIds[0] : undefined
 }
 
 export function buildClaudeSdkResultUsageTelemetry(
     result: SDKResultMessage,
     options: BuildClaudeSdkResultUsageTelemetryOptions = {},
 ): ClaudeSdkResultUsageTelemetry | null {
-    const selectedModelUsage = selectResultModelUsage(result.modelUsage, options.contextModelId)
+    const modelId = selectResultModelId(result.modelUsage, options.contextModelId)
+    const modelUsage = modelId ? result.modelUsage?.[modelId] : undefined
+    const contextWindowTokens = modelId ? readClaudeSdkResultWindowForModel(result.modelUsage, modelId) : undefined
     const contextUsedTokens = readNonNegativeInteger(options.contextUsedTokens)
     const contextOnly = (): ClaudeSdkResultUsageTelemetry | null => {
         if (!options.contextChanged || contextUsedTokens === undefined) return null
-        const modelId = selectedModelUsage?.modelId ?? options.contextModelId
         return {
             ...(modelId ? { modelId } : {}),
             usage: {
@@ -100,31 +66,32 @@ export function buildClaudeSdkResultUsageTelemetry(
                 output_tokens: 0,
                 context_only: true,
                 context_used_tokens: contextUsedTokens,
-                ...(selectedModelUsage ? { context_window_tokens: selectedModelUsage.contextWindowTokens } : {}),
+                ...(contextWindowTokens === undefined ? {} : { context_window_tokens: contextWindowTokens }),
             },
         }
     }
-    if (result.subtype !== 'success' || !selectedModelUsage) return contextOnly()
+    if (result.subtype !== 'success' || !modelId) return contextOnly()
 
     const inputTokens = readNonNegativeInteger(result.usage?.input_tokens)
-        ?? readNonNegativeInteger(selectedModelUsage.usage.inputTokens)
+        ?? readNonNegativeInteger(modelUsage?.inputTokens)
     const outputTokens = readNonNegativeInteger(result.usage?.output_tokens)
-        ?? readNonNegativeInteger(selectedModelUsage.usage.outputTokens)
+        ?? readNonNegativeInteger(modelUsage?.outputTokens)
     if (inputTokens === undefined || outputTokens === undefined) return contextOnly()
 
     const cacheCreationInputTokens = readNonNegativeInteger(result.usage?.cache_creation_input_tokens)
-        ?? readNonNegativeInteger(selectedModelUsage.usage.cacheCreationInputTokens)
+        ?? readNonNegativeInteger(modelUsage?.cacheCreationInputTokens)
     const cacheReadInputTokens = readNonNegativeInteger(result.usage?.cache_read_input_tokens)
-        ?? readNonNegativeInteger(selectedModelUsage.usage.cacheReadInputTokens)
+        ?? readNonNegativeInteger(modelUsage?.cacheReadInputTokens)
     return {
-        modelId: selectedModelUsage.modelId,
+        modelId,
         usage: {
             input_tokens: inputTokens,
             output_tokens: outputTokens,
+            context_usage_scope: 'turn_aggregate',
             ...(cacheCreationInputTokens !== undefined ? { cache_creation_input_tokens: cacheCreationInputTokens } : {}),
             ...(cacheReadInputTokens !== undefined ? { cache_read_input_tokens: cacheReadInputTokens } : {}),
             ...(contextUsedTokens !== undefined ? { context_used_tokens: contextUsedTokens } : {}),
-            context_window_tokens: selectedModelUsage.contextWindowTokens,
+            ...(contextWindowTokens === undefined ? {} : { context_window_tokens: contextWindowTokens }),
         },
     }
 }

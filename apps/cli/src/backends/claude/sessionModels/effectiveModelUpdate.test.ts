@@ -35,6 +35,7 @@ describe('applyClaudeResultContextWindow', () => {
 
     applyClaudeResultContextWindow({
       ...fixture.shared,
+      modelId: 'claude-next-1',
       modelUsage: {
         'claude-next-1': { inputTokens: 10, contextWindow: 500_000 },
         'claude-subagent-1': { inputTokens: 9_000, contextWindow: 1_000_000 },
@@ -52,7 +53,7 @@ describe('applyClaudeResultContextWindow', () => {
     const fixture = createFixture();
     const reply = (modelId: string) => applyClaudeEffectiveModelUpdate({ ...fixture.shared, modelId, source: 'sdk' });
     reply('claude-next-1');
-    applyClaudeResultContextWindow({ ...fixture.shared, modelUsage: { 'claude-next-1': { contextWindow: 500_000 } } });
+    applyClaudeResultContextWindow({ ...fixture.shared, modelId: 'claude-next-1', modelUsage: { 'claude-next-1': { contextWindow: 500_000 } } });
 
     reply('claude-next-2');
     expect(fixture.savedWindow('claude-next-2')).toBeUndefined();
@@ -67,6 +68,7 @@ describe('applyClaudeResultContextWindow', () => {
 
     applyClaudeResultContextWindow({
       ...fixture.shared,
+      modelId: 'claude-opus-4-6',
       // The opt-in variant must not turn the 200k base entry into a 1M one.
       modelUsage: { 'claude-opus-4-6[1m]': { contextWindow: 1_000_000 } },
     });

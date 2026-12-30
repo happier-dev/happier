@@ -4,6 +4,7 @@ import type { Metadata } from '@/api/types';
 import type { SDKResultMessage } from '@/backends/claude/sdk';
 import { updateMetadataBestEffort } from '@/api/session/sessionWritesBestEffort';
 
+import { readClaudeSdkResultWindowForModel } from '../utils/sdkResultUsageTelemetry';
 import { buildClaudeSessionModelsMetadataWithCurrentModelId } from '../remote/buildClaudeSessionModelsMetadataFromSupportedModels';
 
 export type ClaudeEffectiveModelUpdateSource = 'statusline' | 'transcript' | 'sdk' | 'control';
@@ -216,12 +217,13 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
 export function applyClaudeResultContextWindow(params: Readonly<{
   client: ClaudeEffectiveModelUpdateClient;
   reconcileModels?: typeof reconcileClaudeSessionModelsState;
+  modelId: string | null;
   modelUsage: SDKResultMessage['modelUsage'];
   logPrefix: string;
 }>): void {
-  const { modelUsage, ...target } = params;
-  const modelId = stateFor(params.client).lastSeenModelId;
-  const contextWindowTokens = modelId ? readPositiveTokens(modelUsage?.[modelId]?.contextWindow) : null;
-  if (contextWindowTokens === null) return;
+  const { modelUsage, modelId, ...target } = params;
+  if (!modelId) return;
+  const contextWindowTokens = readClaudeSdkResultWindowForModel(modelUsage, modelId);
+  if (contextWindowTokens === undefined) return;
   applyClaudeEffectiveModelUpdate({ ...target, modelId, contextWindowTokens, source: 'sdk' });
 }

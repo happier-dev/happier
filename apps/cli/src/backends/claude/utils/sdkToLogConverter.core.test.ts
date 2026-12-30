@@ -426,6 +426,74 @@ describe('SDKToLogConverter core conversion', () => {
       })).toMatchObject({ message: { model: 'claude-opus-4-6[1m]' } });
     });
 
+    it('retains the main model result counters without adopting a subagent context window', () => {
+      converter.convert({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          model: 'claude-opus-4-6',
+          content: [{ type: 'text', text: 'Working' }],
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      } as SDKAssistantMessage);
+
+      const logMessage = converter.convert({
+        type: 'result',
+        subtype: 'success',
+        num_turns: 1,
+        usage: { input_tokens: 10, output_tokens: 5 },
+        modelUsage: {
+          'claude-opus-4-6': { inputTokens: 10 },
+          'claude-opus-5-5': { inputTokens: 90_000, contextWindow: 1_000_000 },
+        },
+        total_cost_usd: 0.01,
+        duration_ms: 100,
+        duration_api_ms: 90,
+        is_error: false,
+        session_id: 'result-session',
+      });
+      expect(logMessage).toMatchObject({
+        message: {
+          model: 'claude-opus-4-6',
+          usage: { input_tokens: 10, output_tokens: 5, context_usage_scope: 'turn_aggregate' },
+        },
+      });
+      expect(logMessage?.message?.usage).not.toHaveProperty('context_window_tokens');
+    });
+
+    it('uses the new main model result before receiving its context occupancy', () => {
+      const assistant = (model: string, inputTokens: number): SDKAssistantMessage => ({
+        type: 'assistant',
+        message: { role: 'assistant', model, content: [], usage: { input_tokens: inputTokens, output_tokens: 1 } },
+      });
+      const result: SDKResultMessage = {
+        type: 'result',
+        subtype: 'success',
+        num_turns: 1,
+        usage: { input_tokens: 10, output_tokens: 1 },
+        total_cost_usd: 0.01,
+        duration_ms: 100,
+        duration_api_ms: 90,
+        is_error: false,
+        session_id: 'result-session',
+      };
+      converter.convert(assistant('claude-opus-5-6', 30));
+      converter.convert({ ...result, modelUsage: { 'claude-opus-5-6': { contextWindow: 1_000_000 } } });
+      converter.convert(assistant('claude-haiku-4-5', 0));
+
+      const logMessage = converter.convert({
+        ...result,
+        modelUsage: {
+          'claude-opus-5-6': { contextWindow: 1_000_000 },
+          'claude-haiku-4-5': { contextWindow: 200_000 },
+        },
+      });
+      expect(logMessage).toMatchObject({
+        message: { model: 'claude-haiku-4-5', usage: { context_window_tokens: 200_000 } },
+      });
+      expect(logMessage?.message?.usage).not.toHaveProperty('context_used_tokens');
+    });
+
     it('does not use result usage telemetry as the next conversation parent', () => {
       converter.convert({
         type: 'assistant',

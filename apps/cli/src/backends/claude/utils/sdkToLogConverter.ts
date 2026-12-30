@@ -90,6 +90,7 @@ export class SDKToLogConverter {
     private latestContext: ContextReading | null = null
     private lastPublishedContext: ContextReading | null = null
     private assistantContextCandidate: ContextReading | null = null
+    private turnMainModelId: string | null = null
     private pendingStream: { usage: InputUsage; modelId: string | null } | null = null
     private sawStreamStart = false
     private context: ConversionContext
@@ -134,6 +135,11 @@ export class SDKToLogConverter {
         this.pendingStream = null
         this.sawStreamStart = false
         this.assistantContextCandidate = null
+        this.turnMainModelId = null
+    }
+
+    readTurnMainModelId(): string | null {
+        return this.turnMainModelId
     }
 
     observeMainStreamEvent(value: unknown): void {
@@ -142,9 +148,11 @@ export class SDKToLogConverter {
             case 'message_start': {
                 const message = asRecord(event.message)
                 this.sawStreamStart = true
+                const modelId = readNonBlankOpaqueIdentifier(message?.model)
+                if (modelId && modelId !== '<synthetic>') this.turnMainModelId = modelId
                 this.pendingStream = {
                     usage: readInputUsage(message?.usage),
-                    modelId: readNonBlankOpaqueIdentifier(message?.model),
+                    modelId,
                 }
                 break
             }
@@ -245,11 +253,13 @@ export class SDKToLogConverter {
             case 'assistant': {
                 const assistantMsg = normalizeClaudeToolUseNamesInSdkMessage(sdkMessage) as SDKAssistantMessage
                 const payload = asRecord(assistantMsg.message)
-                if (!this.sawStreamStart && assistantMsg.isSynthetic !== true && payload?.model !== '<synthetic>'
+                if (assistantMsg.isSynthetic !== true && payload?.model !== '<synthetic>'
                     && isLivePrimaryClaudeProviderMessage(assistantMsg, (id) => id === this.context.sessionId)) {
-                    const usedTokens = countContextInputTokens(readInputUsage(payload?.usage))
-                    if (usedTokens > 0) {
-                        this.assistantContextCandidate = { usedTokens, modelId: readClaudeMainChainAssistantModelId(assistantMsg) }
+                    const modelId = readClaudeMainChainAssistantModelId(assistantMsg)
+                    if (modelId) this.turnMainModelId = modelId
+                    if (!this.sawStreamStart) {
+                        const usedTokens = countContextInputTokens(readInputUsage(payload?.usage))
+                        if (usedTokens > 0) this.assistantContextCandidate = { usedTokens, modelId }
                     }
                 }
                 logMessage = {
@@ -306,10 +316,14 @@ export class SDKToLogConverter {
                 if (result.subtype === 'success' && !result.is_error && !this.sawStreamStart && this.assistantContextCandidate) {
                     this.latestContext = this.assistantContextCandidate
                 }
+                const modelId = this.turnMainModelId
+                if (modelId && this.latestContext?.modelId && modelId !== this.latestContext.modelId) {
+                    this.latestContext = null
+                }
                 this.clearTurnContextEvidence()
                 const resultUsageTelemetry = buildClaudeSdkResultUsageTelemetry(result, {
                     contextUsedTokens: this.latestContext?.usedTokens,
-                    contextModelId: this.latestContext?.modelId,
+                    contextModelId: modelId,
                     contextChanged: this.latestContext !== this.lastPublishedContext,
                 })
                 if (resultUsageTelemetry) {
