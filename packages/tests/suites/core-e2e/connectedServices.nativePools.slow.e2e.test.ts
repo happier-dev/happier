@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed, on
 import {
   EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1,
   SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
+  SESSION_RUNTIME_REFRESH_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { isSessionUsageLimitRecoveryForIssue, readSessionUsageLimitRecoveryFromMetadata, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -18,11 +19,12 @@ import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daem
 import {
   encodeQualifiedConnectedAccountV4StructuredQueryValue,
   QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountRefSchema,
-  SessionStoredMessageContentSchema, V2SessionRecordSchema,
+  ConnectedServiceBindingsV2Schema, SessionStoredMessageContentSchema, V2SessionRecordSchema,
 } from '@happier-dev/protocol';
 import { SessionConnectedServiceAuthSwitchReceiptSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { ProviderConnectionIdSchema, type SessionModelSelection } from '@happier-dev/protocol/providers';
+import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { admitConnectedAccountContentSeal } from '../../../../apps/cli/src/daemon/connectedServices/accountScopedCryptoMaterial';
@@ -375,6 +377,9 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
   });
 
   it.for([
+    { backend: 'codex', scenario: 'sends on the gateway chosen from the account catalog' },
+    { backend: 'codex', scenario: 'returns from the catalog gateway to OAuth and reopens' },
+    { backend: 'codex', scenario: 'switches the same model ID between an API key and a catalog gateway' },
     { backend: 'claude', scenario: 'recovers from a refused gateway' },
     { backend: 'codex', scenario: 'recovers from a refused gateway' },
     { backend: 'claude', scenario: 'refuses a disconnected OAuth account before retirement' },
@@ -385,7 +390,11 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
     const nativeModel = backend === 'claude' ? 'claude-opus-5-5' : 'gpt-6.2-sol';
     const modelId = 'openai/gpt-5.4';
     const disconnectsOAuth = scenario === 'refuses a disconnected OAuth account before retirement';
-    const fixtureKey = disconnectsOAuth ? `${backend}-disconnected` : backend;
+    const catalogScenario = scenario === 'sends on the gateway chosen from the account catalog'
+      || scenario === 'returns from the catalog gateway to OAuth and reopens'
+      || scenario === 'switches the same model ID between an API key and a catalog gateway';
+    const sameModel = scenario === 'switches the same model ID between an API key and a catalog gateway';
+    const fixtureKey = disconnectsOAuth ? `${backend}-disconnected` : catalogScenario ? randomUUID() : backend;
     const connectionId = ProviderConnectionIdSchema.parse(`pc_native_switch_${fixtureKey}`);
     const agentTargetKey = `agent:${buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend])}`;
     const service = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
@@ -423,7 +432,7 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
     });
     await configure('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true });
     await configure('providers.models.refresh', { forceRefresh: true });
-    const native = await setupPool(backend, `managed-switch-${fixtureKey}`);
+    const native = await setupPool(backend, `managed-switch-${fixtureKey}`, sameModel);
     const gateway: SessionModelSelection = {
       v: 1, updatedAt: Date.now(), ref: { agentTargetKey, providerConnectionId: connectionId, modelId },
     };
@@ -450,6 +459,97 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
       const sessionId = await native.spawn('profile', selection);
       onTestFinished(async () => { await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId }); });
       return sessionId;
+    }
+
+    if (catalogScenario) {
+      const { credentialRevision: expectedCredentialRevision } = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(saved.data);
+      onTestFinished(async () => {
+        const ref = encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, { service, accountId });
+        const query = new URLSearchParams({ ref, expectedCredentialRevision, cleanupGroupReferences: 'true' });
+        const deleted = await fetchJson(`${baseUrl}/v4/connect/qualified/credential?${query}`, {
+          method: 'DELETE', headers: { authorization: `Bearer ${owner.auth.token}` },
+        });
+        expect(deleted.status).toBe(200);
+      });
+      const sessionId = await spawnSwitchSession(sameModel ? {
+        v: 1, updatedAt: Date.now(), ref: { agentTargetKey, providerConnectionId: null, modelId },
+      } : undefined);
+      await answer(sessionId, 'Answer on the native account first.', native.first);
+      const returnsToNative = scenario !== 'sends on the gateway chosen from the account catalog';
+
+      await owner.withPersonActionClient(async (execute, compose, openSession) => {
+        let conversation = await openSession(sessionId);
+        try {
+          const { metadata } = await readDecryptedSessionMetadataV2({
+            baseUrl, token: owner.auth.token, sessionId, accountEncryptionMode: 'plain',
+          });
+          const connectedServices = ConnectedServiceBindingsV2Schema.parse(metadata?.connectedServices);
+          const listed = await execute('providers.models.projection', {
+            machineId: machine.target.machineId, agentTargetKey, mode: 'picker', connectedServices, includeSavedConnections: true,
+          });
+          if (!listed.ok) throw new Error(JSON.stringify(listed));
+          const projection = DaemonProviderModelProjectionResponseV1Schema.parse(listed.result);
+          if (projection.status !== 'success') throw new Error(JSON.stringify(projection));
+          const row = projection.groups.flatMap(group => group.rows).find(candidate =>
+            'source' in candidate.ref && candidate.ref.source === 'connected_account' && candidate.ref.modelId === modelId);
+          if (!row || !('source' in row.ref) || row.ref.source !== 'connected_account') {
+            throw new Error(`The account catalog did not offer the gateway model: ${JSON.stringify(projection)}`);
+          }
+          expect(row.gatewaySlots).toHaveLength(1);
+          const binding = row.gatewaySlots?.[0];
+          if (!binding) throw new Error('The gateway row has no account binding');
+
+          async function sendFromComposer(message: string, account: string, choice?: unknown) {
+            const before = await getSession(sessionId);
+            const sent = await compose(sessionId, message, undefined, undefined,
+              choice ? { modelSelectionV1: null } : undefined);
+            expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
+            await waitForApi(async () => sawTurn(account, message, 200)
+              && (await getSession(sessionId)).latestTurnStatus === 'completed'
+              && (await readPending(sessionId)).length === 0, {
+              timeoutMs: 75_000, context: `${message} answered via ${account}`,
+            }).catch(async error => {
+              const [{ latestTurnStatus, lastRuntimeIssue }, pending] = await Promise.all([getSession(sessionId), readPending(sessionId)]);
+              throw new Error(`${error.message}; ${JSON.stringify({ choice, sent, latestTurnStatus, lastRuntimeIssue, pending,
+                routes: vendor.turns.filter(turn => turn.input.includes(message)).map(turn => turn.account) })}`, { cause: error });
+            });
+            await box.expectSessionReply(sessionId, before.seq, account);
+            expect(vendor.turns.filter(turn => turn.input.includes(message) && turn.status === 200)
+              .map(turn => turn.account)).toEqual([account]);
+            expect((await readUserMessages(sessionId)).filter(row => JSON.stringify(row.content).includes(message))).toHaveLength(1);
+          }
+
+          const picked = await execute(SESSION_MODEL_SET_ACTION_ID_V1, {
+            sessionId, modelSelection: row.ref, connectedAccountBinding: binding, applyTiming: 'next_prompt',
+          });
+          expect(picked, JSON.stringify(picked)).toMatchObject({ ok: true, result: { status: 'armed' } });
+          await sendFromComposer(`Answer on the OpenRouter account: ${scenario}.`, accountId, picked);
+          if (!returnsToNative) return;
+
+          const returned = await execute(SESSION_MODEL_SET_ACTION_ID_V1, {
+            sessionId, providerConnectionId: null, modelId: sameModel ? modelId : nativeModel, applyTiming: 'next_prompt',
+          });
+          expect(returned, JSON.stringify(returned)).toMatchObject({ ok: true, result: { status: 'armed' } });
+          const returnMessage = `Answer back on the native account: ${scenario}.`;
+          try {
+            await sendFromComposer(returnMessage, native.first, returned);
+          } catch (error) {
+            const stopped = await execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
+            const pending = (await readPending(sessionId))[0];
+            const retried = pending && await execute(SESSION_PENDING_SEND_NOW_ACTION_ID_V1, {
+              sessionId, localId: pending.localId, deliveryIntent: 'interrupt_and_send',
+            });
+            throw new Error(`${String(error)}; after Stop and Send now: ${JSON.stringify({ stopped, retried })}`, { cause: error });
+          }
+          await execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
+          conversation.close();
+          conversation = await openSession(sessionId);
+          await sendFromComposer(`Use the native account after reopening this Session: ${scenario}.`, native.first);
+        } finally {
+          conversation.close();
+        }
+      }, { confirmation: 'direct' });
+      return;
     }
 
     if (disconnectsOAuth) {

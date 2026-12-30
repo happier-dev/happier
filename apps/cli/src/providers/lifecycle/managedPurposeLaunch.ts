@@ -281,7 +281,8 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     : input.connectedServices ?? { v: 2 as const, bindingsByServiceId: {} };
   const agentConnectedServices = filterSuppressedConnectedServiceBindings({
     bindings: connectedServices,
-    suppressConnectedServiceIds: [buildQualifiedPluginContributionKey(group.source.family.service)],
+    suppressConnectedServiceIds: [...adapter.support.authIsolation.suppressConnectedServiceIds,
+      buildQualifiedPluginContributionKey(group.source.family.service)],
   }).bindings;
   const selectedModelRef = { ...connectedRef, agentTargetKey, modelId: row.descriptor.id };
   const sessionAdmission = ConnectedAccountProviderSessionAdmissionV1Schema.parse({

@@ -13664,26 +13664,32 @@ export async function startDaemonSessionControlRuntime(
             sessionId, tracked, requester, agentId, lease, selection, launchResourceScope: resources,
             signal: shutdownCancellationDomains.daemonWorkSignal,
           }, async launch => {
-            const fromManaged = tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind === 'managedLocal';
+            const opened = tracked.spawnOptions?.modelSelection;
+            const fromManaged = (opened?.v === 2 && opened.ref.source === 'connected_account')
+              || tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind === 'managedLocal';
             const connectionId = readSessionModelSelectionProviderConnectionId(selection);
             const catalog = connectionId ? launch.readAccountSettingsSnapshot?.()?.providerConnectionsCatalog : undefined;
             const target = catalog?.status === 'ready' ? catalog.catalog.connections.find(row => row.id === connectionId) : undefined;
             const toConnectedAccount = selection.v === 2 && selection.ref.source === 'connected_account';
             // The existing warm path owns admission for an in-process change.
             if (!fromManaged && !toConnectedAccount && (!connectionId || target?.deployment.kind === 'external')) return null;
-            // A signed start whose Account stays closed needs its person's next start.
+            // A signed start whose Account stays closed uses the existing lent-account path.
             if (keepsAccountContentClosed(tracked, params.externalActionAccountId) || (tracked.scopedSessionRequester && !requester)) {
+              if (toConnectedAccount) return null;
               throw createForegroundProviderError('provider_authorization_changed');
             }
             signal?.throwIfAborted();
-            return await prepareDaemonProviderLaunch(launch);
+            const binding = toConnectedAccount ? operation.connectedAccountBinding : undefined;
+            const accountId = requester?.bootstrap.attribution.accountId ?? params.externalActionAccountId;
+            return await prepareDaemonProviderLaunch({
+              ...launch,
+              ...(binding ? { restartCredentialAdmission: { operationId: sessionId, binding,
+                joinsSavedAccounts: accountId === (readTrackedRequester(tracked, params.serverId)?.accountId ?? params.externalActionAccountId),
+                requestAuth: connectedAccountRequestAuthService, signal } } : {}),
+            });
           }, true);
           if (!prepared) return answer('unchanged');
           if (!prepared.ok) return reply.resolve(spawnRefusal(prepared.result));
-          if (operation.connectedAccountBinding
-            && !sameStrictJsonValue(operation.connectedAccountBinding, prepared.managedPurpose?.connectedAccountBinding)) {
-            return reply.resolve(refused('provider_binding_changed'));
-          }
           signal?.throwIfAborted();
           let accountAdmission: PreparedConnectedAccountModelRestart['accountAdmission'];
           if (!prepared.attempt && !prepared.managedPurpose) {
@@ -13713,7 +13719,9 @@ export async function startDaemonSessionControlRuntime(
           if ('ok' in request) return reply.resolve(refused(request.reasonCode ?? request.status));
           const result = await handleSessionRunnerRestart(request, undefined, planned => requestSessionRunnerVersionRuntimeRefresh({
             ...planned,
-            preparedProviderRestart: { purpose: prepared.managedPurpose, provider: prepared.preparedProvider, modelSelection: selection, accountAdmission, retain },
+            preparedProviderRestart: { purpose: prepared.managedPurpose, provider: prepared.preparedProvider,
+              modelSelection: prepared.managedPurpose ? { v: 2, updatedAt: selection.updatedAt, ref: prepared.managedPurpose.selection } : selection,
+              accountAdmission, retain },
             beforeSignal: signal,
             canSignal: () => planned.tracked === tracked && (planned.canSignal?.() ?? true),
             onSignaled: () => answer('accepted'),

@@ -499,7 +499,8 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
             executePresented: confirmed,
             /** `file` goes to the Session first and the message names it, as when the person attaches one. */
             async submitSessionMessage(sessionId: string, text: string, file?: Readonly<{ name: string; bytes: Uint8Array<ArrayBuffer> }>,
-                recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1) {
+                recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1,
+                metaOverrides?: Record<string, unknown>) {
                 const [{ submitAppSessionComposerMessage }, { createSyncBackedSubmitPort },
                     { captureActiveServerAccountScopeLifetime }, { getPermissionModeOverrideForSpawn }] = await Promise.all([
                     import('@/components/sessions/transcript/source/appSessionTranscriptActions'),
@@ -528,6 +529,7 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     });
                     return { localId: messageLocalId, metaOverrides: buildSessionAttachmentIngressMeta(uploaded) };
                 };
+                const attachment = await readFileMeta();
                 return await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
                     sessionId, session, text, serverId, accountLifetime,
                     configuredMode: settings.sessionMessageSendMode,
@@ -537,7 +539,8 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     permissionOverride: getPermissionModeOverrideForSpawn(session),
                     callerSurface: 'session_composer',
                     ...(recipient ? { recipient } : {}),
-                    ...await readFileMeta(),
+                    ...attachment,
+                    ...(metaOverrides ? { metaOverrides: { ...attachment.metaOverrides, ...metaOverrides } } : {}),
                 });
             },
             /** The person opens the Session; the App reads its conversation wherever that is kept. */

@@ -103,7 +103,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     sessionGrantedSecrets?: ReadonlyMap<string, string>;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
-}> & Pick<ManagedPurposeLaunchContext, 'readSessionAccountPorts' | 'suppliedModel' | 'purposeBindings' | 'connectedAccountRequestAuth' | 'providerConnectionHttpTransport' | 'resolveProviderAddresses' | 'observeConnectedAccountSourceModels'>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
+}> & Pick<ManagedPurposeLaunchContext, 'readSessionAccountPorts' | 'suppliedModel' | 'purposeBindings' | 'connectedAccountRequestAuth' | 'restartCredentialAdmission' | 'providerConnectionHttpTransport' | 'resolveProviderAddresses' | 'observeConnectedAccountSourceModels'>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
     const sourceModel = input.teamModelRow;
     if (sourceModel && (sourceModel.availability !== 'available'
         || sourceModel.selection.agentTargetKey !== input.modelSelection?.ref.agentTargetKey
@@ -199,6 +199,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
             happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir, signal: input.signal,
             resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
             purposeBindings: input.purposeBindings, connectedAccountRequestAuth: input.connectedAccountRequestAuth,
+            restartCredentialAdmission: input.restartCredentialAdmission,
             observeConnectedAccountSourceModels: input.observeConnectedAccountSourceModels,
             providerConnectionHttpTransport: input.providerConnectionHttpTransport, resolveProviderAddresses: input.resolveProviderAddresses,
             accountAuthority: input.managedProviderAccountAuthority,
@@ -290,7 +291,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     }
     if (prepared.kind === 'native') {
         let retainedConnectedServices: ConnectedServiceBindingsV2 | undefined;
-        if (sourceModel && input.catalogAgentId && connectedServices) {
+        if (input.catalogAgentId && connectedServices) {
             const contributions = appliedPluginRuntimeLease.registry.contributes;
             const providerSelections = readProviderConnectedAccountSessionBindings({ registry: contributions, connectedServices });
             if (providerSelections.length > 0) {
@@ -300,8 +301,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 const agentAndToolServices = new Set(launchPurposes?.authorizedPurposes.flatMap(
                     scope => scope.serviceRefs.map(buildQualifiedPluginContributionKey),
                 ));
-                // A Team model supplies its own Provider auth. Saved personal Provider inputs
-                // stay available for a later model change and never become Agent credentials.
+                // Keep saved Provider inputs for later picks without submitting them as Agent credentials.
                 const isolated = filterSuppressedConnectedServiceBindings({ bindings: connectedServices,
                     suppressConnectedServiceIds: providerSelections.map(({ binding: { target } }) =>
                         buildQualifiedPluginContributionKey(target.kind === 'account' ? target.account.service : target.service),

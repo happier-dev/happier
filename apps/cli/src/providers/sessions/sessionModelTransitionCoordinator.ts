@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { CallerInputConstraintsV1, ModelSelectionApplyPolicy, ProviderBoundModelRef, ProviderRuntimeBindingBasisV1, SessionModelTransitionResultV1, SessionProviderBindingMetadataV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
-import { areConnectedAccountSessionModelRefsEqual, SessionModelRefSchema, type ConnectedAccountSessionModelRefV2, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, projectSessionModelRefToExecutionModelSelection, SessionModelRefSchema, type ConnectedAccountSessionModelRefV2, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -1395,7 +1395,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         || (activeTarget.selection.providerConnectionId !== null && params.startLeftAccountOut?.() === true))
       && connectedAccountSelection === null && desiredModel?.source !== 'team_resource'
       && proposal.selection.providerConnectionId === null
-      && !sameSelection(activeTarget.selection, proposal.selection);
+      && (proposal.source === 'command' || explicitModel?.ref.source === 'native'
+        || !sameSelection(activeTarget.selection, proposal.selection));
     if (leavesConversationWithProvider(params.conversation?.agentId, {
       ranOnProvider: activeTarget.selection.providerConnectionId !== null || activeTarget.providerBinding !== null
         || activeTarget.connectedAccountSelection !== undefined,
@@ -1409,12 +1410,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     const staysOnOpenedExternalConnection = activeTarget.runtimeBindingBasis?.deployment.kind === 'external'
       && activeTarget.selection.providerConnectionId === proposal.selection.providerConnectionId;
-    if (proposal.source === 'command' && params.requestProviderRefresh && !staysOnOpenedExternalConnection
+    const refreshSelection = proposal.source === 'command'
+      ? projectSessionModelRefToExecutionModelSelection(proposal.modelRef).modelSelection
+      : undefined;
+    if (refreshSelection && params.requestProviderRefresh && !staysOnOpenedExternalConnection
       && !proposal.expected && !proposal.captureBefore
       && !proposal.callerInputConstraints && activeTeam == null
-      && (!('source' in proposal.modelRef) || proposal.modelRef.source !== 'team_resource')
-      && (!sameSelection(activeTarget.selection, proposal.selection) || connectedAccountBinding !== undefined)
-      && (proposal.selection.providerConnectionId !== null || activeTarget.runtimeBindingBasis?.deployment.kind === 'managedLocal')) {
+      && (requiresConnectedAccountRestart || leavesConnectedAccountForNative
+        || ((!sameSelection(activeTarget.selection, proposal.selection) || connectedAccountBinding !== undefined)
+          && (proposal.selection.providerConnectionId !== null || activeTarget.runtimeBindingBasis?.deployment.kind === 'managedLocal')))) {
       if (!await params.checkCurrentPublisherAuthority() || await settleIfInterruptedBeforeRuntimeEffect(proposal)) {
         proposal.resolve(failure('owner_unavailable', activeTarget.selection, proposal.selection));
         return;
@@ -1424,7 +1428,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       if (proposal.superseded) preparation.abort();
       try {
         const status = await params.requestProviderRefresh({
-          selection: proposal.modelRef,
+          selection: refreshSelection,
           ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
         }, preparation.signal);
         if (status === 'accepted') {
