@@ -26,7 +26,7 @@ async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     onTestFinished(() => act(async () => root.unmount()));
-    const render = (built: DesignBuiltControls) => act(async () => root.render(<DesignCanvasEditor work={work} title="Pricing" chrome="studio" exportRevision={5} built={built} {...options} onEdit={() => {}} />));
+    const render = (built: DesignBuiltControls, chrome: DesignCanvasEditorProps['chrome'] = options.chrome ?? 'studio') => act(async () => root.render(<DesignCanvasEditor work={work} title="Pricing" exportRevision={5} built={built} {...options} chrome={chrome} onEdit={() => {}} />));
     await render(controls);
     const button = (name: string) => [...container.querySelectorAll<HTMLElement>('button,[role=button],[role=menuitem],[role=menuitemradio]')]
         .find((item) => (item.getAttribute('aria-label') ?? item.textContent)?.trim() === name || item.querySelector('b')?.textContent === name);
@@ -44,6 +44,28 @@ it('opens the newest version from the bar and reads the two pictures of the show
     expect(page.picture).toHaveBeenCalledTimes(2);
     await page.press('Phone');
     expect(page.picture.mock.calls.slice(2).map((call) => call.slice(0, 3))).toEqual([[3, 'phone', 'design'], [3, 'phone', 'built']]);
+});
+
+it('keeps the open Built, selected observation and slider when switching between desktop and phone', async () => {
+    const another = { ...price, id: 'button', text: 'The button is too tall' };
+    const read = vi.fn<DesignBuiltControls['open']>()
+        .mockResolvedValueOnce({ pairs, observations: [price, another] })
+        .mockImplementation(() => new Promise(() => {}));
+    const page = await open({ open: read }, { initialBuilt: 3 });
+    await page.press(another.text);
+    await page.press('Slider');
+    const slider = () => page.container.querySelector('[role=slider]');
+    const initialSplit = slider()?.getAttribute('aria-valuenow');
+    await act(async () => slider()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })));
+    const split = slider()!.getAttribute('aria-valuenow');
+    expect(split).not.toEqual(initialSplit);
+    for (const chrome of ['touch', 'studio'] as const) {
+        await page.render(page.controls, chrome);
+        expect(read).toHaveBeenCalledOnce();
+        expect(page.button(another.text)?.getAttribute('aria-pressed')).toBe('true');
+        expect(slider()?.getAttribute('aria-valuenow')).toBe(split);
+        expect(page.picture).toHaveBeenCalledTimes(2);
+    }
 });
 
 it('says where the plugin runs beside the design, not beside what was built', async () => {

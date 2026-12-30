@@ -1970,14 +1970,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const headerEndInset = props.headerEndInsetPx
     ? ({ '--dce-ttop-end': `${props.headerEndInsetPx}px` } as CSSProperties)
     : undefined;
+  const phoneBuilt = chrome === 'touch' && builtOpen && !mainPageOpen;
   // These dialogs keep their forms mounted while the canvas and its controls switch layouts.
   const renderEditor = (body: ReactNode) => (
     <div ref={editorScope} className={`dce dce-${chrome}`} data-appearance={props.appearance}
-      data-main-page={chrome === 'touch' && mainPageOpen || undefined} data-focus={focus && !mainPageOpen ? 'on' : undefined}
+      data-main-page={chrome === 'touch' && (mainPageOpen || phoneBuilt) || undefined} data-built={phoneBuilt || undefined} data-focus={focus && !mainPageOpen ? 'on' : undefined}
       style={headerEndInset}>
       {body}
-      {!mainPageOpen ? librarySave : null}
-      {!mainPageOpen ? assetImport : null}
+      {!mainPageOpen && !phoneBuilt ? librarySave : null}
+      {!mainPageOpen && !phoneBuilt ? assetImport : null}
     </div>
   );
   if (chrome === 'touch' && filling && !mainPageOpen) {
@@ -1992,15 +1993,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }
   // The change comes to the canvas, as a proposal.
   const builtControls = built?.onChangeDesign && { ...built, onChangeDesign: async (number: number, observationId: string) => { await built.onChangeDesign!(number, observationId); pickSurface('design'); } };
-  const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage controls={builtControls ?? built} number={openBuilt} viewId={props.initialBuiltView} onNumber={showBuilt} placement={chrome === 'touch' ? 'phone' : 'page'}
+  const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage key="built" controls={builtControls ?? built} number={openBuilt} viewId={props.initialBuiltView} onNumber={showBuilt} placement={chrome === 'touch' ? 'phone' : 'page'}
     designVersion={typeof exportRevision === 'number' ? exportRevision : 0} deleting={deletingBuilt} onDeletingChange={setDeletingBuilt} onNotice={props.onNotice}
     drawToday={pair => work.frames[pair.frameId] ? <DesignFramePreview work={work} frameId={pair.frameId} modeId={pair.modeId ?? null} height="100%" viewportId={pair.viewportId}
       resolveAsset={props.resolveAsset} fonts={props.fonts} /> : null} /> : null;
   const buildAgain = builtOpen && built.onBuild && built.versions[0] && !built.working && !built.designChanged?.takenOver && built.versions[0].designVersion !== undefined && built.versions[0].designVersion !== exportRevision
     ? () => { void built.onBuild!().catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.')))); } : undefined;
-  if (chrome === 'touch' && builtPage) {
-    return (
-      <div ref={editorScope} className="dce dce-touch" data-main-page data-built data-appearance={props.appearance} style={headerEndInset}>
+  if (phoneBuilt && builtPage) {
+    return renderEditor(
+      <>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_BUILT_CSS} />
         <DesignTouchTopBar title={props.title} center={surfaceSwitch} onBack={props.onBack} backLabel={props.backLabel}
           {...(built!.versions.length || built!.onAddPicture ? { onMore: () => setBuiltList(true), moreLabel: say('plugins.design.built.whatWasBuilt', 'What was built') } : { onShare: shareNow && (() => shareNow()) })}
@@ -2010,7 +2011,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'share' && share ? <DesignSheet label={say('plugins.design.ui.share', 'Share')} detent="fit" onClose={() => setSheet(null)}>
           <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
         </DesignSheet> : null}
-      </div>
+      </>
     );
   }
   const nextProposal = props.proposals?.[0];
@@ -2343,6 +2344,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         </header>
       ) : null}
       {props.notice}
+      {builtPage}
       {mainPageOpen ? <>{props.mainPage}{historyPanel}</> : <>
       {chrome === 'details' ? (
         <header className="dce-dhead">
@@ -2411,7 +2413,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           }
         />
       ) : null}
-      {builtPage ?? (filling ? (
+      {builtPage ? null : filling ? (
         <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
@@ -2588,7 +2590,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           </Rail>
         ) : null}
       </div>
-      ))}
+      )}
       {detailsFoot}
       {improveSheet}
       </>}
