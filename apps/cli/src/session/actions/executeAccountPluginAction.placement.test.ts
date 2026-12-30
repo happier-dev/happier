@@ -1206,18 +1206,20 @@ it('replays a same-Account Workflow policy approval for an Account-target contri
         const list = createCommittedContributedActionDefinitionLister({
             tryAcquireRuntimeRegistryLease: () => tryAcquireAuthoritativePluginRuntimeRegistryLease({ controller: machineFixture.controller }),
         });
-        const executor = createCliActionExecutor({
-            token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
-            serverId, serverIdentityId: serverId, serverHttpBaseUrl: endpoint,
-            runtimeActionMachineId: machineId,
-            pluginActionExecutionOwner: 'current_process',
-            accountPluginActions: true,
-            listContributedActionDefinitions: list,
-            invokeContributedAction: createCommittedContributedActionInvoker({
-                acquireRuntimeRegistryLease: () => machineFixture.controller.acquireRuntimeRegistry(),
-            }),
-            isApprovalExecutionOriginCurrent: async () => true,
-        });
+        // Bind the policy reader to the Workflow Home, as the daemon factory does.
+        const executor = runWithServerHttpBaseUrl({ serverId, serverApiUrl: endpoint }, () =>
+            createCliActionExecutor({
+                token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+                serverId, serverIdentityId: serverId, serverHttpBaseUrl: endpoint,
+                runtimeActionMachineId: machineId,
+                pluginActionExecutionOwner: 'current_process',
+                accountPluginActions: true,
+                listContributedActionDefinitions: list,
+                invokeContributedAction: createCommittedContributedActionInvoker({
+                    acquireRuntimeRegistryLease: () => machineFixture.controller.acquireRuntimeRegistry(),
+                }),
+                isApprovalExecutionOriginCurrent: async () => true,
+            }));
         const workflowContext = {
             surface: 'agent' as const,
             authority: 'account_automation' as const,

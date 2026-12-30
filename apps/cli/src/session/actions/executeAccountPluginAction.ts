@@ -285,7 +285,8 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
   const sharedIngressWithoutRequester = !requesterOperation
     && Boolean(params.context?.externalActionCredential || sharedSessionCall);
   const capturedOperation = requesterOperation ?? (sharedIngressWithoutRequester ? undefined : params.host.savedSecretOperationContext);
-  return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+  // The Account Action and its nested host Actions share the Home Settings scope.
+  return await runWithServerHttpBaseUrl({ serverId, serverApiUrl: serverHttpBaseUrl }, async () => {
     // A received invocation retains its admitted Account holder. Ordinary
     // local ingress establishes its own explicit credential's policy first.
     // A call without the Account's keys keeps the daemon's: it cannot open the Settings it would load.
