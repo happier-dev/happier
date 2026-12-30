@@ -12,13 +12,13 @@ import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetai
 import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { workTextStyle } from '@/components/work/workTextStyle';
 
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useCurrentWorkerUpdate } from '@/components/sessions/transcript/source/useCurrentWorkerUpdate';
 import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
-import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useArtifactOpener } from '@/components/artifacts/useArtifactOpener';
 import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
@@ -67,7 +67,7 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const age = options.at === undefined ? '' : formatShortRelativeTime(options.at);
     const kind = describeWorkKind(update.workerKind);
     const engine = update.engine;
-    const engineLabel = engine ? resolveExecutionRunBackendLabel({ kind: 'backend', backendId: engine.agentId }) ?? engine.agentId : null;
+    const engineLabel = engine ? resolveAgentCatalogTitle(engine.agentId) : null;
     // A failed worker's result that carries its runtime issue is that failure, not a result: the shared
     // presenter says it once, as one line, and keeps the raw text for Details.
     const unreadableAnswer = update.workerKind === 'execution_run' && !isEmbedWindowContext()

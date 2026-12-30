@@ -312,7 +312,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
     it('heads the card with the worker, its state word, kind and age, and never shows raw ids', async () => {
         const update: WorkerUpdateV1 = {
             v: 1, workerKind: 'session', workerId: 'sess_raw_worker_7f3', ownerState: 'settled',
-            wake: 'finished', engine: { agentId: 'claude', modelId: 'opus-5.5' },
+            wake: 'finished', engine: { agentId: 'happier.agent.custom-acp/custom-acp', modelId: 'opus-5.5' },
             headline: 'Support runbook for retries', result: 'Runbook **drafted and published** in `runbook.md`.', canInspect: true,
             transcriptPointer: { kind: 'session', sessionId: 'sess_raw_worker_7f3', seq: 4127 },
         };
@@ -338,6 +338,8 @@ describe('WorkerUpdateCard hosted navigation', () => {
         expect(screen.findAllHostsByTestId('worker-update-pointer')).toHaveLength(0);
         expect(screen.getTextContent()).not.toContain('sess_raw_worker_7f3');
         expect(screen.getTextContent()).not.toContain('4127');
+        expect(screen.getTextContent()).toContain('Custom ACP Agent');
+        expect(screen.getTextContent()).not.toContain('happier.agent');
     });
 
     it.each([
