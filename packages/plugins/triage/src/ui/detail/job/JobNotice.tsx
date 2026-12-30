@@ -41,7 +41,7 @@ export function TriageJobNoticeCard(props: Readonly<{ text: PluginTranslate; not
     <Row gap="medium" align="center">
       {notice.accepted === undefined ? null : <HappierStatusDot glyph="check" color={theme.colors.success} size={16} />}
       <Stack grow gap="none" style={WORDS_STYLE}>
-        <Text variant="label" value={notice.title} />
+        <Text variant="label" emphasis="semiBold" value={notice.title} />
         {detail === undefined ? null : <Text variant="meta" tone="secondary" value={detail} />}
         {/* A refusal's sentence is all there is to it; its code would only repeat it. */}
         {stopped === undefined || stopped.kind === 'refused' || isHomeUnreachable(stopped) ? null : <TaskWriteFailureDetails result={stopped} showReason={false} />}
