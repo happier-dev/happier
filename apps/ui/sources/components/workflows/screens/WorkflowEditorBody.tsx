@@ -991,8 +991,9 @@ function WorkflowEditorFlowContent(props: Readonly<{
     const flowChildren = useWorkflowFlowChildren(drawn, true);
     const flowProjection = React.useMemo(
         () => shown.projection = retainWorkflowFlowProjection(shown.projection,
-            projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists, cardNames: true })),
-        [drawn, editableLists, flowChildren.children, shown],
+            // A called workflow is one card (lab canvas): its own steps are edited, and drawn, on its own page.
+            projectWorkflowFlow(drawn, {}, {}, { editableLists, cardNames: true })),
+        [drawn, editableLists, shown],
     );
     // On the Canvas a card says what stops its own block; only an issue with no card is said for the page.
     const shownIssue = props.revealIssues !== true ? '' : facts.pageIssueText
@@ -1023,7 +1024,6 @@ function WorkflowEditorFlowContent(props: Readonly<{
                     <RoundButton size="small" onPress={flowChildren.retry} title={t('common.retry')} testID={`${testIDPrefix}-flow-child-retry`} />
                 </View>
             )}
-            {flowChildren.loading ? <Text accessibilityLiveRegion="polite" role="status" style={styles.reason}>{t('common.loading')}</Text> : null}
             <WorkflowEditorCanvas {...props.canvas} draftStore={props.draftStore} projection={flowProjection}
                 definition={drawn} selectedBlockId={props.selectedBlockId} onSelectBlock={props.onSelectBlock}
                 {...(props.revealIssues === true ? { issueTexts: facts.issueTexts, stepsMissingDefaultAgent: facts.stepsMissingDefaultAgent } : {})}

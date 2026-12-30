@@ -26248,6 +26248,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         withdrawWait: "撤回請求",
         withdrawnWait: "請求已撤回",
         allWaitKinds: "全部",
+        waitsForChoice: '等待選擇',
         waitBody: "本次執行會等待，直到你繼續。",
         waitsForYouUntil: ({ time }) => `等待你，直到 ${time}`,
         waitsUntil: ({ time }) => `等到 ${time}`,

@@ -237,6 +237,11 @@ export function WorkflowAddBlockMenu(props: Readonly<{
 }
 
 /** The root consumes Action presets. Workflow choices are read when their step or root search needs them. */
+/** The palette's rows lead with their name in the heavier weight, their description quiet under it (lab canvas-palette). */
+const namedOptions = (options: readonly SelectionListOption[]): readonly SelectionListOption[] => options.map((option) => ({
+    ...option, labelContent: () => <Text numberOfLines={1} style={workflowEditorStyles.paletteName}>{option.label}</Text>,
+}));
+
 function WorkflowAddBlockMenuPopover(props: Readonly<{
     composerScope?: AuthoringComposerScope;
     anchorRef: React.RefObject<View | null>;
@@ -475,7 +480,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     // The palette opens straight on its steps (lab workflow-canvas-v2-1205 canvas-palette): no heading.
                     kind: 'static',
                     id: 'kinds',
-                    options: [
+                    options: namedOptions([
                         { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.step} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'step' }) },
                         { id: optionId('code'), label: t('workflows.page.blocks.codeTitle'), subtitle: t('workflows.page.blocks.codeSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.code} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'code' }) },
                         { id: optionId('finish'), label: t('workflows.page.blocks.finishTitle'), subtitle: t('workflows.page.blocks.finishSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.finish} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'finish' }) },
@@ -484,18 +489,18 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                         { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.noAgentTurn'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.action} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, openStep: actionsStep },
                         ...effectPresets,
                         { id: optionId('wait'), label: t('workflows.page.blocks.menuWait'), subtitle: t('workflows.page.blocks.waitSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.wait} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'wait' }) },
-                    ],
+                    ]),
                 },
                 {
                     kind: 'static',
                     id: 'structure',
                     title: t('workflows.actionTitles.structure'),
-                    options: [
+                    options: namedOptions([
                         { id: optionId('group'), label: t('workflows.editor.addGroup'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.group} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'group' }) },
                         { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.parallel} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'parallel' }) },
                         { id: optionId('loop'), label: t('workflows.editor.addLoop'), subtitle: t('workflows.page.blocks.loopSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.loop} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'loop' }) },
                         { id: optionId('if'), label: t('workflows.editor.addIf'), subtitle: t('workflows.page.blocks.ifSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.if} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'if' }) },
-                    ],
+                    ]),
                 },
                 ...(searchingRoot ? [{
                     // Typing a workflow's name finds it here too, not only behind "Run a workflow ›" (DESIGN-9 N45).

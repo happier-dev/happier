@@ -1499,7 +1499,7 @@ it('does not acquire this Home for another Home Session drag', async () => {
     }
 });
 
-it('expands a called workflow in editor Flow while selection reveals the parent call, not the read-only child', async () => {
+it('draws a called workflow as one card in editor Flow, without its own steps', async () => {
     const harness = await loadHarness();
     const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows');
     const child = getBuiltinWorkflowCatalogV1().find((entry) => entry.id === 'builtin:plan-with-a-panel')!;
@@ -1512,8 +1512,9 @@ it('expands a called workflow in editor Flow while selection reveals the parent 
     paneState.rightOpen = true;
     const screen = await renderBody(harness, { draft, view: 'flow', onSelectBlock, onRunNow: () => {} });
     expect(screen.findByTestId('workflow-editor-flow-node-call'), screen.getTextContent()).not.toBeNull();
-    await vi.waitFor(() => expect(screen.findByTestId(`workflow-editor-flow-node-${childNodeId}`), screen.getTextContent()).not.toBeNull());
-    await screen.pressByTestIdAsync(`workflow-editor-flow-node-${childNodeId}`);
+    await flushHookEffects({ cycles: 3 });
+    expect(screen.findByTestId(`workflow-editor-flow-node-${childNodeId}`)).toBeNull();
+    await screen.pressByTestIdAsync('workflow-editor-flow-node-call');
     expect(onSelectBlock).toHaveBeenCalledWith('call');
 });
 

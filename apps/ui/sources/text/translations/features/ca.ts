@@ -26368,6 +26368,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         withdrawWait: "Retira la sol·licitud",
         withdrawnWait: "Sol·licitud retirada",
         allWaitKinds: "Tot",
+        waitsForChoice: 'Espera una elecció',
         waitBody: "Aquesta execució espera fins que continuïs.",
         waitsForYouUntil: ({ time }) => `T’espera fins a ${time}`,
         waitsUntil: ({ time }) => `Espera fins a ${time}`,

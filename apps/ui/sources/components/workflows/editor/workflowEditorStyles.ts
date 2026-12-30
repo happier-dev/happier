@@ -684,6 +684,10 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         ...Typography.variant('label', 'semiBold'),
         color: theme.colors.text.primary,
     },
+    paletteName: {
+        ...Typography.variant('body', 'semiBold'),
+        color: theme.colors.text.primary,
+    },
     /**
      * A typed step's card (lab `.uwe-kind`, `editor-S6`): an Action or a Run a workflow step in the
      * same frame as the document's composer card — its radius and hairline — with a header, its

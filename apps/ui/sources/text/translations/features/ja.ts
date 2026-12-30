@@ -26287,6 +26287,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         withdrawWait: "リクエストを取り下げる",
         withdrawnWait: "リクエストを取り下げました",
         allWaitKinds: "すべて",
+        waitsForChoice: '選択を待っています',
         waitBody: "続行するまで、この実行は待機します。",
         waitsForYouUntil: ({ time }) => `${time}まであなたを待ちます`,
         waitsUntil: ({ time }) => `${time}まで待ちます`,

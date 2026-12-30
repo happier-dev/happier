@@ -26336,6 +26336,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         withdrawWait: "Retirar pedido",
         withdrawnWait: "Pedido retirado",
         allWaitKinds: "Todos",
+        waitsForChoice: 'Espera uma escolha',
         waitBody: "Esta execução espera até você continuar.",
         waitsForYouUntil: ({ time }) => `Espera por você até ${time}`,
         waitsUntil: ({ time }) => `Espera até ${time}`,

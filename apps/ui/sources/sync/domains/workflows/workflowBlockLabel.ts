@@ -86,6 +86,16 @@ export function workflowFailingStepName({ name, actionId, kind }: ArmedWorkflowF
 export function workflowBlockCardSubtitle(block: WorkflowBlock, shownName: string): string | null {
   const waitRule = block.kind === 'wait' ? formatWorkflowWaitRule(block) : null;
   if (waitRule !== null) return waitRule;
+  // A wait that offers choices says so, and what it is about (lab canvas "Waits for a choice · Plan review").
+  if (block.kind === 'wait' && block.choices !== undefined && block.choices.length > 0) {
+    return [t('workflows.review.waitsForChoice'), block.waitKind?.trim()].filter(Boolean).join(' · ');
+  }
+  // A called workflow under its own name says that it is one, and which.
+  if (block.kind === 'workflow') {
+    const called = workflowBlockReferenceLabel({ ...block, name: undefined });
+    const kind = workflowBlockKindLabel(block.kind);
+    return called === shownName || called === kind ? (kind === shownName ? null : kind) : `${kind} · ${called}`;
+  }
   const identity = workflowBlockReferenceLabel({ ...block, name: undefined });
   if (identity !== shownName) return identity;
   const kind = workflowBlockKindLabel(workflowBlockShownKind(block));

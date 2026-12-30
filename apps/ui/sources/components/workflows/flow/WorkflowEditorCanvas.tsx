@@ -423,8 +423,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
             testID={`${testIDPrefix}-node-${node.nodeId}-engine`} />
         );
       }
-      // An Action, a Wait, a Code step and a Finish say what they run, as the List's cards do.
-      if (block?.kind !== 'action' && block?.kind !== 'wait' && block?.kind !== 'code' && block?.kind !== 'finish') return null;
+      // An Action, a called workflow, a Wait, a Code step and a Finish say what they run, as the List's cards do.
+      if (block?.kind !== 'action' && block?.kind !== 'workflow' && block?.kind !== 'wait' && block?.kind !== 'code' && block?.kind !== 'finish') return null;
       const line = workflowBlockCardSubtitle(block, node.label);
       return line === null ? null : (
         <Text testID={`${testIDPrefix}-node-${node.nodeId}-kind`} numberOfLines={1} style={styles.stepEngine}>{line}</Text>

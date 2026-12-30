@@ -26227,6 +26227,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         withdrawWait: "撤回请求",
         withdrawnWait: "请求已撤回",
         allWaitKinds: "全部",
+        waitsForChoice: '等待选择',
         waitBody: "本次运行会等待，直到你继续。",
         waitsForYouUntil: ({ time }) => `等待你，直到 ${time}`,
         waitsUntil: ({ time }) => `等到 ${time}`,

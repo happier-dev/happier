@@ -26390,6 +26390,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         withdrawWait: "Отозвать запрос",
         withdrawnWait: "Запрос отозван",
         allWaitKinds: "Все",
+        waitsForChoice: 'Ждёт выбора',
         waitBody: "Этот запуск ждёт, пока вы продолжите.",
         waitsForYouUntil: ({ time }) => `Ждёт вас до ${time}`,
         waitsUntil: ({ time }) => `Ждёт до ${time}`,

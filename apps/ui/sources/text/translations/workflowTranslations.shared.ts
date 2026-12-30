@@ -371,6 +371,7 @@ export const en = {
         withdrawWait: "Withdraw request",
         withdrawnWait: "Request withdrawn",
         allWaitKinds: "All",
+        waitsForChoice: 'Waits for a choice',
         waitBody: "This run waits until you continue.",
         waitsForYouUntil: ({ time }: { time: string }) => `Waits for you until ${time}`,
         waitsUntil: ({ time }: { time: string }) => `Waits until ${time}`,

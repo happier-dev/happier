@@ -26428,6 +26428,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         withdrawWait: "Retirer la demande",
         withdrawnWait: "Demande retirée",
         allWaitKinds: "Tout",
+        waitsForChoice: 'Attend un choix',
         waitBody: "Cette exécution attend que vous continuiez.",
         waitsForYouUntil: ({ time }) => `T’attend jusqu’à ${time}`,
         waitsUntil: ({ time }) => `Attend jusqu’à ${time}`,
