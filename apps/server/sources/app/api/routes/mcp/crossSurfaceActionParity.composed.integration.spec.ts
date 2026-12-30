@@ -1372,7 +1372,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
-    it("preserves the private Broker's SSH repair refusal for a scoped API token and MCP", async () => {
+    it("reports SSH repair not enrolled to a scoped API token and MCP", async () => {
         vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", "https://private-broker.invalid");
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const other = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -1394,13 +1394,13 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         try {
             const { token } = await issue(account.id);
             expect(await callMcpAction(app, token, actionId, { machineId })).toMatchObject({
-                failed: true, body: { errorCode: "broker_unavailable" },
+                failed: true, body: { errorCode: "management_off" },
             });
             const call = (token: string) => app.inject({
                 method: "POST", url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${token}` },
                 payload: { v: 1, requestId: crypto.randomUUID(), input: { machineId } },
             });
-            expect((await call(token)).json()).toMatchObject({ execution: { ok: false, errorCode: "broker_unavailable" } });
+            expect((await call(token)).json()).toMatchObject({ execution: { ok: false, errorCode: "management_off" } });
             expect((await call((await issue(other.id)).token)).json()).toMatchObject({
                 execution: { ok: false, errorCode: "machine_access_denied" },
             });
