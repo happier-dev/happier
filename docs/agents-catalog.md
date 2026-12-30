@@ -393,6 +393,12 @@ When an agent provides a raw preflight models hook, that hook owns discovery and
 failure retains the last good result instead of starting another generic backend probe. Cursor's
 CLI fallback lives inside its raw adapter. Agents without a raw hook retain generic discovery.
 
+In development source, Codex app-server preflight reads the working directory's effective
+`model_reasoning_effort` via `config/read`. The applicable model's **Thinking** control uses
+that value when the model advertises it. During a session, **Default** collaboration carries
+the effort Codex reports when opening the thread. An explicit Happier selection takes
+precedence.
+
 ACP publication distinguishes a complete catalog (including `[]`) from a current-model-only
 update. Complete observations replace membership in both metadata aliases; partial current-model
 updates preserve the existing catalog and its observation time. Producers can supply the original
