@@ -1,18 +1,24 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { resolveThemeColor } from '@/theme/parseThemeColor';
 
 /** Dark happened, grey goes on, dots stand still, hatched is made again. */
 export type WorkTimeLineSegment = Readonly<{ kind: 'done' | 'goes_on' | 'still'; from: number; to: number }>;
-export type WorkTimeLine = Readonly<{ key: string; title: string; agentId: string | null; segments: readonly WorkTimeLineSegment[] }>;
+export type WorkTimeLine = Readonly<{ key: string; title: string; agentId: string | null; segments: readonly WorkTimeLineSegment[];
+    /** The choice changes nothing for it. */
+    apart?: boolean }>;
 /** A moment under the lines, placed at `at` (0 to 1 across the picture). */
 export type WorkTimeMark = Readonly<{ key: string; at: number; label: string; current?: boolean }>;
 
 const DOTS = 28;
+/** Work that goes on past the picture fades at its end. */
+const FADES_FROM = 0.765;
 
 /** Work as lines through time. Positions are shares of the width, so the picture claims an order and never a scale. */
 export const WorkTimeLines = React.memo(function WorkTimeLines({ lines, marks, accessibilityLabel }: Readonly<{
@@ -22,6 +28,7 @@ export const WorkTimeLines = React.memo(function WorkTimeLines({ lines, marks, a
     accessibilityLabel: string;
 }>) {
     const { theme } = useUnistyles();
+    const goesOn = resolveThemeColor(theme.colors.text.tertiary), going = goesOn.string(), ended = goesOn.alpha(0).string();
     return <View accessible accessibilityRole="image" accessibilityLabel={accessibilityLabel} style={styles.picture}>
         <View style={styles.names}>
             {lines.map(line => <View key={line.key} style={styles.name}>
@@ -33,8 +40,11 @@ export const WorkTimeLines = React.memo(function WorkTimeLines({ lines, marks, a
             {lines.map(line => <View key={line.key} style={styles.track}>
                 {line.segments.map(segment => <View key={`${segment.kind}:${segment.from}`} style={[styles.segment,
                     { left: `${segment.from * 100}%`, width: `${(segment.to - segment.from) * 100}%` },
-                    segment.kind === 'done' ? styles.done : segment.kind === 'goes_on' ? styles.goesOn : styles.still,
+                    segment.kind === 'done' ? styles.done : segment.kind === 'still' ? styles.still : null,
                 ]}>
+                    {segment.kind === 'goes_on' ? <LinearGradient style={GOES_ON} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                        colors={[going, going, ended]}
+                        locations={[0, segment.to < 1 ? 1 : Math.max(0, (FADES_FROM - segment.from) / (1 - segment.from)), 1]} /> : null}
                     {segment.kind === 'still' ? Array.from({ length: Math.max(3, Math.round(DOTS * (segment.to - segment.from))) }, (_, dot) =>
                         <View key={dot} style={styles.dot} />) : null}
                 </View>)}
@@ -50,9 +60,10 @@ export const WorkTimeLines = React.memo(function WorkTimeLines({ lines, marks, a
 });
 
 const ROW = 16;
+const GOES_ON = { flex: 1, borderRadius: 3, opacity: 0.6 } as const;
 
 const styles = StyleSheet.create(theme => ({
-    picture: { flexDirection: 'row', width: '100%', marginVertical: theme.space.s12 },
+    picture: { flexDirection: 'row', width: '100%', marginTop: theme.space.s8 },
     names: { width: 82, gap: 0 },
     name: { height: ROW, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, paddingRight: theme.space.s6 },
     nameText: { ...Typography.variant('micro'), color: theme.colors.text.secondary, flexShrink: 1 },
@@ -60,7 +71,6 @@ const styles = StyleSheet.create(theme => ({
     track: { height: ROW },
     segment: { position: 'absolute', top: 5, height: 6, borderRadius: 3 },
     done: { backgroundColor: theme.colors.text.primary },
-    goesOn: { backgroundColor: theme.colors.text.tertiary, opacity: 0.6 },
     still: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
     dot: { width: 2, height: 2, borderRadius: 1, backgroundColor: theme.colors.text.tertiary },
     mark: { position: 'absolute', top: 0, bottom: 18, width: 1, backgroundColor: theme.colors.border.default },

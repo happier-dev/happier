@@ -23,26 +23,32 @@ export type WorkWay = Readonly<{
 }>;
 
 /** Two ways on beside each other, each drawn in time. They stand under each other where the host is narrow. */
-export const WorkWays = React.memo(function WorkWays({ ways, testID }: Readonly<{ ways: readonly WorkWay[]; testID: string }>) {
+export const WorkWays = React.memo(function WorkWays({ title, ways, testID }: Readonly<{ title: string; ways: readonly WorkWay[]; testID: string }>) {
     const [width, setWidth] = React.useState(0);
     const stacked = width > 0 && width < 520;
-    return <View testID={testID} onLayout={event => setWidth(Math.round(event.nativeEvent.layout.width))}
+    return <View style={styles.window}>
+        <Text accessibilityRole="header" style={styles.windowTitle}>{title}</Text>
+        <View testID={testID} onLayout={event => setWidth(Math.round(event.nativeEvent.layout.width))}
         style={[styles.ways, stacked ? styles.stacked : null]}>
         {ways.map(way => <View key={way.key} testID={`${testID}:${way.key}`} style={[styles.way, stacked ? null : styles.wayBeside]}>
             <Text accessibilityRole="header" style={styles.title}>{way.title}</Text>
             <Text style={styles.description}>{way.description}</Text>
             <View style={styles.foot}>
-                {way.picture ? <WorkTimeLines {...way.picture} /> : null}
+                {/* A narrow host shows whom the choice is about; the others go on either way. */}
+                {way.picture ? <WorkTimeLines {...way.picture} lines={stacked ? way.picture.lines.filter(line => !line.apart) : way.picture.lines} /> : null}
                 {way.choice}
-                <RoundButton testID={`${testID}:${way.key}:choose`} size="normal" display={way.primary ? 'default' : 'secondary'}
+                <RoundButton testID={`${testID}:${way.key}:choose`} size={stacked ? 'sheet' : 'normal'} display={way.primary ? 'default' : 'secondary'}
                     title={way.actionLabel} disabled={way.disabled} onPress={() => { void way.onPress(); }}
                     style={stacked ? styles.wide : styles.hug} />
             </View>
         </View>)}
+        </View>
     </View>;
 });
 
 const styles = StyleSheet.create(theme => ({
+    window: { gap: theme.space.s14 },
+    windowTitle: { ...Typography.variant('lead', 'semiBold'), color: theme.colors.text.primary },
     ways: { flexDirection: 'row', gap: theme.space.s8, width: '100%' },
     stacked: { flexDirection: 'column' },
     way: {

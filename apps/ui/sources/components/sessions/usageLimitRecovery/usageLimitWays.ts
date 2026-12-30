@@ -48,7 +48,7 @@ export function buildUsageLimitWayPictures(input: Readonly<{
     ];
     const still = [...(lead ? [lead] : []), ...held];
     const picture = (waits: boolean, accessibilityLabel: string): Picture => ({
-        lines: [...still.map(item => line(item, waits)), ...working.map(item => line(item, false))], marks, accessibilityLabel,
+        lines: [...still.map(item => line(item, waits)), ...working.map(item => ({ ...line(item, false), apart: true }))], marks, accessibilityLabel,
     });
     return {
         another: picture(false, t('stayInCharge.anotherPicture')),

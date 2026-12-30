@@ -8,10 +8,12 @@ import { AgentInputContentPopover } from '@/components/sessions/agentInput/compo
 import { useSessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import type { WorkProjection } from '@/components/sessions/work/workProjection';
 import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import { UsageLimitWays } from './UsageLimitWays';
 import { UsageLimitWentOn } from './UsageLimitWentOn';
@@ -48,7 +50,9 @@ function inComposerColumn(card: React.ReactNode) {
 
 function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, children, projection }: Props & Readonly<{ projection: WorkProjection }>) {
     const navigateToSession = useNavigateToSession();
-    const anchorRef = React.useRef<View>(null);
+    const cardRef = React.useRef<View>(null);
+    const footRef = React.useRef<View>(null);
+    const phone = isMobileLayoutWidth(useWindowWidth());
     const [open, setOpen] = React.useState(false);
     const turnIds = useStorage(useShallow(state => [lead.address.sessionId, ...projection.sessions.map(item => item.open.kind === 'session' ? item.open.sessionId : null)].map(sessionId =>
         sessionId === null ? null : (readSessionListRowForServerId(state.sessionListRowsByServerId, lead.address.serverId, sessionId) ?? state.sessions[sessionId])?.latestTurnId ?? null)));
@@ -67,11 +71,12 @@ function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, childr
     }
     const hasHeldHelpers = readUsageLimitCrew(projection, lead.agentId).held.length > 0;
     const card = children(hasHeldHelpers && onChooseOther ? () => setOpen(true) : onChooseOther, open);
-    // The window takes the width of the card it belongs to.
-    return inComposerColumn(card && <View ref={anchorRef} collapsable={false}>
+    // The window takes the width of the card it belongs to and stands above it. A phone has no room for both ways there, so it covers the card.
+    return inComposerColumn(card && <View ref={cardRef} collapsable={false}>
         {card}
-        <AgentInputContentPopover open={open} anchorRef={anchorRef} anchor="row" phonePresentation="sheet" onRequestClose={() => setOpen(false)}
-            testID="session-usageLimit-window" header={{ title: t('stayInCharge.waysTitle') }}
+        <View ref={footRef} collapsable={false} style={styles.foot} />
+        <AgentInputContentPopover open={open} anchorRef={phone ? footRef : cardRef} anchor="row" maxHeightCap={null} fit="shift" onRequestClose={() => setOpen(false)}
+            testID="session-usageLimit-window" header={{ title: t('stayInCharge.waysTitle'), placement: 'label' }}
             content={<View style={styles.ways}><UsageLimitWays projection={projection} leadAgentId={lead.agentId} nowMs={nowMs} resetAtMs={resetAtMs} accounts={accounts}
                 onUseAccount={key => {
                     if (key === null) { setOpen(false); onChooseOther?.(); return; }
@@ -107,5 +112,7 @@ function WatchLinkedTurn({ input, report }: Readonly<{
 }
 
 const styles = StyleSheet.create(theme => ({
-    ways: { paddingHorizontal: theme.space.s12, paddingTop: theme.space.s8, paddingBottom: theme.space.s12 },
+    // The popover waits for an anchor higher than one point.
+    foot: { height: 2, marginTop: -2 },
+    ways: { padding: theme.space.s16 },
 }));
