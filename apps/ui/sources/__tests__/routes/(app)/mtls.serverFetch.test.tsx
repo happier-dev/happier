@@ -440,6 +440,7 @@ describe('MtlsCallbackScreen', () => {
         [404, 'Not found', 'welcome.certificateOffTitle', 'welcome.certificateOffBody'],
         [403, 'e2ee-required', 'settingsAccount.requireE2eeNeedsEncryptionTitle', 'settingsAccount.encryptionRequiredByHome'],
         [403, 'terms_acceptance_required', 'settings.termsOfService', 'settingsAccount.nativePassword.cloudTermsRequired'],
+        [403, 'not-eligible', 'welcome.signInWithCertificate', 'welcome.certificateAccountNotEligibleBody'],
         [503, 'unavailable', 'welcome.homeUnreachableTitle(home=Fathom Studio)', 'connectedServices.errors.accountAuthenticationUnavailable'],
         [500, 'unexpected', 'settingsAccount.accountServiceOAuth.errors.notFinished.title', 'settingsAccount.accountServiceOAuth.errors.notFinished.body'],
     ])('presents the certificate claim outcome for HTTP %i %s', async (status, error, title, body) => {

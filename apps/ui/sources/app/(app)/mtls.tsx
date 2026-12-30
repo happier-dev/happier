@@ -45,7 +45,7 @@ type CertificateProblem =
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
     | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'relays_missing' | 'client_certificate' | 'http_unavailable'; serverId?: string }
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed' | 'identity_mismatch'; serverId?: string }
-    | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'link-spent' | 'failed' };
+    | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'account-not-eligible' | 'method-off' | 'link-spent' | 'failed' };
 
 type CertificateFailure = Readonly<CertificateProblem & { returnTo: string; restore?: () => void }>;
 
@@ -55,6 +55,8 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
     if (response.status === 404 && code === 'Not found') return { kind: 'method-off' };
     if (response.status === 403 && (code === 'e2ee-required' || code === 'terms_acceptance_required')) return { kind: code };
     if (response.status === 409 && code === 'restore-required') return { kind: code };
+    // The Home already recognized the certificate before it issued this claim.
+    if (response.status === 403 && code === 'not-eligible') return { kind: 'account-not-eligible' };
     if (response.status === 503 || classifyEndpointResponse(response)?.status === 'retry_later') {
         return { kind: 'unavailable', code: 'http_unavailable', serverId };
     }
@@ -113,6 +115,8 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
             return { title: t('settings.termsOfService'), subtitle: t('settingsAccount.nativePassword.cloudTermsRequired') };
         case 'restore-required':
             return { title: t('welcome.certificateUnlockTitle'), subtitle: t('welcome.certificateUnlockBody') };
+        case 'account-not-eligible':
+            return { title: t('welcome.signInWithCertificate'), subtitle: t('welcome.certificateAccountNotEligibleBody') };
         case 'method-off':
             return { title: t('welcome.certificateOffTitle'), subtitle: t('welcome.certificateOffBody') };
         case 'failed':
