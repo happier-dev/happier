@@ -821,8 +821,9 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             const edited = await updateAutomationTrigger({
                 accountId: current.accountId, automationId: trigger.automationId, triggerId: trigger.id,
                 expectedRevision: trigger.revision,
+                enabled: true,
                 trigger: {
-                    kind: "sessionLifecycle", enabled: true,
+                    kind: "sessionLifecycle",
                     subject: { kind: "session", serverId, sessionId: current.sessionId },
                     events: ["costThresholdReached"], policy,
                     filter: { v: 1, all: [{ field: "/costUsd", op, value: 10 }] },

@@ -253,7 +253,7 @@ describe('workflow prompt reference scope', () => {
 
     it('uses the declared Decision operands from a named Parallel branch', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'branch-decision', blocks: [
-            { kind: 'parallel', id: 'parallel', branches: [{ id: 'review', blocks: [{
+            { kind: 'parallel', id: 'parallel', failurePolicy: 'fail_stop', branches: [{ id: 'review', blocks: [{
                 ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] },
             }] }] }, step('next'),
         ] });

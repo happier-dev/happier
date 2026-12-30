@@ -49,7 +49,7 @@ import {
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildMachineTerminalHostSettingMutation } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
-import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
+import { AIBackendProfileSchema, type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { renderScreen as renderTestScreen } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
@@ -97,10 +97,11 @@ type SpawnPayloadCapture = SessionSpawnNewInputV2 | null;
 type SessionSpawnNewRpcRequest = ServerScopedMachineRpcParams<SessionSpawnNewInputV2>;
 type SessionSpawnNewSuccessResult = Extract<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>;
 
-function createCompatibleTestProfile(id = 'profile-test') {
+function createCompatibleTestProfile(id = 'profile-test', defaultPermissionMode?: AIBackendProfile['defaultPermissionMode']) {
     return AIBackendProfileSchema.parse({
         id,
         name: 'Profile Test',
+        defaultPermissionMode,
         description: undefined,
         environmentVariables: [],
         envVarRequirements: [],
@@ -1809,11 +1810,10 @@ describe('useCreateNewSession permission seeding', () => {
         const { useCreateNewSession, sessionSpawnNewRpcSpy, modalAlertSpy, servePersistedSession,
             fetchSpy, renderWithActionExecutor, spawnActions, seedProfile, serveMachine, storage } = await setupUseCreateNewSessionHarness();
         const isSend = kind !== 'mixed' && kind !== 'copied' && kind !== 'skipped' && kind !== 'unchanged';
-        const plainCode = isSend && kind !== 'project';
         const projectContext = kind === 'project' ? { projectRef: { serverId: 'server-a', projectKey: 'project-a' },
             sourceRef: { serverId: 'server-a', sourceId: 'source-a' } } : undefined;
-        const project = { ...createCompatibleTestProfile('project-preset'), defaultPermissionMode: 'read-only' as const };
-        const recent = { ...createCompatibleTestProfile('last-used-preset'), defaultPermissionMode: 'plan' as const };
+        const project = createCompatibleTestProfile('project-preset', 'read-only');
+        const recent = createCompatibleTestProfile('last-used-preset', 'plan');
         if (isSend) {
             await seedProfile(project);
             await seedProfile(recent);
@@ -1956,7 +1956,7 @@ describe('useCreateNewSession permission seeding', () => {
                     : kind === 'skipped' ? 'tracked.txt\n' : '.env.one\n.env.two\n');
             }
             const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
-                serverId: 'server-a', serverIdentityId: plainCode ? 'srv_start_facts' : 'server-a', serverHttpBaseUrl: 'https://server-a.test',
+                serverId: 'server-a', serverIdentityId: isSend ? 'srv_start_facts' : 'server-a', serverHttpBaseUrl: 'https://server-a.test',
                 isCredentialCurrent: async () => true,
                 actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ memoryUpkeepInNewBots: false }) }),
                 machineActionDirectTargetTransport: { machineId: 'm1', invoke: invokeMachineBoundary },
@@ -2000,14 +2000,16 @@ describe('useCreateNewSession permission seeding', () => {
                 operationProtocolCapabilities: { sessionStartProvenance: { protocolVersions: [1] } },
                 operationProtocolCapabilitiesRevision: 1,
             } });
-            if (plainCode) {
+            if (isSend) {
                 serveMachine(supportingMachine);
                 await publishMachineInventoryForTest({ serverId: 'server-a', accountId: 'account-plain' }, [supportingMachine]);
                 const accountContext = await import('@/sync/ops/actions/actionAccountContext');
                 const capture = accountContext.captureLazyActionAccountContext;
-                const home = vi.spyOn(accountContext, 'captureLazyActionAccountContext').mockImplementation(async (...args) => ({
-                    ...await capture(...args), serverIdentityId: 'srv_start_facts',
-                }));
+                const home = vi.spyOn(accountContext, 'captureLazyActionAccountContext').mockImplementation(async (...args) => {
+                    const account = await capture(...args);
+                    if (account.requestHomeAction === undefined) return account;
+                    return { ...account, serverIdentityId: 'srv_start_facts' };
+                });
                 const accountTransport = await import('@/sync/api/externalActionAccountTransport');
                 const { ExternalActionRequesterInvocationV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
                 const original = accountTransport.executeOriginalAccountMachineAction;
@@ -2095,7 +2097,7 @@ describe('useCreateNewSession permission seeding', () => {
                 router: { push: vi.fn(), replace: vi.fn() },
                 selectedMachineId: 'm1',
                 selectedPath: repo,
-                selectedMachine: plainCode ? supportingMachine : createMachineFixture({ id: 'm1' }),
+                selectedMachine: isSend ? supportingMachine : createMachineFixture({ id: 'm1' }),
                 checkoutCreationDraft: isSend ? undefined : {
                     kind: 'git_worktree',
                     displayName: `copy-witness-${kind}`,
@@ -2119,10 +2121,10 @@ describe('useCreateNewSession permission seeding', () => {
                 ...(projectContext ? {
                     startDefaultsLeaveOpen: { agent: true, model: true },
                     authoringDraft: buildNewSessionAuthoringDraftFromTempData({ prompt: '', agentType: 'codex', projectContext }),
-                    managedDefaultsContext: buildManagedSessionDefaultsContext({ context: {
+                    managedDefaultsContext: buildManagedSessionDefaultsContext({
                         projectSourceDefaults: { sourceId: 'source-a', owner: { kind: 'account', accountId: 'account-plain' },
                             defaults: { startAsPresetId: project.id } },
-                    } }),
+                    }),
                 } : {}),
                 agentType: 'codex',
                 permissionMode: isSend ? permission.permissionMode : 'acceptEdits',
@@ -2163,7 +2165,7 @@ describe('useCreateNewSession permission seeding', () => {
 
 
             const spawnAction = spawnActions.at(-1);
-            const result = plainCode && spawnAction?.ok ? spawnAction.result : await sessionSpawnNewRpcSpy.mock.results.at(-1)?.value;
+            const result = isSend && spawnAction?.ok ? spawnAction.result : await sessionSpawnNewRpcSpy.mock.results.at(-1)?.value;
             expect(result, JSON.stringify({ spawnAction,
                 result, prepared: prepared?.ok, physicalLaunchReached: physicalLaunchDirectory !== undefined,
             })).toMatchObject({ type: 'success', sessionId });

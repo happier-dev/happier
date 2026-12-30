@@ -54,7 +54,7 @@ vi.mock('@/utils/proxy/resolveHomeTransportForUrl', async (importOriginal) => {
             return (input, init) => {
                 const url = input instanceof Request ? input.url : String(input);
                 return new URL(url).origin === unreachablePublisherHome
-                    ? fetchUnreachablePublisherHome(input, init)
+                    ? fetchUnreachablePublisherHome(url, init)
                     : observe(input, init);
             };
         },
