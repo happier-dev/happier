@@ -33,7 +33,7 @@ import { PENDING_SESSION_WAKE_PROOF_META_KEY, buildPendingSessionWakeBindingV1, 
     type SessionInputResultV1, type SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 export type { SessionInputResultV1, SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { SESSION_MESSAGE_PROVENANCE_META_KEY, SessionInputRequestSchema, SessionMessageProvenanceSchema, stripSessionInputProtectedMeta, readSessionInputAuthority, readSessionInputSenderSessionIdV1, deriveWorkflowSessionInputLocalIdV2, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, type SessionInputReplyIntentV1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_MESSAGE_PROVENANCE_META_KEY, SessionInputRequestSchema, SessionMessageProvenanceSchema, stripSessionInputProtectedMeta, readSessionInputAuthority, readSessionInputSenderSessionIdV1, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, type SessionInputReplyIntentV1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, SessionInputAdmissionRejectionCodeV1, SessionMessageSendResultV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2, PendingMessageRequestedActionV1, ParticipantRecipientV1, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -938,9 +938,7 @@ function isWorkflowInputAnswer(content: unknown, localId: string, acceptedTurnId
     if (!acceptedTurnId || meta?.runtimeTurnId !== acceptedTurnId) return false;
     const invocation = createStoredReadSchema(SessionTurnWorkflowInvocationV1Schema)
         .safeParse(meta[WORKFLOW_ANSWER_META_KEY_V1]);
-    if (!invocation.success) return false;
-    const originalLocalId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...invocation.data });
-    return localId === originalLocalId;
+    return invocation.success && isWorkflowSessionTurnForInput({ workflowInvocation: invocation.data }, localId);
 }
 
 async function readStartupFailureTranscriptMessage(params: CliAssistantTurnTranscript, inputOrTurnId: string): Promise<string | undefined> {

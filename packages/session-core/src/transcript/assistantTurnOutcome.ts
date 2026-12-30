@@ -375,10 +375,10 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
 }
 
 /** The Session host stamps the invocation that caused this native turn to start. */
-export function isWorkflowSessionTurnForInput(turn: SessionTurnV1, localId: string): boolean {
-  return Boolean(turn.workflowInvocation && deriveWorkflowSessionInputLocalIdV2({
-    purpose: 'invocation', ...turn.workflowInvocation,
-  }) === localId);
+export function isWorkflowSessionTurnForInput({ workflowInvocation }: Pick<SessionTurnV1, 'workflowInvocation'>, localId: string): boolean {
+  if (!workflowInvocation) return false;
+  const { runId, invocationRecordId } = workflowInvocation;
+  return deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId }) === localId;
 }
 
 export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Readonly<{

@@ -4417,12 +4417,15 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it.each(['text', 'review'] as const)('completes a fresh Workflow Agent step through real spawn, Session runtime and exact input observation (%s)', async step => {
+  it.each(['text', 'review', 'fix-changed', 'fix-unchanged'] as const)('completes a Workflow Agent step through the Session runtime and exact input observation (%s)', async step => {
+    const correction = step === 'fix-changed' || step === 'fix-unchanged';
+    const changed = step === 'fix-changed';
     // A reviewer's step names its Review; its Session's answer must then arrive as that Review's findings.
     const reviewValues = step === 'review' ? [
       { reviewRound: { reviewId: 'review-1', roundOrdinal: 1 } }, { kind: 'review_session.v1', reviewerId: 'reviewer-1' },
     ] : [];
-    const reply = step === 'text' ? 'QA_FIN21_REPLY' : JSON.stringify({ reviewOutcome: 'complete', summary: 'One defect.',
+    const reply = correction ? (changed ? 'The file was changed without committing.' : 'The work was unchanged.')
+      : step === 'text' ? 'QA_FIN21_REPLY' : JSON.stringify({ reviewOutcome: 'complete', summary: 'One defect.',
       overviewMarkdown: 'One defect.', findings: [{ id: 'N1', title: 'Discount raises the total', severity: 'high',
         category: 'correctness', summary: 'The sign is inverted.' }], questions: [], assumptions: [] });
     const [{ createLightSqliteHarness }, { db }, { inTx }, { createAuthenticatedTestApp },
@@ -4456,11 +4459,28 @@ describe('runHostSessionRuntime', () => {
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     const input = createDeferred<import('@/api/types').UserMessage>();
     const loopReady = createDeferred<void>();
+    const incumbentStarted = createDeferred<void>();
+    const finishIncumbent = createDeferred<void>();
+    const stopLoop = new AbortController();
+    onTestFinished(() => { stopLoop.abort(); finishIncumbent.resolve(); });
+    const workflowRunId = 'workflow-composed-run';
+    const invocationRecordId = 'workflow-composed-invocation';
+    const offerReady = createDeferred<void>();
+    let offeredLocalId: string | null = null;
+    let retainedOffer: { index: { id: string }; contentEnvelope: string } | undefined;
+    const firstObserverRead = createDeferred<void>();
+    const { Server: SocketServer } = await import('socket.io');
+    const { buildNewMessageUpdate, buildUpdateSessionUpdate } = await import(
+      '../../../../../../server/sources/app/events/eventPayloadBuilders');
+    const { buildReviewCorrectionStepV1 } = await import('../../../../../../../packages/protocol/src/workflows/builtins/implementReviewFindings');
     let runtimeRun: ReturnType<typeof runHostSessionRuntime> | null = null;
     let inputLocalId: string | null = null;
     let inputSeq: number | null = null;
     let messageSequence = 0;
     const turnId = 'workflow-composed-turn';
+    const incumbentLocalId = 'incumbent-user-input';
+    const incumbentTurnId = 'incumbent-native-turn';
+    const previousTurnId = 'earlier-finished-turn';
     const mcpSelectionV1 = SessionMcpSelectionV1Schema.parse({ managedServersEnabled: false });
     let metadata = createTestMetadata({ path: directory, machineId: 'machine-1', permissionMode: 'default',
       flavor: 'claude', mcpSelectionV1 });
@@ -4469,8 +4489,37 @@ describe('runHostSessionRuntime', () => {
     const prompts: string[] = [];
     await db.session.create({ data: { id: harness.session.sessionId, accountId: account.id,
       tag: randomUUID(), encryptionMode: 'plain', metadata: '{}', active: true } });
+    const run: WorkflowRunSummaryV1 = { id: workflowRunId, sourceArtifactId: null,
+      ownerAccountId: account.id, visibleTeamId: null, failureUnseen: false, invocationAttentionRequired: false,
+      attentionSeenFailureAt: null, finishedAt: null, origin: { kind: 'direct', originSessionId: harness.session.sessionId },
+      machineId: 'machine-1', state: 'running', revision: 3, workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+      attentionRequired: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
+        inspectExecution: true, disabledReasons: [] } };
+    const correctionStep = buildReviewCorrectionStepV1('fix-group', { kind: 'item', field: 'value', path: ['prompt'] });
+    const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [correctionStep] };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId: run.id },
+      acceptedSnapshot: { definition, authoredDefinition: definition, startedBy: 'user', materializedLeaves: [],
+        frozenChildren: {}, metadata: null, source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1',
+        executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: 'machine-1', directory, checkoutRootPath: directory } },
+        origin: run.origin, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        resultDelivery: { kind: 'originating_session', originSessionId: harness.session.sessionId }, workDepth: 1 },
+    }));
     const authRequests: unknown[] = [];
     const unexpectedRequests: string[] = [];
+    const retentionRequests: string[] = [];
+    const observationReads: string[] = [];
+    const observedTurns: unknown[] = [];
+    const observedReplyStatuses: unknown[] = [];
+    const deliveredUpdates: unknown[] = [];
+    const diagnosticStart = loggerDebugMock.mock.calls.length;
+    const describeHandoff = () => JSON.stringify({
+      promptCount: prompts.length, retainedOffer: Boolean(retainedOffer), retentionRequests, observationReads, unexpectedRequests,
+      observedTurns, observedReplyStatuses, deliveredUpdates,
+      mutations: vi.mocked(harness.session.enqueueSessionTurnMutation).mock.calls.map(([mutation]) => mutation),
+      diagnostics: loggerDebugMock.mock.calls.slice(diagnosticStart).map(([label]) => label).slice(-20),
+    });
     harness.session.getMetadataSnapshot = () => metadata;
     harness.session.hasPendingProviderInput = (localId?: string) => localId !== undefined && localId === inputLocalId;
     harness.session.getCommittedUserMessageSeq = (localId: string) => localId === inputLocalId ? inputSeq : null;
@@ -4482,11 +4531,21 @@ describe('runHostSessionRuntime', () => {
       const response = await app.inject({ method: 'POST', url: `/v1/sessions/${mutation.sessionId}/turns/mutations`,
         headers: homeHeaders, payload: mutation });
       expect(response.statusCode, response.body).toBe(200);
+      if (correction && mutation.action !== 'session_opened') expect(response.json(), response.body).toMatchObject({ applied: true });
+      if (correction && mutation.action === 'complete') {
+        const update = buildUpdateSessionUpdate(mutation.sessionId, messageSequence, randomUUID(),
+          undefined, undefined, { latestTurnId: mutation.turnId, latestTurnStatus: 'completed' });
+        deliveredUpdates.push({ update, connected: socket?.engine.clientsCount });
+        socket?.emit('update', update);
+      }
     });
     harness.session.onUserMessage = (handler: typeof userHandler) => { userHandler = handler; };
-    harness.session.enqueueAgentMessageCommitted = async (_agent: unknown, body: unknown) => {
+    harness.session.enqueueAgentMessageCommitted = async (_agent: unknown, body: unknown,
+      options?: { localId?: string }) => {
       const message = await db.sessionMessage.create({ data: { sessionId: harness.session.sessionId, messageRole: 'agent',
+        ...(options?.localId ? { localId: options.localId } : {}),
         seq: ++messageSequence, content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data: JSON.parse(JSON.stringify(body)) } } } } });
+      if (correction) socket?.emit('update', buildNewMessageUpdate(message, harness.session.sessionId, message.seq, randomUUID()));
       return { persisted: true, delivered: true, committedSequence: message.seq };
     };
     harness.session.enqueueSessionEventCommitted = async (event: unknown) => {
@@ -4511,16 +4570,27 @@ describe('runHostSessionRuntime', () => {
     let providerOutcome: ((outcome: HostProviderInputOutcomeEvidence) => void) | null = null;
     harness.runtime.setOnPromptDeliveryOutcome = (handler: typeof providerOutcome) => { providerOutcome = handler; };
     harness.runtime.sendTurnPrompt = async (prompt: string, meta?: { localId?: string }) => {
-      if (!meta?.localId || meta.localId !== inputLocalId || inputSeq === null) throw new Error('Lost Workflow input correspondence');
+      const incumbent = correction && meta?.localId === incumbentLocalId;
+      if (!meta?.localId || !(incumbent || meta.localId === (correction ? offeredLocalId : inputLocalId))) {
+        throw new Error('Lost Workflow input correspondence');
+      }
+      const nativeTurnId = incumbent ? incumbentTurnId : turnId;
+      const base = { sessionId: harness.session.sessionId, turnId: nativeTurnId, emittedAtMs: Date.now() };
       prompts.push(prompt);
-      providerOutcome?.({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: inputSeq,
-        delivery: { kind: 'newTurn', turnId } });
-      const base = { sessionId: harness.session.sessionId, turnId, emittedAtMs: Date.now() };
+      providerOutcome?.({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: correction && !incumbent ? null : inputSeq,
+        delivery: { kind: 'newTurn', turnId: nativeTurnId } });
       harness.runtime.emitRuntimeMessage({ ...base, kind: 'input-accepted', sequence: 1,
-        inputIds: [meta.localId], delivery: { kind: 'newTurn', turnId } });
+        inputIds: [meta.localId], delivery: { kind: 'newTurn', turnId: nativeTurnId } });
       harness.runtime.emitRuntimeMessage({ ...base, kind: 'turn-start', sequence: 2, startedBy: 'host' });
+      if (incumbent) {
+        incumbentStarted.resolve();
+        await finishIncumbent.promise;
+      } else if (changed) {
+        await writeFile(join(directory, 'corrected.txt'), 'corrected\n');
+      }
       harness.runtime.emitRuntimeMessage({ ...base, kind: 'transcript-message-committed', sequence: 3,
-        messageId: 'workflow-answer', role: 'assistant', text: reply });
+        messageId: incumbent ? 'incumbent-answer' : 'workflow-answer', role: 'assistant',
+        text: incumbent ? 'Earlier work completed.' : reply });
       harness.runtime.emitRuntimeMessage({ ...base, kind: 'turn-complete', sequence: 4 });
     };
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
@@ -4528,14 +4598,18 @@ describe('runHostSessionRuntime', () => {
       const message = await input.promise;
       if (!userHandler) throw new Error('Missing real Session queue callback');
       userHandler(message);
-      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+      let turnCount = 0;
+      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed || stopLoop.signal.aborted,
+        ...(correction ? { getAbortSignal: () => stopLoop.signal } : {}),
         onAfterLoopBoundary: async boundary => {
           await params.onAfterLoopBoundary?.(boundary);
-          if (boundary.reason === 'turn_completed') completed = true;
+          if (boundary.reason === 'turn_completed' && ++turnCount === (correction ? 2 : 1)) completed = true;
         } });
     };
     const rawSession = () => createSessionRecordFixture({ id: harness.session.sessionId, active: true, encryptionMode: 'plain',
-      machineId: 'machine-1', metadata: JSON.stringify(metadata) });
+      machineId: 'machine-1', metadata: JSON.stringify(metadata),
+      ...(correction ? { workflowOriginBound: offeredLocalId !== null } : {}) });
+    let socket: InstanceType<typeof SocketServer> | undefined;
     const server = createServer(async (request, response) => {
       let body = '';
       request.setEncoding('utf8');
@@ -4564,6 +4638,22 @@ describe('runHostSessionRuntime', () => {
           status: 'listed', coverage: 'complete', rows: [],
         });
         else if (path === `/v2/sessions/${harness.session.sessionId}`) data = { session: rawSession() };
+        else if (correction && path === '/v3/automations/runs/workflow-storage') {
+          const { operation } = JSON.parse(body);
+          retentionRequests.push(operation);
+          data = operation === 'delivery.pull' ? { runs: retainedOffer ? [{ run, acceptedEnvelope,
+            resultEnvelope: null, hasOriginInputCandidates: true }] : [] }
+            : operation === 'run-key.census' ? { runId: run.id, ownerAccountId: account.id, access: 'owner',
+              encryptionMode: 'plain', visibleTeamId: null, ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+              dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] }
+             : operation === 'invocations.current' || operation === 'invocations.get' ? { invocation: retainedOffer ?? null }
+            : operation === 'invocations.list' && retainedOffer ? { invocations: [retainedOffer.index],
+              progressEnvelopesByInvocationId: { [retainedOffer.index.id]: retainedOffer.contentEnvelope } }
+            : operation === 'get' ? { run, acceptedEnvelope, resultEnvelope: null }
+            : operation === 'delivery.ack' ? { acknowledgedRevision: run.revision }
+            : undefined;
+          if (!data) throw new Error(`Unexpected retention operation ${operation}`);
+        }
         else if (path === SKILL_SESSION_DIR_PATH && request.method === 'POST') {
           const { startupIdentity: _remoteProcess, ...content } = SkillSessionDirControlRequestSchema.parse(JSON.parse(body));
           data = await skillStore.ensureSkillSessionDir(content);
@@ -4576,6 +4666,14 @@ describe('runHostSessionRuntime', () => {
           const read = await app.inject({ method: 'GET', url: request.url!, headers: homeHeaders });
           response.statusCode = read.statusCode;
           data = read.json();
+          if (correction && path.endsWith('/turns')) observedTurns.push(data);
+          if (correction && path.endsWith('/reply')) observedReplyStatuses.push(data);
+          if (correction) observationReads.push(`${read.statusCode} ${path}`);
+          if (correction && path.endsWith(`/messages/by-local-id/${encodeURIComponent(offeredLocalId ?? '')}`)) {
+            if (read.statusCode === 404) {
+              firstObserverRead.resolve();
+            }
+          }
         }
         else if (path === '/v1/account/settings') data = { settings: null, settingsVersion: 0 };
         else if (path === '/session-activity-changed') data = { success: true };
@@ -4658,6 +4756,7 @@ describe('runHostSessionRuntime', () => {
       return { status: 'accepted', localId: request.localId };
     };
     try {
+      if (correction) socket = new SocketServer(server, { path: '/v1/updates' });
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected HTTP listener');
@@ -4673,7 +4772,9 @@ describe('runHostSessionRuntime', () => {
       }));
       const execute = createProductionWorkflowSessionStepExecutor({ credentials, machineId: 'machine-1', workDepth: 0, machineAdmissionTransport: admission,
         createFreshConversation, resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
-        resolveExistingSessionConversation: async () => null });
+        resolveExistingSessionConversation: async ({ sessionId, machineId }) => correction && sessionId === harness.session.sessionId
+          ? { sessionId, machineId, directory, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }
+          : null });
       const params = { runId: 'workflow-composed-run', invocationRecordId: 'workflow-composed-invocation',
         step: { kind: 'step', id: 'agent', document: { text: 'Reply exactly QA_FIN21_REPLY.', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
         invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'agent', scope: [] }, attempt: '0', logicalInvocationRecordId: 'workflow-composed-invocation' },
@@ -4683,6 +4784,119 @@ describe('runHostSessionRuntime', () => {
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
         workspace: { machineId: 'machine-1', directory, checkoutRootPath: directory }, beforeInputAdmission: async () => {},
         onInputAccepted: async () => {} } satisfies Parameters<WorkflowStepExecutor>[0];
+      if (correction) {
+        const earlier = await app.inject({ method: 'POST', url: `/v1/sessions/${harness.session.sessionId}/turns/mutations`,
+          headers: homeHeaders, payload: { v: 1, action: 'begin', sessionId: harness.session.sessionId,
+            mutationId: randomUUID(), turnId: previousTurnId, observedAt: Date.now() - 2, initiator: 'host' } });
+        expect(earlier.statusCode, earlier.body).toBe(200);
+        const ended = await app.inject({ method: 'POST', url: `/v1/sessions/${harness.session.sessionId}/turns/mutations`,
+          headers: homeHeaders, payload: { v: 1, action: 'complete', sessionId: harness.session.sessionId,
+            mutationId: randomUUID(), turnId: previousTurnId, observedAt: Date.now() - 1, transcriptAnchors: { finalAssistantMessageSeq: null } } });
+        expect(ended.statusCode, ended.body).toBe(200);
+        inputLocalId = incumbentLocalId;
+        const textBeforeCorrection = 'Incumbent work';
+        const stored = await db.sessionMessage.create({ data: { sessionId: harness.session.sessionId, messageRole: 'user',
+          seq: ++messageSequence, localId: incumbentLocalId, content: { t: 'plain', v: {
+            role: 'user', content: { type: 'text', text: textBeforeCorrection } } } } });
+        inputSeq = stored.seq;
+        input.resolve({ ...UserMessageSchema.parse({ role: 'user', content: { type: 'text', text: textBeforeCorrection } }), localId: incumbentLocalId });
+        runtimeRun = runWithServerHttpBaseUrl(origin, () => runHostSessionRuntime(harness.opts, harness.config, harness.deps));
+        void runtimeRun.catch(error => { incumbentStarted.reject(error); });
+        await Promise.race([
+          incumbentStarted.promise, runtimeRun.then(() => { throw new Error(`Host exited before incumbent input. ${describeHandoff()}`); }),
+          vi.waitFor(() => expect(prompts, `Incumbent input. ${describeHandoff()}`).toHaveLength(1), { timeout: 10_000 }),
+        ]);
+        // The reviewer has published its finding and closes its detached Run
+        // while the origin Session is still working on its independent input.
+        const [{ finishExecutionRun }, { readRetainedExecutionRunRecord }, { buildReviewFindingsV2Payload }] = await Promise.all([
+          import('@/agent/runtime/bridges/executionRun/finishExecutionRun'),
+          import('@/daemon/executionRunRegistry'),
+          import('@/agent/reviews/normalize/buildReviewFindingsV2Payload'),
+        ]);
+        const finding = { id: 'N1', title: 'Discount raises the total', severity: 'high' as const,
+          category: 'correctness' as const, summary: 'The sign is inverted.' };
+        const reviewerOutput = { summary: finding.title, findings: [finding] };
+        const reviewer = {
+          runId: randomUUID(), callId: 'reviewer-call', sidechainId: 'reviewer-sidechain', sessionId: null,
+          depth: 1, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude',
+          instructions: 'Review the pending change.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+          runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: Date.now(),
+          latestToolResult: reviewerOutput,
+        } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+        const structuredMeta = { kind: 'review_findings.v2' as const, payload: buildReviewFindingsV2Payload({
+          runId: reviewer.runId, callId: reviewer.callId, backendId: reviewer.backendId,
+          ...reviewerOutput, generatedAtMs: Date.now(),
+        }) };
+        await expect(finishExecutionRun({
+          runId: reviewer.runId, next: { status: 'succeeded', finishedAtMs: Date.now() },
+          toolResult: { output: reviewerOutput }, structuredMeta,
+          runs: new Map([[reviewer.runId, { ...reviewer, structuredMeta }]]), controllers: new Map(), budgetRegistry: null,
+          parentProvider: 'claude', sendAcp: async () => undefined,
+          enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: new Map(),
+        })).resolves.toBe(true);
+        const review = await readRetainedExecutionRunRecord(reviewer.runId);
+        expect(review?.state).toMatchObject({ status: 'succeeded', latestToolResult: reviewerOutput });
+        const { ReviewFindingsV2Schema } = await import('@happier-dev/protocol/messages/structured/reviewFindingsV2');
+        const findings = ReviewFindingsV2Schema.parse(review?.state.structuredMeta?.payload);
+        const text = `Apply the settled review finding. ${findings.findings[0]?.summary}`;
+        const result = runWithServerHttpBaseUrl(origin, () => execute({ ...params,
+          originSessionId: harness.session.sessionId, turnPurpose: 'improve_fix', signal: stopLoop.signal,
+          step: correctionStep, invocation: { ...params.invocation, invocationPath: { blockId: correctionStep.id, scope: [] } },
+          input: { text, references: [], attachments: [], values: [] },
+          execution: { ...params.execution, conversation: { kind: 'origin_session' } },
+          onOriginInputOffered: async (target, renderedText) => {
+            if (target.kind !== 'session') throw new Error('Correction did not target the origin Session');
+            offeredLocalId = target.localInputId;
+            const index = { id: invocationRecordId, runId: run.id, sequence: '1', parentRecordId: 'root',
+              memberOrdinal: '0', attempt: '0', lifecycle: 'admitting', contentRevision: '0',
+              createdAt: run.createdAt, updatedAt: run.updatedAt };
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+              mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: account.id, runId: run.id,
+                recordId: invocationRecordId, sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: '0', attempt: '0' },
+              progress: { ...params.invocation, invocationPath: { blockId: correctionStep.id, scope: [] },
+                input: { document: { text, references: [], attachments: [] }, input: [], renderedText, turnPurpose: 'improve_fix' },
+                resultContract: { kind: 'text' }, execution: target },
+            }));
+            retainedOffer = { index, contentEnvelope };
+            publishSessionFollowWakeInvalidation(harness.session.sessionId);
+            offerReady.resolve();
+          },
+        }));
+        await Promise.race([offerReady.promise, result.then(value => { throw new Error(JSON.stringify(value)); })]);
+        await Promise.race([
+          firstObserverRead.promise, result.then(value => { throw new Error(JSON.stringify(value)); }),
+          vi.waitFor(() => expect(observationReads, `Exact input lookup. ${describeHandoff()}`).toContain(
+            `404 /v2/sessions/${harness.session.sessionId}/messages/by-local-id/${encodeURIComponent(offeredLocalId!)}`),
+          { timeout: 10_000 }),
+        ]);
+        expect(prompts).toHaveLength(1);
+        finishIncumbent.resolve();
+        await vi.waitFor(() => expect(harness.session.enqueueSessionTurnMutation, `Correction turn. ${describeHandoff()}`)
+          .toHaveBeenCalledWith(expect.objectContaining({ action: 'complete', turnId })), { timeout: 10_000 });
+        await runtimeRun;
+        expect(harness.session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
+          action: 'complete', turnId, transcriptAnchors: expect.objectContaining({ finalAssistantMessageSeq: expect.any(Number) }),
+        }));
+        const done = await app.inject({ method: 'GET', url: `/v1/sessions/${harness.session.sessionId}/turns`, headers: homeHeaders });
+        expect(done.json(), `Committed turn. ${describeHandoff()}`).toMatchObject({ turns: expect.arrayContaining([
+          expect.objectContaining({ turnId, status: 'completed',
+            workflowInvocation: { runId: run.id, invocationRecordId, turnPurpose: 'improve_fix' },
+            transcriptAnchors: expect.objectContaining({ finalAssistantMessageSeq: expect.any(Number) }) }),
+        ]) });
+        let settlement: Awaited<typeof result> | undefined;
+        void result.then(value => { settlement = value; }, () => {});
+        await Promise.race([
+          expect(result).resolves.toMatchObject({ kind: 'completed', result: reply }),
+          vi.waitFor(() => expect(settlement, `Workflow settlement. ${describeHandoff()}`).toMatchObject({
+            kind: 'completed', result: reply,
+          }), { timeout: 10_000 }),
+        ]);
+        const files = await readdir(directory);
+        expect(files.includes('corrected.txt')).toBe(changed);
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain(text);
+        return;
+      }
       const result = await runWithServerHttpBaseUrl(origin, () => execute(params));
       expect(unexpectedRequests).toEqual([]);
       expect(unexpectedMachineMethods).toEqual([]);
@@ -4711,6 +4925,10 @@ describe('runHostSessionRuntime', () => {
       expect(completed).toBe(true);
       expect(harness.session.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({ kind: 'accepted', localId: inputLocalId }));
     } finally {
+      stopLoop.abort();
+      finishIncumbent.resolve();
+      if (correction) await runtimeRun?.catch(() => undefined);
+      if (socket) await socket.close();
       exactRpc.mockRestore(); rpc.mockRestore(); auth.mockRestore();
       await clearDaemonStateForTestTeardown(); envScope.restore(); reloadConfiguration();
       await new Promise<void>(resolve => server.close(() => resolve()));

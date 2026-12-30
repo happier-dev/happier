@@ -593,6 +593,9 @@ it.each(['plain', 'e2ee'] as const)('takes only the answer that names its own Wo
   const right = answerRow({ runtimeTurnId: 'answer-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
   for (const [content, result] of [
     [stored(right), { kind: 'final_text', text: 'An answer' }],
+    [stored(answerRow({ runtimeTurnId: 'answer-turn',
+      [WORKFLOW_ANSWER_META_KEY_V1]: { ...invocation('second'), turnPurpose: 'improve_fix' } })),
+    { kind: 'final_text', text: 'An answer' }],
     [stored(answerRow({ runtimeTurnId: 'answer-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('first') })), { kind: 'failed' }],
     [stored(answerRow({ runtimeTurnId: 'pre-limit-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') })), { kind: 'failed' }],
     [stored(answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') })), { kind: 'failed' }],
