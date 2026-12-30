@@ -67,7 +67,7 @@ async function mountNode(node: React.ReactElement, mountNonce: string) {
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface,
       surfaceContext: createSurfaceContextFixture(),
-      adapter: (bindings) => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, actionBindings: { commit: bindings.commit } }),
+      adapter: (bindings) => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, overlays: true, actionBindings: { commit: bindings.commit } }),
       handlers: { executeAction: ({ action, input }) => { transitions.push({ action, input }); return { status: 'applied' } as never; } },
     });
   });

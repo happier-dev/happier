@@ -6,6 +6,7 @@ import {
   HappierStatusDot,
   HappierText,
   HappierTextLinkButton,
+  Markdown,
   Row,
   Stack,
   Status,
@@ -109,7 +110,7 @@ export function TriageTaskReturned(props: Readonly<{
       <ContentPreview lines={REPORT_LINES}
         showMoreLabel={text('happier.plugin-ui.returnedAnswer.showMore', 'Show more')}
         showLessLabel={text('happier.plugin-ui.returnedAnswer.showLess', 'Show less')}>
-        <Text variant="reading" value={report} />
+        <Markdown value={report} />
       </ContentPreview>
     </Card>
   );
