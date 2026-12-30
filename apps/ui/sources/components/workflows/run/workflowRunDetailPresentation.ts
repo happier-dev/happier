@@ -20,7 +20,7 @@ import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
 import { describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowInvocationActionApprovalV1, readWorkflowOperationProblemCopyV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
@@ -48,6 +48,8 @@ import {
     isWorkflowRunStopPending,
     type WorkflowRunCoverage,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+
+const ANSWERS_GONE_MESSAGE = readWorkflowOperationProblemCopyV1('browser_request_rules_unsupported').text;
 
 /**
  * Managed Run-detail presentation.
@@ -373,8 +375,9 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
     const headline = failed && params.progress?.reason
         ? deploymentRefusal ?? (params.progress.reason.code === 'browser_request_unanswered' && params.progress.reason.message
             ? t('workflowSuites.unanswered', { request: params.progress.reason.message }) : null)
-            // Browser rules that couldn't be installed carry their own message; the Workflow's refusal has none.
-            ?? (params.progress.reason.code === 'browser_request_rules_unsupported' && params.progress.reason.message === undefined
+            // Browser rules that couldn't be installed carry their own message; the Workflow's refusal has none or the usual one.
+            ?? (params.progress.reason.code === 'browser_request_rules_unsupported'
+                && (params.progress.reason.message ?? ANSWERS_GONE_MESSAGE) === ANSWERS_GONE_MESSAGE
                 ? t('workflowSuites.answersGone') : null)
             ?? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
             ?? describeWorkflowResultContractFailure(params.progress.reason.code)

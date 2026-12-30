@@ -1,3 +1,4 @@
+import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -149,9 +150,12 @@ describe('a suite of tests on its Run page', () => {
         expect(screen.getTextContent(screen.findHostByTestId('workflow-run-recovery-cause')!)).toContain('workflowSuites.unanswered(stripe · POST /v1/charges)');
     });
 
-    it('says in the list and on the step that the prepared answers were gone after a pause', async () => {
+    it.each([
+        ['a pause', null],
+        ['a restart before the person allowed the step', readWorkflowOperationProblemCopyV1('browser_request_rules_unsupported').text],
+    ])('says in the list and on the step that the prepared answers were gone after %s', async (_name, message) => {
         const suite = createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_not_set_up', tests: [
-            { id: 'a', name: 'Checkout', outcome: 'not_set_up', stop: { code: 'browser_request_rules_unsupported', message: null } }] });
+            { id: 'a', name: 'Checkout', outcome: 'not_set_up', stop: { code: 'browser_request_rules_unsupported', message } }] });
         const stopped = suite.firstFailedInvocationId!;
         const list = await renderSuite(suite);
         expect(list.getTextContent(list.findHostByTestId('workflow-run-suite')!)).toContain('workflowSuites.answersGone');
