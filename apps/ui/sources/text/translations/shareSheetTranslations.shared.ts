@@ -234,7 +234,7 @@ export const shareSheetTranslationsEnglish = { en: {
             errors: {
                 unavailable: "Sharing isn’t available for this task.",
                 updateRequired: "This Home needs a Happier update before tasks can be shared.",
-                ownerOnly: "Only the owner can change who has access.",
+                ownerOnly: "Only the owner and people who can manage this can change who has access.",
                 notFound: "This task is no longer available.",
                 noAccess: "You no longer have access to this task.",
                 subjectUnavailable: "This person, group, or Team can’t receive access.",

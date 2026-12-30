@@ -20845,7 +20845,7 @@ const shareSheetTranslations = { pl: {
             errors: {
                 unavailable: "Udostępnianie nie jest dostępne dla tego zadania.",
                 updateRequired: "Ten Home wymaga aktualizacji Happier, aby udostępniać zadania.",
-                ownerOnly: "Tylko właściciel może zmienić, kto ma dostęp.",
+                ownerOnly: "Tylko właściciel i osoby, które mogą tym zarządzać, mogą zmienić, kto ma dostęp.",
                 notFound: "To zadanie nie jest już dostępne.",
                 noAccess: "Nie masz już dostępu do tego zadania.",
                 subjectUnavailable: "Ta osoba, grupa lub zespół nie może otrzymać dostępu.",

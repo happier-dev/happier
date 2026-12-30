@@ -20693,7 +20693,7 @@ const shareSheetTranslations = { 'zh-Hans': {
             errors: {
                 unavailable: "此任务无法共享。",
                 updateRequired: "此 Home 需要更新 Happier 才能共享任务。",
-                ownerOnly: "只有所有者可以更改访问权限。",
+                ownerOnly: "只有所有者和可以管理此内容的人可以更改访问权限。",
                 notFound: "此任务已不可用。",
                 noAccess: "你已无法访问此任务。",
                 subjectUnavailable: "此人、群组或团队无法获得访问权限。",

@@ -20614,7 +20614,7 @@ const shareSheetTranslations = { de: {
             errors: {
                 unavailable: "Freigabe ist für diese Aufgabe nicht verfügbar.",
                 updateRequired: "Dieses Home braucht ein Happier-Update, bevor Aufgaben geteilt werden können.",
-                ownerOnly: "Nur die Besitzerin oder der Besitzer kann den Zugriff ändern.",
+                ownerOnly: "Nur die Besitzerin oder der Besitzer und alle, die das hier verwalten können, können ändern, wer Zugriff hat.",
                 notFound: "Diese Aufgabe ist nicht mehr verfügbar.",
                 noAccess: "Du hast keinen Zugriff mehr auf diese Aufgabe.",
                 subjectUnavailable: "Diese Person, Gruppe oder dieses Team kann keinen Zugriff erhalten.",

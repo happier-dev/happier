@@ -20714,7 +20714,7 @@ const shareSheetTranslations = { 'zh-Hant': {
             errors: {
                 unavailable: "此任務無法共用。",
                 updateRequired: "此 Home 需要更新 Happier 才能共用任務。",
-                ownerOnly: "只有擁有者可以變更存取權限。",
+                ownerOnly: "只有擁有者和可以管理此內容的人可以變更存取權限。",
                 notFound: "此任務已無法使用。",
                 noAccess: "你已無法存取此任務。",
                 subjectUnavailable: "此人、群組或團隊無法取得存取權限。",

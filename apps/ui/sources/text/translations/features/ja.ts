@@ -20753,7 +20753,7 @@ const shareSheetTranslations = { ja: {
             errors: {
                 unavailable: "このタスクは共有できません。",
                 updateRequired: "タスクを共有するには、この Home の Happier を更新する必要があります。",
-                ownerOnly: "アクセス権を変更できるのはオーナーだけです。",
+                ownerOnly: "アクセス権を変更できるのは、オーナーと、管理できるユーザーだけです。",
                 notFound: "このタスクは利用できなくなりました。",
                 noAccess: "このタスクへのアクセス権がなくなりました。",
                 subjectUnavailable: "このユーザー、グループ、チームにはアクセス権を付与できません。",

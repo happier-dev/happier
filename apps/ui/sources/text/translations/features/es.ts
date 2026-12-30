@@ -20752,7 +20752,7 @@ const shareSheetTranslations = { es: {
             errors: {
                 unavailable: "Compartir no está disponible para esta tarea.",
                 updateRequired: "Este Home necesita una actualización de Happier para compartir tareas.",
-                ownerOnly: "Solo el propietario puede cambiar quién tiene acceso.",
+                ownerOnly: "Solo el propietario y las personas que pueden administrar esto pueden cambiar quién tiene acceso.",
                 notFound: "Esta tarea ya no está disponible.",
                 noAccess: "Ya no tienes acceso a esta tarea.",
                 subjectUnavailable: "Esta persona, grupo o equipo no puede recibir acceso.",

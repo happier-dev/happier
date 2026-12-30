@@ -20890,7 +20890,7 @@ const shareSheetTranslations = { fr: {
             errors: {
                 unavailable: "Le partage n’est pas disponible pour cette tâche.",
                 updateRequired: "Ce Home doit être mis à jour pour partager des tâches.",
-                ownerOnly: "Seul le propriétaire peut modifier les accès.",
+                ownerOnly: "Seuls le propriétaire et les personnes qui peuvent gérer cet élément peuvent modifier les accès.",
                 notFound: "Cette tâche n’est plus disponible.",
                 noAccess: "Vous n’avez plus accès à cette tâche.",
                 subjectUnavailable: "Cette personne, ce groupe ou cette équipe ne peut pas recevoir l’accès.",

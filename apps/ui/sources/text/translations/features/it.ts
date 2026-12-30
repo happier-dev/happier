@@ -20817,7 +20817,7 @@ const shareSheetTranslations = { it: {
             errors: {
                 unavailable: "La condivisione non è disponibile per questa attività.",
                 updateRequired: "Questo Home richiede un aggiornamento di Happier per condividere attività.",
-                ownerOnly: "Solo il proprietario può cambiare chi ha accesso.",
+                ownerOnly: "Solo il proprietario e chi può gestire questo elemento possono cambiare chi ha accesso.",
                 notFound: "Questa attività non è più disponibile.",
                 noAccess: "Non hai più accesso a questa attività.",
                 subjectUnavailable: "Questa persona, gruppo o team non può ricevere l’accesso.",

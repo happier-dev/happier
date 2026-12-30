@@ -20830,7 +20830,7 @@ const shareSheetTranslations = { ca: {
             errors: {
                 unavailable: "Compartir no està disponible per a aquesta tasca.",
                 updateRequired: "Aquest Home necessita una actualització de Happier per compartir tasques.",
-                ownerOnly: "Només el propietari pot canviar qui hi té accés.",
+                ownerOnly: "Només el propietari i les persones que ho poden gestionar poden canviar qui hi té accés.",
                 notFound: "Aquesta tasca ja no està disponible.",
                 noAccess: "Ja no tens accés a aquesta tasca.",
                 subjectUnavailable: "Aquesta persona, grup o equip no pot rebre accés.",
