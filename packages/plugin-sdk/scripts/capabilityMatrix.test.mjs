@@ -268,7 +268,7 @@ test('derives the portable Account service subset from the public invocation con
   ]);
   const services = readPluginServicesCapabilityCatalog(servicesSource, accountContextSource);
   assert.deepEqual(services.find(row => row.id === 'actions').accountInvocation, {
-    members: ['execute', 'executeAdmittedTargetedOperation', 'observe', 'observeAdmittedTargetedOperation'],
+    members: ['cloudSocialSchedule', 'execute', 'executeAdmittedTargetedOperation', 'observe', 'observeAdmittedTargetedOperation'],
   });
   assert.deepEqual(services.find(row => row.id === 'storage').accountInvocation, { members: ['account'] });
   assert.deepEqual(services.find(row => row.id === 'targetedContributions').accountInvocation, { members: 'all' });
@@ -280,7 +280,7 @@ test('derives the portable Account service subset from the public invocation con
   });
   assert.deepEqual(services.find(row => row.id === 'http').accountInvocation, { members: 'all' });
   assert.deepEqual(services.find(row => row.id === 'connectedAccounts').accountInvocation, {
-    members: ['getBinding', 'listAccounts', 'materialize', 'materializeListedAccount'],
+    members: ['getBinding', 'listAccounts', 'materialize', 'materializeListedAccount', 'runBrokerOperation'],
   });
   for (const id of ['sessions', 'fs', 'exec']) {
     assert.equal(services.find(row => row.id === id).accountInvocation, undefined);
