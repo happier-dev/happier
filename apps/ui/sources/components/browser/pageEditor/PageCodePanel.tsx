@@ -18,6 +18,9 @@ import { partSelector, type PageEditorScreen } from './pageEditorScreen';
 type Language = 'css' | 'script';
 const CSS_HEIGHT_PX = 178;
 const SCRIPT_HEIGHT_PX = 270;
+const CODE_INSET_PX = 12;
+/** What a first own rule looks like. Code, so the same in every language. */
+const CSS_EXAMPLE = '.buy {\n  border-radius: 24px;\n}';
 /** Said once while the App is open: whoever read it does not need it beside every script. */
 let scriptToldThisVisit = false;
 
@@ -51,9 +54,9 @@ export const PageCodePanel = React.memo(function PageCodePanel({ screen }: Reado
                     {script ? null : <ScriptChip title={t('pageEditor.newScript')} chosen onPress={() => {}} />}
                 </View>
             ) : null}
-            <View style={[styles.code, { height: language === 'css' ? CSS_HEIGHT_PX : SCRIPT_HEIGHT_PX }]}>
+            <View style={{ height: language === 'css' ? CSS_HEIGHT_PX : SCRIPT_HEIGHT_PX }}>
                 <CodeEditor key={`${language}-${entry?.id ?? `new-${newScript}`}`} testID="page-editor.code.field" resetKey={`${editor.activeVersionId}-${language}`} value={text} language={language === 'css' ? 'css' : 'javascript'}
-                    readOnly={readOnly} showLineNumbers={false} wrapLines={false} accessibilityLabel={t(language === 'css' ? 'pageEditor.css' : 'pageEditor.script')} onChange={write} />
+                    readOnly={readOnly} showLineNumbers={false} wrapLines={false} contentPaddingVertical={CODE_INSET_PX} placeholder={language === 'css' ? CSS_EXAMPLE : undefined} accessibilityLabel={t(language === 'css' ? 'pageEditor.css' : 'pageEditor.script')} onChange={write} />
             </View>
             {entry ? <CodeState entry={entry} preview={editor.preview[entry.id]} /> : null}
             {language === 'css' && !readOnly ? <Text variant="body" style={styles.note}>
@@ -106,7 +109,6 @@ const styles = StyleSheet.create((theme) => ({
     chipChosen: { backgroundColor: theme.colors.surface.selected, borderColor: 'transparent' },
     chipWords: { color: theme.colors.text.secondary },
     chipWordsChosen: { color: theme.colors.text.primary },
-    code: { borderRadius: theme.borderRadius.lg, overflow: 'hidden', borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.inset },
     note: { color: theme.colors.text.secondary },
     selector: { ...Typography.mono(), fontSize: 12, color: theme.colors.text.primary },
     state: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },

@@ -42,7 +42,7 @@ describe('buildCodeMirrorWebViewBundle', () => {
         new Function('globalThis', chunks.join(''))(bundleTarget);
         const abi = bundleTarget.HAPPIER_CODEMIRROR_WEBVIEW;
         for (const primitive of ['HighlightStyle', 'tags', 'SearchQuery', 'setSearchQuery', 'openSearchPanel', 'createCodeMirrorDecorations', 'createCodeMirrorLanguageIntelligence',
-            'StateField', 'StateEffect', 'RangeSet', 'RangeSetBuilder', 'RangeValue', 'MapMode', 'Decoration', 'gutter', 'GutterMarker', 'ViewPlugin', 'undoDepth']) {
+            'StateField', 'StateEffect', 'RangeSet', 'RangeSetBuilder', 'RangeValue', 'MapMode', 'Decoration', 'gutter', 'GutterMarker', 'ViewPlugin', 'undoDepth', 'placeholder']) {
             expect(abi).toHaveProperty(primitive);
         }
         const fallback = generated.match(/export const CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS = (".*");/);

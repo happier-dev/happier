@@ -7,6 +7,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
 import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/projects/deployments/versions/useDeploymentVersions';
+import { useProjectPageBack } from '@/components/projects/detail/projectPageBack';
+import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
+import { useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
@@ -95,7 +98,12 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     const [comparison, setComparison] = React.useState<Readonly<{ key: string; revision: number; share: number }> | null>(null);
     const path = readPath(request.address);
     const openFlag = (key: string) => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId }, deploymentInsightsPath({ id: environmentId, projectSourceId }, 'flags', key)));
-    if (mode === 'look') return request.look ? <PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={() => { close(); if (request.key) openFlag(request.key); }} /> : null;
+    const back = () => { close(); if (mode === 'look' && request.key) openFlag(request.key); };
+    // One bar on a phone: this one. Every Back, the system's too, leaves the editor before it leaves the page.
+    const ownsBar = useRetainedPresentationSlotVisible() && compact;
+    useProjectPageBack(ownsBar, back, 'bar');
+    useNativeBackLayerBackHandler(ownsBar, () => { back(); return true; });
+    if (mode === 'look') return request.look ? <PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /> : null;
     const publish = () => void openPagePublish({
         editor, path, name: title?.trim() || path, flag: false,
         pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),

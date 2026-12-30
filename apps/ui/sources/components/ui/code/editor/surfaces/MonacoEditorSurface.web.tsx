@@ -296,6 +296,8 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
             // Monaco 0.57 types through a focusable EditContext element that its generic focus rule rings in blue,
             // a box around the caret's line (worst around ghost text). The caret is the editor's focus mark.
             '.monaco-editor .native-edit-context.native-edit-context:focus{outline:none}',
+            // Monaco draws its placeholder as one line; an example keeps its line breaks.
+            '.monaco-editor .editorPlaceholder{white-space:pre}',
         ].join('\n');
     }, [editorTheme]);
     const containerRef = React.useRef<any>(null);
@@ -311,6 +313,8 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
     const latestReadOnlyRef = React.useRef(props.readOnly ?? false);
     const latestAccessibilityLabelRef = React.useRef(props.accessibilityLabel);
     latestAccessibilityLabelRef.current = props.accessibilityLabel;
+    const latestPlaceholderRef = React.useRef(props.placeholder);
+    latestPlaceholderRef.current = props.placeholder;
     const latestWrapLinesRef = React.useRef(props.wrapLines ?? true);
     const latestShowLineNumbersRef = React.useRef(props.showLineNumbers ?? true);
     // A document that is the page (canvas) with no numbers has no code gutter: its source starts on the page's
@@ -787,6 +791,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                     theme: initialEditorTheme.monacoThemeName,
                     readOnly: initialReadOnly,
                     ariaLabel: latestAccessibilityLabelRef.current,
+                    placeholder: latestPlaceholderRef.current,
                     hover: { enabled: false },
                     inlineSuggest: { enabled: true, suppressSuggestions: false, showToolbar: 'never' },
                     minimap: { enabled: false },
@@ -989,6 +994,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                 lineHeight: fontMetrics.lineHeight,
                 readOnly,
                 ariaLabel: props.accessibilityLabel,
+                placeholder: props.placeholder,
                 wordWrap: wrapLines ? 'on' : 'off',
                 lineNumbers: showLineNumbers ? 'on' : 'off',
                 padding: { top: contentPaddingVertical, bottom: contentPaddingVertical },
@@ -998,7 +1004,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
             // ignore
         }
     }, [alignGutter, contentPaddingVertical, fontMetrics.fontSize, fontMetrics.lineHeight, readOnly, showLineNumbers, wrapLines,
-        props.lineNumberDigits, props.reviewLaneWidth, props.contentPaddingHorizontal, props.accessibilityLabel]);
+        props.lineNumberDigits, props.reviewLaneWidth, props.contentPaddingHorizontal, props.accessibilityLabel, props.placeholder]);
 
     React.useEffect(() => {
         const model = modelRef.current;
@@ -1058,6 +1064,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                     onChangeText={onFallbackChange}
                     editable={!readOnly}
                     accessibilityLabel={props.accessibilityLabel}
+                    placeholder={props.placeholder}
                     theme={editorTheme}
                     fontMetrics={fontMetrics}
                     insetLeft={props.contentPaddingHorizontal ?? 0}

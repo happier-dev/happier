@@ -1,17 +1,19 @@
 import * as React from 'react';
 
-type ProjectBackLayer = 'page' | 'details';
+/** `bar`: the page draws the whole bar itself for now, with its own Back, and the Project's steps aside. */
+type ProjectBackLayer = 'page' | 'details' | 'bar';
 type ProjectBack = (() => void) | null;
 type RegisterProjectPageBack = (back: ProjectBack, layer?: ProjectBackLayer) => void;
 
-export function useProjectPageBackRegistration(): Readonly<{ onBack: ProjectBack; register: RegisterProjectPageBack }> {
+export function useProjectPageBackRegistration(): Readonly<{ onBack: ProjectBack; ownBar: boolean; register: RegisterProjectPageBack }> {
     const [page, setPage] = React.useState<ProjectBack>(null);
     const [details, setDetails] = React.useState<ProjectBack>(null);
+    const [bar, setBar] = React.useState<ProjectBack>(null);
     const register = React.useCallback<RegisterProjectPageBack>((back, layer = 'page') => {
-        const set = layer === 'details' ? setDetails : setPage;
+        const set = layer === 'bar' ? setBar : layer === 'details' ? setDetails : setPage;
         set(() => back);
     }, []);
-    return { onBack: details ?? page, register };
+    return { onBack: bar ?? details ?? page, ownBar: bar !== null, register };
 }
 
 const ProjectPageBackContext = React.createContext<RegisterProjectPageBack | null>(null);
@@ -22,6 +24,11 @@ const ProjectPageBackContext = React.createContext<RegisterProjectPageBack | nul
  * rather than drawing a second arrow beside the bar's.
  */
 export const ProjectPageBackProvider = ProjectPageBackContext.Provider;
+
+/** The hosting bar's registration, for a body that is kept outside the Project's own tree (the Browser). */
+export function useProjectPageBackHost(): RegisterProjectPageBack | null {
+    return React.useContext(ProjectPageBackContext);
+}
 
 /**
  * While `active`, hands `back` to the hosting Project bar. Returns whether a bar hosts the page: when it

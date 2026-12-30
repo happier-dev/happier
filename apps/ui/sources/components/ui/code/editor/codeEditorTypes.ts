@@ -20,7 +20,11 @@ export type CodeEditorLanguageIntelligence = Pick<CodeIntelligenceController, 'r
 export { CODE_EDITOR_LANGUAGE_COMMANDS, DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '@happier-dev/plugin-ui/presentation/codeEditor';
 export type { CodeEditorFindTarget, CodeEditorFindSnapshot, CodeEditorFindHandle, CodeEditorLanguageCommand, CodeEditorCommand, CodeEditorHistory, EditorDocumentHistory, Rect, EditorDecorationLayer, EditorDecoration, EditorBlameTone, CodeEditorDocumentChange, CodeEditorInlineContext, CodeEditorInlineSuggestion, CodeEditorInlineEvent, CodeEditorInlineSuggestions } from '@happier-dev/plugin-ui/presentation';
 import type { CodeEditorHandle as PortableCodeEditorHandle, CodeEditorProps as PortableCodeEditorProps } from '@happier-dev/plugin-ui/presentation';
-export type CodeEditorProps = PortableCodeEditorProps & Readonly<{ accessibilityLabel?: string }>;
+export type CodeEditorProps = PortableCodeEditorProps & Readonly<{
+    accessibilityLabel?: string;
+    /** Shown while the document is empty; it is never part of the text. */
+    placeholder?: string;
+}>;
 export type { CodeEditorSelectionRange, CodeEditorCompletionPosition, CodeEditorCompletionItem, CodeEditorCompletionSource } from '@happier-dev/plugin-ui/presentation';
 export type CodeEditorHandle = PortableCodeEditorHandle & Readonly<{
     /** Keep these positions measured until the returned cleanup runs. */

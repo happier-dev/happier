@@ -148,8 +148,8 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     return (
         <NavigationBackChromeProvider control={start ? null : back}>
             <ItemList key={step} testID={`new-change.${step}`} pageColumn="wide">
-                {/* The question stands in the middle of the page, whatever the header holds at its end. */}
-                {start ? <PageHeader title={t('visitorVersions.flags')} {...(phone ? {} : { alwaysShowTitle: true, description: t('visitorVersions.flagsPurpose') })} /> : <PageHeader title={title} titleControl={<></>} />}
+                {/* The question stands in the middle of the page, whatever the header holds at its end; a phone's bar says where it stands. */}
+                {start ? <PageHeader title={t('visitorVersions.flags')} {...(phone ? {} : { alwaysShowTitle: true, description: t('visitorVersions.flagsPurpose') })} /> : <PageHeader title={phone ? t(flag ? 'visitorVersions.newFlag' : step === 'ask' ? 'visitorVersions.tests' : 'visitorVersions.newTest') : title} titleControl={<></>} />}
                 <ItemGroup surface="none" header="none"><BareSectionContent>
                     <View style={[styles.column, phone ? styles.columnPhone : null, { maxWidth: COLUMN_PX[step] }]}>
                         {heading}

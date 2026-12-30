@@ -24,6 +24,8 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
     workspaceExperienceToggleA11yLabel?: string;
     beforeBack?: () => boolean;
     onBack?: () => void;
+    /** The page draws the whole bar itself for now (`projectPageBack`); a second bar would be a second Back. */
+    ownBar?: boolean;
     onToggleWorkspaceExperience?: () => void;
     onToggleWorktrees?: () => void;
     onOpenBrowser?: () => void;
@@ -63,7 +65,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
     }, [beforeBack, onBack, routerRef]);
 
     return React.useMemo(() => ({
-        headerShown: true,
+        headerShown: !params.ownBar,
         headerTitle: phoneHead ? '' : params.workspaceRef && params.activeRootPath
             ? resolveProjectRouteHeaderTitle(params.workspaceRef, params.activeRootPath)
             : t('projects.detail.groupTitle'),
@@ -112,6 +114,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
         handleBack,
         params.activeRootPath,
         params.onBack,
+        params.ownBar,
         params.onOpenBrowser,
         params.onOpenTerminal,
         params.onToggleWorkspaceExperience,

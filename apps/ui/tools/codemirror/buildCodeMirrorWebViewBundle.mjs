@@ -40,7 +40,7 @@ import { createCodeMirrorDecorations } from ${JSON.stringify(path.resolve(path.d
 import { createCodeMirrorLanguageIntelligence } from ${JSON.stringify(path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../../sources/components/ui/code/editor/bridge/codeMirrorLanguageIntelligence.ts'))};
 import { createCodeMirrorInlineSuggestions } from ${JSON.stringify(path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../../sources/components/ui/code/editor/bridge/codeMirrorInlineSuggestions.ts'))};
 import { EditorState, StateField, StateEffect, Compartment, RangeSet, RangeSetBuilder, RangeValue, MapMode } from '@codemirror/state';
-import { EditorView, Decoration, WidgetType, gutter, GutterMarker, ViewPlugin, lineNumbers, keymap, drawSelection, highlightSpecialChars, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view';
+import { EditorView, Decoration, WidgetType, gutter, GutterMarker, ViewPlugin, lineNumbers, keymap, drawSelection, highlightSpecialChars, highlightActiveLine, highlightActiveLineGutter, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentMore, indentLess, undo, redo, undoDepth, redoDepth, cursorCharLeft, cursorCharRight, isolateHistory } from '@codemirror/commands';
 import { StreamLanguage, indentOnInput, bracketMatching, syntaxHighlighting, defaultHighlightStyle, HighlightStyle } from '@codemirror/language';
 import { closeBrackets, closeBracketsKeymap, completionStatus } from '@codemirror/autocomplete';
@@ -96,6 +96,7 @@ globalThis.HAPPIER_CODEMIRROR_WEBVIEW = {
   highlightSpecialChars,
   highlightActiveLine,
   highlightActiveLineGutter,
+  placeholder,
   defaultKeymap,
   history,
   historyKeymap,

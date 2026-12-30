@@ -96,6 +96,7 @@ import { BrowserSurfaceFallback } from './BrowserSurfaceFallback';
 import { browserSurfaceFeatureScope, resolveBrowserSurfaceUnavailableReason } from './browserSurfaceAvailability';
 import { BrowserTargetSwitcher, type BrowserTargetChoice, type BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
 import { RetainedPresentationSlotBinder, useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
+import { ProjectPageBackProvider, useProjectPageBackHost } from '@/components/projects/detail/projectPageBack';
 import { HeaderActionsScope, useEnclosingHeaderActionsScope } from '@/components/navigation/stackHeaderActions';
 import {
     NavigationTitleChromeProvider,
@@ -323,6 +324,8 @@ export function BrowserSurfaceHost(props: BrowserSurfaceHostProps): React.ReactE
     // The Details group this page stands in lends its strip's controls through this scope; the page's chrome above
     // the router claims them (one tab bar on a phone), so the scope travels with the retained body.
     const headerActionsScope = useEnclosingHeaderActionsScope();
+    // While a page is changed on a phone the editor's bar is the only one, so the Project bar's port travels too.
+    const projectBar = useProjectPageBackHost();
     // The Details tab names itself by the page it shows (its presented-title projection), so the retained body
     // carries the tab's title publisher across the portal too.
     const titlePublisher = useNavigationTitleChromePublisher();
@@ -330,8 +333,9 @@ export function BrowserSurfaceHost(props: BrowserSurfaceHostProps): React.ReactE
     const backShown = useNavigationChromeShowsBack();
     const scoped = headerActionsScope === undefined ? <BrowserSurfaceRuntime {...props} />
         : <HeaderActionsScope scopeKey={headerActionsScope}><BrowserSurfaceRuntime {...props} /></HeaderActionsScope>;
-    const runtime = titlePublisher === null ? scoped
+    const titled = titlePublisher === null ? scoped
         : <NavigationTitleChromeProvider showsTitle={titleShown} showsBack={backShown} publisher={titlePublisher}>{scoped}</NavigationTitleChromeProvider>;
+    const runtime = projectBar === null ? titled : <ProjectPageBackProvider value={projectBar}>{titled}</ProjectPageBackProvider>;
     // Retain the runtime owner with its page, not only the picture. These scopes borrow the
     // incumbent ports across portal reparenting; they create no new Account or viewer authority.
     return (

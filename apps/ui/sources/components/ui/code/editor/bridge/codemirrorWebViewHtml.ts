@@ -18,6 +18,8 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
     /** The code view's canvas inset (`CodeLinesView` `contentPadding*`): the first line and the numbers sit where View drew them. */
     contentPaddingHorizontal?: number;
     contentPaddingVertical?: number;
+    /** Shown while the document is empty. */
+    placeholder?: string;
 }>): string {
     const themeJson = JSON.stringify(params.theme);
     const wrapLines = params.wrapLines ? 'true' : 'false';
@@ -611,6 +613,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             padding: '${insetVertical}px 0',
           },
           '.cm-line': { padding: '0' },
+          '.cm-placeholder': { color: theme.lineNumberColor, whiteSpace: 'pre' },
           '.cm-cursor, .cm-dropCursor': {
             borderLeftColor: theme.textColor,
           },
@@ -708,6 +711,8 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
           extensions.push(lineNumbers({ formatNumber: number => DEFAULT_CONFIG.showLineNumbers ? String(number) : '' }));
           if (DEFAULT_CONFIG.wrapLines) extensions.push(EditorView.lineWrapping);
           if (langExt) extensions.push(langExt);
+          const placeholder = ${JSON.stringify(params.placeholder ?? '').replace(/</g, '\\u003c')};
+          if (placeholder && inlineApi.placeholder) extensions.push(inlineApi.placeholder(placeholder));
           if (readOnly) extensions.push(EditorState.readOnly.of(true));
           if (!sharedHistory) extensions.push(history(), keymap.of(historyKeymap));
 

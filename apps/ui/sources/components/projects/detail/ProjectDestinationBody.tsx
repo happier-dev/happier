@@ -107,7 +107,7 @@ export const ProjectDestinationBody = React.memo(() => {
     const setShowWorktrees = React.useCallback((value: boolean) => replaceSelection(activeRootPath, activeWorktreeId, value),
         [activeRootPath, activeWorktreeId, replaceSelection]);
     const actions = useProjectRouteActions({ workspaceRef, activeRootPath, activeWorktreeId, showWorktrees, pane });
-    const { onBack: pageBack, register: registerPageBack } = useProjectPageBackRegistration();
+    const { onBack: pageBack, ownBar, register: registerPageBack } = useProjectPageBackRegistration();
     // A page's own surface (not a file or detail pushed inside it) leads with the Project's name under the bar.
     const pageHead = surface === page && workspaceRef !== null;
     const { navigateToSegment } = actions;
@@ -125,6 +125,7 @@ export const ProjectDestinationBody = React.memo(() => {
         showWorktreesButton: true,
         beforeBack: backToStash,
         ...(pageBack ? { onBack: pageBack } : {}),
+        ownBar,
         ...(pageHead ? { phoneHead } : {}),
         onToggleWorktrees: () => actions.replaceOverviewVisibility({ visible: !showWorktrees }),
         onOpenBrowser: actions.openBrowser,

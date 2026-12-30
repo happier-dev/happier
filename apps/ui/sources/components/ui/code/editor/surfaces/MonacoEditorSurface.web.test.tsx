@@ -587,6 +587,15 @@ describe('MonacoEditorSurface (web)', () => {
         } finally { await screen.unmount(); setupMonacoGlobals(); }
     });
 
+    it('shows an example in an empty document', async () => {
+        setupMonacoGlobals();
+        const example = '.buy {\n  border-radius: 24px;\n}';
+        const screen = await renderScreen(<MonacoEditorSurface resetKey="empty" value="" language="css" onChange={vi.fn()} placeholder={example} />);
+        await flushHookEffects();
+        expect(createEditorSpy.mock.calls.at(-1)?.[1]).toMatchObject({ placeholder: example });
+        await screen.unmount();
+    });
+
     it('aligns its measured five-digit gutter with the shared code-view and review inset', async () => {
         setupMonacoGlobals();
         // Monaco sizes its number box in whole digits of the 13 px code font (7.8 px each here); the code view

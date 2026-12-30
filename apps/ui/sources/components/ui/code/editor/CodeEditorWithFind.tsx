@@ -138,6 +138,7 @@ function CodeEditorWithFindImpl(props: CodeEditorWithFindProps) {
                 history={props.history}
                 testID={props.testID}
                 accessibilityLabel={props.accessibilityLabel}
+                placeholder={props.placeholder}
                 wrapLines={props.wrapLines}
                 showLineNumbers={props.showLineNumbers}
                 readOnly={props.readOnly}

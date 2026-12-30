@@ -201,11 +201,13 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                 fontFamily: resolveCodeMonoFontFamily(),
                 contentPaddingHorizontal: props.contentPaddingHorizontal,
                 contentPaddingVertical: props.contentPaddingVertical,
+                placeholder: props.placeholder,
             }),
         [
             changeDebounceMs,
             props.contentPaddingHorizontal,
             props.contentPaddingVertical,
+            props.placeholder,
             editorTheme,
             maxChunkBytes,
             showLineNumbers,
