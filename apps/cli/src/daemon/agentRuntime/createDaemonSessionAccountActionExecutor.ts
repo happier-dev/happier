@@ -27,6 +27,7 @@ import { readPluginActionExecutionReference } from '@/session/actions/createDaem
 import { blocksPublicProviderComment, INTERNAL_DISCUSSION_REPLY_MESSAGE, INTERNAL_DISCUSSION_REPLY_REQUIRED }
   from '@/plugins/runtime/invocation/actions/internalDiscussionCommentPolicy';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
 import { SESSION_WORK_CAPACITY_SET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -490,6 +491,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // there, and an agent's own list omits it. Only this host passes both values; the
     // Session's operation carries neither, so an agent's own call is always looked up.
     let needsSharedAccountApprovalOrigin = false;
+    let publishesSessionDesignMedia = false;
     if (operation.actionId === ACTION_INVOKE_ACTION_ID_V1 && !(pluginInvocation && targetMachineId)) {
       const reader = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
       const actual = await readContributedActionExecutionPlacement(operation.input,
@@ -499,6 +501,10 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       // A client contribution runs in the person's App under this turn's own caller and
       // requester, as built-in client Actions do; a Machine root cannot be delivered there.
       if (actual.placement === 'account' || actual.placement === 'client') executionPlacement = actual.placement;
+      // Home admits a Build's disclosure against the authenticated Session that supplied its media.
+      publishesSessionDesignMedia = actual.placement === 'account' && actual.definition.id === formatQualifiedPluginActionId({
+        pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave,
+      });
       // Preserve local custody for read-only parents and declarations that hand Agent calls to an App.
       needsSharedAccountApprovalOrigin = actual.placement === 'account'
         && (readExplicitActionApprovalPreferenceV1(actual.definition.id as `${string}/actions/${string}`, actionSettingsProvider.getActionsSettings(), context)
@@ -749,7 +755,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           || ACTION_ID_FAMILIES_V1.todo_session_link.some(id => id === operation.actionId)
           || ACTION_ID_FAMILIES_V1.list_reorder.some(id => id === operation.actionId)
           || operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1))
-        && (operation.actionId !== ACTION_INVOKE_ACTION_ID_V1 || executionPlacement === 'machine' || needsSharedAccountApprovalOrigin)
+        && (operation.actionId !== ACTION_INVOKE_ACTION_ID_V1 || executionPlacement === 'machine'
+          || needsSharedAccountApprovalOrigin || publishesSessionDesignMedia)
         && !requesterAppReview
         ? await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.authorization',
           () => readRequesterHomeWithinActionLifetime(async () => !await authority.isCurrent() ? null
@@ -788,8 +795,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         || !sameStrictJsonValue(external.target.project, operation.scmWorkspace))) {
       return refuse('external_authorization_binding_mismatch');
     }
-    if (requiresMachineAuthorization && !external && !requesterAppStart && !scopedRequesterStart) return refuse('external_authorization_missing', authority.signal?.aborted ? 'cancelled' : 'target_unavailable');
-    if (requiresMachineAuthorization && external && (external.authorization.binding.actionId !== operation.actionId
+    const requiresSessionOriginProof = requiresMachineAuthorization || publishesSessionDesignMedia;
+    if (requiresSessionOriginProof && !external && !requesterAppStart && !scopedRequesterStart) return refuse('external_authorization_missing', authority.signal?.aborted ? 'cancelled' : 'target_unavailable');
+    if (requiresSessionOriginProof && external && (external.authorization.binding.actionId !== operation.actionId
       || external.authorization.binding.requestId !== operation.requestId
       || !sameStrictJsonValue(external.authorization.binding.sessionActionOrigin, sessionActionOrigin)
       || operation.actionId === 'session.board.item.upsert' && (

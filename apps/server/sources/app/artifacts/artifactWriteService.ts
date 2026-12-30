@@ -51,6 +51,8 @@ import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, homeMaySetArtifactAccountLimit, projectArtifactStorageWriteInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
 import {
+    openArtifactDesignBuildManifest,
+    storeArtifactDesignBuildManifest,
     artifactDataKeyMatchesAccountMode,
     artifactProvenanceMatchesAccountMode,
     artifactStoredProvenanceMatchesAccountMode,
@@ -115,6 +117,7 @@ import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol
 import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { InvalidApprovalTranscriptVisualPublicationError, settleSessionTranscriptApprovalVisualPublicationInTx } from '@/app/session/sessionTranscriptApprovalVisualPublication';
 import { isDeepStrictEqual } from 'node:util';
+import { addArtifactDesignBuildBlobIds, readArtifactDesignBuildManifestBlobReferences } from './artifactDesignBuildReferences';
 import { admitSessionApprovalConsentWriteInTx } from './sessionApprovalConsentWriteAdmission';
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -196,6 +199,8 @@ export type ArtifactAccountEncryptionMigrationPostStateResult =
     | Readonly<{ status: "mismatch" }>
     | Readonly<{ status: "migration_incomplete" }>;
 
+type ArtifactDesignBuildMigrationRow = Readonly<{ number: number; manifest: Uint8Array; blobIds: unknown }>;
+
 export type ArtifactAccountEncryptionMigrationRow = Readonly<{
     id: string;
     kind: string | null;
@@ -215,6 +220,7 @@ export type ArtifactAccountEncryptionMigrationRow = Readonly<{
     signedInLink: Readonly<{ artifactId: string }> | null;
     revisions: readonly Readonly<{ bodyVersion: number; body: Uint8Array; blobId: string | null; provenance: Uint8Array | null }>[];
     blobs: readonly Readonly<{ id: string; storageKey: string; encryptionMode: string; storedSizeBytes: bigint }>[];
+    designBuilds: readonly ArtifactDesignBuildMigrationRow[];
     pluginUiArtifact: Readonly<{
         release: Readonly<{
             accountId: string;
@@ -279,6 +285,7 @@ export async function readArtifactAccountEncryptionMigrationRowsInTx(
             provenanceDataEncryptionKey: true,
             ...artifactAccountEncryptionMigrationAudienceSelect,
             revisions: { select: { bodyVersion: true, body: true, blobId: true, provenance: true } },
+            designBuilds: { where: { deletedAt: null }, orderBy: { number: 'asc' }, select: { number: true, manifest: true, blobIds: true } },
             reviewComments: { select: { id: true } },
             reviewVerdicts: { orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
                 select: { reviewId: true, roundOrdinal: true, accountId: true, revision: true, content: true } },
@@ -404,8 +411,18 @@ export async function matchArtifactAccountEncryptionMigrationPostStateInTx(
         if (!item) return { status: "mismatch" };
         if (!artifactReviewGraphMatches(row.reviewGraph, item.reviewGraph?.target)) return { status: 'mismatch' };
         if (!artifactActionTriggerDefinitionsMatch(row.actionTriggerDefinitions, item.actionTriggerDefinitions?.target)) return { status: 'mismatch' };
-        const retainedIds = new Set([row.currentBlobId, ...row.revisions.map(revision => revision.blobId)].filter((id): id is string => Boolean(id)));
-        if (retainedIds.size !== item.blobs.length) return { status: 'mismatch' };
+        const retainedIds = addArtifactDesignBuildBlobIds(new Set(
+            [row.currentBlobId, ...row.revisions.map(revision => revision.blobId)].filter((id): id is string => Boolean(id))), row.designBuilds);
+        const builds = new Map((item.designBuilds ?? []).map(build => [build.number, build.manifest]));
+        if (builds.size !== row.designBuilds.length || builds.size !== (item.designBuilds?.length ?? 0)
+            || row.designBuilds.some(build => !isDeepStrictEqual(builds.get(build.number),
+                openArtifactDesignBuildManifest({ accountId: params.accountId, artifactId: row.id,
+                    number: build.number, mode: params.toMode, content: build.manifest })))) {
+            return { status: 'mismatch' };
+        }
+        if (retainedIds.size !== item.blobs.length || new Set(item.blobs.map(blob => blob.blobId)).size !== item.blobs.length) {
+            return { status: 'mismatch' };
+        }
         for (const blob of item.blobs) {
             const actual = row.blobs.find(value => value.id === blob.blobId);
             const verified = params.preparedBlobs?.get(`${row.id}/${blob.blobId}`);
@@ -553,6 +570,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         currentBodyBytes: number;
         currentBlobId: string | null;
         blobs: readonly PreparedArtifactAccountEncryptionConversionBlob[];
+        designBuilds: readonly Readonly<{ number: number; manifest: Uint8Array; sourceBytes: number }>[];
         ordinary: boolean;
         kind: string | null;
         revisions: readonly Readonly<{ bodyVersion: number; expectedStoredBody: Uint8Array; body: Uint8Array;
@@ -593,7 +611,8 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         const storedProvenance = provenance == null ? null : params.toMode === 'plain'
             ? storePlainArtifactDbBytes({ accountId: params.accountId, artifactId: row.id, field: 'provenance', content: provenance }) : provenance;
         if (provenance && !storedProvenance) return { status: 'invalid_content' };
-        const retainedIds = new Set([row.currentBlobId, ...row.revisions.map(revision => revision.blobId)].filter((id): id is string => Boolean(id)));
+        const retainedIds = addArtifactDesignBuildBlobIds(new Set(
+            [row.currentBlobId, ...row.revisions.map(revision => revision.blobId)].filter((id): id is string => Boolean(id))), row.designBuilds);
         if (retainedIds.size !== item.blobs.length || new Set(item.blobs.map(blob => blob.blobId)).size !== item.blobs.length) {
             return { status: 'migration_incomplete' };
         }
@@ -612,6 +631,28 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 || !await params.tx.uploadedFile.findFirst({ where: { accountId: params.accountId, path: candidate.target.row.storageKey,
                     reuseKey: artifactConversionBlobCustody(candidate.target.row) } })) return { status: 'migration_incomplete' };
             blobs.push(candidate);
+        }
+        const buildTargets = new Map((item.designBuilds ?? []).map(build => [build.number, build]));
+        if (buildTargets.size !== row.designBuilds.length || buildTargets.size !== (item.designBuilds?.length ?? 0)) {
+            return { status: 'migration_incomplete' };
+        }
+        const designBuilds = [];
+        const blobsById = new Map(blobs.map(blob => [blob.source.id, blob.target]));
+        for (const build of row.designBuilds) {
+            const target = buildTargets.get(build.number);
+            const scope = { accountId: params.accountId, artifactId: row.id, number: build.number };
+            const source = openArtifactDesignBuildManifest({ ...scope, mode: params.fromMode, content: build.manifest });
+            if (!target || !source || !isDeepStrictEqual(source, target.expectedManifest)) return { status: 'migration_incomplete' };
+            if (target.manifest.t === 'plain') {
+                const pictureRefs = readArtifactDesignBuildManifestBlobReferences(target.manifest, addArtifactDesignBuildBlobIds(new Set(), [build]));
+                if (!pictureRefs || pictureRefs.some(ref => {
+                    const blob = blobsById.get(ref.blobId);
+                    return blob?.sizeBytes !== ref.sizeBytes || blob?.contentSha256 !== ref.sha256;
+                })) return { status: 'invalid_content' };
+            }
+            const manifest = storeArtifactDesignBuildManifest({ ...scope, mode: params.toMode, manifest: target.manifest });
+            if (!manifest) return { status: 'invalid_content' };
+            designBuilds.push({ number: build.number, sourceBytes: build.manifest.byteLength, manifest });
         }
         if (!artifactDataKeyMatchesAccountMode({ mode: params.fromMode, dataEncryptionKey: row.dataEncryptionKey })) {
             return { status: "invalid_content" };
@@ -736,6 +777,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             currentBodyBytes: row.body.byteLength,
             currentBlobId: row.currentBlobId,
             blobs,
+            designBuilds,
             kind: row.kind,
             ordinary: artifactClassificationFromRelations({ pluginUiArtifact: row.pluginUiArtifact,
                 packageAssetRelease: row.packageAssetRelease }, params.accountId).kind === "ordinary",
@@ -789,6 +831,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 revisionBytesDelta: replacement.revisions.reduce((sum, revision) => sum + revision.body.byteLength - revision.expectedStoredBody.byteLength
                     + (revision.provenance?.byteLength ?? 0) - (revision.expectedStoredProvenance?.byteLength ?? 0), 0),
                 currentBlobId: replacement.currentBlobId,
+                designBuildBytesDelta: replacement.designBuilds.reduce((sum, build) => sum + build.manifest.byteLength - build.sourceBytes, 0),
                 blobBytesDelta: replacement.blobs.reduce((sum, blob) => sum + Number(blob.target.row.storedSizeBytes - blob.source.storedSizeBytes), 0),
             });
             if (quota) throw new ArtifactAccountEncryptionMigrationQuotaExceededError(quota);
@@ -841,6 +884,12 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 data: { body: Buffer.from(revision.body), provenance: revision.provenance ? Buffer.from(revision.provenance) : null },
             });
             if (migrated.count !== 1) throw new ArtifactAccountEncryptionMigrationConflictError();
+        }
+        for (const build of replacement.designBuilds) {
+            await params.tx.artifactDesignBuild.update({
+                where: { artifactId_number: { artifactId: item.artifactId, number: build.number } },
+                data: { manifest: Buffer.from(build.manifest), storedSizeBytes: BigInt(build.manifest.byteLength) },
+            });
         }
         for (const blob of replacement.blobs) {
             // The displaced physical file keeps durable retry custody in this same atomic commit.
@@ -2518,6 +2567,7 @@ async function retireArtifact(params: {
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 }, data: { deletedAt } });
                 if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
+                await tx.artifactDesignBuild.deleteMany({ where: { artifactId } });
                 if (owner.kind === 'account') {
                     if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
                         await withdrawBoundApiTokenGrantsInTx(tx, { accountId: owner.accountId, profileId: artifactId, cause: 'deleted', now: deletedAt });

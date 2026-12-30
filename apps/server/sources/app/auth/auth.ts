@@ -47,7 +47,9 @@ import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExec
 import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import { projectExternalActionQuietReportHomeReadEnvelopeV1, projectExternalActionReviewCommentPublicationEnvelopeSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
+import { projectExternalActionDesignBuildEnvelopeArtifactIdV1, projectExternalActionQuietReportHomeReadEnvelopeV1,
+    projectExternalActionReviewCommentPublicationEnvelopeSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
@@ -232,8 +234,8 @@ function isApiTokenChildMintRoot(token: Pick<VerifiedApiTokenPrincipal, "parentT
 }
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -1404,6 +1406,19 @@ class AuthModule {
         if (contributedActionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 && !comparison) {
             throw refuse('read_admission_missing', 'invalid_envelope');
         }
+        if ('designBuildArtifactId' in input) throw refuse('design_build_destination_supplied', 'invalid_envelope');
+        let designBuildArtifactId: string | undefined;
+        if (contributedActionId === formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1)
+            || (envelope?.v === 2 && envelope.designBuildArtifactId !== undefined)) {
+            try {
+                designBuildArtifactId = envelope && projectExternalActionDesignBuildEnvelopeArtifactIdV1({
+                    actionId: input.actionId, envelope,
+                });
+            } catch {
+                throw refuse('design_build_destination', 'invalid_envelope');
+            }
+            if (designBuildArtifactId === undefined) throw refuse('design_build_destination', 'invalid_envelope');
+        }
         if ('reviewCommentPublicationSelection' in input) throw refuse('review_comment_publication_selection_supplied');
         const reviewCommentPublicationSelection = 'credentialId' in input && envelope
             ? projectExternalActionReviewCommentPublicationEnvelopeSelectionV1({ actionId: input.actionId, envelope }) : undefined;
@@ -1448,6 +1463,7 @@ class AuthModule {
             ...(verifiedPresentSessionSpawnCreationTag ? { verifiedPresentSessionSpawnCreationTag } : {}),
             ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
             ...(contributedActionId ? { contributedActionId } : {}),
+            ...(designBuildArtifactId === undefined ? {} : { designBuildArtifactId }),
             ...(reviewCommentPublicationSelection ? { reviewCommentPublicationSelection } : {}),
             ...(sessionPluginChild ? { sessionPluginChild } : {}),
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),

@@ -8,6 +8,7 @@ import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, DESIGN_PLUGIN_VERSION, designActio
 import { DESIGN_REPO_MANIFEST_PATH_PATTERN } from './actions/designRepoContracts.js';
 import { designAccountStorageAccess, designActions } from './actions/designActions.js';
 import { designBlockActions } from './actions/designBlockActions.js';
+import { designBuildActions } from './actions/designBuildActions.js';
 import { designCommentActions } from './actions/designCommentActions.js';
 import { designPanelStartAction } from './actions/designPanelActions.js';
 import { designPanelResultActions } from './actions/designPanelResultActions.js';
@@ -100,6 +101,7 @@ export const plugin = definePlugin({
         ...designMixActions,
         ...designRenderActions,
         ...designBlockActions,
+        ...designBuildActions,
         [DESIGN_ACTION_IDS.panelStart]: designPanelStartAction,
         [DESIGN_ACTION_IDS.guide]: {
             title: { key: 'plugins.design.actions.guide', fallback: 'Read the Design guide' },

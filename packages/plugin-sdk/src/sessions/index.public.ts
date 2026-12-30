@@ -3,6 +3,10 @@ export { resolveDefaultSessionApprovalProfileIdForSource } from '../protocol/act
 export {
     SESSION_MEDIA_IMAGE_MIME_TYPES_V1,
     SessionImageReadReferenceV1Schema,
+    SessionImageFileReferenceV1Schema,
+    SessionImageMediaReferenceV1Schema,
+    ComputerProviderIdV1Schema,
+    ComputerTargetV1Schema,
 } from './mediaReferences.js';
 export type { SessionImageReadReferenceV1 } from './mediaReferences.js';
 export { PluginSessionInputIdempotencyKeyV1Schema } from './inputHandoff.js';

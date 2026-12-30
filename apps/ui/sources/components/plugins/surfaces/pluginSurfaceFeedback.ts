@@ -295,7 +295,7 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     // about only because of the person's Ask-first setting may not, so it
     // is presented by its own title and description.
     const declaredConfirmation = request.action.confirmation;
-    const reviewedInput = declaredConfirmation?.inputFields?.length || declaredConfirmation?.variant
+    const reviewedInput = declaredConfirmation?.inputFields?.length || declaredConfirmation?.numberedTitle || declaredConfirmation?.variant
         ? projectTargetActionApprovalInput(request.input,
             readActionSecretInputPaths(request.action, request.input, { includeInactive: true }))
         : null;

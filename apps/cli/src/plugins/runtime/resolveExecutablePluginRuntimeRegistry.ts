@@ -1,3 +1,4 @@
+import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { declareMachineMcpEvents, readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
@@ -5867,6 +5868,60 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     'deployment.target_role.approval_scope.host', 'client_required');
         },
         readMachineLocalDatabaseAgentLevel,
+        bindDesignBuilds(context, invocation) {
+            type DesignBuilds = NonNullable<ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['bindDesignBuilds']>>;
+            const unavailable = () => new PluginError({ code: 'artifact_content_unavailable' });
+            let bound: Promise<{ serverUrl: string; service: DesignBuilds }> | undefined;
+            const bind = () => bound ??= (async () => {
+                const authority = params?.accountExecution;
+                const authorization = context.externalActionExecutionAuthorization;
+                const requester = readRequesterAccountActionTransportContext(authorization);
+                const serverId = context.serverId ?? authority?.serverIdentityId ?? sessionCredentialsServerId;
+                const credentials = requester?.credentials ?? (authorization ? null : await readSessionCredentials());
+                const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
+                if (!credentials || !accountId || !serverId
+                    || (requester ? !await requester.isCurrent() : !await canUseLocalRuntimeAccount(context, accountId, serverId))) {
+                    throw new PluginError({ code: 'artifact_content_unavailable', message: 'Design Account access is unavailable.' });
+                }
+                const homeId = authorization?.binding.serverIdentityId ?? authority?.serverIdentityId
+                    ?? sessionCredentialsHomeServerIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
+                const serverUrl = requester?.serverHttpBaseUrl ?? authority?.serverUrl ?? resolveServerHttpBaseUrl();
+                const readImage = invocation.services.sessions.current?.media.readImageBytes;
+                const service = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId ?? serverId }).bindDesignBuilds({
+                    signal: invocation.signal,
+                    ...artifactWriteAttributionFromActionContextV1({ ...context, runtimeAccountId: accountId }),
+                    sessionId: invocation.session?.id,
+                    ...(authorization ? { async mutationAuthorizationHeaders(request) {
+                        const headers = await authorization.requesterHttpProjection?.createRequestHeaders({
+                            ...request, effectActionId: authorization.binding.actionId, signal: invocation.signal,
+                        });
+                        if (!headers) throw unavailable();
+                        return headers;
+                    } } : {}),
+                    async verifyHome(requested) {
+                        if (!areServerProfileIdentifiersEquivalent(homeId, requested)
+                            && !areServerProfileIdentifiersEquivalent(serverId, requested)) {
+                            throw new PluginError({ code: 'artifact_content_unavailable', message: 'Select a Design Artifact on this Home.' });
+                        }
+                    },
+                    async readOriginalImage(image) {
+                        if (!readImage) throw unavailable();
+                        return readImage(image, { signal: invocation.signal });
+                    },
+                });
+                return { serverUrl, service };
+            })();
+            const run = async <Result>(invoke: (service: DesignBuilds) => Promise<Result>) => {
+                const { serverUrl, service } = await bind();
+                return runWithServerHttpBaseUrl(serverUrl, () => invoke(service));
+            };
+            return {
+                save: input => run(service => service.save(input)),
+                list: design => run(service => service.list(design)),
+                read: (design, number, selectPicture) => run(service => service.read(design, number, selectPicture)),
+                delete: (design, number) => run(service => service.delete(design, number)),
+            };
+        },
         bindCanvasEditDecision(context) {
             const authority = params?.accountExecution;
             const serverId = authority?.serverIdentityId ?? authority?.serverId;

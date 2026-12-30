@@ -18,6 +18,7 @@ export {
     ArtifactActionInputSchemasV1,
     ArtifactActionOutputSchemasV1,
     ArtifactBlobReferenceV1Schema,
+    ArtifactSavedByV1Schema,
     ArtifactDocumentV1Schema,
     ArtifactRevisionV1Schema,
     CanvasArtifactRefV1Schema,

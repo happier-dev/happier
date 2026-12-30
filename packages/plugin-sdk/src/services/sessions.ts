@@ -601,6 +601,11 @@ export type SessionMediaPublishToolResultRequest = Readonly<{
 }>;
 export type SessionImagePixels = Readonly<{ width: number; height: number; rgba: Uint8Array }>;
 export interface SessionMediaService {
+    /** Read this Session's original, verified image bytes. */
+    readImageBytes?(
+        media: import('@happier-dev/protocol/sessions/media/imageReferenceV1').SessionImageReadReferenceV1,
+        options?: PluginCancellationOptions,
+    ): Promise<Uint8Array>;
     /** Read a verified capture or uploaded message image from the current Session as a small RGBA preview. */
     readImagePixels?(
         media: import('@happier-dev/protocol/sessions/media/imageReferenceV1').SessionImageReadReferenceV1,

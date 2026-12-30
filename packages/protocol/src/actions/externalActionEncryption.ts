@@ -69,6 +69,7 @@ import {
   projectExternalActionGitHubAppCloneSelectionV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionV1,
+  projectExternalActionDesignBuildArtifactIdV1,
   projectExternalActionReviewCommentPublicationSelectionV1,
   type ExternalActionRequestEnvelopeV2, type ExternalActionResponseEnvelopeV2, type ExternalActionTargetV1,
   type PreparedExternalActionResponseEnvelope,
@@ -333,6 +334,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
   const sessionBatchOperands = projectExternalActionSessionBatchOperandsV1(payload.actionId, payload.input);
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
+  const designBuildArtifactId = projectExternalActionDesignBuildArtifactIdV1(contributedAction, payload.input);
   const reviewCommentPublicationSelection = 'credentialId' in params.binding
     ? projectExternalActionReviewCommentPublicationSelectionV1(payload.actionId, payload.input) : undefined;
   const machineRuntimeDemand = params.projectMachineRuntimeDemand(payload.actionId, payload.input, payload.target);
@@ -363,6 +365,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}),
     ...(params.invocationKeys ? { invocationKeys: params.invocationKeys } : {}),
     ...(contributedAction ? { contributedAction } : {}),
+    ...(designBuildArtifactId === undefined ? {} : { designBuildArtifactId }),
     ...(reviewCommentPublicationSelection ? { reviewCommentPublicationSelection } : {}),
     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
     ...(deploymentLinkEnvironmentId === undefined ? {} : { deploymentLinkEnvironmentId }),
@@ -448,8 +451,9 @@ export function openExternalActionRequestV2(params: Readonly<{
       return limitedApiTokenSignedBytes({ ...decoded.data, limitedApiToken });
     })) return refused();
     phase = 'contributed_action_admission';
-    if (!sameStrictJsonValue(projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input),
-      envelope.contributedAction)) return refused();
+    const contributedAction = projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input);
+    if (!sameStrictJsonValue(contributedAction, envelope.contributedAction)
+      || projectExternalActionDesignBuildArtifactIdV1(contributedAction, decoded.data.input) !== envelope.designBuildArtifactId) return refused();
     if (envelope.reviewCommentPublicationSelection !== undefined && envelope.reviewCommentPublicationSelection
       !== projectExternalActionReviewCommentPublicationSelectionV1(decoded.data.actionId, decoded.data.input)) return refused();
     phase = 'external_session_cloud_binding';

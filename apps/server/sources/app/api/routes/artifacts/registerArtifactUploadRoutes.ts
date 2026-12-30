@@ -19,6 +19,7 @@ import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeat
 import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
 import { decideArtifactEditProposalHttp } from './artifactEditProposalRoutes';
 import type { Fastify } from '../../types';
+import { registerArtifactDesignBuildUpload } from './registerArtifactDesignBuildUpload';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 type ArtifactUploadHttpResult = Readonly<{ statusCode: number; body: unknown }>;
@@ -60,6 +61,7 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
         const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes: config.chunkSizeBytes });
         scoped.addHook('onClose', async () => { await store.dispose(); });
         scoped.addContentTypeParser(ARTIFACT_UPLOAD_CONTENT_TYPE_V1, (_request, payload, done) => done(null, payload));
+        registerArtifactDesignBuildUpload(scoped, { config, store, lifecycle });
         scoped.post(ARTIFACT_UPLOAD_PATH_V1, { preHandler: scoped.authenticate }, async (request, reply) => {
             let uploadId: string | null = null;
             let releaseUpload: (() => void) | undefined;

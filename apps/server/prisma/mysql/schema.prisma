@@ -4697,6 +4697,7 @@ model Artifact {
     signedInLink ArtifactSignedInLink?
     templateAcceptedVersions ArtifactTemplateAcceptedVersion[]
     revisions ArtifactRevision[]
+    designBuilds ArtifactDesignBuild[]
     blobs ArtifactBlob[]
     grants ArtifactGrant[]
     keyEnvelopes ArtifactKeyEnvelope[]
@@ -5070,6 +5071,22 @@ model ArtifactRevision {
 
     @@id([artifactId, bodyVersion])
     @@index([bodyWrittenBy])
+}
+
+/// Retained comparison evidence belongs to the Design Artifact and outlives its revisions.
+model ArtifactDesignBuild {
+    artifactId String
+    number Int
+    requestId String
+    manifest Bytes @db.LongBlob
+    blobIds Json
+    storedSizeBytes BigInt
+    createdAt DateTime @default(now())
+    deletedAt DateTime?
+    artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+
+    @@id([artifactId, number])
+    @@unique([artifactId, requestId])
 }
 
 // Sensitive file metadata stays in the ordinary Artifact body envelope.

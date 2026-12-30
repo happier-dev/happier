@@ -22,6 +22,8 @@ import { TeamCredentialConnectedServiceDirectMaterialUseV1Schema } from '../team
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
 import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1, ReviewCommentPublicationPlanV1Schema } from '../reviews/comments/actions.js';
+import { CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
 import { digestReviewCommentPublicationSelectionV1 } from '../reviews/comments/publicationTransport.js';
 import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
@@ -1187,6 +1189,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   target: z.optional(ExternalActionTargetV1Schema),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
   contributedAction: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+  /** Public destination of Save Build. The opener checks it against the sealed Action input. */
+  designBuildArtifactId: z.optional(CanvasDesignIdV1Schema),
   reviewCommentPublicationSelection: z.optional(ExternalActionReviewCommentPublicationSelectionV1Schema),
   payload: z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1), maxCodeUnits(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2)) }),
   managedCreationCodec: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
@@ -1509,6 +1513,34 @@ export function projectExternalActionContributedActionEnvelopeV1(input: Readonly
     throw new TypeError('Mismatched contributed Action admission');
   }
   return contributed;
+}
+
+const ExternalActionDesignBuildDestinationV1Schema = lazyZodSchema(() => z.looseObject({
+  input: z.looseObject({ designArtifactRef: z.looseObject({ artifactId: CanvasDesignIdV1Schema }) }),
+}));
+
+function isDesignBuildSaveAction(action: PluginContributionIdentityV1 | undefined): boolean {
+  return action !== undefined
+    && formatQualifiedPluginActionId(action) === formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1);
+}
+
+export function projectExternalActionDesignBuildArtifactIdV1(
+  action: PluginContributionIdentityV1 | undefined, invocationInput: unknown,
+): string | undefined {
+  return isDesignBuildSaveAction(action)
+    ? ExternalActionDesignBuildDestinationV1Schema.parse(invocationInput).input.designArtifactRef.artifactId : undefined;
+}
+
+/** Plain requests supply the actual Action input. Sealed requests carry its public destination. */
+export function projectExternalActionDesignBuildEnvelopeArtifactIdV1(input: Readonly<{
+  actionId: string;
+  envelope: ExternalActionRequestEnvelope;
+}>): string | undefined {
+  const action = projectExternalActionContributedActionEnvelopeV1(input);
+  if (input.envelope.v === 1) return projectExternalActionDesignBuildArtifactIdV1(action, input.envelope.input);
+  if (isDesignBuildSaveAction(action)) return CanvasDesignIdV1Schema.parse(input.envelope.designBuildArtifactId);
+  if (input.envelope.designBuildArtifactId !== undefined) throw new TypeError('Unexpected Save Build destination');
+  return undefined;
 }
 
 const QuietReportHomeReadAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -2002,6 +2034,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     actionId: ExternalActionActionIdV1Schema,
     /** Home-derived admitted contributed Action identity when `actionId === 'action.invoke'`. */
     contributedActionId: z.optional(QualifiedPluginActionIdSchema),
+    /** Home-bound destination of the admitted Save Build Action. */
+    designBuildArtifactId: z.optional(CanvasDesignIdV1Schema),
     /** Non-content commitment to the forge invocation's selected Review comment revisions. */
     reviewCommentPublicationSelection: z.optional(ExternalActionReviewCommentPublicationSelectionV1Schema),
     /** Home-bound immediate Account plugin caller of a Session-origin contributed child (its envelope's clientPluginAction). */

@@ -1,6 +1,7 @@
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
 import { PluginActionWidgetMetricV1Schema } from '../../widgets/pluginActionWidgetMetricV1.js';
 import { deriveActionInputHints } from '../../actions/schemaInputHints.js';
+import { matchesConfidentialInputPath, readActionSecretInputPaths } from '../../actions/actionInputHintsRuntime.js';
 export { PluginActionInvocationBindingV1Schema, type PluginActionInvocationBindingV1 } from './invocationBindingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -225,13 +226,17 @@ export const PLUGIN_ACTION_CONFIRMATION_PRESENTATION_LIMITS_V2 = Object.freeze({
   bodyUtf16Units: 4_096,
 });
 
+function createPluginActionConfirmationLocalizedTextSchema(maxUtf16Units: number) {
+  return z.strictObject({
+    key: z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
+    fallback: z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
+  });
+}
+
 function createPluginActionConfirmationPresentationTextSchema(maxUtf16Units: number) {
   return z.union([
     z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
-    z.strictObject({
-      key: z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
-      fallback: z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
-    }),
+    createPluginActionConfirmationLocalizedTextSchema(maxUtf16Units),
   ]);
 }
 
@@ -262,6 +267,11 @@ export type PluginActionConfirmationInputFieldV2 = z.infer<typeof PluginActionCo
 
 const confirmationPresentationShape = {
   title: PluginActionConfirmationTitleV2Schema,
+  /** A localized title using {number} from one visible numeric input. */
+  numberedTitle: z.optional(z.strictObject({
+    path: ActionInputPathSchema,
+    text: createPluginActionConfirmationLocalizedTextSchema(PLUGIN_ACTION_CONFIRMATION_PRESENTATION_LIMITS_V2.titleUtf16Units),
+  })),
   body: z.optional(PluginActionConfirmationBodyV2Schema),
   confirmLabel: z.optional(PluginActionConfirmationTitleV2Schema),
   inputFields: z.optional(z.array(PluginActionConfirmationInputFieldV2Schema)),
@@ -579,8 +589,27 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
       });
     });
   };
+  const checkNumberedTitle = (
+    title: PluginActionConfirmationV2['numberedTitle'], prefix: readonly string[],
+  ) => {
+    if (!title) return;
+    const inputLeaves = traversableInputSchema && resolveDeclaredInputLeaves(traversableInputSchema, title.path);
+    const segments = title.path.split('.');
+    const confidential = readActionSecretInputPaths(value, undefined, { includeInactive: true }).some(secret => {
+      const pattern = secret.split('.');
+      return segments.some((_segment, index) => matchesConfidentialInputPath(pattern, segments.slice(0, index + 1)));
+    });
+    if (inputLeaves?.every(leaf => leaf.type === 'integer' || leaf.type === 'number') && !confidential) return;
+    ctx.addIssue({
+      code: 'custom',
+      path: [...prefix, 'numberedTitle', 'path'],
+      message: 'A numbered confirmation title must reference a visible numeric input.',
+    });
+  };
   checkConfirmationFields(value.confirmation?.inputFields, ['confirmation']);
   checkConfirmationFields(value.confirmation?.variant?.inputFields, ['confirmation', 'variant']);
+  checkNumberedTitle(value.confirmation?.numberedTitle, ['confirmation']);
+  checkNumberedTitle(value.confirmation?.variant?.numberedTitle, ['confirmation', 'variant']);
   if (purposeBindings.length > 0 && !traversableInputSchema) {
     ctx.addIssue({
       code: "custom",

@@ -36,8 +36,9 @@ import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '../s
 import { StoredApprovalRequestSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema, type StoredApprovalRequestV2, type ApprovalExecutionOriginV1, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
-import { evaluateInputPredicate, InputPathSchema } from '../inputs/inputPredicates.js';
+import { evaluateInputPredicate, InputPathSchema, readInputPath } from '../inputs/inputPredicates.js';
 import type { PluginActionConfirmationV2 } from '../plugins/actions/v2.js';
+import type { PluginLocalizedStringV2 } from '../plugins/contributions/publicTypes.js';
 import { resolvePluginLocalizedStringV2Text } from '../plugins/contributions/publicTypes.js';
 import { requiresLiveApprovalInput } from './specs/definition.js';
 import { findActionSpec, getActionSpec, type ActionSpec, type ApprovalPresentationContext } from './actionSpecs.js';
@@ -2165,9 +2166,16 @@ type TargetActionApprovalInputField = NonNullable<TargetActionApprovalRequestV1[
 export function resolveTargetActionConfirmationPresentation(
   confirmation: PluginActionConfirmationV2 | undefined,
   projection: ReturnType<typeof projectTargetActionApprovalInput>,
-): Pick<PluginActionConfirmationV2, 'title' | 'body' | 'confirmLabel' | 'inputFields'> | undefined {
+): (Omit<Pick<PluginActionConfirmationV2, 'title' | 'body' | 'confirmLabel' | 'inputFields'>, 'title'>
+  & { title: PluginLocalizedStringV2 }) | undefined {
   const variant = confirmation?.variant;
-  return variant && projection && evaluateInputPredicate(variant.when, projection.input) ? variant : confirmation;
+  const presentation = variant && projection && evaluateInputPredicate(variant.when, projection.input) ? variant : confirmation;
+  const numberedTitle = presentation?.numberedTitle;
+  if (!numberedTitle || !projection) return presentation;
+  const number = readInputPath(projection.input, numberedTitle.path);
+  if (typeof number !== 'number') return presentation;
+  const title = { ...numberedTitle.text, params: { number } };
+  return { ...presentation, title };
 }
 
 /** Declared operands shared by immediate confirmations and retained target Action reviews. */

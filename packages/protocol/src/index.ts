@@ -9822,6 +9822,7 @@ export * from './artifacts/artifactPassageV1.js';
 export * from './artifacts/artifactCollaborationActionsV1.js';
 export * from './artifacts/artifactCollaborationActionIdsV1.js';
 export * from './artifacts/artifactBinaryV1.js';
+export * from './artifacts/artifactDesignBuildV1.js';
 export * from './storage/binaryBlobV1.js';
 export * from './transfers/attachments/attachmentPayloadV1.js';
 export * from './transfers/attachments/attachmentLimitsV1.js';

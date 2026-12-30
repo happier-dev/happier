@@ -8,6 +8,7 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { StoredJsonContentEnvelopeSchema, isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
@@ -166,8 +167,11 @@ export function storePlainArtifactDbBytes(params: PlainArtifactDbWrite): Uint8Ar
 }
 
 function sealPlainArtifactDbBytes(params: PlainArtifactDbWrite): Uint8Array<ArrayBuffer> {
-    const plaintext = UTF8_DECODER.decode(params.content);
-    const ciphertext = encryptString(artifactStoragePath(params, params.artifactId, params.field), plaintext);
+    return sealArtifactDbBytes(artifactStoragePath(params, params.artifactId, params.field), params.content);
+}
+
+function sealArtifactDbBytes(path: string[], content: Uint8Array): Uint8Array<ArrayBuffer> {
+    const ciphertext = encryptString(path, UTF8_DECODER.decode(content));
     const wrapper = JSON.stringify({
         t: "sealed_v1",
         c: privacyKit.encodeBase64(copyBytes(ciphertext)),
@@ -193,20 +197,48 @@ export function readArtifactStoredContentBytes(params: ArtifactStorageOwner & Re
     }
 
     try {
-        const wrapper = ArtifactDbSealedContentV1Schema.safeParse(
-            JSON.parse(UTF8_DECODER.decode(params.content)),
-        );
-        if (!wrapper.success) return null;
-
-        const ciphertext = privacyKit.decodeBase64(wrapper.data.c);
-        const plaintext = decryptString(
-            artifactStoragePath(params, params.artifactId, params.field),
-            copyBytes(ciphertext),
-        );
-        const opened = UTF8_ENCODER.encode(plaintext);
-        return isPlainStoredContent(opened) ? opened : null;
+        const opened = openArtifactDbSealedBytes(artifactStoragePath(params, params.artifactId, params.field),
+            JSON.parse(UTF8_DECODER.decode(params.content)));
+        return opened && isPlainStoredContent(opened) ? opened : null;
     } catch (error) {
         return error instanceof ServerSealingKeyUnavailableError ? 'storage_key_unavailable' : null;
+    }
+}
+
+function openArtifactDbSealedBytes(path: string[], parsed: unknown): Uint8Array<ArrayBuffer> | null {
+    const wrapper = ArtifactDbSealedContentV1Schema.safeParse(parsed);
+    return wrapper.success ? UTF8_ENCODER.encode(decryptString(path, copyBytes(privacyKit.decodeBase64(wrapper.data.c)))) : null;
+}
+
+type ArtifactDesignBuildManifestScope = ArtifactStorageOwner & Readonly<{
+    artifactId: string; number: number; mode: EffectiveAccountEncryptionMode;
+}>;
+
+export function storeArtifactDesignBuildManifest(params: ArtifactDesignBuildManifestScope & Readonly<{
+    manifest: StoredJsonContentEnvelope;
+}>): Uint8Array<ArrayBuffer> | null {
+    if (!isStoredJsonContentEnvelopeModeCompatible(params.mode, params.manifest)) return null;
+    const bytes = UTF8_ENCODER.encode(JSON.stringify(params.manifest));
+    if (params.mode !== 'plain' || readEncryptionFeatureEnv(process.env).plainAccountArtifactsAtRest === 'none') return bytes;
+    return sealArtifactDbBytes(artifactStoragePath(params, params.artifactId, 'design-build', String(params.number)), bytes);
+}
+
+export function openArtifactDesignBuildManifest(params: ArtifactDesignBuildManifestScope & Readonly<{
+    content: Uint8Array;
+}>): StoredJsonContentEnvelope | null {
+    try {
+        let json: unknown = JSON.parse(UTF8_DECODER.decode(params.content));
+        let manifest = StoredJsonContentEnvelopeSchema.safeParse(json);
+        if (!manifest.success && params.mode === 'plain') {
+            const path = artifactStoragePath(params, params.artifactId, 'design-build', String(params.number));
+            const opened = openArtifactDbSealedBytes(path, json);
+            if (!opened) return null;
+            json = JSON.parse(UTF8_DECODER.decode(opened));
+            manifest = StoredJsonContentEnvelopeSchema.safeParse(json);
+        }
+        return manifest.success && isStoredJsonContentEnvelopeModeCompatible(params.mode, manifest.data) ? manifest.data : null;
+    } catch {
+        return null;
     }
 }
 

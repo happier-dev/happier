@@ -149,11 +149,19 @@ describe("Account erasure resource census cost", () => {
         onDbClientQuery(client, event => statements.push(event.query));
         const originalTransaction = db.$transaction;
         const removeFile = vi.spyOn(blobFiles, "deletePublicFile").mockRejectedValue(new Error("Storage unavailable"));
+        const removeArtifactFile = vi.spyOn(blobFiles, "deletePrivateFile").mockRejectedValue(new Error("Private storage unavailable"));
         const removePetAsset = vi.spyOn(blobFiles.accountPetPrivateFiles, "deletePrivateFile").mockResolvedValue();
         try {
             const accountId = "pending-erasure-coverage";
             await db.account.create({ data: { id: accountId, encryptionMode: "plain" } });
             await db.uploadedFile.create({ data: { accountId, path: "erasure-coverage-file" } });
+            const design = await db.artifact.create({ data: { id: "coverage-design", accountId,
+                header: Buffer.from([1]), body: Buffer.from([1]), dataEncryptionKey: Buffer.from([1]),
+                blobs: { create: { id: "coverage-design-picture", storageKey: "coverage/design-picture.png",
+                    encryptionMode: "plain", storedSizeBytes: 1n } },
+                designBuilds: { create: { number: 1, requestId: "coverage-build", manifest: Buffer.from([1]),
+                    blobIds: ["coverage-design-picture"], storedSizeBytes: 1n } },
+            } });
             const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
             const session = await db.session.create({
                 data: { accountId, tag: "coverage-session", encryptionMode: "plain", metadata: "{}" },
@@ -180,6 +188,8 @@ describe("Account erasure resource census cost", () => {
                 return Reflect.apply(client.$transaction, client, args);
             } });
             expect(await deleteAccountForErasure({ accountId })).toEqual({ status: "disabled_pending_completion" });
+            expect(await db.artifact.findUnique({ where: { id: design.id } })).not.toBeNull();
+            expect(await db.artifactDesignBuild.count({ where: { artifactId: design.id } })).toBe(0);
             const written = new Set(statements.flatMap(query => {
                 const table = /^(?:DELETE FROM|UPDATE) ["`]?(?:main["`]?\.)?["`]?([^"` ]+)["`]? /i.exec(query)?.[1];
                 return table ? [table] : [];
@@ -196,6 +206,7 @@ describe("Account erasure resource census cost", () => {
         } finally {
             db.$transaction = originalTransaction;
             removePetAsset.mockRestore();
+            removeArtifactFile.mockRestore();
             removeFile.mockRestore();
             await client.$disconnect();
             await harness.close();

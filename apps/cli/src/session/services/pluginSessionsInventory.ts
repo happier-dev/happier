@@ -649,36 +649,39 @@ export function createPluginSessionsInventory(
         return await (mcp ?? unavailableMcp).elicit(request, options);
       },
     });
+    const readImageBytes = (async (media, options) => {
+      const invalid = () => pluginError('plugin_session_media_unavailable', 'The image is unavailable in this Session');
+      const parsed = SessionImageReadReferenceV1Schema.safeParse(media);
+      if (!parsed.success) throw invalid();
+      const selected = parsed.data;
+      if (('message' in selected ? selected.message.sessionId : selected.file?.sessionId) !== sessionId) throw invalid();
+      const signal = options?.signal;
+      // The authorizing read already opened this Session's presentation metadata, with its recovery history.
+      const { credentials, metadata, raw, crypto } = await readAuthorizedSession(sessionId, 'read', signal);
+      if (typeof metadata?.path !== 'string') throw invalid();
+      const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
+        if (!crypto) throw invalid();
+        const reference = selected.message;
+        const admitted = await resolveServerMessageActionReferenceV1({ token: credentials.token, reference, signal });
+        if (admitted.status !== 'available') throw invalid();
+        const row = await readCurrentMessageActionReferenceRowV1({ credentials, token: credentials.token,
+          reference, durableMessage: admitted.message, openedSession: { sessionId: raw.id, crypto }, signal });
+        return row?.observedRevision === reference.observedRevision
+          ? messageAttachmentToStructuredImageInput(row.decryptedContent, selected.attachmentId) : undefined;
+      }) : sessionMediaToStructuredImageInput(selected);
+      if (!image) throw invalid();
+      const verified = await verifySessionStructuredImageInput({ cwd: metadata.path, sessionId, image,
+        maxBytes: configuration.filesUploadMaxFileBytes });
+      if (verified.status !== 'verified') throw invalid();
+      assertNotAborted(options?.signal);
+      assertGenerationCurrent();
+      return verified.bytes;
+    }) satisfies NonNullable<SessionHandle['media']['readImageBytes']>;
     const guardedMedia: SessionHandle['media'] = Object.freeze({
       ...(sessionId === params.currentSessionId ? {
-        async readImagePixels(
-          media: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[0],
-          options?: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[1],
-        ) {
-          const invalid = () => pluginError('plugin_session_media_unavailable', 'The image is unavailable in this Session');
-          const parsed = SessionImageReadReferenceV1Schema.safeParse(media);
-          if (!parsed.success) throw invalid();
-          const selected = parsed.data;
-          if (('message' in selected ? selected.message.sessionId : selected.file?.sessionId) !== sessionId) throw invalid();
-          const signal = options?.signal;
-          // The authorizing read already opened this Session's presentation metadata, with its recovery history.
-          const { credentials, metadata, raw, crypto } = await readAuthorizedSession(sessionId, 'read', signal);
-          if (typeof metadata?.path !== 'string') throw invalid();
-          const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
-            if (!crypto) throw invalid();
-            const reference = selected.message;
-            const admitted = await resolveServerMessageActionReferenceV1({ token: credentials.token, reference, signal });
-            if (admitted.status !== 'available') throw invalid();
-            const row = await readCurrentMessageActionReferenceRowV1({ credentials, token: credentials.token,
-              reference, durableMessage: admitted.message, openedSession: { sessionId: raw.id, crypto }, signal });
-            return row?.observedRevision === reference.observedRevision
-              ? messageAttachmentToStructuredImageInput(row.decryptedContent, selected.attachmentId) : undefined;
-          }) : sessionMediaToStructuredImageInput(selected);
-          if (!image) throw invalid();
-          const verified = await verifySessionStructuredImageInput({ cwd: metadata.path, sessionId, image,
-            maxBytes: configuration.filesUploadMaxFileBytes });
-          if (verified.status !== 'verified') throw invalid();
-          const pixels = await decodeSessionMediaImagePixels(verified.bytes);
+        readImageBytes,
+        async readImagePixels(media: Parameters<typeof readImageBytes>[0], options?: Parameters<typeof readImageBytes>[1]) {
+          const pixels = await decodeSessionMediaImagePixels(await readImageBytes(media, options));
           assertNotAborted(options?.signal);
           assertGenerationCurrent();
           return pixels;

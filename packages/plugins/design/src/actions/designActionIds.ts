@@ -1,4 +1,6 @@
-export const DESIGN_PLUGIN_ID = 'happier.design';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
+
+export const DESIGN_PLUGIN_ID = DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId;
 export const DESIGN_PLUGIN_VERSION = '0.0.0';
 export const DESIGN_HOME_ID = 'design-home';
 export const DESIGN_BLOCK_ACTION_IDS = {
@@ -22,6 +24,7 @@ export const DESIGN_ACTION_IDS = {
     mixApply: 'mix/apply', mixHandoff: 'mix/handoff',
     commentsList: 'comments/list', commentsReply: 'comments/reply', commentsAskAgent: 'comments/ask-agent',
     proposalsCreate: 'proposals/create', proposalsDecide: 'proposals/decide',
+    builtSave: DESIGN_BUILD_SAVE_ACTION_REF_V1.localId, builtList: 'built/list', builtRead: 'built/read', builtDelete: 'built/delete',
     previewPublish: 'preview/publish', previewList: 'preview/list', previewFreeze: 'preview/freeze',
     assetsImport: 'assets/import', assetsAdd: 'assets/add', assetsRemoveBackground: 'assets/remove-background', fontsAdd: 'fonts/add',
     assetsImportRepoFolder: 'assets/import-repo-folder',

@@ -23,6 +23,7 @@ import type { HttpService } from '../services/io.js';
 import type { MachineConnectorSecretsService, SecretsService } from '../secrets.js';
 import type { ConnectedAccountsService } from '../connectedAccounts.js';
 import type { MachineProvisionersService } from '../services/machineProvisioners.js';
+import type { ArtifactDesignBuildsService } from '../services/artifactDesignBuilds.js';
 
 import type { PluginActionReadObserver as RegistrationActionReadObserver } from '@happier-dev/cli-common/plugins/registration/contracts';
 export type { PluginActionReadInvalidation } from '@happier-dev/cli-common/plugins/registration/contracts';
@@ -106,6 +107,8 @@ export type PluginAccountActionContext = Readonly<{
     /** Present only when this invocation has ordinary client authoring capability. */
     ui?: PluginClientActionUi;
     services: Readonly<{
+        /** Artifact history opened or saved by the invoking Account's keyholding host. */
+        designBuilds?: ArtifactDesignBuildsService;
         /** The invoking Account's admitted Home media service; never the Machine owner's. */
         homeMedia?: HomeMediaService;
         /** The present person's keyholding Artifact host settles the committed proposal. */

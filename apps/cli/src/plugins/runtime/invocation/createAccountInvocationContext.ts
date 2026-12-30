@@ -7,7 +7,8 @@ import { PLUGIN_ACCOUNT_STORAGE_UNAVAILABLE_CODE } from '../context/storage';
 export function createAccountInvocationContext(context: Pick<PluginInvocationContext,
     'plugin' | 'contribution' | 'surface' | 'invokedAtMs' | 'signal' | 'requestId' | 'caller' | 'sessionTargetsV1' | 'services'>,
     accountScope?: PluginAccountActionContext['accountScope'],
-    decideCanvasEditProposal?: PluginAccountActionContext['services']['decideCanvasEditProposal']): PluginAccountActionContext {
+    decideCanvasEditProposal?: PluginAccountActionContext['services']['decideCanvasEditProposal'],
+    designBuilds?: PluginAccountActionContext['services']['designBuilds']): PluginAccountActionContext {
     return Object.freeze({
         plugin: context.plugin, contribution: context.contribution, surface: context.surface,
         invokedAtMs: context.invokedAtMs, signal: context.signal,
@@ -34,6 +35,7 @@ export function createAccountInvocationContext(context: Pick<PluginInvocationCon
             targetedContributions: context.services.targetedContributions,
             settings: createPluginAccountActionSettingsService(context.services.settings),
             ...(decideCanvasEditProposal ? { decideCanvasEditProposal } : {}),
+            ...(designBuilds ? { designBuilds } : {}),
         }),
     }) satisfies PluginAccountActionContext;
 }

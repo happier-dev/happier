@@ -8,6 +8,16 @@ import {
     EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
+/** Restore the shared proof frame from a request body or a streaming upload's metadata. */
+export function restoreExternalActionHttpRequestBody(request: FastifyRequest, value: unknown, read = false): boolean {
+    const decoded = decodeExternalActionHttpBodyV1(value);
+    if (decoded === null || (read && decoded.body !== undefined)
+        || EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.some(header => request.headers[header] !== undefined)) return false;
+    Object.assign(request.headers, decoded.headers);
+    request.body = decoded.body;
+    return true;
+}
+
 /** Restore the logical signed request before its existing schema and authentication. */
 export function enableExternalActionHttpBody(app: Fastify): (request: FastifyRequest) => unknown {
     // Fastify substitutes null for an absent body when it runs a schema.
@@ -53,19 +63,12 @@ export function enableExternalActionHttpBody(app: Fastify): (request: FastifyReq
             return;
         }
         const isRead = marker === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1;
-        if ((marker !== 'v1' && !isRead)
-            || (isRead && request.method !== 'POST')
-            || EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.some(header => request.headers[header] !== undefined)) {
-            return reply.serializer(JSON.stringify).code(400).send({ error: 'invalid_request' });
-        }
-        const decoded = decodeExternalActionHttpBodyV1(request.body);
-        if (decoded === null || (isRead && decoded.body !== undefined)) {
+        if ((marker !== 'v1' && !isRead) || (isRead && request.method !== 'POST')
+            || !restoreExternalActionHttpRequestBody(request, request.body, isRead)) {
             return reply.serializer(JSON.stringify).code(400).send({ error: 'invalid_request' });
         }
         if (isRead) request.raw.method = 'GET';
-        Object.assign(request.headers, decoded.headers);
-        request.body = decoded.body;
-        if (decoded.body === undefined) absentSignedBodies.add(request);
+        if (request.body === undefined) absentSignedBodies.add(request);
     });
     return request => request.body === null && absentSignedBodies.has(request) ? undefined : request.body;
 }

@@ -8,6 +8,7 @@ import { createArtifactHttpMutation, updateArtifactHintsBatchHttpMutation, updat
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
+import { registerArtifactDesignBuildRoutes } from './registerArtifactDesignBuildRoutes';
 import { registerScheduledArtifactRecipientRoute } from './scheduledArtifactRecipient';
 import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactTeamResourceKindV1Schema, type ArtifactTeamResourceKindV1, ArtifactKindWriteBatchInputV1Schema,
     ArtifactKindWriteBatchResponseV1Schema, ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -263,6 +264,7 @@ export function artifactsRoutes(app: Fastify) {
     registerScheduledArtifactRecipientRoute(app);
     registerArtifactEditProposalRoutes(app);
     registerArtifactUploadRoutes(app);
+    registerArtifactDesignBuildRoutes(app);
     app.get('/v1/account/encryption/artifacts', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'artifacts') },

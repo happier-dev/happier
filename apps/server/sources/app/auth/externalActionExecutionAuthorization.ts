@@ -11,6 +11,8 @@ import { ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 } from '@happier-dev/protoc
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_UPGRADE_REQUIRED_REASON, PRESET_NEEDS_MANAGING_COMPUTER_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { readArtifactForCallerInTx, type ArtifactContentReadAdmission, type ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
@@ -7336,6 +7338,22 @@ export async function verifyExternalActionDomainExecutionRequest(
         if (isTargetRestrictedTokenBinding(verified.binding)) {
             refuseScopedTokenGrant(proof, 'target_not_granted');
             return null;
+        }
+    } else if (proof.method.toUpperCase() === 'POST' && proof.sessionRouteTarget
+        && typeof proof.routeInput === 'object' && proof.routeInput !== null && 'id' in proof.routeInput
+        && typeof proof.routeInput.id === 'string'
+        && proof.path === ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', encodeURIComponent(proof.routeInput.id))) {
+        const { binding, boundMachineSigned, effectActionId } = verified;
+        const admittedSessionId = binding.sessionActionOrigin?.caller.sessionId
+            ?? (binding.target.kind === 'session' ? binding.target.sessionId : undefined);
+        if (!boundMachineSigned || binding.restrictedTarget || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
+            || effectActionId !== binding.actionId
+            || binding.contributedActionId !== formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1)
+            || (admittedSessionId ? admittedSessionId !== proof.sessionRouteTarget.sessionId : verified.effectiveAuthority !== 'present_user')) {
+            return refuse('verification_purpose');
+        }
+        if (binding.designBuildArtifactId !== proof.routeInput.id) {
+            return refuse('original_target', { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
         }
     } else if (proof.path.split('?')[0] === AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1) {
         if (proof.path !== AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 || proof.method.toUpperCase() !== 'GET'

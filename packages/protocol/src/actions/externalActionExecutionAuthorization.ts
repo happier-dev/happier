@@ -52,6 +52,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionEnvelopeV1,
+  projectExternalActionDesignBuildEnvelopeArtifactIdV1,
   projectExternalActionReviewCommentPublicationEnvelopeSelectionV1,
   projectExternalActionSessionPluginChildV1,
   ExternalActionExecutionAuthorizationV1Schema,
@@ -111,6 +112,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       ? projectExternalActionReviewCommentPublicationEnvelopeSelectionV1(input) : undefined;
     return binding.actionId === input.actionId && binding.machineId === input.machineId
       && binding.contributedActionId === expectedContributedActionId
+      && binding.designBuildArtifactId === projectExternalActionDesignBuildEnvelopeArtifactIdV1(input)
       && binding.reviewCommentPublicationSelection === expectedPublicationSelection
       && sameStrictJsonValue(binding.sessionPluginChild, projectExternalActionSessionPluginChildV1({
         actionId: input.actionId, envelope: input.envelope, sessionActionOrigin: binding.sessionActionOrigin }))

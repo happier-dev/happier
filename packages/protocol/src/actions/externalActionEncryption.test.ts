@@ -3,6 +3,7 @@ import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
 import { HELPER_QUIET_REPORT_SETTING_ANCHOR } from './settingsDeclarationGetInputV1.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
 import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '../reviews/comments/actions.js';
 import { describe, expect, it } from 'vitest';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
@@ -54,6 +55,23 @@ const binding = {
 const randomBytes = (length: number) => new Uint8Array(length).fill(2);
 
 describe('whole external Action encryption', () => {
+  it('authenticates the public Save Build destination against the sealed input', () => {
+    const { credentialId: _credentialId, ...root } = binding;
+    const options = { binding: { ...root, actionId: 'action.invoke', authentication: { kind: 'account', tokenEpoch: 1 } } as const,
+      material, randomBytes, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const input = {
+      action: DESIGN_BUILD_SAVE_ACTION_REF_V1,
+      input: { designArtifactRef: { artifactId: 'design-a', serverId: binding.serverIdentityId }, note: 'Private build note' },
+    };
+    const request = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy });
+    expect(request).toHaveProperty('designBuildArtifactId', 'design-a');
+    expect(JSON.stringify(request)).not.toContain('Private build note');
+    expect(openExternalActionRequestV2({ ...options, envelope: request })).toEqual({ input });
+    expect(openExternalActionRequestV2({ ...options, envelope: { ...request, designBuildArtifactId: 'design-b' } })).toBeNull();
+    const { designBuildArtifactId: _artifactId, ...missing } = { ...request, designBuildArtifactId: 'design-a' };
+    expect(openExternalActionRequestV2({ ...options, envelope: missing })).toBeNull();
+  });
+
   it('binds selected Review comments to token roots while preserving signed-in Account roots', () => {
     const forge = FORGE_REVIEW_PUBLICATION_ACTIONS_V1.github;
     const options = { binding: { ...binding, actionId: 'action.invoke' }, material, randomBytes,

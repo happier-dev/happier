@@ -519,12 +519,16 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         description?: string;
         invokingUi?: true;
         settings?: boolean;
+        hostAccess?: DesignAccountAction['hostAccess'];
+        scopes?: DesignAccountAction['scopes'];
+        sessionTarget?: DesignAccountAction['sessionTarget'];
         returnsContent?: DesignAccountAction['returnsContent'];
         personOnly?: boolean;
+        destructive?: true;
         surfaces?: DesignAccountAction['surfaces'];
         confirmation?: DesignAccountAction['confirmation'];
         checkoutDestination?: 'ref' | 'target';
-        editsRefArtifact?: true;
+        editsRefArtifact?: true | 'designArtifactRef';
         /** When a write changes the Account. By default, always except for a repository Design in `ref`. */
         changesAccount?: DesignAccountAction['changesAccount'];
         /** The facts the usual question shows; the rest of the input stays in its details. */
@@ -543,8 +547,10 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         title,
         ...(options.description ? { description: options.description } : {}),
         execution: options.invokingUi ? { ...accountExecution, invokingUi: true } : accountExecution,
-        scopes: ['global'], readOnly: !write,
-        dangerLevel: write ? 'writesRemote' : 'safe',
+        scopes: options.scopes ?? ['global'], readOnly: !write,
+        ...(options.sessionTarget ? { sessionTarget: options.sessionTarget } : {}),
+        ...(options.destructive ? { dangerLevel: 'destructive', irreversible: true }
+            : { dangerLevel: write ? 'writesRemote' : 'safe' }),
         ...(write ? { changesAccount: options.changesAccount ?? designChangesAccount } : {}),
         ...(!write ? { returnsContent: options.returnsContent ?? 'none' } : {}),
         ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
@@ -557,12 +563,13 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
                 ...(options.confirmationFields ? { inputFields: options.confirmationFields } : {}),
                 ...(checkoutConfirmation ? { variant: { ...checkoutConfirmation, when: { op: 'eq', path: 'ref.kind', value: 'repo' } } } : {}),
             }) } : {}),
-        ...(options.editsRefArtifact ? { approvalScope: { kind: 'artifact' as const, field: 'ref' } } : {}),
+        ...(options.editsRefArtifact ? { approvalScope: { kind: 'artifact' as const, field: options.editsRefArtifact === true ? 'ref' : options.editsRefArtifact } } : {}),
         ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
         ...(options.personOnly ? { personOnly: true as const } : {}),
-        ...(write && !options.personOnly
+        ...(write && !options.personOnly && !options.destructive
             ? { confirmationWhen: { presentUserUi: false } } : {}),
-        ...(options.settings ? { hostAccess: [accountStorageId] } : {}),
+        ...(options.hostAccess || options.settings
+            ? { hostAccess: [...(options.hostAccess ?? []), ...(options.settings ? [accountStorageId] : [])] } : {}),
         inputSchema: designActionJsonSchema(input),
         run(value: JsonValue, context: PluginAccountActionContext) {
             const parsed = z.safeParse(input, value);

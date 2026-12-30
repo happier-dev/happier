@@ -2,22 +2,43 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod/v4';
+import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
+
+import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, decodeBinaryUploadMetadataV1 } from '@happier-dev/transfers';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { observeSessionSocketEvents } from '../../../../apps/cli/src/session/transport/socket/sessionSocketAgentState';
+
+import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewInProgressV1Schema } from '@happier-dev/protocol/browser/control/v1';
-import { BrowserContextSnapshotInteractiveElementV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import { BrowserContextItemV1Schema, BrowserContextSnapshotInteractiveElementV1Schema, BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { DaemonBrowserRecordingStartResultV1Schema, DaemonBrowserRecordingStopResultV1Schema } from '@happier-dev/protocol/browser/recording/v1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import { deriveSessionBrowserProfileId } from '../../../../apps/cli/src/daemon/browser/profiles/store';
 import { readStoredSessionMediaMessageMeta } from '../../../../apps/ui/sources/sync/domains/session/media/sessionMediaMessageMeta';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startLedgerApp } from '../../src/testkit/ledgerApp';
+import type { RecordedHttpProxyRequest } from '../../src/testkit/httpRequestRecordingProxy';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
+import { bindSessionMcpAgent, settleReviewedSessionMcpAction, startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
+import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../../../plugins/design/src/actions/designActionIds';
+import { starterWork } from '../../../plugins/design/src/artifacts/designWorkCreation';
+import { DesignBuildManifestV1Schema } from '../../../plugins/design/src/artifacts/designBuildManifestV1';
+import { DesignWorkV1Schema } from '../../../plugins/design/src/artifacts/designWorkV1';
 
 type Home = Awaited<ReturnType<typeof startProjectDaemonFixture>>;
 type Owner = Awaited<ReturnType<Home['createAccount']>>;
@@ -66,7 +87,7 @@ async function openLedgerView(execute: Person, machine: Machine, sessionId: stri
       navigationGeneration: generation, requestedBy: 'user', requesterRef: { kind: 'user', id: sessionId },
       actionKind: kind, payload, timeoutMs: 15_000,
     }));
-    expect(execution, kind).toMatchObject({ status: 'succeeded', adapterKind: 'chromiumSidecar' });
+    expect(execution, execution.errorCode ? `${kind}: ${execution.errorCode}` : kind).toMatchObject({ status: 'succeeded', adapterKind: 'chromiumSidecar' });
     generation = execution.navigationGenerationAfter;
     return execution.resultSummary;
   }
@@ -202,4 +223,292 @@ describe('core e2e: browser automation and recording through a real managed Chro
       expect(bytes.subarray(4, 8).toString('ascii')).toBe('ftyp');
     });
   });
+});
+
+it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and lets a granted %s Account reopen both with the capture computer off', async (mode, { onTestFinished }) => {
+  const trace = (message: string) => process.stderr.write(`[Build journey ${mode}] ${message}\n`);
+  async function stage<T>(name: string, run: () => Promise<T>): Promise<T> {
+    trace(`begin ${name}`);
+    try {
+      const result = await run();
+      trace(`end ${name}`);
+      return result;
+    } catch (error) {
+      trace(`failed ${name}`);
+      throw error;
+    }
+  }
+  const isFramedBuild = ({ method, path, headers }: RecordedHttpProxyRequest) => method === 'POST'
+    && path === ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', path.split('/')[3] ?? '')
+    && headers['content-type'] === ARTIFACT_UPLOAD_CONTENT_TYPE_V1;
+  const isSigned = ({ body }: RecordedHttpProxyRequest) => {
+    const line = body?.text.split('\n', 1)[0];
+    if (!line) return false;
+    const frame = decodeExternalActionHttpBodyV1(decodeBinaryUploadMetadataV1(Buffer.from(line, 'utf8')));
+    return Boolean(frame?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]
+      && frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]);
+  };
+  const builtRun = createRunDirs({ runLabel: 'aaw-built-save' });
+  const testDir = builtRun.testDir('original-pictures');
+  const ledger = await startLedgerApp();
+  onTestFinished(() => ledger.stop());
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+    advertiseRequestObservationEndpoint: true,
+    requestObservation: {
+      captureRequestBody: isFramedBuild,
+      onRequestStart(request) {
+        if (isFramedBuild(request)) trace('begin framed Build upload at Home');
+      },
+      beforeForwardResponse(request) {
+        if (isFramedBuild(request)) trace(`end framed Build upload at Home (HTTP ${request.statusCode})`);
+      },
+    },
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode,
+      HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
+      HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
+    },
+  });
+  onTestFinished(() => home.stop());
+  const accountOptions = mode === 'plain' ? { encryptionMode: 'plain' as const } : {};
+  const owner = await home.createAccount('aaw-built-save-owner', accountOptions);
+  const reader = await home.createAccount('aaw-built-save-reader', accountOptions);
+  const vendor = await createIsolatedFakeClaudeControlShim({
+    testDir, scenario: 'session-mcp-tool', captureEnvironmentKeys: [], logFullStdin: false,
+  });
+  const ownerId = await fetchAccountId(home.server.baseUrl, owner.auth.token);
+  const entered = await home.enrollDaemon(owner, {
+    workspaceDir: ledger.projectDir, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath },
+  });
+  let captureMachine = entered;
+  if (mode === 'plain') {
+    const custodian = await home.createAccount('aaw-built-save-custodian', accountOptions);
+    const custodianId = await fetchAccountId(home.server.baseUrl, custodian.auth.token);
+    captureMachine = await home.enrollDaemon(custodian, {
+      workspaceDir: ledger.projectDir, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath },
+    });
+    await home.claimHomeOwner(custodian);
+    const team = await custodian.executeAsPerson('teams.create', {
+      v: 1, name: 'Ledger team', initialOwnerAccountId: custodianId, requestKey: randomUUID(),
+    });
+    if (!team.ok) throw new Error(`Creating the guest Team refused: ${team.errorCode}`);
+    const { id: teamId } = TeamSummaryV1Schema.parse(team.result);
+    expect(await custodian.executeAsPerson('teams.members.add', {
+      v: 1, teamId, accountId: ownerId, role: 'member', historyAccess: 'all_existing',
+    })).toMatchObject({ ok: true });
+    expect(await custodian.executeAsPerson('machines.access.grant.set', {
+      // Design's Session MCP Actions use the existing action.invoke Manage policy.
+      ...captureMachine.target, level: 'admin', accessClass: 'full', principal: { kind: 'account', accountId: ownerId },
+    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+  }
+  // A headless App needs the requester's answer to the first-use disclosure on the custodian's computer.
+  const restoreFirstUse = mode === 'plain' ? installPersonFirstUseAnswerBoundary() : undefined;
+  const startSession = () => home.assertKnownGoodSessionControl(owner, captureMachine, {
+    surface: 'person', permissionMode: 'default',
+  });
+  const [{ sessionId }, other] = await (async () => {
+    try {
+      const primary = await stage('start requester Session on capture computer', startSession);
+      const foreign = await stage('start separate Session on capture computer', startSession);
+      return [primary, foreign] as const;
+    } finally {
+      restoreFirstUse?.();
+    }
+  })();
+  const reopened = await home.enrollDaemon(reader);
+  async function design(machine: Machine, localId: string, input: unknown, targetMachine?: Machine) {
+    const qualified = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId });
+    const actionId = targetMachine ? 'action.invoke' : qualified;
+    const payload = targetMachine ? { action: { pluginId: DESIGN_PLUGIN_ID, localId }, input } : input;
+    const output = await runCliJson({
+      testDir, cliHomeDir: machine.homeDir, serverUrl: home.server.baseUrl, webappUrl: home.server.baseUrl,
+      label: localId, env: process.env, acceptedExitCodes: [1],
+      echoStderrLine: line => /Error:|ERR_MODULE_NOT_FOUND|Unknown (?:option|command)/.test(line),
+      launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+      args: ['actions', 'invoke', actionId, '--server-id', machine.cliServerId,
+        ...(targetMachine ? ['--machine-id', targetMachine.target.machineId, '--session-id', sessionId] : []),
+        '--input-json', JSON.stringify(payload), '--yes', '--json'],
+    });
+    if (!output.ok) {
+      const failure = z.object({ code: z.string(), message: z.string().optional() }).safeParse(output.error);
+      const cause = failure.success ? [failure.data.code, failure.data.message?.slice(0, 240)].filter(Boolean).join(': ') : output.kind;
+      throw new Error(`Design Action ${localId} returned ${cause}`);
+    }
+    expect(output.kind).toBe('actions_invoke');
+    return output.data;
+  }
+
+  const saved = await owner.withPersonActionClient(async execute => {
+    const session = await stage('warm requester Session Agent',
+      () => bindSessionMcpAgent({ sessionId, executeAsPerson: execute, logPath: vendor.logPath }));
+    const original = (image: z.infer<typeof BrowserScreenshotMediaReferenceV1Schema>) => {
+      if (!image.file) throw new Error('Screenshot did not retain the original PNG');
+      return readFile(join(image.file.storage === 'daemon' ? captureMachine.homeDir : captureMachine.workspaceDir, image.file.path));
+    };
+    const captureScreenshot = async (browserSessionId: string, label: string) => {
+      const view = await stage(`${label}: Browser open`, async () => {
+        const opened = await openLedgerView(execute, captureMachine, browserSessionId, ledger.url);
+        await opened.automate('waitFor', { locator: '#filter-summary' });
+        return opened;
+      });
+      const capture = await stage(`${label}: Browser capture and Session media write`, async () => {
+        const item = BrowserContextItemV1Schema.parse(await view.action('browser.context.captureScreenshot', {
+          browserSessionId, viewId: view.viewId, navigationGeneration: view.navigationGeneration,
+          contextId: randomUUID(), wholePage: false,
+        }));
+        if (item.kind !== 'browserScreenshot') throw new Error('Browser Action did not return a screenshot');
+        return item;
+      });
+      const bytes = await stage(`${label}: read written Session media`, () => original(capture.media));
+      return { media: capture.media, bytes };
+    };
+    const { media: built, bytes: builtBytes } = await captureScreenshot(session.sessionId, 'requester Session');
+    const designAction = (localId: string, input: unknown) => design(entered, localId, input);
+    const decide = (artifactId: string) => execute('approval.request.decide', { artifactId, decision: 'approve' });
+    const invokeSessionDesignAction = async (localId: string, input: unknown) => {
+      const invoke = () => session.execute('action.invoke', { action: { pluginId: DESIGN_PLUGIN_ID, localId }, input });
+      const requestId = z.object({ requestId: z.string() }).safeParse(input).data?.requestId;
+      const raw = localId === DESIGN_ACTION_IDS.builtSave && requestId
+        ? await invokeReviewedSave(requestId, invoke) : await invoke();
+      return settleReviewedSessionMcpAction(raw, {
+        serverId: home.serverId, serverHttpBaseUrl: home.server.baseUrl, token: owner.auth.token, execute, decide,
+      });
+    };
+    async function invokeReviewedSave<T>(requestId: string, invoke: () => Promise<T>): Promise<T> {
+      // The Account Action retains the inputs in the running call, so the person answers before the Agent can return.
+      const connected = Promise.withResolvers<void>();
+      const ended = Promise.withResolvers<never>();
+      const qualifiedId = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave });
+      let answer: Promise<unknown> | undefined;
+      const socket = observeSessionSocketEvents({ token: owner.auth.token, serverUrl: home.actionServerApiUrl, scope: 'user' }, {
+        onConnected: connected.resolve,
+        onError: ended.reject,
+        onDisconnected: () => ended.reject(new Error('Requester approval socket disconnected')),
+        onUpdate(value) {
+          const pushed = z.object({ body: z.object({ t: z.literal('new-artifact'), artifactId: z.string() }) }).safeParse(value);
+          if (!pushed.success || answer) return;
+          const { artifactId } = pushed.data.body;
+          void execute('approval.request.get', { artifactId }).then(async result => {
+            if (!result.ok || answer) return;
+            const { request } = ApprovalRequestGetResultV1Schema.parse(result.result);
+            if (!request || request.kind !== 'plugin_target_action' || request.status !== 'open'
+              || request.qualifiedActionId !== qualifiedId || request.executionOriginV1?.sessionId !== sessionId
+              || z.object({ requestId: z.string() }).safeParse(request.input).data?.requestId !== requestId) return;
+            answer = stage('requester answers held Save Build approval', async () => {
+              const decision = await decide(artifactId);
+              if (!decision.ok) throw new Error(`Save Build approval refused: ${decision.errorCode}`);
+            });
+            await answer;
+          }).catch(ended.reject);
+        },
+      });
+      try {
+        await Promise.race([connected.promise, ended.promise]);
+        const result = await Promise.race([invoke(), ended.promise]);
+        await answer;
+        return result;
+      } finally {
+        await socket.dispose();
+      }
+    }
+    const sessionDesignAction = async (localId: string, input: unknown) => {
+      const result = await invokeSessionDesignAction(localId, input);
+      if (!result.ok) throw new Error(`Design Session Action ${localId}: ${result.errorCode} (${result.errorCode === 'design_screenshot_output_unavailable' ? result.error : (result.failureCause ? [result.failureCause.phase, result.failureCause.errorCode].filter(Boolean).join(': ') : 'no phase')})`);
+      return result.result;
+    };
+    const created = z.object({ artifactId: z.string(), revision: ArtifactRevisionV1Schema })
+      .parse(await designAction(DESIGN_ACTION_IDS.create, { title: 'Ledger Design', work: starterWork }));
+    const designArtifactRef = { kind: 'artifact', serverId: home.serverId, artifactId: created.artifactId };
+    const { work } = z.object({ work: DesignWorkV1Schema })
+      .parse(await designAction(DESIGN_ACTION_IDS.read, { ref: designArtifactRef }));
+    const frame = Object.values(work.frames)[0];
+    if (!frame) throw new Error('Ledger Design did not retain the authored frame');
+    const { renderTarget } = z.object({ renderTarget: z.object({
+      frameId: z.string(), frameRevision: z.number(), viewportId: z.string(), modeId: z.string(),
+    }).passthrough() }).parse(await designAction(DESIGN_ACTION_IDS.read, {
+      ref: designArtifactRef, revision: created.revision, renderTarget: { frameId: frame.frameId },
+    }));
+    const screenshot = await stage('Design screenshot and Session media write',
+      () => sessionDesignAction(DESIGN_ACTION_IDS.screenshot, renderTarget));
+    const parsedScreenshot = z.object({ imageRef: BrowserScreenshotMediaReferenceV1Schema }).safeParse(screenshot);
+    if (!parsedScreenshot.success) {
+      const fields = screenshot && typeof screenshot === 'object' ? Object.keys(screenshot).join(', ') : typeof screenshot;
+      throw new Error(`Design screenshot returned ${fields}`);
+    }
+    const { imageRef: reference } = parsedScreenshot.data;
+    const referenceBytes = await stage('read written Design Session media', () => original(reference));
+    expect(referenceBytes.equals(builtBytes)).toBe(false);
+    const input = {
+      designArtifactRef, requestId: randomUUID(), sessionId: session.sessionId, selection: { kind: 'revision', revision: created.revision },
+      views: [{
+        id: 'ledger', frameId: renderTarget.frameId, viewportId: renderTarget.viewportId, modeId: renderTarget.modeId,
+        label: 'Ledger', reference, built,
+      }],
+    };
+    const saveBuild = () => design(entered, DESIGN_ACTION_IDS.builtSave, input, captureMachine);
+    if (mode === 'e2ee') {
+      expect(await stage('CLI Home append', saveBuild)).toMatchObject({ number: 1 });
+      expect(await stage('CLI Home append replay', saveBuild)).toMatchObject({ number: 1 });
+    }
+    const number = mode === 'e2ee' ? 2 : 1;
+    const { media: otherPicture } = await captureScreenshot(other.sessionId, 'foreign Session');
+    const observer = home.requestProxy;
+    if (!observer) throw new Error('Build upload observation was not enabled');
+    const beforeSessionSave = observer.entries().length;
+    expect(await stage('foreign Session media refusal', () => invokeSessionDesignAction(DESIGN_ACTION_IDS.builtSave, {
+      ...input, requestId: randomUUID(), views: [{ ...input.views[0], built: otherPicture }],
+    }))).toMatchObject({ ok: false, errorCode: 'plugin_session_media_unavailable' });
+    expect(await stage('signed Session Home append',
+      () => sessionDesignAction(DESIGN_ACTION_IDS.builtSave, { ...input, requestId: randomUUID() })))
+      .toMatchObject({ number });
+    const uploads = observer.entries().slice(beforeSessionSave).filter(isFramedBuild);
+    expect(uploads.map(request => ({ signed: isSigned(request), status: request.statusCode })))
+      .toEqual([{ signed: true, status: 200 }]);
+    const readBuild = async (number: number) => z.object({ manifest: DesignBuildManifestV1Schema }).parse(
+      await designAction(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number }),
+    ).manifest;
+    const signed = await readBuild(number);
+    expect(signed.author).toMatchObject({ kind: 'agent', accountId: ownerId, sessionId });
+    if (mode === 'e2ee') {
+      const first = await readBuild(1);
+      const selectedPictures = z.object({
+        reference: z.object({ blobId: z.string() }),
+        built: z.object({ blobId: z.string() }),
+      });
+      const firstView = selectedPictures.parse(first.views.find(item => item.id === 'ledger'));
+      const signedView = selectedPictures.parse(signed.views.find(item => item.id === 'ledger'));
+      expect(signedView.reference.blobId).toBe(firstView.reference.blobId);
+      expect(signedView.built.blobId).not.toBe(firstView.built.blobId);
+    }
+    return { designArtifactRef, number, referenceBytes, builtBytes };
+  });
+
+  const readerId = await fetchAccountId(home.server.baseUrl, reader.auth.token);
+  await setUsername(home.server.baseUrl, owner.auth.token, 'aaw_built_save_owner');
+  await setUsername(home.server.baseUrl, reader.auth.token, 'aaw_built_save_reader');
+  await addFriend(home.server.baseUrl, owner.auth.token, readerId);
+  await addFriend(home.server.baseUrl, reader.auth.token, ownerId);
+  expect(await owner.executeReviewed('artifact.access.grants.set', {
+    artifactId: saved.designArtifactRef.artifactId, principal: { kind: 'account', accountId: readerId }, accessLevel: 'view',
+  })).toMatchObject({ ok: true });
+  await stage('stop capture computer', () => captureMachine.daemon.stop());
+
+  const retained = await stage('granted Account lists Build history after shutdown', () =>
+    fetch(new URL(ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', saved.designArtifactRef.artifactId), home.server.baseUrl), {
+      headers: { authorization: `Bearer ${reader.auth.token}` },
+    }));
+  expect(retained.status, 'the admitted Account can list retained Builds at Home').toBe(200);
+  const numbers = mode === 'e2ee' ? [2, 1] : [1];
+  expect(await retained.json()).toMatchObject({
+    builds: numbers.map(number => ({ number, manifest: { t: mode === 'plain' ? 'plain' : 'encrypted' } })),
+  });
+  expect(await design(reopened, DESIGN_ACTION_IDS.builtList, { designArtifactRef: saved.designArtifactRef }))
+    .toMatchObject({ builds: numbers.map(number => ({ number })) });
+  for (const [kind, original] of [['reference', saved.referenceBytes], ['built', saved.builtBytes]] as const) {
+    expect(await stage(`granted Account reopens ${kind} PNG after shutdown`, () => design(reopened, DESIGN_ACTION_IDS.builtRead, {
+      designArtifactRef: saved.designArtifactRef, number: saved.number, picture: { viewId: 'ledger', kind },
+    }))).toMatchObject({ number: saved.number, picture: { data: encodeBase64(original), mime: 'image/png' } });
+  }
 });

@@ -147,10 +147,11 @@ async function invokeCapturedActionHandler(
     account = false,
     readAccountScope?: (signal: AbortSignal) => Promise<PluginAccountActionContext['accountScope']>,
     decideCanvasEditProposal?: PluginAccountActionContext['services']['decideCanvasEditProposal'],
+    designBuilds?: PluginAccountActionContext['services']['designBuilds'],
 ): Promise<Awaited<ReturnType<ActionHandler>>> {
     if (!account) return Reflect.apply(handler, undefined, [input, context]);
     return Reflect.apply(handler, undefined, [input, createAccountInvocationContext(context,
-        await readAccountScope?.(context.signal), decideCanvasEditProposal)]);
+        await readAccountScope?.(context.signal), decideCanvasEditProposal, designBuilds)]);
 }
 
 export function buildTargetActionInvocationRegistry(params: Readonly<{
@@ -164,6 +165,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     /** Authenticated scope captured by the Account runtime; absent is unavailable. */
     readAccountScope?(signal: AbortSignal): Promise<PluginAccountActionContext['accountScope']>;
     bindCanvasEditDecision?(context: ActionExecutorContext): PluginAccountActionContext['services']['decideCanvasEditProposal'];
+    bindDesignBuilds?(context: ActionExecutorContext, invocation: PluginInvocationContext): PluginAccountActionContext['services']['designBuilds'];
     /** The same runtime-owned Resource reader used by Action options discovery. */
     readRuntimeRegistry?(): (Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readUiResource'>
         & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'projectManagedServices'>>) | null;
@@ -308,6 +310,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     capturedHandler, input, context, actionDefinition.execution.target === 'account',
                     params.readAccountScope, actionDefinition.execution.target === 'account' && admitted
                         ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
+                    actionDefinition.execution.target === 'account' && admitted
+                        ? params.bindDesignBuilds?.({ ...admitted, signal: context.signal }, context) : undefined,
                 );
             };
             expectedActionKeys.delete(`${entry.pluginId}\u0000${entry.registration.localId}`);

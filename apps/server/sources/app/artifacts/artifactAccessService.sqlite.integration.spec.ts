@@ -30,12 +30,12 @@ import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withSqliteReadSnapshot } from '@/storage/prisma';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, readWidgetSurfaceArtifactHeaderV1 } from '@happier-dev/protocol/widgets';
-import { artifactReadWithoutCurrentCensusV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { artifactReadWithoutCurrentCensusV1, type ArtifactAccessGrantSetStorageInputV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 describe("Artifact document grants (real SQLite)", () => {
@@ -372,6 +372,69 @@ describe("Artifact document grants (real SQLite)", () => {
             principal: outside,
             accessLevel: 'view' }))).toMatchObject({ ok: true });
         expect(await admitted()).toBe(false);
+    });
+
+    it('asks only for new durable Design build readers outside each source and the prior approved audience', async () => {
+        const owner = await plainAccount();
+        const editor = await plainAccount();
+        const sourceTeam = await db.team.create({ data: { name: 'Capture Team' } });
+        const designTeam = await db.team.create({ data: { name: 'Design Team' } });
+        await db.teamMembership.createMany({ data: [sourceTeam, designTeam].flatMap(team => [
+            { teamId: team.id, accountId: owner.id, role: 'owner' as const },
+            { teamId: team.id, accountId: editor.id, role: 'member' as const },
+        ]) });
+        const artifact = await plainArtifact(owner.id);
+        await db.artifact.update({ where: { id: artifact.id }, data: { kind: encodeArtifactKindV1({ kind: 'other', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1 }) } });
+        await db.publicSessionShare.create({ data: { artifactId: artifact.id, createdByUserId: owner.id,
+            keyDerivation: 'fragment_v1', tokenHash: crypto.getRandomValues(new Uint8Array(32)) } });
+        await db.artifactGrant.createMany({ data: [
+            { artifactId: artifact.id, principalKind: 'account', accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id },
+            { artifactId: artifact.id, principalKind: 'team', teamId: designTeam.id, accessLevel: 'view', createdByAccountId: owner.id },
+        ] });
+        const ownerReader = { kind: 'account' as const, accountId: owner.id };
+        const editorReader = { kind: 'account' as const, accountId: editor.id };
+        const designTeamReader = { kind: 'team' as const, teamId: designTeam.id };
+        const check = (approvedAudience?: readonly ArtifactAccessGrantSetStorageInputV1['principal'][]) =>
+            inTx(tx => isArtifactAudienceContainedInTx(tx, {
+                destination: 'designBuild', artifactId: artifact.id, actorAccountId: editor.id,
+                admittedSourceAudiences: [[ownerReader, editorReader, { kind: 'team', teamId: sourceTeam.id }], [ownerReader, editorReader, designTeamReader]],
+                approvedAudience,
+            }));
+        expect(await check()).toEqual({ kind: 'widened', readers: [{ principal: designTeamReader, name: 'Design Team' }] });
+        expect(await check([designTeamReader])).toEqual({ kind: 'contained' });
+        await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id, teamId: designTeam.id } });
+        expect(await check()).toEqual({ kind: 'contained' });
+    });
+
+    it('counts the Team owner, a group and a later direct reader of a Design build independently', async () => {
+        const editor = await plainAccount();
+        const other = await db.account.create({ data: { encryptionMode: 'plain', username: `build-${crypto.randomUUID()}` } });
+        const team = await db.team.create({ data: { name: 'Design owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: editor.id, role: 'owner' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Design observers') } });
+        const artifact = await plainArtifact(editor.id);
+        await db.artifact.update({ where: { id: artifact.id }, data: { accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain',
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1 }) } });
+        await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'group', teamGroupId: group.id,
+            accessLevel: 'view', createdByAccountId: editor.id } });
+        const teamReader = { kind: 'team' as const, teamId: team.id };
+        const groupReader = { kind: 'group' as const, teamId: team.id, groupId: group.id };
+        const check = (approvedAudience?: readonly ArtifactAccessGrantSetStorageInputV1['principal'][]) =>
+            inTx(tx => isArtifactAudienceContainedInTx(tx, {
+                destination: 'designBuild', artifactId: artifact.id, actorAccountId: editor.id,
+                admittedSourceAudiences: [[{ kind: 'account', accountId: editor.id }]], approvedAudience,
+            }));
+        expect(await check()).toEqual({ kind: 'widened', readers: [
+            { principal: teamReader, name: 'Design owner' },
+            { principal: groupReader, name: null, groupName: { kind: 'available', label: { content: { t: 'plain', v: 'Design observers' }, recipientEnvelope: null } } },
+        ] });
+        const approved = [teamReader, groupReader];
+        expect(await check(approved)).toEqual({ kind: 'contained' });
+        await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'account', accountId: other.id,
+            accessLevel: 'view', createdByAccountId: editor.id } });
+        expect(await check(approved)).toEqual({ kind: 'widened', readers: [
+            { principal: { kind: 'account', accountId: other.id }, name: other.username },
+        ] });
     });
 
     it('wakes the exact owned Session approval inventory after committed create, settlement and deletion, never stale writes or foreign bindings', async () => {

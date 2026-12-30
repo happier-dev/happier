@@ -777,6 +777,7 @@
     "src/api/apiMachine.updates.test.ts",
     "src/api/artifacts/accountArtifactStore.acknowledgedCreate.test.ts",
     "src/api/artifacts/accountArtifactStore.approvalRequesterRecipient.test.ts",
+    "src/api/artifacts/accountArtifactStore.designBuilds.test.ts",
     "src/api/artifacts/accountArtifactStore.associatedContent.test.ts",
     "src/api/artifacts/accountArtifactStore.kind.test.ts",
     "src/api/artifacts/accountArtifactStore.kindBackfill.test.ts",

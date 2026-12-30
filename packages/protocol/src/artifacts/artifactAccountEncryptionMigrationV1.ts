@@ -1,3 +1,4 @@
+import { ArtifactDesignBuildNumberV1Schema } from './artifactDesignBuildV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PluginUiReleaseSlotV1Schema } from '../plugins/availability/v1.js';
 import { PackageAssetArchiveDescriptorV1Schema } from '../plugins/availability/packageAssetV1.js';
@@ -40,6 +41,24 @@ export const ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema = 
   target: ArtifactReviewGraphAccountEncryptionMigrationV1Schema,
 });
 
+function designBuildNumbersAreUnique(builds: readonly { number: number }[]): boolean {
+  return new Set(builds.map(build => build.number)).size === builds.length;
+}
+
+const ArtifactDesignBuildAccountEncryptionMigrationInventoryV1Schema = z.array(z.strictObject({
+  number: ArtifactDesignBuildNumberV1Schema,
+  manifest: StoredJsonContentEnvelopeSchema,
+  blobIds: z.array(z.string().check(z.uuid())).check(z.refine(
+    ids => new Set(ids).size === ids.length, { message: 'Artifact Design Build blob ids must be unique' },
+  )),
+})).check(z.refine(designBuildNumbersAreUnique, { message: 'Artifact Design Build numbers must be unique' }));
+
+export const ArtifactDesignBuildAccountEncryptionMigrationReplacementV1Schema = z.array(z.strictObject({
+  number: ArtifactDesignBuildNumberV1Schema,
+  expectedManifest: StoredJsonContentEnvelopeSchema,
+  manifest: StoredJsonContentEnvelopeSchema,
+})).check(z.refine(designBuildNumbersAreUnique, { message: 'Artifact Design Build numbers must be unique' }));
+
 /** Account-transition inventory V1: authority and content envelopes are closed. */
 export const ArtifactAccountEncryptionMigrationOwnershipV1Schema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('ordinary') }),
@@ -58,6 +77,8 @@ export const ArtifactAccountEncryptionMigrationRowV1Schema = z.strictObject({
   provenanceDataEncryptionKey: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   reviewGraph: z.optional(ArtifactReviewGraphAccountEncryptionMigrationV1Schema),
   actionTriggerDefinitions: z.optional(ArtifactActionTriggerDefinitionsAccountEncryptionMigrationV1Schema),
+  // Omitted on older Homes and Artifacts with no live Builds.
+  designBuilds: z.optional(ArtifactDesignBuildAccountEncryptionMigrationInventoryV1Schema),
   revisions: z.array(z.strictObject({ bodyVersion: z.number().check(z.int(), z.nonnegative()), body: z.string().check(z.minLength(1)),
     provenance: z.optional(z.nullable(z.string().check(z.minLength(1)))) })),
 });

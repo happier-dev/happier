@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0,
     type AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
@@ -19,9 +19,11 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createAccountPqMigrationRecipient, createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readAccountPqModeConversionBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
-import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, readArtifactBlob, cleanupRejectedArtifactBlobUploads } from './artifactBlobService';
+import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, readArtifactBlob, cleanupRejectedArtifactBlobUploads, cleanupArtifactOrphanBlobs } from './artifactBlobService';
 import { artifactConversionBlobKey, stageArtifactBlobAccountEncryptionConversion, prepareArtifactAccountEncryptionConversionBlobs, cancelArtifactBlobAccountEncryptionConversion } from './artifactEncryptionConversionBlobService';
 import { migrateArtifactAccountEncryptionInTx, matchArtifactAccountEncryptionMigrationPostStateInTx, deleteArtifact } from './artifactWriteService';
+import { deleteArtifactDesignBuild } from './artifactDesignBuildDelete';
+import { readArtifactStoredSizesInTx } from './artifactStorageService';
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from './artifactAccountEncryptionMigrationInventory';
 
 describe('Artifact private-byte Account conversion (real SQLite and private storage)', () => {
@@ -282,6 +284,115 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         }
         return { owner, artifact, blobs, targetRecipient };
     }
+
+    it('keeps pictures referenced by a Build after revision pruning and collects a picture after its last Build disappears', async () => {
+        const { owner, artifact, blobs } = await sourceFixture();
+        const picture = blobs[1]!;
+        const storedBytes = () => inTx(async tx => (await readArtifactStoredSizesInTx(tx, [artifact.id])).get(artifact.id)!);
+        const initialBytes = await storedBytes();
+        await db.artifact.update({ where: { id: artifact.id }, data: {
+            kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        } });
+        const manifest = Buffer.from(JSON.stringify({ t: 'encrypted', c: Buffer.from([2, 1]).toString('base64') }));
+        await db.artifactDesignBuild.createMany({ data: [1, 2].map(number => ({
+            number, artifactId: artifact.id, requestId: randomUUID(), manifest,
+            blobIds: [picture.blobId], storedSizeBytes: BigInt(manifest.byteLength),
+        })) });
+        expect(await storedBytes()).toBe(initialBytes + 2 * manifest.byteLength);
+        await db.artifactRevision.deleteMany({ where: { artifactId: artifact.id } });
+        await cleanupArtifactOrphanBlobs(artifact.id);
+        const read = () => readArtifactBlob({ actorAccountId: owner.id, artifactId: artifact.id, blobId: picture.blobId });
+        const retained = { ok: true, value: { blobId: picture.blobId, content: {
+            t: 'encrypted', c: Buffer.from(picture.bytes).toString('base64'),
+        } } };
+        expect(await read()).toEqual(retained);
+        const deleteBuild = (number: number) => deleteArtifactDesignBuild({ actorAccountId: owner.id, artifactId: artifact.id, number });
+        const bytesWithBothBuilds = await storedBytes();
+        expect(await deleteBuild(1)).toEqual({ ok: true, number: 1 });
+        expect(await read()).toEqual(retained);
+        expect(await storedBytes()).toBe(bytesWithBothBuilds - manifest.byteLength);
+        expect(await deleteBuild(2)).toEqual({ ok: true, number: 2 });
+        expect(await read()).toEqual({ ok: false, error: 'artifact_not_found' });
+        expect(await db.artifactBlob.findUnique({ where: { id: picture.blobId } })).toBeNull();
+        expect(await storedBytes()).toBe(bytesWithBothBuilds - 2 * manifest.byteLength - picture.bytes.length);
+        expect(await db.artifactDesignBuild.findMany({ where: { artifactId: artifact.id }, orderBy: { number: 'asc' } }))
+            .toMatchObject([1, 2].map(number => ({ number, deletedAt: expect.any(Date), blobIds: [], storedSizeBytes: 0n })));
+        expect(await deleteArtifact({ actorUserId: owner.id, artifactId: artifact.id })).toMatchObject({ ok: true });
+        expect(await db.artifactDesignBuild.count({ where: { artifactId: artifact.id } })).toBe(0);
+    });
+
+    it('converts an independently retained Build manifest and its shared picture in both Account modes', async () => {
+        const { owner, artifact, blobs, targetRecipient } = await sourceFixture();
+        const head = blobs[0]!;
+        const picture = blobs[1]!;
+        await db.artifact.update({ where: { id: artifact.id }, data: {
+            kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        } });
+        await db.artifactRevision.deleteMany({ where: { artifactId: artifact.id } });
+        const descriptor = { blobId: picture.blobId, mime: 'image/png', sizeBytes: picture.bytes.length,
+            sha256: hash(picture.bytes), width: 1, height: 1 };
+        const encrypted = { t: 'encrypted' as const, c: 'AgE=' };
+        const plain = { t: 'plain' as const, v: { views: [{ reference: descriptor, built: descriptor }] } };
+        const bytes = Buffer.from(JSON.stringify(encrypted));
+        await db.artifactDesignBuild.createMany({ data: [1, 2].map(number => ({
+            number, artifactId: artifact.id, requestId: randomUUID(), manifest: bytes,
+            blobIds: [picture.blobId], storedSizeBytes: BigInt(bytes.byteLength),
+        })) });
+        const buildTransfers = [1, 2].map(number => ({ number, expectedManifest: encrypted, manifest: plain }));
+        const inventory = () => inTx(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: owner.id, limit: 10 }));
+        const read = () => readArtifactBlob({ actorAccountId: owner.id, artifactId: artifact.id, blobId: picture.blobId });
+        expect((await inventory())?.items).toMatchObject([{ id: artifact.id, designBuilds: [1, 2].map(number => ({
+            number, manifest: encrypted, blobIds: [picture.blobId],
+        })) }]);
+        const stages = await Promise.all(blobs.map(blob => stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id,
+            artifactId: artifact.id, blobId: blob.blobId, content: { t: 'plain', v: Buffer.from(blob.bytes).toString('base64') } })));
+        type Items = Extract<AccountEncryptionMigrateArtifactsDirective, { action: 'migrate' }>['items'];
+        const item: Items[number] = { artifactId: artifact.id, expectedHeaderVersion: 1, expectedBodyVersion: 2,
+            expectedDataEncryptionKey: Buffer.from(artifact.dataEncryptionKey).toString('base64'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Estimated' }),
+            body: encodePlainArtifactStoredContent({ body: { blobId: head.blobId, mime: 'image/png', sizeBytes: head.bytes.length, sha256: hash(head.bytes) } }),
+            recipientKeyEnvelopes: [], revisions: [], designBuilds: buildTransfers,
+            blobs: blobs.map((blob, index) => ({ blobId: blob.blobId, expectedContentSha256: hash(blob.bytes), content: stages[index]! })) };
+        const convert = async (item: Items[number], fromMode: 'e2ee' | 'plain', toMode: 'e2ee' | 'plain') => {
+            const directive: AccountEncryptionMigrateArtifactsDirective = { action: 'migrate', items: [item] };
+            const preparedBlobs = await prepareArtifactAccountEncryptionConversionBlobs({ accountId: owner.id, directive });
+            return inTx(async tx => {
+                const result = await migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
+                    fromMode, toMode, directive, preparedBlobs, targetRecipient });
+                if (result.status === 'applied') await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: toMode } });
+                return result;
+            });
+        };
+        expect(await convert({ ...item, designBuilds: buildTransfers.slice(0, 1) }, 'e2ee', 'plain')).toEqual({ status: 'migration_incomplete' });
+        expect(await convert(item, 'e2ee', 'plain')).toEqual({ status: 'applied' });
+        expect(await read()).toMatchObject({ ok: true, value: { content: { t: 'plain', v: Buffer.from(picture.bytes).toString('base64') } } });
+        expect((await inventory())?.items).toMatchObject([{ designBuilds: [
+            { number: 1, manifest: plain }, { number: 2, manifest: plain },
+        ] }]);
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const grant = await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'account',
+            accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        expect(await readArtifactBlob({ actorAccountId: viewer.id, artifactId: artifact.id, blobId: picture.blobId }))
+            .toMatchObject({ ok: true, value: { blobId: picture.blobId } });
+        expect(await deleteArtifactDesignBuild({ actorAccountId: viewer.id, artifactId: artifact.id, number: 1 }))
+            .toEqual({ ok: false, error: 'artifact_not_found' });
+        await db.artifactGrant.delete({ where: { id: grant.id } });
+        const rows = await db.artifactDesignBuild.findMany({ where: { artifactId: artifact.id } });
+        expect(rows.every(row => !Buffer.from(row.manifest).includes(Buffer.from(picture.blobId)))).toBe(true);
+        const rekeyed = { t: 'encrypted' as const, c: 'Agk=' };
+        const encryptedStages = await Promise.all(blobs.map(blob => stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id,
+            artifactId: artifact.id, blobId: blob.blobId, content: { t: 'encrypted', c: Buffer.from(blob.bytes).toString('base64') } })));
+        expect(await convert({ ...item, expectedHeaderVersion: 2, expectedBodyVersion: 3,
+            expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, dataEncryptionKey: item.expectedDataEncryptionKey,
+            header: 'AgQ=', body: 'AgU=',
+            designBuilds: [1, 2].map(number => ({ number, expectedManifest: plain, manifest: rekeyed })),
+            blobs: blobs.map((blob, index) => ({ blobId: blob.blobId, expectedContentSha256: hash(blob.bytes), content: encryptedStages[index]! })),
+        }, 'plain', 'e2ee')).toEqual({ status: 'applied' });
+        expect(await read()).toMatchObject({ ok: true, value: { content: { t: 'encrypted', c: Buffer.from(picture.bytes).toString('base64') } } });
+        expect((await inventory())?.items).toMatchObject([{ designBuilds: [
+            { number: 1, manifest: rekeyed }, { number: 2, manifest: rekeyed },
+        ] }]);
+    });
 
     it('keeps incomplete conversion unchanged, atomically converts every retained blob, binds exact replay, and cancels only unconsumed stages', async () => {
         const { owner, artifact, blobs, targetRecipient } = await sourceFixture();

@@ -18,6 +18,7 @@ import { readArtifactWriteAccessRefusalV1, sameArtifactOwnerV1 } from '@happier-
 import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requireAccessResponse,
   reportArtifactTemplateAcceptedVersion } from './artifactAccessHttp';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
+import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import type { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions/executor/canvasEditDecision';
@@ -27,7 +28,10 @@ import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOw
 import { hasResourceAccessLevelV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { z } from 'zod/mini';
-import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1 } from '@happier-dev/transfers';
+import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
+import { ArtifactDesignBuildAudienceWidenedV1Schema, ArtifactDesignBuildUploadV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { deriveAccountPrivateArtifactCreateIdentityV1, derivePrivateArtifactSourceIdV1, makeOwnedLibraryArtifactIdV1, recognizesOwnedLibraryArtifactIdV1, selectOriginalArtifactContentRootV1 } from '@happier-dev/protocol/artifacts/idScope';
@@ -594,11 +598,29 @@ async function prepareWriteContent(codec: Codec, input: ArtifactWriteContent): P
     const body = ArtifactBodyV1Schema.parse(input.body);
     return { body, ...(typeof body === 'string' ? {} : { blob: { blobId: body.blobId } }) };
   }
-  const { bytes, mime } = input.binary;
-  const body = ArtifactBlobReferenceV1Schema.parse({ blobId: randomUUID(), mime, sizeBytes: bytes.byteLength,
-    sha256: createHash('sha256').update(bytes).digest('hex') });
+  return prepareBinaryWriteContent(codec, input.binary);
+}
+
+async function prepareBinaryWriteContent(codec: Codec, { bytes, mime }: NonNullable<ArtifactWriteContent['binary']>,
+  sha256 = createHash('sha256').update(bytes).digest('hex')) {
+  const body = ArtifactBlobReferenceV1Schema.parse({ blobId: randomUUID(), mime, sizeBytes: bytes.byteLength, sha256 });
   const content = await sealResourceBinaryContent(codec, bytes);
   return { body, blob: { blobId: body.blobId, content } };
+}
+
+function openArtifactAssociatedContent(codec: Codec, content: ArtifactAssociatedStoredContent): unknown {
+  if (content.t === 'plain') {
+    if (codec.mode !== 'plain') throw new ArtifactEncryptionMaterialUnavailableError();
+    return content.v;
+  }
+  if (codec.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
+  const opened = codec.decode(content.c);
+  if (opened === null) throw new ArtifactEncryptionMaterialUnavailableError();
+  return opened;
+}
+
+function sealArtifactAssociatedContent(codec: Codec, value: unknown): ArtifactAssociatedStoredContent {
+  return codec.mode === 'plain' ? { t: 'plain', v: value } : { t: 'encrypted', c: codec.encode(value) };
 }
 
 function unavailableBinary(): Error {
@@ -1571,7 +1593,7 @@ export function createAccountArtifactStore(params: Readonly<{
     scopedContentKey?: Uint8Array;
   }>;
   const openKeyholdingHeader = async (stored: StoredArtifactHeader, options?: KeyholdingReadOptions) => {
-    await assertOwnerAccountMode(stored);
+    await assertOwnerAccountMode(stored, undefined, options);
     const scopedKey = options?.scopedContentKey;
     if (scopedKey && (stored.encryptionMode !== 'e2ee' || isPlainArtifactDataKeyMarker(stored.dataEncryptionKey))) {
       throw new ArtifactEncryptionMaterialUnavailableError();
@@ -1739,14 +1761,16 @@ export function createAccountArtifactStore(params: Readonly<{
     if (!stored) throw Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' });
     return stored;
   };
-  const readKeyholdingHeader = async (artifactId: string, options?: KeyholdingReadOptions) => {
+  const readOpenedKeyholdingHeader = async (artifactId: string, options?: KeyholdingReadOptions) => {
     const [item] = await fetchStoredHeaders([artifactId], options);
     const stored = readStoredHeaderItem(item);
     if (!stored) return null;
-    const { resource } = await openKeyholdingHeader(stored, options);
-    return { ...resource, ...(stored.bodyVersion === undefined ? {}
-      : { revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } }) };
+    const { codec, resource } = await openKeyholdingHeader(stored, options);
+    return { codec, resource: { ...resource, ...(stored.bodyVersion === undefined ? {}
+      : { revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } }) } };
   };
+  const readKeyholdingHeader = async (artifactId: string, options?: KeyholdingReadOptions) =>
+    (await readOpenedKeyholdingHeader(artifactId, options))?.resource ?? null;
   /** What Home shows of an item this caller may see but holds no key for: its stored kind and the caller's rights, no content. */
   const readLockedDocument = async (artifactId: string, options?: KeyholdingReadOptions) => {
     const [item] = await fetchStoredHeaders([artifactId], options);
@@ -2178,18 +2202,11 @@ export function createAccountArtifactStore(params: Readonly<{
       /** The admitted resource supplies its mode/key, never the recipient Account's codec. */
       openAssociatedContent: (input): unknown => {
         assertAssociatedResource(input);
-        if (input.content.t === 'plain') {
-          if (codec.mode !== 'plain') throw new ArtifactEncryptionMaterialUnavailableError();
-          return input.content.v;
-        }
-        if (codec.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
-        const opened = codec.decode(input.content.c);
-        if (opened === null) throw new ArtifactEncryptionMaterialUnavailableError();
-        return opened;
+        return openArtifactAssociatedContent(codec, input.content);
       },
       sealAssociatedContent: (input): ArtifactAssociatedStoredContent => {
         assertAssociatedResource(input);
-        return codec.mode === 'plain' ? { t: 'plain', v: input.value } : { t: 'encrypted', c: codec.encode(input.value) };
+        return sealArtifactAssociatedContent(codec, input.value);
       },
       /** Associated records use this admitted resource key for private equality as well as content. */
       associatedContentCommitment: (domain, components): string => codec.mode === 'plain'
@@ -2588,6 +2605,125 @@ export function createAccountArtifactStore(params: Readonly<{
         const codec = await openStored(stored, undefined, options, undefined, history);
         return buildUpdateHandle(stored, codec, await projectStoredArtifact(stored, options, codec, history), options);
       });
+    },
+    bindDesignBuilds: (options: Readonly<{
+      verifyHome(serverId: string): Promise<void>;
+      readOriginalImage(image: Parameters<NonNullable<NonNullable<PluginAccountActionContext['services']['designBuilds']>['save']>>[0]['images'][number]): Promise<Uint8Array>;
+      savedBy?: ArtifactSavedByV1;
+      authorityCeiling?: 'account_automation';
+      signal: AbortSignal;
+      authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
+      mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders;
+      sessionId?: string;
+    }>): Required<NonNullable<PluginAccountActionContext['services']['designBuilds']>> => {
+      const openBuildCodec = async (artifactId: string) => {
+        const opened = await readOpenedKeyholdingHeader(artifactId, options);
+        if (!opened) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
+        return opened.codec;
+      };
+      const checkedData = (response: Readonly<{ status: number; data: unknown }>) => {
+        const refusal = readWriteFailure(response);
+        if (refusal) throw createActionExecuteFailureError(refusal);
+        if (response.status === 409) {
+          const widened = ArtifactDesignBuildAudienceWidenedV1Schema.safeParse(response.data);
+          if (widened.success) {
+            const { error, readers } = widened.data;
+            throw createActionExecuteFailureError({ ok: false, errorCode: error, error, details: { readers } });
+          }
+        }
+        if (response.status < 200 || response.status >= 300) {
+          const code = response.data && typeof response.data === 'object' && 'error' in response.data
+            && typeof response.data.error === 'string' ? response.data.error : 'artifact_content_unavailable';
+          throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+        }
+        return response.data;
+      };
+      const readBuildData = async (artifactId: string, number?: number) => {
+        const url = artifactContentUrl(artifactId, number === undefined ? 'design-builds' : `design-builds/${number}`);
+        const config = await authorizedArtifactRequestConfig(url, 'GET', options.signal, options.authorizationHeaders);
+        return checkedData(await axios.get<unknown>(url, config));
+      };
+      const listStoredBuilds = async (artifactId: string) =>
+        ArtifactDesignBuildListV1Schema.parse(await readBuildData(artifactId)).builds;
+      const openBuild = (codec: Codec, build: ReturnType<typeof ArtifactDesignBuildStoredV1Schema.parse>) => ({
+        ...build, manifest: openArtifactAssociatedContent(codec, build.manifest),
+      });
+      return {
+        async save({ design, requestId, sessionId, images, manifest, reusableReferences }) {
+          const { savedBy } = options;
+          if (!savedBy || sessionId !== options.sessionId) throw unavailableBinary();
+          await options.verifyHome(design.serverId);
+          const codec = await openBuildCodec(design.artifactId);
+          const reusable = reusableReferences
+            ? (await listStoredBuilds(design.artifactId)).map(build => reusableReferences(openBuild(codec, build).manifest))
+            : [];
+          const pictures = [];
+          const blobs = [];
+          const transport = [];
+          const kept = new Set<string>();
+          for (const [index, image] of images.entries()) {
+            const bytes = await options.readOriginalImage(image);
+            const sha256 = createHash('sha256').update(bytes).digest('hex');
+            const prior = reusable.find(candidates => {
+              const reference = candidates[index];
+              return reference?.sha256 === sha256 && reference.mime === 'image/png'
+                && reference.sizeBytes === bytes.byteLength && !kept.has(reference.blobId);
+            })?.[index];
+            if (prior) {
+              kept.add(prior.blobId);
+              pictures.push({ ...prior, width: image.width, height: image.height });
+              blobs.push({ blobId: prior.blobId });
+              continue;
+            }
+            const { body, blob } = await prepareBinaryWriteContent(codec, { bytes, mime: 'image/png' }, sha256);
+            pictures.push({ ...body, width: image.width, height: image.height });
+            const { t } = blob.content;
+            const payload = decodeBase64(t === 'plain' ? blob.content.v : blob.content.c);
+            blobs.push({ blobId: blob.blobId, upload: { t, storedSizeBytes: payload.byteLength } });
+            transport.push({ bytes: payload, storedSizeBytes: payload.byteLength });
+          }
+          options.signal.throwIfAborted();
+          const metadata = ArtifactDesignBuildUploadV1Schema.parse({ sessionId, requestId,
+            manifest: sealArtifactAssociatedContent(codec, manifest(savedBy, pictures)), blobs,
+          });
+          const url = artifactContentUrl(design.artifactId, 'design-builds');
+          const config = await authorizedArtifactRequestConfig(url, 'POST', options.signal,
+            options.mutationAuthorizationHeaders ?? options.authorizationHeaders, metadata);
+          const signedMetadata = options.mutationAuthorizationHeaders ? encodeExternalActionHttpBodyV1(config.headers, metadata) : null;
+          if (options.mutationAuthorizationHeaders && !signedMetadata) throw unavailableBinary();
+          const frame = [];
+          for await (const chunk of iterateBinaryUploadFrameV1(signedMetadata ?? metadata, transport)) frame.push(chunk);
+          const requestHeaders = signedMetadata
+            ? Object.fromEntries(Object.entries(config.headers).filter(([name]) => !EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.includes(name)))
+            : config.headers;
+          const response = await axios.post<unknown>(url, Buffer.concat(frame), { ...config,
+            headers: { ...requestHeaders, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1,
+              ...(options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}) } });
+          return ArtifactDesignBuildNumberResultV1Schema.parse(checkedData(response));
+        },
+        async list(design) {
+          await options.verifyHome(design.serverId);
+          const builds = await listStoredBuilds(design.artifactId);
+          if (!builds.length) return [];
+          const codec = await openBuildCodec(design.artifactId);
+          return builds.map(build => openBuild(codec, build));
+        },
+        async read(design, number, selectPicture) {
+          await options.verifyHome(design.serverId);
+          const stored = ArtifactDesignBuildStoredV1Schema.parse(await readBuildData(design.artifactId, number));
+          const codec = await openBuildCodec(design.artifactId);
+          const build = openBuild(codec, stored);
+          if (!selectPicture) return build;
+          const picture = await openArtifactBinary(design.artifactId, selectPicture(build.manifest), codec, options);
+          return { ...build, picture };
+        },
+        async delete(design, number) {
+          await options.verifyHome(design.serverId);
+          const url = artifactContentUrl(design.artifactId, `design-builds/${number}`);
+          const config = await authorizedArtifactRequestConfig(url, 'DELETE', options.signal, options.authorizationHeaders);
+          return ArtifactDesignBuildNumberResultV1Schema.parse(checkedData(await axios.delete<unknown>(url, config)));
+        },
+      };
     },
     /** Qualified host APIs admit their own identity; reuse the Account codec, not ordinary Artifact visibility. */
     prepareStoredEnvelope: async (content: Readonly<{

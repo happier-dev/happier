@@ -30,7 +30,8 @@ import { admitAccountWritePolicy, createAccountScopedStoredContentHistoryReader 
 import type { ReviewCommentAccountEncryptionMigrationInventoryResponseV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
 import type { ArtifactAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { ArtifactBodyEnvelopeV1StoredSchema, type ArtifactBlobReadResponseV1, type ArtifactBlobStoredContentV1, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobAccountEncryptionStageV1, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1StoredSchema, type ArtifactBlobReferenceV1, type ArtifactBlobReadResponseV1, type ArtifactBlobStoredContentV1, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobAccountEncryptionStageV1, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactDesignBuildPictureReferencesV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/availability';
 import { openPluginUiArtifactArchive } from '@happier-dev/protocol/plugins/ui';
@@ -115,6 +116,7 @@ export type AccountEncryptionMigrationArtifactRow = Readonly<{
     id: string;
     reviewGraph?: ArtifactReviewGraphAccountEncryptionMigrationV1;
     actionTriggerDefinitions?: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['actionTriggerDefinitions'];
+    designBuilds?: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['designBuilds'];
     ownership: ArtifactAccountEncryptionMigrationOwnershipV1;
     publicAudience: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['publicAudience'];
     dataKeyPurpose?: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['dataKeyPurpose'];
@@ -513,17 +515,48 @@ export async function buildArtifactDirective(params: Readonly<{
         }) : opened.header;
         const binaryBodies = [body, ...revisions.map(revision => revision.body)]
             .map(body => body.body).filter(body => body !== null && typeof body === 'object');
-        const sourceBlobs = new Map<string, (typeof binaryBodies)[number]>();
-        for (const reference of binaryBodies) {
+        const sourceBlobs = new Map<string, ArtifactBlobReferenceV1>();
+        const retainReference = (reference: ArtifactBlobReferenceV1) => {
             const existing = sourceBlobs.get(reference.blobId);
             if (existing) {
                 if (reference.sizeBytes !== existing.sizeBytes || reference.sha256 !== existing.sha256) {
                     throw new Error('Artifact retained file reference is inconsistent');
                 }
-                continue;
+                return;
             }
             sourceBlobs.set(reference.blobId, reference);
-        }
+        };
+        binaryBodies.forEach(retainReference);
+
+        const convertBuilds = async (encryption: ArtifactEncryption | null) => {
+            if (!row.designBuilds?.length) return {};
+            const designBuilds = [];
+            for (const { number, manifest, blobIds } of row.designBuilds) {
+                if ((manifest.t === 'plain') !== (params.fromMode === 'plain')) {
+                    throw new Error('Artifact Design Build manifest does not match the source Account mode');
+                }
+                const raw = manifest.t === 'plain' ? manifest.v : await opened.encryption?.decryptHeaderRaw(manifest.c);
+                const value = requireObject(raw, 'Artifact Design Build manifest');
+                const pictures = ArtifactDesignBuildPictureReferencesV1Schema.parse(value);
+                const references = pictures.views.flatMap(({ reference, built }) => [reference, built])
+                    .filter(picture => picture !== undefined);
+                const referenceIds = new Set(references.map(reference => reference.blobId));
+                if (referenceIds.size !== blobIds.length || blobIds.some(id => !referenceIds.has(id))) {
+                    throw new Error('Artifact Design Build pictures do not match the retained blobs');
+                }
+                references.forEach(retainReference);
+                // The projection is only for blob metadata. Reseal the original manifest without changing it.
+                designBuilds.push({
+                    number,
+                    expectedManifest: manifest,
+                    manifest: encryption
+                        ? { t: 'encrypted' as const, c: await encryption.encryptHeader(value) }
+                        : { t: 'plain' as const, v: value },
+                });
+            }
+            return { designBuilds };
+        };
+
         const convertBlobs = async (encryption: ArtifactEncryption | null) => {
             const blobs = [];
             // Retain only references across uploads, not every historical file's opened bytes.
@@ -566,6 +599,7 @@ export async function buildArtifactDirective(params: Readonly<{
                     mode: 'plain', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance }),
                 provenanceDataEncryptionKey: null,
                 recipientKeyEnvelopes: [],
+                ...await convertBuilds(null),
                 blobs: await convertBlobs(null),
                 header: encodePlainArtifactStoredContent(header),
                 body: encodePlainArtifactStoredContent(body),
@@ -609,6 +643,7 @@ export async function buildArtifactDirective(params: Readonly<{
                 target: await buildArtifactActionTriggerDefinitionsAccountEncryptionMigration({
                     definitions: row.actionTriggerDefinitions, fromMode: params.fromMode, toMode: params.toMode,
                     sourceEncryption: opened.encryption, targetEncryption: artifactEncryption }) } } : {}),
+            ...await convertBuilds(artifactEncryption),
             blobs: await convertBlobs(artifactEncryption),
             expectedHeaderVersion: row.headerVersion,
             expectedBodyVersion: row.bodyVersion,

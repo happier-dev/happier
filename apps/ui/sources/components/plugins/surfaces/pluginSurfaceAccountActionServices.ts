@@ -4,6 +4,7 @@ import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-c
 import { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot, requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput, validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/cli-common/plugins/registration';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { createHomeMediaService } from '@happier-dev/cli-common/plugins/registration';
+import { createPluginSurfaceDesignBuildsService } from './pluginSurfaceDesignBuildsService';
 import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -434,6 +435,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     };
     const services: PluginAccountActionContext['services'] = {
+        designBuilds: createPluginSurfaceDesignBuildsService(input.accountLifetime.scope, invocation.signal),
         homeMedia: createHomeMediaService({
             surface: input.surface,
             readAskBeforeLoadingExternalGifs: () => readHeldAccountSettings(input.accountLifetime.scope)?.askBeforeLoadingExternalGifs,

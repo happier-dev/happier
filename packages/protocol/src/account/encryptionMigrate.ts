@@ -10,8 +10,11 @@ export {
 import { AccountEncryptionOffCiphertextSchema } from './encryptionMode.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { AccountEncryptionMigrateDiscussionsDirectiveV1Schema } from '../discussions/accountEncryptionMigration.js';
-import { ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
-import { ArtifactActionTriggerDefinitionsAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
+import {
+  ArtifactActionTriggerDefinitionsAccountEncryptionMigrationReplacementV1Schema,
+  ArtifactDesignBuildAccountEncryptionMigrationReplacementV1Schema,
+  ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema,
+} from '../artifacts/artifactAccountEncryptionMigrationV1.js';
 import { ArtifactKeyHandoffRequiredResponseV1Schema } from '../artifacts/artifactOwnerV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
@@ -571,6 +574,7 @@ const AccountEncryptionMigrateArtifactItemSchema = lazyZodSchema(() => z.strictO
     artifactId: z.string().check(z.uuid()),
     reviewGraph: z.optional(ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema),
     actionTriggerDefinitions: z.optional(ArtifactActionTriggerDefinitionsAccountEncryptionMigrationReplacementV1Schema),
+    designBuilds: z.optional(ArtifactDesignBuildAccountEncryptionMigrationReplacementV1Schema),
     expectedHeaderVersion: NonNegativeSafeIntegerSchema,
     expectedBodyVersion: NonNegativeSafeIntegerSchema,
     header: z.string().check(z.minLength(1), z.maxLength(4_000_000)),
@@ -789,7 +793,10 @@ function refineAccountEncryptionMigrateRequest(
     };
     artifacts?: {
       action: string;
-      items?: Array<{ blobs: Array<{ content: { t: string } }> }>;
+      items?: Array<{
+        blobs: Array<{ content: { t: string } }>;
+        designBuilds?: z.infer<typeof ArtifactDesignBuildAccountEncryptionMigrationReplacementV1Schema>;
+      }>;
     };
     promptLibrary?: AccountEncryptionMigratePromptLibraryDirectiveV1;
     sessionFollowRules?: AccountEncryptionMigrateSessionFollowRulesDirectiveV1;
@@ -916,9 +923,9 @@ function refineAccountEncryptionMigrateRequest(
       if (item.replacement.content.t !== targetEnvelopeKind) context.addIssue({ code: 'custom',
         path: ['managedMachinePresets', 'snapshots', index, 'replacement', 'content'], message: 'Managed Preset retained snapshot replacement must match the target Account mode' });
     });
-    const privateLabelSourceEnvelopeKind = targetEnvelopeKind === 'plain' ? 'encrypted' : 'plain';
+    const sourceEnvelopeKind = targetEnvelopeKind === 'plain' ? 'encrypted' : 'plain';
     request.privateLabels?.items.forEach((item, index) => {
-      if (item.expectedLabel.content.t !== privateLabelSourceEnvelopeKind) {
+      if (item.expectedLabel.content.t !== sourceEnvelopeKind) {
         context.addIssue({
           code: 'custom',
           path: ['privateLabels', 'items', index, 'expectedLabel', 'content'],
@@ -934,11 +941,21 @@ function refineAccountEncryptionMigrateRequest(
       }
     });
     if (request.artifacts?.action === 'migrate' && request.artifacts.items) {
-      request.artifacts.items.forEach((item, index) => item.blobs.forEach((blob, blobIndex) => {
-        if (blob.content.t !== targetEnvelopeKind) context.addIssue({ code: 'custom',
-          path: ['artifacts', 'items', index, 'blobs', blobIndex, 'content'],
-          message: 'Artifact blob replacement must match the target account encryption mode' });
-      }));
+      request.artifacts.items.forEach((item, index) => {
+        item.blobs.forEach((blob, blobIndex) => {
+          if (blob.content.t !== targetEnvelopeKind) context.addIssue({ code: 'custom',
+            path: ['artifacts', 'items', index, 'blobs', blobIndex, 'content'],
+            message: 'Artifact blob replacement must match the target account encryption mode' });
+        });
+        item.designBuilds?.forEach((build, buildIndex) => {
+          if (build.expectedManifest.t !== sourceEnvelopeKind) context.addIssue({ code: 'custom',
+            path: ['artifacts', 'items', index, 'designBuilds', buildIndex, 'expectedManifest'],
+            message: 'Artifact Design Build manifest must match the source Account mode' });
+          if (build.manifest.t !== targetEnvelopeKind) context.addIssue({ code: 'custom',
+            path: ['artifacts', 'items', index, 'designBuilds', buildIndex, 'manifest'],
+            message: 'Artifact Design Build replacement must match the target Account mode' });
+        });
+      });
     }
     if (
       request.connectedServices.action === 'migrate'
@@ -979,8 +996,6 @@ function refineAccountEncryptionMigrateRequest(
         }
       });
     }
-    const sourceEnvelopeKind =
-      request.toMode === 'plain' ? 'encrypted' : 'plain';
     if (request.sessions?.action === 'migrate' && request.sessions.items) {
       request.sessions.items.forEach((item, index) => {
         if (isAccountEncryptionMigrateRetainedSessionItem(item)) return;
