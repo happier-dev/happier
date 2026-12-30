@@ -360,7 +360,7 @@ import {
 } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
@@ -1556,7 +1556,7 @@ export class ApiMachineClient {
             admission?.actorAccountId);
         const credentials = requester?.credentials ?? installed?.credentials;
         const snapshot = requester ? requester.savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-        if (!credentials || !snapshot || snapshot.scopeKey !== resolveAccountSettingsScopeKeyForToken(credentials.token)) return null;
+        if (!credentials || !snapshot || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)) return null;
         const { readAgentConnectedDefaultRoutes } = await import('@/session/services/agentConnectedDefaultRoutes');
         const result = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? installed!.serverHttpBaseUrl, () =>
             readAgentConnectedDefaultRoutes({ credentials, agentIds: [agentId],
@@ -1877,7 +1877,7 @@ export class ApiMachineClient {
                                 machineId: this.machine.id,
                                 serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
                                 ...(requester ? { actionsSettingsProvider: createActionSettingsProvider({
-                                    scopeKey: resolveAccountSettingsScopeKeyForToken(runtime.credentials.token),
+                                    scopeKey: resolveAccountSettingsScopeKey(runtime.credentials),
                                     getAccountSettings: () => {
                                         const snapshot = requester!.readAccountSettingsSnapshot();
                                         return snapshot.source === 'none' ? null : snapshot.settings;

@@ -60,7 +60,7 @@ import { readSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionE
 import { logger } from '@/ui/logger';
 import { LaunchSecretReferenceOverlayError, materializeSavedSecretReferenceBinding } from '@/settings/secrets/secretReferenceOverlay';
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 
@@ -358,7 +358,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 try {
                     if (parseSavedSecretRefV1(ref).kind !== 'shared_resource') return refuse('secret_missing');
                     const { materializer } = await readSavedSecretMaterializerForOperation({
-                        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(author.credentials.token),
+                        expectedScopeKey: resolveAccountSettingsScopeKey(author.credentials),
                         operationContext: author.operation, signal, references: [{ ref, revision: resourceRevision }],
                     });
                     return materializeSavedSecretReferenceBinding({ requirementName: 'database read login',
@@ -378,7 +378,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 const suffix = ` read-only login · ${role}`;
                 return runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createSharedSavedSecretForOperation({
                     name: target.database.slice(0, 100 - suffix.length) + suffix, value, audience: {}, signal,
-                    expectedScopeKey: resolveAccountSettingsScopeKeyForToken(author.credentials.token),
+                    expectedScopeKey: resolveAccountSettingsScopeKey(author.credentials),
                     operationContext: author.operation, readCredentials: async () => author.credentials,
                     assertCurrent: () => {
                         if (!input.seed.isOccurrenceCurrent()) return refuse('plugin_generation_stale');

@@ -23,7 +23,7 @@ import type { dispatchActivityNotificationAsync, listActivityNotificationChannel
 import type { hydrateNotificationChannelCatalogForActiveAccount, hydrateNotificationChannelCatalogForOperation } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 import type { SavedSecretResolutionError } from '@/settings/secrets/savedSecretCatalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, notificationChannelCatalogNeedsRead } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 type CliNotificationCatalogHost = Pick<CliActionDepsParams, 'credentials' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId' | 'isCredentialCurrent' | 'resolvePluginNotifications'>;
 
 /** Shared Account-custody catalog owner for Actions, saved alert setup and Readiness. */
@@ -36,7 +36,7 @@ export function createCliNotificationCatalogForHost(params: CliNotificationCatal
     }
     const operation = params.savedSecretOperationContext;
     const home = operation?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-    const scopeKey = runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKeyForToken(credentials.token));
+    const scopeKey = runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKey(credentials));
     const readSnapshot = () => operation ? operation.readSnapshot() : getActiveAccountSettingsSnapshot();
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     const isCurrent = async () => !signal?.aborted && readSnapshot()?.scopeKey === scopeKey

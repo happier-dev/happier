@@ -18,7 +18,6 @@ import type { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import type { AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import type { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import type { createRoleSourceReader, RoleSourceReader } from '@/session/roles/roleSources';
@@ -267,7 +266,7 @@ export async function readWorkflowMaterializationAccountSettings(input: Readonly
     { isDeepStrictEqual },
     { normalizeAccountSettingsVersionHint },
     { refreshAccountSettingsForMinimumVersion },
-    { resolveAccountSettingsScopeKeyForToken },
+    { resolveAccountSettingsScopeKey },
     { getActiveAccountSettingsSnapshot },
     { deriveSettingsSecretsReadKeysForCredentials },
   ] = await Promise.all([
@@ -278,7 +277,7 @@ export async function readWorkflowMaterializationAccountSettings(input: Readonly
     import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
     import('@/settings/secrets/settingsSecretsKey'),
   ]);
-  const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+  const scopeKey = resolveAccountSettingsScopeKey(credentials);
   if (operation && (operation.credentials.token !== credentials.token || !await operation.isCurrent())) {
     throw workflowMaterializationSourceUnavailable();
   }

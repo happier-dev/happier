@@ -22,7 +22,7 @@ import { readMcpRequestAuthFailureCode } from '@/mcp/runtime/mcpRequestAuth';
 import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnvironment';
@@ -417,7 +417,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         }).map(ref => ref.secretId))].map(ref => ({ ref }));
         if (references.length > 0 || request.t === 'byId') {
           try {
-            const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+            const scopeKey = resolveAccountSettingsScopeKey(credentials);
             operationContext ??= custodianSettings?.capture(accountSettingsContext) ?? null;
             const capturedSnapshot = operationContext?.readSnapshot();
             if (!operationContext || !capturedSnapshot) throw new McpServerCatalogUnavailableError('scope-retired');

@@ -60,7 +60,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 export { savedSecretOperationAdmissionStatus } from './savedSecretCatalog';
 export type { SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
@@ -363,7 +363,7 @@ async function promotePreparedSavedSecretsWithCatalog(input: Readonly<{
 }>): Promise<SavedSecretCatalogPromotionResultV1> {
   if (input.expectedRevision === 'absent' || input.preparedSavedSecrets.length === 0) return { status: 'invalid' };
   const context = input.operationContext;
-  const scopeKey = resolveAccountSettingsScopeKeyForToken(input.credentials.token);
+  const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
   const accountId = readAccountIdFromToken(input.credentials.token);
   try {
     if (!accountId || context && (context.credentials.token !== input.credentials.token || !await context.isCurrent())) return { status: 'unavailable' };
@@ -471,7 +471,7 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
       && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken);
   return runWithServerHttpBaseUrl(baseUrl, async () => {
     if (credentials.token !== input.credentials.token
-      || resolveAccountSettingsScopeKeyForToken(credentials.token) !== input.expectedScopeKey || !await isCurrent()) {
+      || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey || !await isCurrent()) {
       throw new Error('saved_secret_account_lifetime_changed');
     }
     const accountId = readAccountIdFromToken(credentials.token);
@@ -755,7 +755,7 @@ export async function promoteSavedSecretResourceForOperation(input: Readonly<{
     // A linked, tombstoned or divergent existing identity is never overwritten.
     if (refreshed.savedSecretResources?.some(resource => newResourceIds.has(resource.resourceId))) return { status: 'conflict' };
     const credentials = context?.credentials ?? await readStoredCredentials();
-    if (!credentials || resolveAccountSettingsScopeKeyForToken(credentials.token) !== input.expectedScopeKey || !await isCurrent()) {
+    if (!credentials || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey || !await isCurrent()) {
       return { status: 'unavailable' };
     }
     token = credentials.token;

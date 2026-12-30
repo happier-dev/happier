@@ -63,8 +63,7 @@ import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredC
   withoutHistoricalAccountKeys, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { copyStoredCredentialWithRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
-import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from "@/settings/accountSettings/bootstrapAccountSettingsContext";
@@ -1400,10 +1399,7 @@ async function admitRequesterAccountActionContextForAccount(
     observation = acquireRequesterAccountEncryptionCurrentness({ accountId: parsed.data.binding.accountId,
       token: credentials.token, serverBaseUrl: input.serverHttpBaseUrl });
     const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(credentials);
-    const settingsScopeKey = runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => createAccountSettingsScopeKey({
-      cachePath: resolveAccountSettingsCachePath(credentials),
-      token: credentials.token,
-    }));
+    const settingsScopeKey = resolveAccountSettingsScopeKey(credentials);
     const expectedMode = parsed.data.binding.accountEncryptionMode;
     const expectedSettingsBaseKey = expectedMode !== undefined
       ? buildVerifiedRequesterAccountSettingsBaseKey({

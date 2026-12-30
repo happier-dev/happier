@@ -14,7 +14,7 @@ import type { SavedSecretMaterializerV1, SavedSecretResolutionFailureStatusV1, S
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -113,7 +113,7 @@ export function createConfidentialActionInputsExecutor(input: ConfidentialMateri
       })).mode : await input.readAccountMode(context.signal);
       if (mode !== continuation.accountEncryptionMode) return failure('saved_secret_mode_incompatible');
       const expectedScopeKey = operationContext
-        ? resolveAccountSettingsScopeKeyForToken(operationContext.credentials.token) : input.expectedScopeKey;
+        ? resolveAccountSettingsScopeKey(operationContext.credentials) : input.expectedScopeKey;
       let materializer: SavedSecretMaterializerV1 | undefined;
       if (references.length > 0 || !commandRequest) {
         const snapshot = references.length > 0

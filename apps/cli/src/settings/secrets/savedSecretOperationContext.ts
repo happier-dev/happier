@@ -20,7 +20,7 @@ import { logger } from '@/ui/logger';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { replaceSavedSecretCatalogInSnapshot, withdrawSavedSecretCatalogInSnapshot, type ActiveAccountSettingsSnapshot, replaceProfileCatalogInSnapshot, replaceProviderConnectionsCatalogInSnapshot, preserveAccountCatalogsInSnapshot, preserveConnectedAccountCatalogCleanup, replaceNotificationChannelCatalogInSnapshot, resolveAcpCatalogRevisionAdmission } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 import type { SavedSecretCatalogResourceInputV1, SavedSecretCatalogState } from './savedSecretCatalog';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
@@ -111,9 +111,9 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   serverHttpBaseUrl: string;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
 }>): SavedSecretOperationContextV1 {
-  const scopeKey = input.snapshot?.scopeKey ?? (input.loadSettingsSnapshot
-    ? resolveAccountSettingsScopeKeyForToken(input.credentials.token) : undefined);
-  if (input.snapshot && (!scopeKey || scopeKey !== resolveAccountSettingsScopeKeyForToken(input.credentials.token))) {
+  const scopeKey = input.snapshot || input.loadSettingsSnapshot
+    ? resolveAccountSettingsScopeKey(input.credentials) : undefined;
+  if (input.snapshot && input.snapshot.scopeKey !== scopeKey) {
     throw new Error('saved_secret_account_snapshot_unavailable');
   }
   // A requester Session runner holds the daemon's admission in its private credential custody.

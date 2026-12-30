@@ -67,7 +67,7 @@ import { refreshSavedSecretCatalogAdmissionForOperation, savedSecretOperationAdm
 import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   type AccountSettingsSnapshotResolver, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -821,7 +821,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     const scopeKey = initialAccountSnapshot.scopeKey;
     const serverHttpBaseUrl = params.session.getServerBinding().serverUrl;
-    const boundScopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(accountCredentials.token));
+    const boundScopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(accountCredentials));
     if (!scopeKey || scopeKey !== boundScopeKey) throw new McpServerCatalogUnavailableError('scope-retired');
     const isCurrent = () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
       && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken;
@@ -888,8 +888,8 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
   const nativeMcpEligible = params.agentAcceptsUserMcp ?? params.agentId == null;
   const selectForSessionTools = codeModeEnabled || params.localTransport !== undefined;
   const accountScopeKey = accountCredentials ? operationContext
-    ? runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(accountCredentials.token))
-    : resolveAccountSettingsScopeKeyForToken(accountCredentials.token) : null;
+    ? runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(accountCredentials))
+    : resolveAccountSettingsScopeKey(accountCredentials) : null;
   if (accountCredentials && accountSnapshot?.scopeKey
     && accountSnapshot.scopeKey !== accountScopeKey) {
     throw new McpServerCatalogUnavailableError('scope-retired');
@@ -1017,7 +1017,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
         const refreshSecrets = async () => {
           try {
             const refresh = () => refreshSavedSecretCatalogAdmissionForOperation({
-              expectedScopeKey: resolveAccountSettingsScopeKeyForToken(accountCredentials.token),
+              expectedScopeKey: resolveAccountSettingsScopeKey(accountCredentials),
               references,
               ...(operationContext ? { operationContext } : {}),
               ...(run?.signal ? { signal: run.signal } : {}),

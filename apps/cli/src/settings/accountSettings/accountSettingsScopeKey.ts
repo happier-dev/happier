@@ -39,6 +39,9 @@ export function resolveAccountSettingsScopeKeyForAccount(accountId: string): str
   return `${resolveAccountSettingsCachePathForAccount(accountId)}::${hashScopeIdentity(`account:${accountId}`)}`;
 }
 
-export function resolveAccountSettingsScopeKey(credentials: StoredCredentials): string {
-  return resolveAccountSettingsScopeKeyForToken(credentials.token);
+export function resolveAccountSettingsScopeKey(credentials: Pick<StoredCredentials, 'token' | 'requesterSessionCredentialScope'>): string {
+  return createAccountSettingsScopeKey({
+    cachePath: resolveAccountSettingsCachePath(credentials),
+    token: credentials.token,
+  });
 }

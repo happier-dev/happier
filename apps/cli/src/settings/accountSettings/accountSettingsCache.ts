@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { readInvocationServerProfileId } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import type { StoredCredentials } from '@/persistence';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
 
 export type AccountSettingsCacheV1 = Readonly<{
@@ -67,16 +68,16 @@ function resolveAccountSettingsCacheAccountScope(token: string | null | undefine
   return `token-${hashCacheScopePart(normalizedToken)}`;
 }
 
-function resolveAccountSettingsServerDir(): string {
-  const profileId = readInvocationServerProfileId();
+function resolveAccountSettingsServerDir(profileId = readInvocationServerProfileId()): string {
   if (profileId === undefined || profileId === configuration.activeServerId) return configuration.activeServerDir;
   if (!isServerIdFilesystemSafe(profileId)) throw new Error('Invalid settings Home profile.');
   return join(configuration.serversDir, profileId);
 }
 
 export function resolveAccountSettingsCachePath(
-  credentials?: Readonly<{ token?: string | null }>,
-  serverDir: string = resolveAccountSettingsServerDir(),
+  credentials?: Readonly<{ token?: string | null; requesterSessionCredentialScope?: StoredCredentials['requesterSessionCredentialScope'] }>,
+  // Retained requester custody keeps its Home even when an Action runs in another invocation scope.
+  serverDir: string = resolveAccountSettingsServerDir(credentials?.requesterSessionCredentialScope?.serverId),
 ): string {
   const accountScope = resolveAccountSettingsCacheAccountScope(credentials?.token);
   return accountScope ? accountSettingsCachePath(accountScope, serverDir) : join(serverDir, 'account.settings.cache.json');

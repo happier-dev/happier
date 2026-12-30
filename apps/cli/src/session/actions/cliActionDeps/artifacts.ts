@@ -24,7 +24,7 @@ import { readRequesterAccountActionContext, readRequesterAccountActionTransportC
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -183,7 +183,7 @@ export function createCliArtifactsActionDeps(
               return value;
             }
             const { materializer } = await readSavedSecretMaterializerForOperation({
-              expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), operationContext: operation,
+              expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext: operation,
               references: [{ ref: selection.ref, revision: selection.resourceRevision }], signal,
             });
             const resolved = materializer.resolve(selection.ref);

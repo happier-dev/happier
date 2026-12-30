@@ -27,7 +27,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { isMachineCliSignIn, readStoredCredentials, type StoredCredentials } from '@/persistence';
 
 import { commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resolveActiveSavedSecretCatalogCollisionState, withdrawActiveSavedSecretCatalog, type ActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionReason, type SavedSecretOperationAdmissionFailureReason, type SavedSecretCatalogResourceInputV1, type SavedSecretCatalogState } from "./savedSecretCatalog";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { SavedSecretSourceReaderV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
@@ -104,8 +104,9 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   operationContext?: SavedSecretOperationContextV1;
 }>): Promise<HydratedSavedSecretCatalog> {
   input.signal?.throwIfAborted();
-  const scopeKey = resolveAccountSettingsScopeKeyForToken(input.token);
   const context = input.operationContext;
+  const scopedCredentials = context?.credentials ?? (input.credentials?.token === input.token ? input.credentials : { token: input.token });
+  const scopeKey = resolveAccountSettingsScopeKey(scopedCredentials);
   if (context && (context.credentials.token !== input.token || !await context.isCurrent(input.signal))) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
@@ -438,8 +439,7 @@ async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshI
   input.signal?.throwIfAborted();
   if (
     !credentials
-    || resolveAccountSettingsScopeKeyForToken(credentials.token)
-      !== input.expectedScopeKey
+    || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey
   ) {
     throw new Error('saved_secret_account_credentials_unavailable');
   }
@@ -576,7 +576,7 @@ type ExactSavedSecretOperationV1 = Readonly<{
 
 /** A server-owned resource reference has no legacy Settings alias to resolve. */
 function createExactSavedSecretOperation(input: ExactSavedSecretOperationV1) {
-  const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(input.credentials.token);
+  const expectedScopeKey = resolveAccountSettingsScopeKey(input.credentials);
   const operationContext = createInvocationSavedSecretOperationContextV1({
     credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, machineAdmission: input.machineAdmission,
     isCurrent: async () => input.isCurrent(),
@@ -721,7 +721,7 @@ export async function captureSavedSecretReferencesForOperation(input: Readonly<{
   }
   if (!references.length) return { referencedSavedSecretIds: [], savedSecretRevisions: [] };
   const credentials = context?.credentials ?? input.ownerEnvelopeRepair?.credentials ?? await readStoredCredentials().catch(() => null);
-  if (!credentials || resolveAccountSettingsScopeKeyForToken(credentials.token) !== input.expectedScopeKey) {
+  if (!credentials || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey) {
     throw new Error('saved_secret_account_credentials_unavailable');
   }
   const response = await axios.get(`${context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()}/v1/account/saved-secrets/resources`, {

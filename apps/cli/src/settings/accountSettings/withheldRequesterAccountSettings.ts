@@ -11,7 +11,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import type { RequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from './accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from './accountSettingsScopeKey';
 import type { AccountSettingsContext } from './bootstrapAccountSettingsContext';
 
 /** The person's own app and CLI calls carry their sealed decision; these surfaces have only these Settings. */
@@ -87,7 +87,7 @@ export function createWithheldRequesterAccountSettings(credentials: StoredCreden
     rawSettings: {},
     settingsVersion: Math.max(settingsVersion, choices?.settingsVersion ?? 0),
     loadedAtMs: Date.now(),
-    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+    scopeKey: resolveAccountSettingsScopeKey(credentials),
     settingsSecretsReadKeys: [],
     whenRefreshed: null,
   };

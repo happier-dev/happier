@@ -7,7 +7,7 @@ import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { logger } from '@/ui/logger';
@@ -91,7 +91,7 @@ export async function withReachabilityJoinCredential<T>(input: Readonly<{
   try {
     const reference = selected.credentialRef;
     const custody = createAccountPluginSecretCustodyRouter({ operationContext,
-      accountScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) }).bindReadCustody({
+      accountScopeKey: resolveAccountSettingsScopeKey(credentials) }).bindReadCustody({
       signal: input.signal, isCurrent: () => !input.signal.aborted && operationContext.readSnapshot() !== null,
     });
     if (!custody) return refuse('credential_unavailable');

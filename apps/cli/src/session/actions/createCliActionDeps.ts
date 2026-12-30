@@ -267,7 +267,7 @@ import {
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
 import type { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
@@ -371,9 +371,10 @@ const withLazyDeploymentRecipientDelivery: typeof withDeploymentEnvironmentRecip
 export function createCliActionDeps(params: CliActionDepsParams,
   readEffectiveDeps?: () => ActionExecutorDeps,
 ): CliActionDeps {
+  const settingsCredentials = params.credentials ?? { token: params.token };
   const roleAccountScopeKey = params.serverHttpBaseUrl
-    ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(params.token))
-    : resolveAccountSettingsScopeKeyForToken(params.token);
+    ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(settingsCredentials))
+    : resolveAccountSettingsScopeKey(settingsCredentials);
   const readRoleAccountIncumbent = params.requesterProviderDescribe
     ? undefined : captureAccountSettingsBootstrapIncumbent(roleAccountScopeKey);
   const initialRoleAccountIncumbent = readRoleAccountIncumbent?.();

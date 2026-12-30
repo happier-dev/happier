@@ -21,7 +21,7 @@ import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1,
     resolveQualifiedConnectedAccountLabel } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { projectManagedMachinePresetSavedSecretReferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -65,7 +65,7 @@ async function withOwnedSavedSecretOperation<T>(params: CliOwnedSavedSecretOpera
     return runWithServerHttpBaseUrl(params.operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), async () => {
         const accountId = readAccountIdFromToken(params.credentials.token);
         if (!accountId) refusal('not_authenticated');
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(params.credentials.token);
+        const scopeKey = resolveAccountSettingsScopeKey(params.credentials);
         if (!params.operationContext && getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey) {
             await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' });
         }

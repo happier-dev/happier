@@ -12,7 +12,7 @@ import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareSavedSecretResourceCreateForOperation } from './hydrateSavedSecretCatalog';
 import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { repairSavedSecretResourceEnvelopesForOperation } from './repairSavedSecretResourceEnvelopes';
@@ -38,7 +38,7 @@ export async function createSharedSavedSecretForOperation(input: Readonly<{
         const credentials = await input.readCredentials();
         await assertCurrent();
         const accountId = credentials && readAccountIdFromToken(credentials.token);
-        if (!credentials || !accountId || resolveAccountSettingsScopeKeyForToken(credentials.token) !== input.expectedScopeKey) {
+        if (!credentials || !accountId || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey) {
             throw new PluginError({ code: 'plugin_secret_custody_unavailable', message: 'Shared save Account custody is unavailable' });
         }
         const storage = await resolveCliAccountContentStorageContext({ credentials, signal: input.signal }).catch(error => {
