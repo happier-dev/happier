@@ -151,7 +151,7 @@ const DATE_MACHINES = [
     createMachineFixture({ id: 'row-status-shop', active: false, activeAt: NOW - 2 * DAY, metadata: { ...createMachineFixture().metadata!, displayName: 'Shop computer' } }),
     createMachineFixture({ id: 'row-status-studio', active: true, activeAt: NOW, metadata: { ...createMachineFixture().metadata!, displayName: 'Studio Mac' } }),
     createMachineFixture({ id: 'row-status-cloud', active: false, activeAt: NOW - DAY, metadata: { ...createMachineFixture().metadata!, displayName: 'Cloud computer' },
-        managedInputRuntime: { state: 'asleep', nativeReady: false, asleepWake: 'onSend' } }),
+        managedInputRuntime: { state: 'asleep', nativeReady: false, wakeState: 'asleep', asleepWake: 'onSend' } }),
 ];
 
 function RunRows() {

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { HappierInputField } from '@happier-dev/plugin-ui/presentation';
 
 import { FieldItem } from '@/components/ui/forms/FieldItem';
@@ -18,7 +18,9 @@ const DAY = Object.freeze({ day: 'numeric', month: 'short', year: 'numeric', tim
 
 /** "December 2026" for a whole month; any other stretch of days, or a value of another shape, as what it is. */
 export function describePeriod(value: JsonValue): string {
-    const { startDate, endDate } = typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {};
+    const period = isJsonObject(value) ? value : null;
+    const startDate = period?.startDate;
+    const endDate = period?.endDate;
     const start = typeof startDate === 'string' ? Date.parse(startDate) : NaN;
     const end = typeof endDate === 'string' ? Date.parse(endDate) : NaN;
     if (!Number.isFinite(start) || !Number.isFinite(end)) return formatWorkflowInputValue(value, 'json');
