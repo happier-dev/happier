@@ -4,12 +4,15 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { HomeAdmissionModeV1Schema, HomeAuthenticationPolicyV1Schema, HomeGovernancePolicyFieldV1Schema, HomeRoleV1Schema, TeamCreationPolicyV1Schema } from '@happier-dev/protocol/home/governance';
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 import { SessionHistoryAccessV1Schema, TeamPolicySetInputV1Schema, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 
 import { HOME_IDENTITY_NETWORK_MODE_LABEL_KEYS, homeAdmissionModeLabel, homeGovernancePolicyFieldLabel, homeRoleLabel, homeStoragePolicyLabel, teamCreationPolicyLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
+import { crewAnswerPolicyLabel } from '@/components/discussions/discussionAnswerPolicyLabels';
 import { homeServerSettingTitle } from '@/components/settings/home/governance/homeServerSettingLabels';
 import { homeSettingTitle } from '@/components/settings/home/governance/homeServerSettingsRows';
 import { teamRoleLabel } from '@/components/settings/teams/teamLabels';
@@ -396,11 +399,28 @@ function readableApprovalEntries(entries: ApprovalStructuredEntries): ApprovalSt
     return kept;
 }
 
+/** A Crew member invited into a Discussion reads by its name and how it takes part; the ids behind it stay in Technical details. */
+function nameInvitedCrewMember(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    if (request?.actionId !== 'discussion.invite') return presentation;
+    const invite = DiscussionInviteInputV1Schema.safeParse(request.actionArgs).data;
+    const launch = invite && 'launch' in invite.participant ? invite.participant.launch : undefined;
+    if (!invite || !isDiscussionCrewParticipantLaunch(launch)) return presentation;
+    return { ...presentation, rows: presentation.rows.flatMap((row): ApprovalFieldRow[] => {
+        if (row.kind !== 'value') return [row];
+        const technical = { ...row, technical: true as const, ...(row.entries ? { entries: row.entries.map(entry => ({ ...entry, technical: true as const })) } : {}) };
+        if (row.path === 'participant') return [
+            { kind: 'value', path: 'participant.member', title: row.title, value: launch.display.name }, technical];
+        if (row.path === 'placementFallback') return [technical];
+        return row.path === 'answerPolicy' && 'answerPolicy' in invite && invite.answerPolicy
+            ? [{ ...row, value: crewAnswerPolicyLabel(invite.answerPolicy) }] : [row];
+    }) };
+}
+
 /** The facts a person judges: what the reader already knows and what no person reads waits in Technical details. */
 export function presentRequestFields(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined,
     serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null): ApprovalFieldsPresentation {
     return demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
-        sayMissingRunPermission(presentation, request), readAskingSessionId(request)), serverId, viewer));
+        nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), readAskingSessionId(request)), serverId, viewer));
 }
 
 /** The stored Action carries the daemon alias and verified Home identity together; that pairing holds only on the matching Home. */

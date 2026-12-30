@@ -17,6 +17,7 @@ import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGly
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { crewAnswerPolicyLabel } from './discussionAnswerPolicyLabels';
 
 import type { CrewAnswerPolicy, DiscussionCrewInviteInput } from './draftDiscussionAgents';
 import type { DiscussionCrewPickerMember, useDiscussionCrewPicker } from './useDiscussionCrewPicker';
@@ -79,8 +80,8 @@ export function DiscussionCrewInvite(props: Readonly<{
                 const answers = on ? <SegmentedTabBar<CrewAnswerPolicy> testIDPrefix={`discussion-crew-invite.policy.${member.crewRowId}`} compact role="radiogroup" segmentSizing="content"
                     accessibilityLabel={t('session.collaboration.discussion.controls.crewHowItTakesPart', { name: member.name })}
                     activeTabId={policyOf(member)} onSelectTab={policy => setPolicies(current => ({ ...current, [member.crewRowId]: policy }))}
-                    tabs={[{ id: 'reads_only', label: t('session.collaboration.discussion.controls.crewReadsOnly') },
-                        { id: 'when_addressed', label: t('session.collaboration.discussion.controls.crewAnswers') }]} /> : null;
+                    tabs={[{ id: 'reads_only', label: crewAnswerPolicyLabel('reads_only') },
+                        { id: 'when_addressed', label: crewAnswerPolicyLabel('when_addressed') }]} /> : null;
                 return <View key={member.crewRowId}><Item testID={`discussion-crew-invite.member.${member.crewRowId}`} density="compact" style={styles.row} accessoryMaxWidth="row"
                     title={member.name} subtitle={memberLine(member, policyOf(member))} subtitleLines={2} showChevron={false}
                     rightElementOutsidePressable
