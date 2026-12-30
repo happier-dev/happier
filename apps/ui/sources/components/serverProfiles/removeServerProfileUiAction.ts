@@ -5,18 +5,15 @@ import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import {
     getServerProfileById,
-    listServerProfiles,
     removeServerProfile,
     resolveHomeCarrierDescriptor,
     resolveServerProfileScopeId,
     type ServerProfile,
-    resolveRetainedHomeCertificateAddresses,
 } from '@/sync/domains/server/serverProfiles';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
-import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
-import { forgetUnusedHomeClientCertificate, readSavedHomeClientCertificateBindingId } from '@/sync/runtime/homeClientCertificates/runtime';
-import { forgetSavedHomeCertificateSelection } from '@/hooks/home/useHomeClientCertificate';
+import { readSavedHomeClientCertificateBindingId } from '@/sync/runtime/homeClientCertificates/runtime';
+import { resolveSavedHomeCertificateOrigins, retireUnusedSavedHomeCertificates } from '@/sync/ops/home/retireUnusedSavedHomeCertificates';
 import { forgetStoredAccounts, storedHomeIds } from '@/sync/domains/state/forgetStoredAccounts';
 import { forgetLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { offerStoredAccountsRemovalAgain } from '@/components/settings/account/offerStoredAccountsRemovalAgain';
@@ -121,8 +118,7 @@ async function removeStoppedServerProfile(
     homeIds: readonly string[],
 ): Promise<ServerProfileRemovalResult> {
 
-    const addresses = profile ? resolveRetainedHomeCertificateAddresses(profile) : [serverUrl];
-    const origins = new Set(addresses.map(address => resolveHomeClientCertificateOrigin(address)).filter(origin => origin !== null));
+    const origins = resolveSavedHomeCertificateOrigins(profile, serverUrl);
     let bindingIds: (string | null)[] | undefined;
     const pushCleanupTargets: Array<Parameters<typeof unregisterPushTokenForHomeBestEffort>[0]> = [];
     if (serverUrl) {
@@ -140,7 +136,7 @@ async function removeStoppedServerProfile(
                 });
             }
         }
-        if (pushCleanupTargets.length > 0) bindingIds = await Promise.all([...origins].map(readSavedHomeClientCertificateBindingId));
+        if (pushCleanupTargets.length > 0) bindingIds = await Promise.all(origins.map(readSavedHomeClientCertificateBindingId));
         const removed =
             await TokenStorage.removeCredentialsForServerUrl(
                 serverUrl,
@@ -168,27 +164,15 @@ async function removeStoppedServerProfile(
         return false;
     });
     forgetLastSignInMethod();
-    const expectedIds = bindingIds;
-    const retireUnusedCertificates = async () => {
-        if (origins.size === 0) return;
-        const unchanged = expectedIds && await Promise.all([...origins].map(async (origin, index) =>
-            expectedIds[index] === await readSavedHomeClientCertificateBindingId(origin)));
-        const remainingOrigins = new Set(listServerProfiles().flatMap(remaining =>
-            resolveRetainedHomeCertificateAddresses(remaining).map(address => resolveHomeClientCertificateOrigin(address))));
-        await Promise.all([...origins].filter((origin, index) => !remainingOrigins.has(origin) && (!unchanged || unchanged[index])).map(origin => {
-            forgetSavedHomeCertificateSelection(origin);
-            return forgetUnusedHomeClientCertificate(origin);
-        }));
-    };
     if (pushCleanupTargets.length > 0) {
         // Push unregister can still need the forgotten Home's certificate. Recheck references
         // after those requests settle because a Home may have been saved again in the meantime.
         fireAndForget(
-            Promise.allSettled(pushCleanupTargets.map(unregisterPushTokenForHomeBestEffort)).then(retireUnusedCertificates),
+            Promise.allSettled(pushCleanupTargets.map(unregisterPushTokenForHomeBestEffort)).then(() => retireUnusedSavedHomeCertificates(origins, bindingIds)),
             { tag: 'removeServerProfileUiAction.unregisterPushToken' },
         );
     } else {
-        await retireUnusedCertificates();
+        await retireUnusedSavedHomeCertificates(origins);
     }
     if (!removed) fireAndForget(offerStoredAccountsRemovalAgain({ homeIds }), { tag: 'removeServerProfileUiAction.removeStoredAgain' });
     return { kind: 'completed' };

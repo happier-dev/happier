@@ -15,6 +15,7 @@ import {
     defaultHomeNameForAddress,
     findServerProfileAwaitingIdentity,
     getSavedHomeConnectionAddress,
+    getServerProfileById,
     HomeProfileAdoptionConflictError,
     isActiveServerSelectionExplicit,
     isKeptHomeAddress,
@@ -31,11 +32,14 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import {
     commitVerifiedHomeClientCertificate,
     prepareHomeClientCertificateEndpoint,
+    readSavedHomeClientCertificateBindingId,
     type PreparedHomeCertificateEndpoint,
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+
+import { resolveSavedHomeCertificateOrigins, retireUnusedSavedHomeCertificates } from './retireUnusedSavedHomeCertificates';
 
 export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string; advertisedUrl?: string }>;
 
@@ -394,7 +398,7 @@ async function connectAtPreparedAddress(
             selectedBy,
         }
         : undefined;
-    const save = async (signal?: AbortSignal): Promise<ServerProfile> => {
+    const publish = async (signal?: AbortSignal): Promise<ServerProfile> => {
         if (answeredEntry) {
             // Adoption finds the entry by its identity; by the main address alone it would add a second one.
             throwIfAborted(signal);
@@ -436,6 +440,21 @@ async function connectAtPreparedAddress(
         if (createServerUrlComparableKey(resolveHomeConnectionAddress(saved)) === createServerUrlComparableKey(enteredUrl)) {
             primeServerFeaturesSnapshot({ serverId: saved.id, snapshot });
         }
+        return saved;
+    };
+    const save = async (signal?: AbortSignal): Promise<ServerProfile> => {
+        throwIfAborted(signal);
+        if (!existing || (addressSelection?.selectedBy !== 'person' && !approvedAddressChange)) return publish(signal);
+        const previous = getServerProfileById(existing.id);
+        const canonicalOrigin = resolveHomeClientCertificateOrigin(canonicalServerUrl);
+        const origins = resolveSavedHomeCertificateOrigins(previous).filter(origin => origin !== canonicalOrigin);
+        if (origins.length === 0) return publish(signal);
+
+        const bindingIds = await Promise.all(origins.map(readSavedHomeClientCertificateBindingId));
+        const saved = await publish(signal);
+        await retireUnusedSavedHomeCertificates(origins, bindingIds).catch(error => {
+            console.warn('[home] Could not retire a displaced Home certificate.', error);
+        });
         return saved;
     };
     return { kind: 'prepared', save };

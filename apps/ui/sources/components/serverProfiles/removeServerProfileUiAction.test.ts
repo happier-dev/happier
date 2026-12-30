@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 
@@ -386,6 +387,65 @@ describe('removeServerProfileUiAction', () => {
             expect(nativeBindings.bindings).toEqual(new Map([[origin, 'shared'], [control, 'independent']]));
             await removeServerProfileUiAction({ profileId: second.id, serverUrl: second.serverUrl });
             expect(nativeBindings.bindings).toEqual(new Map([[control, 'independent']]));
+        } finally {
+            localStorage.restore();
+        }
+    });
+
+    it.each([false, true])('retires the displaced certificate after Replace and Forget (shared: %s)', async (shared) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorage = installLocalStorageMock();
+        nativeBindings.active = true;
+        const alternateOrigin = 'https://gateway.example.test:8443';
+        const mainOrigin = 'https://gateway.example.test:9443';
+        const otherOrigin = 'https://gateway.example.test:10443';
+        const alternate = alternateOrigin + '/home';
+        const main = mainOrigin + '/home';
+        const serverIdentityId = 'srv_replaced_certificate_address';
+        const { adoptHomeProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        const { prepareHomeAtAddress, connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: main },
+            serverIdentity: { serverIdentityId },
+        } });
+        vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/health')) return Response.json({ status: 'ok' });
+            if (path.endsWith('/v1/features')) return Response.json(features);
+            return new Response(null, { status: 404 });
+        }));
+        try {
+            const saved = await adoptHomeProfile({
+                descriptor: { serverUrl: main, canonicalServerUrl: main, homeServerIdentityId: serverIdentityId },
+                addressSelection: { enteredUrl: alternate, canonicalServerUrl: main, serverIdentityId, useCanonical: false },
+                source: 'manual',
+            });
+            if (shared) {
+                await upsertServerProfile({ serverUrl: alternateOrigin + '/another-home', name: 'Another Home' });
+            }
+            nativeBindings.bindings.set(alternateOrigin, 'alternate');
+            nativeBindings.bindings.set(mainOrigin, 'main');
+            nativeBindings.bindings.set(otherOrigin, 'unrelated');
+            expect(resolveHomeConnectionAddress(saved)).toBe(alternate);
+
+            const input = { serverUrl: main, source: 'manual' as const, confirmCanonicalUrl: async () => true };
+            const prepared = await prepareHomeAtAddress(input);
+            if (prepared.kind !== 'prepared') throw new Error('expected a prepared address replacement');
+            const cancelled = new AbortController();
+            cancelled.abort();
+            await expect(prepared.save(cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' });
+            expect(nativeBindings.bindings.get(alternateOrigin)).toBe('alternate');
+
+            const replaced = await connectHomeAtAddress(input);
+            if (replaced.kind !== 'connected') throw new Error('expected a saved address replacement');
+            expect(replaced.profile.id).toBe(saved.id);
+            expect(resolveHomeConnectionAddress(replaced.profile)).toBe(main);
+            await removeServerProfileUiAction({ profileId: replaced.profile.id, serverUrl: main });
+            expect(nativeBindings.bindings).toEqual(shared
+                ? new Map([[alternateOrigin, 'alternate'], [otherOrigin, 'unrelated']])
+                : new Map([[otherOrigin, 'unrelated']]));
         } finally {
             localStorage.restore();
         }
