@@ -38,6 +38,7 @@ const { resetLocalServiceLauncherStoreForTests } = await import('@/sync/domains/
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
 const { useSuiteStartingStateSources } = await import('./useSuiteStartingStateSources');
+const { SUITE_BRANCH_PLUGIN_ID } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
 
 const PLACE = { machineId: 'machine-a', directory: '/repo' };
 let homeId: string;
@@ -189,7 +190,7 @@ it('compares the current recording to its exact committed file', async () => {
 });
 
 it('offers the databases of the saved Environments under the names people gave them', async () => {
-    const pluginId = 'com.example.preview-database';
+    const pluginId = SUITE_BRANCH_PLUGIN_ID;
     const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
     const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
     const nativeSelectorSchema = { ...closed, properties: { branchId: { type: 'string', minLength: 1 } } } as const;
@@ -203,18 +204,24 @@ it('offers the databases of the saved Environments under the names people gave t
             ? { branches: [{ branchId: 'snapshot', name: 'Snapshot' }] }
             : { branches: [{ branchId: 'main', name: 'Main' }], nextCursor: 'next' } } as const;
     const write = { ...read, readOnly: false, dangerLevel: 'writesRemote', confirmation: { title: 'Change database?' } } as const;
-    const plugin = definePlugin({ id: pluginId, version: '1.0.0', displayName: 'Preview database',
+    const databasePlugin = (id: string) => definePlugin({ id, version: '1.0.0', displayName: 'Preview database',
         actions: { parents: read, create: { ...write, inputSchema: roleSchema('branches.create') },
             remove: { ...write, inputSchema: roleSchema('branches.delete'), dangerLevel: 'destructive' } },
         deploymentTargets: { database: { role: 'data', title: 'Example Postgres', targetKind: 'database', icon: 'server-outline', targetSchema: closed, linkSchema: closed, nativeSelectorSchema,
             dataV1: { branches: { listAction: 'parents', create: 'create', delete: 'remove', previewChoices: true } } } } });
+    const plugin = databasePlugin(pluginId);
+    const otherPluginId = 'com.example.preview-database';
+    const otherPlugin = databasePlugin(otherPluginId);
     const account = await captureLazyActionAccountContext(serverId);
     try {
         await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest, activate: api => plugin.activateAccount(api, execution.account),
+            additionalPlugins: [{ manifest: otherPlugin.manifest, activate: api => otherPlugin.activateAccount(api, execution.account) }],
             accountLifetime: account.accountLifetime, publishProjection: true });
         const { runtimeTargetLinkId: _runtime, ...environment } = createDeploymentEnvironmentHeaderV1({ serverId, owner: { kind: 'account', accountId: 'account-a' } });
         const link = createDeploymentTargetLinkHeaderV1({ id: 'data-link', environmentId: environment.id, role: 'data', targetKind: 'database', machines: [], members: [],
             source: { kind: 'plugin', contribution: { pluginId, localId: 'database' } } });
+        const otherLink = createDeploymentTargetLinkHeaderV1({ id: 'other-link', environmentId: environment.id, role: 'data', targetKind: 'database', machines: [], members: [],
+            source: { kind: 'plugin', contribution: { pluginId: otherPluginId, localId: 'database' } } });
         const { content } = createDeploymentEnvironmentDetailV1({ environment, targetLinks: [] });
         if (!environment.controllerMachineId) throw new Error('Expected the Deployment controller');
         await answerExternalActionAccountForHome(homes, homeId, {
@@ -238,7 +245,7 @@ it('offers the databases of the saved Environments under the names people gave t
                 target: { kind: 'account', account: { service: { pluginId, localId: 'database' }, accountId: 'token' } } } }) });
         const path = '/v1/deployments/environments';
         homes.answer(homeId, path, { body: { ok: true, items: [environment], nextCursor: null } });
-        homes.answer(homeId, `${path}/${environment.id}`, { body: { ok: true, environment, targetLinks: [link] } });
+        homes.answer(homeId, `${path}/${environment.id}`, { body: { ok: true, environment, targetLinks: [otherLink, link] } });
 
         const sources = await openSources(true);
         expect(await sources.readDatabases(signal())).toEqual([
@@ -250,5 +257,11 @@ it('offers the databases of the saved Environments under the names people gave t
         expect(await sources.readDatabaseParents({ ...linkChoice, cursor: 'next' }, signal())).toEqual({
             linkedParentId: 'main', branches: [{ branchId: 'snapshot', name: 'Snapshot' }], nextCursor: null,
         });
+
+        homes.answer(homeId, `${path}/${environment.id}`, { body: { ok: true, environment, targetLinks: [otherLink] } });
+        expect(await sources.readDatabases(signal())).toEqual([]);
+        // An Environment that can't be read isn't one without a database.
+        homes.answer(homeId, `${path}/${environment.id}`, { status: 403, body: { ok: false, error: 'deployment_access_denied' } });
+        await expect(sources.readDatabases(signal())).rejects.toMatchObject({ code: 'deployment_access_denied' });
     } finally { account.dispose(); }
 });

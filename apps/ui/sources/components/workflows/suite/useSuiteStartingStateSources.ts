@@ -24,6 +24,7 @@ import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
+import { SUITE_BRANCH_PLUGIN_ID } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { workspaceReadFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import { decodeWorkspaceFileText } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
@@ -55,7 +56,17 @@ async function readAccountDatabases(lifetime: ServerAccountScopeLifetime, projec
         cursor = page.value.nextCursor ?? undefined;
     } while (cursor !== undefined);
     const details = await Promise.all(environmentIds.map(id => transport.readEnvironment(lifetime.scope, id, { signal })));
-    const targets = details.flatMap(detail => !detail.ok || detail.value.content === null ? [] : previewBranchTargets(declared.declarations, detail.value));
+    // Other platforms make branches for previews too; a suite's steps only know this one.
+    const found = details.flatMap(detail => !detail.ok ? [] : previewBranchTargets(declared.declarations, detail.value)
+        .filter(({ targetLink: { source } }) => source.kind === 'plugin' && source.contribution.pluginId === SUITE_BRANCH_PLUGIN_ID)
+        .map(target => ({ target, readable: detail.value.content !== null })));
+    const targets = found.flatMap(({ target, readable }) => readable ? [target] : []);
+    if (targets.length === 0) {
+        // "No database yet" is only true when every Environment could be read.
+        const unread = details.find(detail => !detail.ok);
+        if (unread && !unread.ok) throw unavailable(unread.failure.code);
+        if (found.length > 0) throw unavailable('deployment_access_denied');
+    }
     // An Environment names its links only by id; the name a person gave the database is on the link's own document.
     const links = targets.map(target => target.targetLink).filter(hasDeploymentArtifactContentV1);
     const opened = links.length === 0 ? null : await transport.readTargetLinks(lifetime.scope, links, { signal });
