@@ -69,18 +69,16 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
 });
 
 let lifetime: ServerAccountScopeLifetime;
-vi.mock('@/sync/domains/state/storage', async () => {
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     const ReactModule = await import('react');
     const { storage: store } = await import('@/sync/domains/state/storageStore');
-    const { resolveWorkflowRunRows } = await import('@/sync/store/domains/workflowRuns');
-    const { useShallow } = await import('zustand/react/shallow');
+    const { useWorkflowRunRows } = await importOriginal<typeof import('@/sync/domains/state/storage')>();
     const { createStorageModuleStub, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
     return createStorageModuleStub({
         useLocalSetting: createUseLocalSettingMock({ values: { uiItemDensity: 'cozy' } }),
         storage: store,
         useActiveServerAccountScopeLifetime: (active?: boolean) => (active === false ? null : lifetime),
-        useWorkflowRunRows: (ids: readonly string[], scope: ServerAccountScopeLifetime['scope']) =>
-            store(useShallow((state) => resolveWorkflowRunRows(state.workflowRunsById, ids, scope))),
+        useWorkflowRunRows,
         useAutomations: () => {
             const byId = (store as unknown as (selector: (state: { automations: Record<string, AutomationDefinition> }) => unknown) => Record<string, AutomationDefinition>)(
                 (state) => state.automations,
