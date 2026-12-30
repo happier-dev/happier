@@ -117,6 +117,7 @@ describe('useSessionInteractionSource subscription width', () => {
         expect(hook.getCurrent()).toEqual({
             access: requestedHomeSession.access,
             active: false,
+            processLost: false,
         });
     });
 });
