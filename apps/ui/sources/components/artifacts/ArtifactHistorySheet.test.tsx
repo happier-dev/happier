@@ -448,6 +448,14 @@ describe('Artifact History continuity', () => {
         expect(getStorage().getState().artifacts.document).toBeUndefined();
     });
 
+    it("lists a picture under the picture's own size, not that of its stored record", async () => {
+        const reference = { blobId: 'dd983306-d7e5-4ce6-a09c-d33f1a4828a3', mime: 'image/png', sizeBytes: 7_000, sha256: 'c'.repeat(64) };
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({ retentionCount: 10, revisions: [{ bodyVersion: 1,
+            body: encodePlainArtifactStoredContent({ body: reference }), createdAt: 1, sizeBytes: 521 }] }) : undefined);
+        const { formatAppDataBytes } = await import('@/utils/datetime/formatAppDataBytes');
+        expect(screen.getTextContent()).toContain(formatAppDataBytes(7_000, { kind: 'storage' }));
+        expect(screen.getTextContent()).not.toContain(formatAppDataBytes(521, { kind: 'storage' }));
+    });
     it('does not offer Restore for a version whose document is gone', async () => {
         // The document was deleted while History stayed open: the version's bytes answer the Home's typed 404.
         const reference = { blobId: 'dd983306-d7e5-4ce6-a09c-d33f1a4828a2', mime: 'image/png', sizeBytes: 1, sha256: 'b'.repeat(64) };

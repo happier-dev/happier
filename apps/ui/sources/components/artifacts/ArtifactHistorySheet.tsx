@@ -255,7 +255,8 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
         subtitle: revisionSubtitle(revision.createdAt, readArtifactHistoryAuthorV1(writersByVersion.get(revision.bodyVersion), revision),
             revision.provenance?.restoredFromBodyVersion, props.acceptedVersions?.has(revision.bodyVersion) === true),
-        detail: formatAppDataBytes(revision.sizeBytes, { kind: 'storage' }),
+        // A file's row holds only a reference to it; the reference states the file's own size.
+        detail: formatAppDataBytes(revision.body && typeof revision.body === 'object' ? revision.body.sizeBytes : revision.sizeBytes, { kind: 'storage' }),
     })), [derivedHistory.earlier, props.acceptedVersions, writersByVersion]);
     const handleSelectVersion = React.useCallback((bodyVersion: number) => {
         void revisionCommands.invoke(`version:${bodyVersion}`);
