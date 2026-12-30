@@ -673,7 +673,7 @@ export default {
       items: [
         { icon: 'review', href: '/features/reviews', title: 'Reviews and second opinions', text: 'Ask for a read-only second opinion, or run CodeRabbit, DeepSec, RoboRev and your own agents in rounds.' },
         { icon: 'workflow', href: '/features/workflows#in-session', title: 'Workflows, saved or one-off', text: 'Save Workflows for schedules and events, or let an agent run one on the fly inside the session.' },
-        { icon: 'plan', href: '/features/boards', title: 'Session Board and Companion', text: 'Charts, notes and live widgets an agent posts, pinned beside the chat.' },
+        { icon: 'plan', href: '/features/boards', title: 'Session Board and Overview', text: 'Charts, notes and live widgets an agent posts, pinned beside the chat.' },
         { icon: 'key', href: '/features/machines#places', title: 'Temporary computer', text: 'Run one session on a teammate’s computer after they approve it; it stops when the session ends.' },
         { icon: 'agent', href: '/features/bots', title: 'Bots', text: 'Long-running agents that keep working on a queue or a schedule.' },
         { icon: 'issue', href: '/features/issues', title: 'Issues and PRs to agents', text: 'Hand an issue or an error to an agent and get a pull request back.' },

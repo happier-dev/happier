@@ -1,15 +1,15 @@
 ---
-title: Session Board and Companion
+title: Session Board and Overview
 description: Keep notes, interactive views and plugin widgets with a session — shared with everyone who can read it — and pin the ones you want beside chat.
 ---
 
 A transcript is a good record and a poor dashboard. The **Board** is where a
 session keeps the things you want to look at rather than scroll back to: notes,
 interactive views, widgets from installed plugins. Its contents are shared with
-everyone who can read the session. The **Companion** is the personal half —
-whatever you want pinned beside chat, on this device only.
+everyone who can read the session. **Overview** is the personal half:
+what needs you, what came back, and whatever you want to keep beside chat on this device.
 
-> **Availability:** The Board and Companion are in the current unreleased 0.3 checkout. Stable 0.2 has no Board — check the version of the server binary you are running.
+> **Availability:** The Board and Overview are in the current unreleased 0.3 checkout. Stable 0.2 has no Board — check the version of the server binary you are running.
 
 ## Availability
 
@@ -23,7 +23,7 @@ having it does not mean another does.
 
 A session's Board items, its Board views, their order and their semantic sizes
 are shared session state: everyone who can read the session can read them. Which
-Board view you have open, and what you keep in your Companion, are local to your
+Board view you have open, and what you keep in your Overview, are local to your
 viewer and this device. Opening either one does not follow the session, mark it
 read, or create an unseen badge.
 
@@ -58,7 +58,7 @@ as plaintext.
 
 ## Configured widgets in development
 
-Session Board and direct Companion arrange individual widgets. The unreleased
+The Session Board and Overview arrange individual widgets. The unreleased
 layout-group contract applies to Home and personal page areas.
 
 The 0.3 development **Add** surface supports independently configured copies.
@@ -72,7 +72,7 @@ repair rather than switching to the Session you are viewing.
 
 Each widget offers the sizes its definition declares for the Board. Choosing a
 size sets width and height intent through the Board's existing layout; a narrow
-window reflows the item while retaining that choice. The Companion stays
+window reflows the item while retaining that choice. Overview stays
 linear. Plugin authors can define these choices in their
 [widget size declaration](/plugins/ui#declare-useful-widget-sizes).
 
@@ -179,16 +179,31 @@ Viewer-layout requests from an agent follow the same rule: they can open or focu
 content only for the currently bound viewer, keep the person's layout reversible,
 and do not change the shared Board.
 
-## The Companion
+## Overview
 
-The Companion is the personal side of this. **Add to companion** keeps a Board
-widget — or the first-party session summary, with waiting approvals, running
-workflows, changed files and context use — beside chat, on whichever edge you
-choose. It is a preference on this device only: adding, removing, reordering or
-collapsing it changes nothing for anyone else, and **Remove from companion** does not
-touch the shared Board. When the window is narrow, a pane is open, text is large, or
-the keyboard is up, the Companion collapses to a header affordance rather than
-covering chat.
+Overview is where you catch up on a session. On a computer it is the first item
+in the session's rail; on a phone it sits right after the chat in the session
+bar. You can move it, and your own order stays.
+
+It opens with what happened, in a fixed order. A group with nothing in it isn't
+shown:
+
+1. **Needs you**: questions and permissions of this session and of the agents
+   working for it. You can answer them right there.
+2. **Didn't work**: work that failed, the newest first. It stands above results
+   that went well.
+3. **You keep here**: live pages you chose to keep in Overview.
+4. **Came back**: files and pages the agents returned. Each opens the version
+   that was returned. **All results** lists every one.
+5. **In progress**: what is still running.
+
+Below that are the items you chose yourself, such as the session summary,
+environment, usage or a Board widget (**Add to Overview**). They are a preference
+on this device only: adding, removing or reordering them changes nothing for
+anyone else, and **Remove from Overview** does not touch the shared Board. You can
+also keep your items beside the chat, on whichever edge you choose. When the
+window is narrow, a pane is open, text is large, or the keyboard is up, that
+column collapses to a header control rather than covering the chat.
 
 ### Pages you keep
 

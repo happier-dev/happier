@@ -29,6 +29,7 @@ import {
     type SessionCompanionEdge,
     type SessionCompanionItemRefV1,
     type SessionCompanionPreferenceV1,
+    type SessionCompanionPresentation,
     type SessionCompanionRemovalGuard,
 } from './sessionCompanionPreference';
 
@@ -231,26 +232,30 @@ export type SessionCompanionController = Readonly<{
 export function useSessionCompanionController(input: Readonly<{
     sessionId: string | null;
     serverId?: string | null;
+    presentation?: SessionCompanionPresentation;
     /**
      * Navigation stays with the existing pane/Cockpit owners; the controller
      * stores no route state of its own.
      */
     openFullSurface: () => void;
 }>): SessionCompanionController {
-    const { sessionId, serverId = null, openFullSurface } = input;
-    const { preference, availability, preferenceExists, realmKey } = useSessionCompanionPreference({ sessionId, serverId });
+    const { sessionId, serverId = null, presentation, openFullSurface } = input;
+    const { preference, availability, preferenceExists, realmKey } = useSessionCompanionPreference({ sessionId, serverId, presentation });
     const mutate = useMutateSessionCompanionPreference();
 
     const applyMutation = React.useCallback((
         project: (current: SessionCompanionPreferenceV1) => SessionCompanionPreferenceV1,
         itemMutation?: SessionCompanionMutationOutcome['itemMutation'],
+        presentation: SessionCompanionPresentation = 'full',
     ): SessionCompanionMutationOutcome | null => {
         if (!sessionId) return null;
         let outcome: SessionCompanionMutationOutcome | null = null;
         mutate(sessionId, (stored) => {
             // The latest stored entry is read here, not captured from render, so a
             // stale closure cannot resurrect an older preference.
-            const previous = normalizeSessionCompanionPreference(stored);
+            // Composition edits start with the full page's items. Inset controls
+            // explicitly use the rail preference so Show can reveal only one item.
+            const previous = normalizeSessionCompanionPreference(stored, presentation);
             const applied = project(previous);
             if (areSessionCompanionPreferencesEqual(previous, applied)) return null;
             const exactItemMutation = itemMutation?.kind === 'removed'
@@ -292,9 +297,10 @@ export function useSessionCompanionController(input: Readonly<{
         show: (item?: SessionCompanionItemRefV1) => applyMutation(
             (current) => showSessionCompanion(current, item),
             item ? { kind: 'added', item } : undefined,
+            'rail',
         ),
-        hide: () => applyMutation(hideSessionCompanion),
-        setCollapsed: (collapsed: boolean) => applyMutation((current) => setSessionCompanionCollapsed(current, collapsed)),
+        hide: () => applyMutation(hideSessionCompanion, undefined, 'rail'),
+        setCollapsed: (collapsed: boolean) => applyMutation((current) => setSessionCompanionCollapsed(current, collapsed), undefined, 'rail'),
         setEdge: (edge: SessionCompanionEdge) => applyMutation((current) => setSessionCompanionEdge(current, edge)),
         setDensity: (density: SessionCompanionDensity) => applyMutation((current) => setSessionCompanionDensity(current, density)),
         addItem: (item: SessionCompanionItemRefV1, index?: number) => applyMutation(

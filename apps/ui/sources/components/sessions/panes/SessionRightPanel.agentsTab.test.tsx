@@ -81,6 +81,20 @@ describe('SessionRightPanel (core tabs)', () => {
         vi.clearAllMocks();
     });
 
+    it('mounts Overview as the first desktop rail action', async () => {
+        const { SessionActionRail, SessionRightSidebarProvider } = await import('./SessionRightPanel');
+        const screen = await renderScreen(
+            <SessionRightSidebarProvider sessionId="s1" scopeId="session:s1">
+                <SessionActionRail />
+            </SessionRightSidebarProvider>,
+        );
+        const actions = screen.findAll(node => typeof node.type === 'string'
+            && /^session-action-rail:[^:]+$/.test(node.props.testID ?? ''));
+        const actionIds = actions.map(node => node.props.testID);
+        expect(actionIds).toContain('session-action-rail:info');
+        expect(actionIds[0]).toBe('session-action-rail:companion');
+    });
+
     it('never publishes the desktop Collaboration action while admission is loading or refused', async () => {
         collaborationEntryState.state = 'loading';
         const { SessionActionRail, SessionRightSidebarProvider } = await import('./SessionRightPanel');

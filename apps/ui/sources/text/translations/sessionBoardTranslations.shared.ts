@@ -218,7 +218,7 @@ export type SessionBoardTranslation = Readonly<{
         showHere: string;
         openPanelA11y: (params: Readonly<{ title: string }>) => string;
     }>;
-    /** Viewer-local Companion copy. Product says "Companion"; persistence says item. */
+    /** Viewer-local Overview copy. Persistence says item. */
     companion: Readonly<{
         title: string;
         /** Announced for the small mark on a Board card this viewer keeps beside chat. */
@@ -512,12 +512,12 @@ export const sessionBoardTranslationsEnglish = { en: {
             openPanelA11y: ({ title }) => `Open “${title}” in a panel`,
         },
         companion: {
-            title: 'Companion',
-            inCompanionA11y: 'In your Companion',
+            title: 'Overview',
+            inCompanionA11y: 'In your Overview',
             empty: {
                 title: 'Keep the session in view',
                 reason: 'Put the session summary or a board widget beside your chat: what’s running, what’s waiting for you, what changed.',
-                note: 'Only you see your Companion.',
+                note: 'Only you see your Overview.',
             },
             pane: {
                 besideChat: 'Beside your chat',
@@ -533,22 +533,22 @@ export const sessionBoardTranslationsEnglish = { en: {
                 moveToLast: 'Move to bottom',
                 compact: 'Compact size',
                 comfortable: 'Comfortable size',
-                openFull: 'Open full companion',
+                openFull: 'Open the whole Overview',
                 openOnBoard: 'Open in Widgets',
                 designExploration: 'Design exploration',
-                collapse: 'Collapse companion',
-                expand: 'Expand companion',
-                hide: 'Hide companion',
-                addToCompanion: 'Add to companion',
-                removeFromCompanion: 'Remove from companion',
+                collapse: 'Collapse Overview',
+                expand: 'Expand Overview',
+                hide: 'Hide Overview',
+                addToCompanion: 'Add to Overview',
+                removeFromCompanion: 'Remove from Overview',
                 undo: 'Undo',
-                menuA11y: 'Companion options',
+                menuA11y: 'Overview options',
                 itemMenuA11y: ({ title }) => `Options for ${title}`,
             },
             a11y: {
-                headerAction: ({ count }) => `Companion, ${count} items`,
-                show: ({ count }) => `Show companion, ${count} items`,
-                expand: ({ count }) => `Expand companion, ${count} items`,
+                headerAction: ({ count }) => `Overview, ${count} items`,
+                show: ({ count }) => `Show Overview beside the chat, ${count} items`,
+                expand: ({ count }) => `Expand Overview, ${count} items`,
             },
             summary: {
                 review: 'Review',
@@ -564,18 +564,18 @@ export const sessionBoardTranslationsEnglish = { en: {
                 partial: 'Some details are not visible from here.',
             },
             notices: {
-                shown: 'Companion shown',
-                hidden: 'Companion hidden',
-                added: 'Added to companion',
-                removed: 'Removed from companion',
-                reordered: 'Companion reordered',
-                moved: 'Companion moved',
+                shown: 'Overview shown',
+                hidden: 'Overview hidden',
+                added: 'Added to Overview',
+                removed: 'Removed from Overview',
+                reordered: 'Overview reordered',
+                moved: 'Overview moved',
                 boardOpened: 'Widgets opened by the agent',
                 returnedToChat: 'Returned to Chat by the agent',
                 boardViewSelected: 'Board view selected by the agent',
                 boardItemRevealed: 'Opened a widget',
                 shownInChat: 'Shown in the chat by the agent',
-                fullOpened: 'Companion opened by the agent',
+                fullOpened: 'Overview opened by the agent',
             },
         },
     } } as const satisfies Pick<Readonly<Record<string, SessionBoardTranslation>>, "en">;

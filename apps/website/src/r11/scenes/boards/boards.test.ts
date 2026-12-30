@@ -58,7 +58,7 @@ it('leaves a widget with its own period alone when the board filter changes', ()
     expect(says()).toEqual(['1,402', '371k', '3', '461', '$118']);
 });
 
-it('keeps a pinned card in your Companion only', () => {
+it('keeps a pinned card in your Overview only', () => {
     const pair = open('beside-session'), own = (n: number) => [...pair.querySelectorAll('.pr__s')[n].querySelectorAll('.pr__o article header b')].map((b) => b.textContent);
     pair.querySelector<HTMLButtonElement>('[data-keep="rule"]')!.click();
     expect(own(0)).toContain('Rounding rule');

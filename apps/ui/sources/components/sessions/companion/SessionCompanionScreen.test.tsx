@@ -126,9 +126,9 @@ function HeaderProbe(): React.ReactElement {
         <PaneHeader
             testID="probe-header"
             size="large"
-            title="Companion"
+            title="Overview"
             line={published?.line ?? null}
-            actions={<PaneHeaderActions published={published} title="Companion" testID="probe-header" />}
+            actions={<PaneHeaderActions published={published} title="Overview" testID="probe-header" />}
         />
     );
 }

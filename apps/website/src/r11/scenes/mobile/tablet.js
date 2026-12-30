@@ -6,7 +6,7 @@ import { themed } from './os.js';
 
 const VIEWS = [
   { file: 'ipad.session-view.hero', label: 'Sessions and chat', cap: 'Your sessions stay beside the chat, with Needs you at the top.', alt: 'Happier on iPad: My work with Needs you, Working and Sessions beside the Make webhook retries idempotent session' },
-  { file: 'ipad.session-companion', label: 'Chat and companion', cap: 'Hide the list and the companion shows the plan and what changed, next to the chat.', alt: 'Happier on iPad: the session beside its companion, with the session summary, 2 changed files and the plan at 2 of 4' },
+  { file: 'ipad.session-companion', label: 'Chat and Overview', cap: 'Hide the list and the Overview shows the plan and what changed, next to the chat.', alt: 'Happier on iPad: the session beside its Overview, with the session summary, 2 changed files and the plan at 2 of 4' },
 ];
 export const html = `<div class="tb"><div class="ed-seg" role="group" aria-label="iPad layout">${VIEWS.map((v, i) => `<button type="button" aria-pressed="${!i}">${v.label}</button>`).join('')}</div>
   <p class="tb__c">${VIEWS.map((v, i) => `<span${i ? '' : ' data-on'}>${v.cap}</span>`).join('')}</p>

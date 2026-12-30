@@ -556,7 +556,7 @@ const REGIONS = [
     summary:
       'Ship a live widget people can drop on Home, a Work Board or a Session Board, and resize to fit.',
     adds: [
-      'Widgets on Home, personal Work Boards, Session Boards and the Companion',
+      'Widgets on Home, personal Work Boards, Session Boards and a session’s Overview',
       'Typed inputs, so two copies of one widget can show different things',
       'Small, medium and wide sizes that people step through',
       'Live updates pushed from your Resource, with no polling clock',
@@ -582,12 +582,12 @@ const REGIONS = [
   },
   {
     id: 'notch',
-    name: 'Desktop notch & Companion',
+    name: 'Desktop notch & Overview',
     short: 'Notch',
     summary:
-      'Reach people on the desktop without a window in the way: widgets in the Companion, compact cards built for the notch.',
+      'Reach people on the desktop without a window in the way: widgets in a session’s Overview, compact cards built for the notch.',
     adds: [
-      'Your widgets placed directly in the personal Companion',
+      'Your widgets placed directly in the person’s Overview',
       'Compact approval cards sized for the notch and popover rows',
       'Any of your views opened in its own desktop window',
       'Actions that open, pin or move the notch for the person',
@@ -880,7 +880,7 @@ const GROUPS = [
     doc: '/plugins/ui',
     items: [
       ['Pages and panes', ['ui.views'], 'Pages for the app, a Project, a Machine or an Environment; sidebar, detail and bottom panes; Browser and Services panels.'],
-      ['Widgets', ['ui.views'], 'Live widgets for Home, Boards and the Companion.'],
+      ['Widgets', ['ui.views'], 'Live widgets for Home, Boards and a session’s Overview.'],
       ['Host slots', ['ui.views'], 'Review findings and options, PR content, subagent launch and details, Agent settings and Session work.'],
       ['Renderers', ['ui.renderers'], 'Declarative, React Native or hosted web views.'],
       ['Translations', ['ui.translations'], 'Localized strings for your views.'],

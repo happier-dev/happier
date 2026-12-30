@@ -4,7 +4,7 @@ import type { ResolveRightSidebarTabsInput } from './rightSidebarTabRegistry';
 import type { ProjectPageDescriptor } from '@/components/projects/detail/projectPageCatalog';
 import { t } from '@/text';
 import { getRightSidebarTabLabel } from './rightSidebarTabRegistry';
-import type { NavigationDefaultPlacement, NavigationPlacement, NavigationPlacementPolicy } from '@/sync/domains/settings/navigationPlacement';
+import { SESSION_COCKPIT_DEFAULT_BAR_SURFACE_IDS, type NavigationDefaultPlacement, type NavigationPlacement, type NavigationPlacementPolicy } from '@/sync/domains/settings/navigationPlacement';
 import type { DetailNavigationDestination } from './rightSidebarBuiltinTabs';
 import { DEPLOYMENT_ENVIRONMENT_TABS_V1, type DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import type { PluginUiPageNavigationItemV1 } from '@happier-dev/protocol/plugins/ui/pageNavigation';
@@ -36,10 +36,12 @@ function resolveItem(tab: RightSidebarTabDefinition, input: ResolveRightSidebarT
         ? { kind: 'both', page: tab.id, companion: tab.id, desktop: 'tabs' }
         : { kind: 'companion', companion: tab.id });
     const surface = tab.mobileSurfaces?.[input.scope];
-    const phonePlacement = tab.phonePlacement ?? (!surface ? 'none'
-        : input.scope === 'session' && (surface === 'browse' || surface === 'git' || surface === 'terminal') ? 'bar' : 'more');
-    const phoneOrder = tab.phoneOrder ?? (input.scope === 'session'
-        ? surface === 'browse' ? 1 : surface === 'git' ? 2 : surface === 'terminal' ? Number.MAX_SAFE_INTEGER : tab.owner === 'plugin' ? Number.MAX_SAFE_INTEGER - 1 : tab.order + 10
+    const sessionBarIndex = input.scope === 'session'
+        ? SESSION_COCKPIT_DEFAULT_BAR_SURFACE_IDS.findIndex(id => id === surface)
+        : -1;
+    const phonePlacement = sessionBarIndex >= 0 ? 'bar' : tab.phonePlacement ?? (surface ? 'more' : 'none');
+    const phoneOrder = sessionBarIndex >= 0 ? sessionBarIndex : tab.phoneOrder ?? (input.scope === 'session'
+        ? surface === 'terminal' ? Number.MAX_SAFE_INTEGER : tab.owner === 'plugin' ? Number.MAX_SAFE_INTEGER - 1 : tab.order + 10
         : tab.order);
     return Object.freeze({ ...tab, navigation, phonePlacement, phoneOrder,
         ...(tab.id === 'computer' && input.computerDisabledReason ? { disabledReason: input.computerDisabledReason } : {}) });

@@ -1281,7 +1281,7 @@ export default {
         { icon: 'machines', href: '#resources', title: 'Session Resources', text: 'CPU, memory, processes and ports of a running session. Stop a process while the session stays open, and sort sessions by CPU or memory.' },
         { icon: 'chat', href: '/features/agents#session-tools', title: 'Compose to many sessions', text: 'Send one message or settings change to many sessions and retry the ones that failed.' },
         { icon: 'bookmark', href: '/features/agents#launch-profiles', title: 'Reuse a Session preset', text: 'Choose a saved Session preset from Start as and review the session choices before sending.' },
-        { icon: 'apps', href: '/features/boards', title: 'Session Board and Companion', text: 'Charts, notes and live widgets the agent posts, pinned beside the chat.' },
+        { icon: 'apps', href: '/features/boards', title: 'Session Board and Overview', text: 'Charts, notes and live widgets the agent posts, pinned beside the chat.' },
         { icon: 'team', href: '/features/teams', title: 'Share a live session', text: 'Can view, Can steer or Admin for teammates, and read-only links for anyone.' },
         { icon: 'key', href: '/features/machines#places', title: 'Temporary computer', text: 'Run one session on a teammate’s computer after they approve it; it ends with the session.' },
         { icon: 'terminal', href: '/features/terminal', title: 'Claude’s own terminal, shared', text: 'Drive the real Claude Code terminal from the app and your keyboard at the same time.' },

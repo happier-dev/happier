@@ -51,10 +51,10 @@ describe('rightSidebarMobileProjection', () => {
             owner: entry.owner,
         }))).toEqual([
             { tabId: 'chat', surface: 'chat', owner: 'builtin' },
+            { tabId: 'companion', surface: 'companion', owner: 'builtin' },
             { tabId: 'files', surface: 'browse', owner: 'builtin' },
             { tabId: 'git', surface: 'git', owner: 'builtin' },
             { tabId: 'tabs', surface: 'tabs', owner: 'builtin' },
-            { tabId: 'companion', surface: 'companion', owner: 'builtin' },
             { tabId: 'agents', surface: 'agents', owner: 'builtin' },
             { tabId: 'connections', surface: 'connections', owner: 'builtin' },
             { tabId: 'navigation', surface: 'navigation', owner: 'builtin' },

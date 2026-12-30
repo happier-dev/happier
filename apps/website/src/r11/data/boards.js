@@ -58,7 +58,7 @@ export default {
         { icon: 'folder', label: 'Project dashboards' },
         { icon: 'workflow', label: 'Work Boards' },
         { icon: 'sessions', label: 'Session board' },
-        { icon: 'chat', label: 'Companion' },
+        { icon: 'chat', label: 'Overview' },
         { icon: 'team', label: 'Shared boards' },
         { icon: 'bookmark', label: '@handle profile' },
         { icon: 'cube', label: 'Plugin pages' },
@@ -72,7 +72,7 @@ export default {
       lede: 'A Canvas board is a wall with a snapping grid. Drag a widget anywhere, or move it with the arrow keys.',
       html: pegs.html + `<div class="pg__f">${facts([
         ['Dozens are built in', 'They cover your sessions, Projects, usage and machines, next to widgets from plugins and the ones you and your agents made.'],
-        ['See it before you add it', 'Search the widgets, pick one, and it previews live with your own data. The same widget works on Home, a Project, a board or your Companion.'],
+        ['See it before you add it', 'Search the widgets, pick one, and it previews live with your own data. The same widget works on Home, a Project, a board or your session’s Overview.'],
         ['Make one, or ask for one', 'Write it in Markdown or HTML, or ask an agent: it drafts the request in the composer, and nothing is sent until you do.'],
         ['Your own numbers', 'Sign-ups, revenue, anything in your database: start with <a href="/features/data-views">shared data</a>. Rather not watch it? <a href="/features/tell-me-when">Be told when it moves</a>.'],
       ])}</div>`,
@@ -177,8 +177,8 @@ export default {
       lede: 'Pin what a session needs to its Board, and everyone in it sees it. Keep the plan and the numbers you watch beside your own chat.',
       html: pair.html + facts([
         ['Session board', 'Pin notes, charts, tables and live views to the session. A snapshot shows who posted it and when.'],
-        ['Companion', 'Keep the session summary, the agent’s plan or any board widget beside your chat, on the side you choose, left or right.'],
-        ['Never in the way', 'It never covers the transcript, and it folds into a header button on narrow windows and phones.'],
+        ['Overview', 'See first what needs you, what didn’t work and what came back. Keep the session summary, the agent’s plan or any board widget beside your chat, on the side you choose, left or right.'],
+        ['Never in the way', 'It never covers the transcript, and on a phone it has its own place in the bar, right after the chat.'],
       ]),
       mount: pair.mount,
       bleed: true,
@@ -286,8 +286,8 @@ export default {
           'Charts, tables, diagrams and small HTML apps made with Happier’s own controls. They appear in the transcript, and Pin puts the same one on the session’s Board; they follow your light or dark theme and send your choices back to the agent.',
         ],
         [
-          'What is the Companion?',
-          'Your own cards beside a session’s chat: the session summary, the agent’s plan or any board widget, on the side you choose. It never covers the transcript, only you see it, and removing a card never touches the shared Board.',
+          'What is a session’s Overview?',
+          'The page beside a session’s chat that says first what needs you, what didn’t work and what came back. Below it stand your own cards: the session summary, the agent’s plan or any board widget, on the side you choose. It never covers the transcript, only you see it, and removing a card never touches the shared Board.',
         ],
         [
           'What is an Artifact?',
@@ -295,7 +295,7 @@ export default {
         ],
         [
           'How do boards work on a phone?',
-          'A board shows its By status view, stacked by column, and a card opens its own page. Canvas layouts are kept for wider screens. Your Home shows its widgets in one column, and the Companion opens from the session header.',
+          'A board shows its By status view, stacked by column, and a card opens its own page. Canvas layouts are kept for wider screens. Your Home shows its widgets in one column, and a session’s Overview is right after the chat in its bar.',
         ],
         [
           'Which widgets come built in?',
@@ -311,7 +311,7 @@ export default {
   close: {
     guide: 'https://docs.happier.dev/organize/work-boards',
     title: 'Shape your workspace around the way you ship.',
-    text: 'Join the Happier 0.3 Alpha for live boards, widgets on Home and Projects, a Companion beside your Session chat, and answers your agents draw for you.',
+    text: 'Join the Happier 0.3 Alpha for live boards, widgets on Home and Projects, an Overview beside your Session chat, and answers your agents draw for you.',
     gaTitle: 'Install Happier and build your first board.',
     gaText:
       'One MIT open-source workspace for all your agents, machines, and custom dashboards.',

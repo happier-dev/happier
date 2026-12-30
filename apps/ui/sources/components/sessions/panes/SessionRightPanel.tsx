@@ -352,23 +352,16 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
     });
     const rightPanelTabs = useDetailNavigationItems(detailInput, enclosingNavigation?.scopeId === props.scopeId ? enclosingNavigation : undefined);
     // Page-only entries and external presenters never select this retained sidebar body.
-    const bodyTabs = React.useMemo(() => rightPanelTabs.filter(tab => tab.navigation.kind !== 'page'
-        && tab.id !== 'companion' && tab.id !== 'review' && tab.id !== 'computer'), [rightPanelTabs]);
-    // The Companion keeps its own entries (Session ⋯, the header control) and joins no tab strip, but once
-    // opened it is this panel's body: selection and the header's title also accept it, last, so the
-    // first-tab fallback is unchanged.
-    const presentableTabs = React.useMemo(() => {
-        const companionTab = rightPanelTabs.find(tab => tab.id === 'companion');
-        return companionTab ? [...bodyTabs, companionTab] : bodyTabs;
-    }, [bodyTabs, rightPanelTabs]);
+    const bodyTabs = React.useMemo(() => rightPanelTabs.filter(tab => isSessionRailCompanion(tab)
+        && tab.id !== 'review' && tab.id !== 'computer'), [rightPanelTabs]);
     const rightTabSelection = React.useMemo(() => resolveRightSidebarTabSelection<RightTabId>({
         activeTabId: scopeState?.right.activeTabId,
         selectedDestination: scopeState?.right.selectedDestination,
-        tabs: presentableTabs,
+        tabs: bodyTabs,
         projectionPhase: pluginRuntime.phase,
     }), [
         pluginRuntime.phase,
-        presentableTabs,
+        bodyTabs,
         scopeState?.right.activeTabId,
         scopeState?.right.selectedDestination,
     ]);
@@ -577,7 +570,6 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         /** Read when Customize opens: each device's list resolves through the same owner. */
         detailInput,
         bodyTabs,
-        presentableTabs,
         rightTabSelection,
         activeTab,
         mainTabId,
@@ -712,7 +704,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
     const deviceType = useDeviceType();
     const stateSize = props.presentation === 'screen' && deviceType === 'phone' ? 'phone' : 'pane';
     const model = useSessionRightSidebar();
-    const { pane, scopeState, rightPanelTabs, bodyTabs, presentableTabs, collaborationAddress, pluginRuntime, activePaneLaunch, activeInstanceKey, pluginBinding, availableTabIds, callerHostedHtmlRuntime, session, projectCheckout, openBoardItemInDetails, openBoardInDetails, openServiceInBrowser, openFileInDetails, openFileInDetailsPinned } = model;
+    const { pane, scopeState, rightPanelTabs, bodyTabs, collaborationAddress, pluginRuntime, activePaneLaunch, activeInstanceKey, pluginBinding, availableTabIds, callerHostedHtmlRuntime, session, projectCheckout, openBoardItemInDetails, openBoardInDetails, openServiceInBrowser, openFileInDetails, openFileInDetailsPinned } = model;
     const bodyTab = props.bodyTabId ? bodyTabs.find(tab => tab.id === props.bodyTabId) : null;
     const rightTabSelection = bodyTab ? { kind: 'available' as const, tab: bodyTab } : model.rightTabSelection;
     const activeTab = props.bodyTabId ? props.surfacePlacement === 'hidden' ? null : props.bodyTabId : model.activeTab;
@@ -780,7 +772,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
             <RightSidebarPaneHeader
                 scopeId={props.scopeId}
                 routeHref={inSessionColumn ? mainRouteHref : undefined}
-                tabs={presentableTabs}
+                tabs={bodyTabs}
                 activeTabId={activeTab}
                 // Info's header is its name and Close only (lab csinfo I2); every other pane keeps its ⋯, and
                 // Resources closes as Info does (lab session-resources r3 `tab-live`: ⋯ then ×).
@@ -1136,7 +1128,7 @@ const SessionActionRailView = React.memo(function SessionActionRailView(props: R
     const othersHere = useSessionOthersHere(model.collaborationAddress);
     const actions: RightSidebarRailAction[] = [];
     for (const tab of model.rightPanelTabs) {
-        if (tab.navigation?.kind === 'page' || tab.id === 'companion' || tab.hiddenInLauncher || tab.id === model.mainTabId) continue;
+        if (!isSessionRailCompanion(tab) || tab.hiddenInLauncher || tab.id === model.mainTabId) continue;
         const badgeCount = tab.id === 'agents' ? workBadgeCount : tab.id === 'scripts' ? runningScripts : undefined;
         const active = Boolean(model.scopeState?.right.isOpen && !rightPaneHiddenByDetails && model.activeTab === tab.id);
         actions.push({

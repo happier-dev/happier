@@ -47,6 +47,7 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
     const controller = useSessionCompanionController({
         sessionId: props.sessionId,
         serverId: props.address.serverId,
+        presentation: 'full',
         // The full surface IS this screen; it never re-navigates to itself.
         openFullSurface: () => {},
     });
@@ -97,8 +98,6 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
 
     // The cockpit's large title is the one heading (session-tabs lab Cp). The Companion tells it where
     // it lives and how much it holds, and hands it the one menu (side, size, Hide).
-    // The screen counts what its body shows. A hidden Companion's Show preview (the header toggle's
-    // projected count) is not shown here, where the body invites adding the summary instead.
     const itemCount = controller.preference.items.length;
     // Phone (lab CAp): + in the header opens the same picker as the rail's "Add to Companion" row.
     // The side, size and Hide options go to the header's one ⋯ (pane header slot contract), so a

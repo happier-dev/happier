@@ -2818,7 +2818,7 @@ export const USE_CASES: UseCaseRecord[] = [
             id: 'voice/island',
             size: [2880, 1880],
             mcrop: [2150, 230, 650, 760],
-            alt: 'A live voice call in the Companion beside a session: what you asked, the spoken answer, the work it is watching, and Mute, Interrupt and End.',
+            alt: 'A live voice call in the Overview beside a session: what you asked, the spoken answer, the work it is watching, and Mute, Interrupt and End.',
         },
         thumb: {
             kind: 'lab',
@@ -2889,7 +2889,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'voice/needs-you',
                     size: [2882, 1880],
                     crop: [2150, 180, 660, 620],
-                    alt: 'Voice in the Companion: Review #2481 on Studio wants to run yarn test:e2e, with Yes, No and Stop.',
+                    alt: 'Voice in the Overview: Review #2481 on Studio wants to run yarn test:e2e, with Yes, No and Stop.',
                 },
             },
             {

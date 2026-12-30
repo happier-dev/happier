@@ -71,7 +71,7 @@ function PresentationOwner({ serverId, sessionId }: { serverId: string; sessionI
 }
 
 function HeaderActions() {
-    return <PaneHeaderActions published={usePublishedPaneHeaderContent('companion')} title="Companion" testID="companion-header" />;
+    return <PaneHeaderActions published={usePublishedPaneHeaderContent('companion')} title="Overview" testID="companion-header" />;
 }
 
 // These control tests mount no Board body or primary host.
@@ -139,19 +139,20 @@ describe('Companion widget write acknowledgement', () => {
         await act(async () => { await controls.rename('My plan'); });
         expect(Modal.confirm).not.toHaveBeenCalled();
         await flushHookEffects({ cycles: 3 });
-        expect(companion!.preference.items).toMatchObject([{ kind: 'instance', instance: { displayName: 'My plan' } }]);
+        const personalCopies = () => companion!.preference.items.filter(item => item.kind === 'instance');
+        expect(personalCopies()).toMatchObject([{ kind: 'instance', instance: { displayName: 'My plan' } }]);
         const undo = readPresentationNotice()?.undo;
         expect(undo).toBeDefined();
         await act(async () => { companion!.setDensity('comfortable'); undo!.run(); });
         await flushHookEffects({ cycles: 3 });
         expect(companion!.preference.density).toBe('comfortable');
-        expect(companion!.preference.items).toMatchObject([{ kind: 'instance', instance: { id: 'existing' } }]);
-        expect(companion!.preference.items[0]?.kind === 'instance' && companion!.preference.items[0].instance.displayName).toBeUndefined();
+        expect(personalCopies()).toMatchObject([{ kind: 'instance', instance: { id: 'existing' } }]);
+        expect(personalCopies()[0]?.instance.displayName).toBeUndefined();
         await act(async () => { await controls.rename('First name'); });
         const staleUndo = readPresentationNotice()?.undo;
         expect(staleUndo).toBeDefined();
         await act(async () => { await controls.rename('Newer name'); staleUndo!.run(); });
-        expect(companion!.preference.items).toMatchObject([{ kind: 'instance', instance: { displayName: 'Newer name' } }]);
+        expect(personalCopies()).toMatchObject([{ kind: 'instance', instance: { displayName: 'Newer name' } }]);
     });
     it('admits the empty Summary control once before revealing it and keeps its Undo scoped to that change', async () => {
         restoreGlobals = withPopoverWebGlobals();
@@ -361,7 +362,8 @@ describe('Companion widget write acknowledgement', () => {
         if (operation !== 'setup') {
             await act(async () => { companion!.addItem({ kind: 'instance', instance: { v: 1, id: 'existing', definition: candidate.definition, bindings: draft.bindings } }); });
             await flushHookEffects({ cycles: 3 });
-            expect(companion!.preference.items).toMatchObject([{ kind: 'instance', instance: { id: 'existing' } }]);
+            expect(companion!.preference.items.filter(item => item.kind === 'instance'))
+                .toMatchObject([{ kind: 'instance', instance: { id: 'existing' } }]);
             const controls: SessionCompanionInstanceControls = screen.root.findAll(node => node.props.instanceControls?.instance.id === 'existing')[0]!.props.instanceControls;
             await expect(controls.setInputs(draft.bindings)).resolves.toEqual({ ok: true });
             const before = storage.getState().localSettings.sessionCompanionPreferencesBySessionV1;

@@ -137,8 +137,8 @@ const sessionTabs = (files: string, companion: string) => [
 ] as const;
 type TabNames = readonly (readonly [id: string, label: string, icon: string])[];
 const LANGUAGES: readonly (readonly [language: string, main: TabNames, session: TabNames, more: string])[] = [
-    ['de', GERMAN_MAIN, sessionTabs('Dateien', 'Begleiter'), 'Mehr'],
-    ['en', ENGLISH_MAIN, sessionTabs('Files', 'Companion'), 'More'],
+    ['de', GERMAN_MAIN, sessionTabs('Dateien', 'Übersicht'), 'Mehr'],
+    ['en', ENGLISH_MAIN, sessionTabs('Files', 'Overview'), 'More'],
 ];
 /** On web the app's text size lives in its stylesheet (`useWebUiFontScale`), which this renderer has no classes for. */
 function setTextScale(scale: number) {
@@ -205,7 +205,7 @@ it.each([430, 390, 360].flatMap((width) => LANGUAGES.flatMap(([language, main, s
 });
 
 it('brings a tab opened from More, by a link or by Back into view on a bar that already stands', async () => {
-    const session = sessionTabs('Dateien', 'Begleiter');
+    const session = sessionTabs('Dateien', 'Übersicht');
     const visitor = [...session, ['browser', 'Vorschau', 'globe']] as const;
     const bar = (names: TabNames, active: string) => <CockpitTabBar activeSurface={active} barTestId="detail-bar" tabs={tabsOf(names)} tabTestIdPrefix="detail-tab-"
         opaqueBand={false} onSurfacePress={() => {}} metrics={resolveTabBarMetrics('regular', true)} trailing={more} />;
@@ -220,7 +220,7 @@ it('brings a tab opened from More, by a link or by Back into view on a bar that 
 
 // "Always swipe between sessions" keeps the sideways axis for the swipe: there the names that don't fit wait in More.
 it.each([390, 360])('holds in More what the whole names leave no room for, and never slides, when the swipe owns the axis (%i)', async (width) => {
-    const names = sessionTabs('Dateien', 'Begleiter');
+    const names = sessionTabs('Dateien', 'Übersicht');
     const items = names.map(([id, title, icon]) => ({ id, title, icon: icon as 'folder', navigation: { kind: 'companion' as const }, phonePlacement: 'bar' as const }));
     let held: readonly string[] = [];
     const Bar = ({ active }: Readonly<{ active: string }>) => {
