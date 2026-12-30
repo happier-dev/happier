@@ -1276,8 +1276,10 @@ describe('Growth worker SQLite execution', () => {
             const cancelled = await app.inject({ method: 'POST', url: `/v3/automations/runs/${run.id}/cancel`,
                 headers: { 'x-test-user-id': owner.id } });
             expect(cancelled.statusCode, cancelled.body).toBe(200);
+            expect(cancelled.json()).toMatchObject({ run: { state: 'cancelled', leaseExpiresAt: null } });
         });
-        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 0 });
+        // The departed attempt cannot report back. Its original deadline releases the remaining allowance.
+        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 3, settled: 0 });
     });
 
     it.each(['current', 'cancelled', 'replaced'] as const)('settles only the current Cloud GSC attempt (%s)', async scenario => {
@@ -2233,6 +2235,8 @@ describe('Growth worker SQLite execution', () => {
         { mode: 'stop', behavior: 'charges only the confirmed job when stopped during the next send' },
         { mode: 'stop-after-receipt', behavior: 'keeps the confirmed post when its history repair is pending at Stop' },
         { mode: 'stop-after-manual', behavior: 'does not charge a stopped due Run for a destination sent in an earlier Run' },
+        { mode: 'due-after-manual-confirmed', behavior: 'charges the new send after a manual publication' },
+        { mode: 'due-after-manual-refused', behavior: 'releases the new reservation when its only send is refused' },
         { mode: 'due', behavior: 'repairs its first provider receipt' },
         { mode: 'manual', behavior: 'publishes only the chosen target early' },
         { mode: 'cancel-one', behavior: 'cancels only the selected destination' },
@@ -2240,7 +2244,8 @@ describe('Growth worker SQLite execution', () => {
     ] as const)('settles an entitled two-target Cloud Social occurrence once and $behavior', async ({ mode }) => {
         const owner = await account('pro');
         const { store, siteId } = await cloudSite(owner.id);
-        const manualFirst = mode === 'manual' || mode === 'stop-after-manual';
+        const dueAfterManual = mode === 'due-after-manual-confirmed' || mode === 'due-after-manual-refused';
+        const manualFirst = mode === 'manual' || mode === 'stop-after-manual' || dueAfterManual;
         const stopDuringSend = mode === 'stop' || mode === 'stop-after-receipt' || mode === 'stop-after-manual';
         const due = new Date(Date.now() + (mode === 'manual' ? 60_000 : -1_000));
         const firstId = randomUUID();
@@ -2281,7 +2286,8 @@ describe('Growth worker SQLite execution', () => {
                     signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
                 });
             }
-            const ok = mode !== 'due' || text === 'Approved Alice';
+            const ok = (mode !== 'due' || text === 'Approved Alice')
+                && (mode !== 'due-after-manual-refused' || text === 'Approved Bob');
             return new Response(JSON.stringify(ok ? { data: { id: text === 'Approved Bob' ? 'bob-post' : 'alice-post' } } : { title: 'Bad Request' }),
                 { status: ok ? 201 : 400 });
         });
@@ -2309,6 +2315,26 @@ describe('Growth worker SQLite execution', () => {
             expect(await db.automation.findUniqueOrThrow({ where: { id: rule.id }, select: { enabled: true } }))
                 .toEqual({ enabled: true });
             if (mode === 'manual') return;
+        }
+        if (dueAfterManual) {
+            const previousPublication = (await store.readScheduledSocialPost(secondId))?.value.outcome;
+            expect(previousPublication).toMatchObject({ status: 'published', posts: [{ id: 'bob-post' }] });
+            expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
+
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id, causeKind: 'trigger' } });
+            const confirmed = mode === 'due-after-manual-confirmed';
+            expect(await waitSeoRun(run.id)).toMatchObject(confirmed
+                ? { state: 'succeeded' }
+                : { state: 'outcome_uncertain', errorCode: 'social_partial' });
+            expect((await store.readScheduledSocialPost(firstId))?.value.outcome).toMatchObject(confirmed
+                ? { status: 'published', posts: [{ id: 'alice-post' }] }
+                : { status: 'failed', code: 'provider_rejected' });
+            expect((await store.readScheduledSocialPost(secondId))?.value.outcome).toEqual(previousPublication);
+            expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body)).text))
+                .toEqual(['Approved Bob', 'Approved Alice']);
+            expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: confirmed ? 2 : 1 });
+            return;
         }
         if (stopDuringSend) {
             failSocialHistoryWrite = mode === 'stop-after-receipt';

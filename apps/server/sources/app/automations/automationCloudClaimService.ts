@@ -24,7 +24,10 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRemovalService';
-import { settleCloudGrowthOccurrenceUsageBatchInTx, settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsage';
+import {
+    hasUnsettledCloudCrawlReservation, settleCloudGrowthOccurrenceUsageBatchInTx,
+    settleCloudGrowthOccurrenceUsageInTx, stoppedCloudCrawlWhere,
+} from './automationCloudGrowthUsage';
 import { automationRunItemSelect } from './automationPersistenceSelect';
 import { decodeAutomationRunCause, projectAutomationOriginRun } from './automationRunCauseCodec';
 import type { AutomationRunItem } from './automationTypes';
@@ -82,6 +85,13 @@ export type CloudAutomationClaim = CloudClaimBase & (
 );
 
 const claimableCloudJobKinds = ['social_publish', 'gsc_sync', 'seo_crawl', 'data_view_run', 'workflow_template', DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND] as const;
+
+const cloudRunExpiryWhere: Prisma.AutomationRunWhereInput = {
+    OR: [
+        { cloudJobKind: { in: [...claimableCloudJobKinds] }, state: { in: ['claimed', 'running'] } },
+        stoppedCloudCrawlWhere,
+    ],
+};
 
 const cloudRunSelect = {
     id: true, accountId: true, automationId: true, cloudSiteId: true, cloudJobKind: true,
@@ -228,6 +238,7 @@ async function settleCloudRunInTx(params: {
     deliveryOutcome?: HostedDataViewDeliveryOutcome;
     socialPublicationUsage?: Parameters<typeof applyAutomationRunTerminalEffectsTx>[0]['socialPublicationUsage'];
     heldLease?: Readonly<{ workerId: string; attempt: number }>;
+    retainCrawlReservation?: boolean;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     workflowOutput?: Awaited<ReturnType<typeof settleCloudWorkflowTemplateOutputInTx>> & { ok: true };
 }) {
@@ -237,7 +248,7 @@ async function settleCloudRunInTx(params: {
             ...(params.heldLease ? { claimedByWorkerId: params.heldLease.workerId, attempt: params.heldLease.attempt,
                 leaseExpiresAt: workerLeaseActiveWhere(new Date()) } : {}) },
         data: { state: params.state, errorCode: params.errorCode, finishedAt: params.now,
-            leaseExpiresAt: null, revision: { increment: 1 },
+            ...(params.retainCrawlReservation ? {} : { leaseExpiresAt: null }), revision: { increment: 1 },
             ...(params.deliveryOutcome === undefined ? {} : { hostedDataViewDeliveryOutcome: params.deliveryOutcome }),
             ...params.workflowOutput?.runData,
             ...(params.projection ? { dataViewResultCiphertext: new Uint8Array(params.projection.ciphertext),
@@ -330,8 +341,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             needsLeased
                 ? db.automationRun.findMany({
                     where: {
-                        cloudJobKind: { in: [...claimableCloudJobKinds] },
-                        state: { in: ['claimed', 'running'] },
+                        AND: cloudRunExpiryWhere,
                         leaseExpiresAt: workerLeaseExpiredWhere(now),
                         ...(leasedCursor
                             ? {
@@ -431,6 +441,12 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             if (fence.status !== 'ready') return { kind: 'skip' as const, unreadyAccount: true as const };
             const run = await tx.automationRun.findFirst({ where: { id: candidate.id, accountId: candidate.accountId },
                 select: cloudRunSelect });
+            if (run?.cloudJobKind === 'seo_crawl' && (run.state === 'cancelled' || run.state === 'failed')) {
+                if (run.leaseExpiresAt !== null && run.leaseExpiresAt <= now) {
+                    await settleCloudGrowthOccurrenceUsageInTx(tx, run.id, run.accountId, false, 'stopped_crawl');
+                }
+                return { kind: 'skip' as const };
+            }
             const scheduledCause = run?.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
                 && run.triggerId !== null && run.causeTriggerRevision !== null
                 && run.causeScheduledFor !== null && run.occurrenceKey !== null
@@ -1009,6 +1025,7 @@ export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
         state: 'queued' | 'claimed' | 'running';
         revision: number;
         blockReplyHandoff: boolean;
+        retainCrawlReservation: boolean;
         entries: CandidateEntry[];
     }>();
     for (const row of rows) {
@@ -1019,10 +1036,11 @@ export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
         if (!run) continue;
         const blockReplyHandoff = decodeAutomationRunCause(run).kind === 'conversation'
             && run.replyHandoffState === 'awaitingResult';
-        const key = `${row.state}:${row.revision}:${blockReplyHandoff ? 1 : 0}`;
+        const retainCrawlReservation = hasUnsettledCloudCrawlReservation(row);
+        const key = `${row.state}:${row.revision}:${blockReplyHandoff ? 1 : 0}:${retainCrawlReservation ? 1 : 0}`;
         let bucket = partitions.get(key);
         if (!bucket) {
-            bucket = { state: row.state, revision: row.revision, blockReplyHandoff, entries: [] };
+            bucket = { state: row.state, revision: row.revision, blockReplyHandoff, retainCrawlReservation, entries: [] };
             partitions.set(key, bucket);
         }
         bucket.entries.push({
@@ -1053,7 +1071,7 @@ export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
                     state: 'failed',
                     errorCode: 'cloud_occurrence_superseded',
                     finishedAt: input.now,
-                    leaseExpiresAt: null,
+                    ...(bucket.retainCrawlReservation ? {} : { leaseExpiresAt: null }),
                     revision: { increment: 1 },
                     updatedAt: input.now,
                     ...(bucket.blockReplyHandoff
@@ -1085,7 +1103,7 @@ export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
                         state: 'failed',
                         errorCode: 'cloud_occurrence_superseded',
                         finishedAt: input.now,
-                        leaseExpiresAt: null,
+                        leaseExpiresAt: bucket.retainCrawlReservation ? entry.run.leaseExpiresAt : null,
                         revision: entry.run.revision + 1,
                         updatedAt: input.now,
                         ...(entry.blockReplyHandoff
@@ -1103,7 +1121,7 @@ export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
 
     const growthRuns = settledEntries
         .filter((entry) => (entry.run.cloudJobKind === 'gsc_sync' || entry.run.cloudJobKind === 'seo_crawl')
-            && entry.cloudGrowthUsageReservation !== null)
+            && entry.run.leaseExpiresAt === null && entry.cloudGrowthUsageReservation !== null)
         .map((entry) => ({
             id: entry.run.id,
             cloudJobKind: entry.run.cloudJobKind,
@@ -1183,7 +1201,7 @@ export async function cancelCloudAutomationRunInTx(tx: Tx, input: {
     const run = await tx.automationRun.findFirst({ where: { id: input.runId,
         accountId: input.accountId, cloudJobKind: { not: null } },
         select: { accountId: true, state: true, cloudJobKind: true, revision: true, cloudGrowthUsageReservation: true,
-            startedAt: true, automationId: true, causeKind: true, causeTriggerRevision: true, cloudSiteId: true,
+            leaseExpiresAt: true, startedAt: true, automationId: true, causeKind: true, causeTriggerRevision: true, cloudSiteId: true,
             cloudTeamId: true, cloudScheduledPostId: true, cloudGrowthTarget: true, admittedPresetPlacement: true } });
     if (!run || run.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND
         || (run.state !== 'queued' && run.state !== 'claimed' && run.state !== 'running')) return false;
@@ -1193,7 +1211,7 @@ export async function cancelCloudAutomationRunInTx(tx: Tx, input: {
     const cancelled = await settleCloudRunInTx({ tx, runId: input.runId, accountId: input.accountId,
         previousState: run.state, state: uncertain ? 'outcome_uncertain' : 'cancelled',
         errorCode: uncertain ? 'cloud_effect_outcome_unknown' : null, now: input.now, revision: run.revision,
-        socialPublicationUsage });
+        retainCrawlReservation: hasUnsettledCloudCrawlReservation(run), socialPublicationUsage });
     if (cancelled) afterTx(tx, () => publishHomeWorkerWake('growth', input.runId));
     return cancelled;
 }
@@ -1204,8 +1222,7 @@ export async function readNextCloudAutomationRunDeadline(): Promise<Date | null>
             where: { cloudJobKind: { in: [...claimableCloudJobKinds] }, state: 'queued' },
             orderBy: [{ dueAt: 'asc' }, { id: 'asc' }], select: { dueAt: true },
         }),
-        db.automationRun.findFirst({ where: { cloudJobKind: { in: [...claimableCloudJobKinds] }, state: { in: ['claimed', 'running'] },
-            leaseExpiresAt: { not: null } }, orderBy: [{ leaseExpiresAt: 'asc' }, { id: 'asc' }],
+        db.automationRun.findFirst({ where: { ...cloudRunExpiryWhere, leaseExpiresAt: { not: null } }, orderBy: [{ leaseExpiresAt: 'asc' }, { id: 'asc' }],
             select: { leaseExpiresAt: true } }),
     ]);
     const deadlines = [queued?.dueAt, leased?.leaseExpiresAt]

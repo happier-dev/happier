@@ -209,27 +209,18 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         return growthFailure(error, attemptSignal);
                     }
                 });
-                if (signal.aborted) {
-                    const progress = crawlProgress.current;
-                    if (progress && progress.usedPages > progress.persistedPages) {
-                        await reconcileStoppedCloudSeoCrawlPages(attempt, progress.usedPages);
-                    }
-                    return;
-                }
                 const progress = crawlProgress.current;
-                if (progress && progress.usedPages > progress.persistedPages) {
-                    let persisted = false;
-                    try { persisted = await recordCloudSeoCrawlPageProgress(attempt, progress.usedPages, signal); }
-                    catch (error) {
+                if (progress && !signal.aborted && progress.usedPages > progress.persistedPages) {
+                    try {
+                        if (!await recordCloudSeoCrawlPageProgress(attempt, progress.usedPages, signal)) occurrence.abort();
+                    } catch (error) {
                         if (!signal.aborted) throw error;
                     }
-                    if (!persisted || signal.aborted) {
-                        if (signal.aborted) await reconcileStoppedCloudSeoCrawlPages(attempt, progress.usedPages);
-                        else occurrence.abort();
-                        return;
-                    }
                 }
-                if (signal.aborted) return;
+                if (signal.aborted) {
+                    if (progress) await reconcileStoppedCloudSeoCrawlPages(attempt, progress.usedPages);
+                    return;
+                }
                 const deployment = claim.deployment;
                 const indexNowKey = result.ok ? result.indexNowKey : null;
                 const onCommitted = result.ok && deployment ? async () => {
@@ -277,11 +268,12 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     };
                     await Promise.all([notify(), indexNow()]);
                 } : undefined;
-                await settleCloudAutomationRun({ ...attempt, outcome: result.ok
+                const settled = await settleCloudAutomationRun({ ...attempt, outcome: result.ok
                     ? result.value.state === 'succeeded' ? { kind: 'succeeded' }
                         : { kind: 'failed', errorCode: result.value.failureCode ?? 'growth_execution_failed' }
                     : { kind: 'failed', errorCode: result.error },
                 ...(result.ok ? { growth: { kind: 'seo_crawl', placementRevision: claim.placementRevision, rows: result.rows, onCommitted } } : {}) });
+                if (!settled && progress) await reconcileStoppedCloudSeoCrawlPages(attempt, progress.usedPages);
                 return;
             }
             if (claim.jobKind === 'gsc_sync') {
@@ -572,11 +564,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     if (brokerResults === 'not_due') {
                         return { kind: 'retry', dueAt: Date.now() + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS };
                     }
-                    const group: { outcome: SocialOccurrenceOutcome; published: boolean } = {
-                        outcome: { kind: 'succeeded' }, published: false,
+                    const group: { outcome: SocialOccurrenceOutcome; publication: 'none' | 'retained' | 'fresh' } = {
+                        outcome: { kind: 'succeeded' }, publication: 'none',
                     };
-                    const addOutcome = (settled: SocialOccurrenceOutcome) => {
-                        if (settled.kind === 'succeeded') group.published = true;
+                    const addOutcome = (settled: SocialOccurrenceOutcome, retained = false) => {
+                        if (settled.kind === 'succeeded' && group.publication !== 'fresh') {
+                            group.publication = retained ? 'retained' : 'fresh';
+                        }
                         if (group.outcome.kind === 'succeeded' || settled.kind === 'outcome_uncertain' && group.outcome.kind !== 'outcome_uncertain') {
                             group.outcome = settled;
                         }
@@ -620,14 +614,20 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             }).then(value => ({ ok: true as const, value }), error => growthFailure(error, attemptSignal));
                             if (result.ok && result.value.status === 'cancelled') continue;
                             if (result.ok && 'historyError' in result.value && !await retainReceipt(scheduledPostId, result.value)) return;
-                            addOutcome(socialOccurrenceOutcome(result, claim.recoveryOnly === true));
+                            addOutcome(socialOccurrenceOutcome(result, claim.recoveryOnly === true),
+                                result.ok && 'retained' in result.value);
                         }
                     }
                     if (brokerResults?.length && brokerResults.every(result => 'retained' in result && result.retained)) {
                         return { ...group.outcome, retainedSocialPublication: true };
                     }
-                    return group.published && group.outcome.kind === 'failed'
-                        ? { kind: 'outcome_uncertain', errorCode: 'social_partial' } : group.outcome;
+                    const outcome = group.publication !== 'none' && group.outcome.kind === 'failed'
+                        ? { kind: 'outcome_uncertain' as const, errorCode: 'social_partial' } : group.outcome;
+                    // A replacement attempt can read a retained publication from this same Run.
+                    if (claim.attempt === 1 && group.publication === 'retained' && group.outcome.kind !== 'outcome_uncertain') {
+                        return { ...outcome, retainedSocialPublication: true };
+                    }
+                    return outcome;
                 } catch (error) {
                     return growthFailure(error, attemptSignal);
                 } finally {

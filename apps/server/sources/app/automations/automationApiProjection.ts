@@ -31,7 +31,7 @@ import type {
     AutomationTriggerItem,
     AutomationTriggerSummarySource,
 } from "./automationTypes";
-import { projectAutomationOccurrenceState } from "./automationTypes";
+import { isTerminalAutomationRunState, projectAutomationOccurrenceState } from "./automationTypes";
 import { projectStoredAutomationSchedule } from "./automationSchedulingService";
 import { decodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
@@ -470,7 +470,8 @@ export function toAutomationRunV3ListApiDto(item: AutomationRunApiListInput) {
         ...(item.workflowCustodyState != null ? { workflowRunState: item.state } : {}),
         claimedAt: item.claimedAt?.getTime() ?? null, startedAt: item.startedAt?.getTime() ?? null,
         finishedAt: item.finishedAt?.getTime() ?? null, claimedByMachineId: item.claimedByMachineId,
-        leaseExpiresAt: item.leaseExpiresAt?.getTime() ?? null, attempt: item.attempt,
+        leaseExpiresAt: isTerminalAutomationRunState(item.state) ? null : item.leaseExpiresAt?.getTime() ?? null,
+        attempt: item.attempt,
         errorCode: item.errorCode, producedSessionId: item.producedSessionId,
         executionDispatchState: item.executionDispatchState, executionAttempt: item.executionAttempt,
         replyHandoffState: item.replyHandoffState, replyHandoffAttempt: item.replyHandoffAttempt,

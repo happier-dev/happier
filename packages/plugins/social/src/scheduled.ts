@@ -323,7 +323,7 @@ export async function executeHostedScheduledPost(
     if (due.readSettledOutcome) {
         // Rescheduling the rest of a group leaves an already settled account at its earlier draft and time.
         const settled = readSettledOutcome(missingDraft ? row.outcome : selectedScheduledOutcome(row, due.triggerRevision));
-        if (settled) return settled;
+        if (settled) return { ...settled, retained: true as const };
     }
     if (missingDraft) throw refusal('scheduled_occurrence_mismatch');
     const selected = approvedDraft ?? row;
