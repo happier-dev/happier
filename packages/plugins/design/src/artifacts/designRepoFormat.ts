@@ -193,7 +193,7 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
     const readStylesheet = () => stylesheet ??= stylesheetFile && cssPath
         ? readDesignRepoStylesheet(stylesheetFile.source, (line, message) => {
             diagnostics.push({ code: 'unsupported_markup', file: cssPath, frameId: entry.id, line, message });
-        }) : { source: '', affectsTextLayout: false };
+        }) : { source: '', textLayout: undefined };
     const identity = { frameId: entry.id, frameRevision: computeRepoFrameRevision(html, css),
         ...(entry.viewportId === undefined ? {} : { viewportId: entry.viewportId }),
         ...(entry.modeId === undefined ? {} : { modeId: entry.modeId }) };
@@ -205,9 +205,10 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
             diagnostics.push({ code: 'unsupported_markup', file: entry.file, frameId: entry.id, line: sourceLine(offset), message });
         },
         frameStyles(value) { styles = value; },
-        resolveTextStyles(layerTree) {
-            const { source: stylesheet, affectsTextLayout } = readStylesheet();
-            if (affectsTextLayout) return inlineDesignCascade({ ...identity, layerTree, styles, stylesheet });
+        resolveTextLayout(layerTree) {
+            const { source: stylesheet, textLayout } = readStylesheet();
+            if (!textLayout) return undefined;
+            return { ...textLayout, styles: inlineDesignCascade({ ...identity, layerTree, styles, stylesheet }) };
         },
         ...(layout && {
             authoredText(id, text, source) { layout.authoredText.set(id, { text, source }); },

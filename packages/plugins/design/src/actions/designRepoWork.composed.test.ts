@@ -637,6 +637,29 @@ it.each([
         expected: '\n    A\n    B\n  ',
     },
     {
+        example: 'literal breaks after switching to an equivalent media rule', attributes: ' class="code"',
+        initialStylesheet: '.code { white-space: pre; }',
+        stylesheet: '@media all { .code { white-space: pre; } }', compact: true,
+        content: '\n<span>A</span>\n', expected: '\nA\n',
+    },
+    {
+        example: 'literal breaks after switching to an equivalent CSS variable fallback', attributes: ' class="code"',
+        initialStylesheet: '.code { white-space: pre; }',
+        stylesheet: '.code { white-space: var(--sc-space, pre); }', compact: true,
+        content: '\n<span>A</span>\n', expected: '\nA\n',
+    },
+    {
+        example: 'separator between conditionally inline divs', attributes: '',
+        stylesheet: '@media (min-width: 1px) { .item { display: inline; } }', compact: true,
+        content: '<div class="item">A</div>\n<div class="item">B</div>', expected: 'A\nB',
+    },
+    {
+        example: 'literal indentation with explicit IDs inside a mixed-layout frame', attributes: ' class="code"',
+        stylesheet: '.code { white-space: pre; }', mixedLayout: true, explicitChildren: true,
+        content: '\n    <span data-node-id="a">A</span>\n    <span data-node-id="b">B</span>\n  ',
+        expected: '\n    A\n    B\n  ',
+    },
+    {
         example: 'literal breaks with a comment before the white-space colon', attributes: ' class="code"',
         stylesheet: '.code { white-space /* preserve lines */ : pre; }', compact: true,
         content: '\n<span>A</span>\n', expected: '\nA\n',
@@ -647,15 +670,16 @@ it.each([
         content: '<div class="item">A</div>\n<div class="item">B</div>', expected: 'A\nB',
     },
 ])('keeps $example at first open and after two unrelated checkout edits', async ({
-    attributes, stylesheet, content, expected, compact, explicitChildren,
+    attributes, stylesheet, initialStylesheet, content, expected, compact, mixedLayout, explicitChildren,
 }) => {
     const { port, writes } = await checkout();
     const { file, stylesheetFile } = (await seed(port)).frames.Frame!;
     const path = join(root, folder, file);
     const cssPath = join(root, folder, stylesheetFile!);
-    if (stylesheet) await writeFile(cssPath, stylesheet);
-    const source = (title: string) => compact
-        ? `<div data-design-repo-frame=""><div${attributes} data-node-id="code">${content}</div><p data-node-id="body"><!--design-text:"title"-->${title}</p></div>\n`
+    const firstStylesheet = initialStylesheet ?? stylesheet;
+    if (firstStylesheet) await writeFile(cssPath, firstStylesheet);
+    const source = (title: string) => compact || mixedLayout
+        ? `<div data-design-repo-frame="">${mixedLayout ? '\n  ' : ''}<div${attributes} data-node-id="code">${content}</div><p data-node-id="body"><!--design-text:"title"-->${title}</p></div>\n`
         : `<div data-design-repo-frame="">\n  <div data-node-id="code"${attributes}>${content}</div>\n  <h1><!--design-text:"title"-->${title}</h1>\n</div>\n`;
     const withoutLayerIdentity = (html: string) => html.replace(/<!--design-text:"(?:\\.|[^"\\])*"-->| data-node-id="[^"]*"/gu, '');
     await writeFile(path, source('hello'));
@@ -669,8 +693,28 @@ it.each([
         };
         return text('code');
     };
+    const saveTitle = (basis: Awaited<ReturnType<typeof openDesignRepoWork>>, title: string) =>
+        editDesignRepoFrame(port, { ref, repoSaveBasis: basis.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: basis.work.frames.Frame!.frameRevision,
+            operations: [{ op: 'set_text', nodeId: 'title', text: title }],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+
     let opened = await openDesignRepoWork(port, ref);
     expect(opened.diagnostics).toEqual([]);
+    if (initialStylesheet && stylesheet) {
+        expect(codeText(opened)).toBe(expected);
+        await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+            operations: [{ op: 'set_stylesheet', stylesheet }],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+        expect(writes).toEqual([folder + stylesheetFile]);
+        expect(await readFile(path, 'utf8')).toBe(source('hello'));
+        writes.length = 0;
+        await expect(saveTitle(opened, 'Stale change')).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(writes).toEqual([]);
+        opened = await openDesignRepoWork(port, ref);
+        expect(opened.diagnostics).toEqual([]);
+    }
     expect.soft(codeText(opened)).toBe(expected);
     const original = opened.work.frames.Frame!.layerTree;
     if (explicitChildren) {
@@ -680,10 +724,7 @@ it.each([
     }
     let previousHtml: string | undefined;
     for (const title of ['First change', 'Second change']) {
-        const receipt = await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
-            frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
-            operations: [{ op: 'set_text', nodeId: 'title', text: title }],
-        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+        const receipt = await saveTitle(opened, title);
         opened = await openDesignRepoWork(port, ref);
         expect(opened.diagnostics).toEqual([]);
         expect(opened.work.frames.Frame!.frameRevision).toBe(receipt.frameRevisions.Frame);
@@ -697,6 +738,7 @@ it.each([
             if (previousHtml) expect.soft(savedHtml).toBe(previousHtml.replace('First change', title));
             previousHtml = savedHtml;
         } else {
+            if (mixedLayout) expect.soft(withoutLayerIdentity(savedHtml)).toContain(withoutLayerIdentity(content));
             expect(savedHtml).toContain(title);
         }
     }

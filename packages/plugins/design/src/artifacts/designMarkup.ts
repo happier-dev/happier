@@ -291,11 +291,35 @@ export const DesignStylesheetV1Schema = z.string().transform((source, context) =
     return z.NEVER;
 });
 
+type RepoTextLayoutHints = Readonly<{
+    mayPreserveBreaks: boolean;
+    mayDisplayInline: boolean;
+}>;
+
 export function readDesignRepoStylesheet(source: string, report: (line: number, message: string) => void) {
     const stylesheet = sanitizeDesignCss(source, report);
     return {
         source: stylesheet?.toString() ?? '',
-        get affectsTextLayout() { return stylesheet?.walkDecls(/^(?:display|white-space)$/u, () => false) === false; },
+        get textLayout(): RepoTextLayoutHints | undefined {
+            let affectsTextLayout = false;
+            let mayPreserveBreaks = false;
+            let mayDisplayInline = false;
+            stylesheet?.walkDecls(/^(?:display|white-space)$/u, declaration => {
+                affectsTextLayout = true;
+                const mayAffectText = declaration.prop === 'white-space'
+                    ? !mayPreserveBreaks && repoPreservesBreaks(declaration.value, false)
+                    : !mayDisplayInline && repoDisplayAllowsInline(declaration.value);
+                if (!mayAffectText) return;
+                for (let ancestor = declaration.parent; ancestor; ancestor = ancestor.parent) {
+                    if (ancestor.type !== 'atrule') continue;
+                    if (declaration.prop === 'white-space') mayPreserveBreaks = true;
+                    else mayDisplayInline = true;
+                    break;
+                }
+                if (mayPreserveBreaks && mayDisplayInline) return false;
+            });
+            return affectsTextLayout ? { mayPreserveBreaks, mayDisplayInline } : undefined;
+        },
     };
 }
 
@@ -408,7 +432,9 @@ type RepoImport = Readonly<{
     automaticLayerIds?: 'fresh';
     authoredText?: (id: string, text: string, source: string) => void;
     compactFrame?: () => void;
-    resolveTextStyles?: (tree: DesignLayerTreeV1) => ReadonlyMap<string, DesignStylesV1> | undefined;
+    resolveTextLayout?: (tree: DesignLayerTreeV1) => (RepoTextLayoutHints & {
+        styles: ReadonlyMap<string, DesignStylesV1>;
+    }) | undefined;
 }>;
 
 /** The importer names an unmarked layer after its place in the file, so after a change in front of it the name means another layer. */
@@ -506,7 +532,13 @@ export function repoPreservesBreaks(value: string | undefined, inherited: boolea
     const whiteSpace = value === undefined ? undefined : repoCssKeyword(value);
     if (whiteSpace === 'inherit' || whiteSpace === 'unset') return inherited;
     if (whiteSpace === undefined || whiteSpace === 'revert' || whiteSpace === 'revert-layer') return pre || inherited;
-    return /(?:^|\s)(?:pre|pre-wrap|pre-line|break-spaces|preserve|preserve-breaks)(?:\s|$)/u.test(whiteSpace);
+    return whiteSpace.includes('var(')
+        || /(?:^|\s)(?:pre|pre-wrap|pre-line|break-spaces|preserve|preserve-breaks)(?:\s|$)/u.test(whiteSpace);
+}
+
+function repoDisplayAllowsInline(value: string): boolean {
+    const display = repoCssKeyword(value);
+    return display.includes('var(') || /^inline(?:$|[-\t ])/u.test(display);
 }
 
 export function importDesignHtml(html: string, options?: MarkupImport): DesignLayerTreeV1 {
@@ -680,37 +712,43 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
         }
     }
     if (groups.some(group => group.gaps)) {
-        const resolved = repo?.resolveTextStyles?.(tree);
+        // Conditional rules and CSS variables are resolved by the browser. The checkout must retain
+        // authored gaps whenever its static cascade cannot rule out a text layout that needs them.
+        const textLayout = repo?.resolveTextLayout?.(tree);
         const element = (id: string | undefined) => {
             const node = id === undefined ? undefined : tree.nodes[id];
             return node?.kind === 'element' ? node : undefined;
         };
         const style = (id: string | undefined, property: string) => id === undefined ? undefined
-            : resolved?.get(id)?.[property] ?? element(id)?.styles[property];
+            : textLayout?.styles.get(id)?.[property] ?? element(id)?.styles[property];
+        const isLineIndent = (node: (typeof roots)[number] | undefined): boolean =>
+            node?.type === 'text' && /^\r?\n *$/u.test(repoSourceText(node));
         const isInlineNeighbor = (node: (typeof roots)[number] | null): boolean => {
             if (node?.type === 'comment' && node.data.startsWith(repoTextPrefix)) node = node.next;
             if (node?.type === 'text') return /[^\t\n\f\r ]/u.test(node.data);
             if (node?.type !== 'tag') return false;
             const display = style(layerIds?.get(node), 'display');
-            return display ? /^inline(?:$|[-\t ])/u.test(repoCssKeyword(display)) : inlineHtmlTags.has(node.name);
+            return textLayout?.mayDisplayInline === true
+                || (display ? repoDisplayAllowsInline(display) : inlineHtmlTags.has(node.name));
         };
         for (const group of groups) {
             const { parentId, ancestors, siblings, namespace, depth, output, gaps } = group;
             group.preservesBreaks = parentId === undefined ? framePreservesBreaks
-                : repoPreservesBreaks(style(parentId, 'white-space'), ancestors?.preservesBreaks ?? false,
+                : namespace === 'html' && textLayout?.mayPreserveBreaks === true
+                || repoPreservesBreaks(style(parentId, 'white-space'), ancestors?.preservesBreaks ?? false,
                     namespace === 'html' && element(parentId)?.tag === 'pre');
             if (!gaps) continue;
             // A stylesheet edit can change the style of an existing pretty-printed frame. Recognize its
             // named child lines before interpreting indentation as text under the new style.
-            const formatted = !compactFrame && siblings[0]?.type === 'text'
-                && /^\r?\n *$/u.test(repoSourceText(siblings[0]))
-                && siblings.every(node => {
-                    if (node.type === 'text') return node.prev?.type === 'comment' && node.prev.data.startsWith(repoTextPrefix)
-                        || /^\r?\n *$/u.test(repoSourceText(node));
-                    const prefix = repoLinePrefix(node.startIndex);
-                    return prefix.length === depth * 2 && /^ +$/u.test(prefix) && (node.type === 'tag'
-                        ? Object.hasOwn(node.attribs, layerIdAttribute) : node.type === 'comment' && node.data.startsWith(repoTextPrefix));
-                });
+            const formatted = !compactFrame && isLineIndent(siblings[0]) && siblings.every(node => {
+                if (node.type === 'text') return node.prev?.type === 'comment' && node.prev.data.startsWith(repoTextPrefix)
+                    || isLineIndent(node);
+                const prefix = repoLinePrefix(node.startIndex);
+                if (prefix.length !== depth * 2 || !/^ +$/u.test(prefix)) return false;
+                if (node.type !== 'tag') return node.type === 'comment' && node.data.startsWith(repoTextPrefix);
+                return Object.hasOwn(node.attribs, layerIdAttribute)
+                    && (node.children.length === 0 || isLineIndent(node.children[0]));
+            });
             let cursor = 0;
             const merged: string[] = [];
             for (const gap of gaps) {
