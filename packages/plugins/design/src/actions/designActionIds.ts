@@ -1,4 +1,4 @@
-import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/plugin-sdk/actions/design-build-identity';
 
 export const DESIGN_PLUGIN_ID = DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId;
 export const DESIGN_PLUGIN_VERSION = '0.0.0';
