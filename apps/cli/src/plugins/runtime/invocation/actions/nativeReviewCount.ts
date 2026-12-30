@@ -1,15 +1,10 @@
-import { join } from 'node:path';
 import { z } from 'zod/mini';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import type { AdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessSource';
 import { loadAdmittedPluginProcessRegistrations } from '@/plugins/runtime/lifecycle/activation/admittedProcessPlugins';
-import { createPluginAgentCliReadinessService } from '@/plugins/runtime/context/agents';
-import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';
-import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
-import { resolvePluginStorePaths } from '@/plugins/store/paths';
-import { createPluginInvocationServiceBinding, createPluginInvocationServicesFromDescriptors } from '../services/unavailable';
+import { createMemberReviewServices } from '../services/memberReviewServices';
 
 const requestSchema = z.strictObject({
     input: z.unknown(),
@@ -63,34 +58,10 @@ async function executeNativeReviewCount(
             && entry.occurrenceId === plugin.occurrenceId
             && entry.registration.family === 'actions' && entry.registration.localId === localId)?.registration;
         if (registration?.family !== 'actions') throw new PluginError({ code: 'action_unavailable' });
-        const pluginData = join(resolvePluginStorePaths().storageDir, pluginId, 'fs');
-        const seed = {
-            plugin: { id: pluginId, version: plugin.target.manifest.version },
+        const { seed, services } = createMemberReviewServices({
+            plugin, requesterAccountId, correlationId, signal, managedTool,
             contribution: { id: localId, qualifiedId: `${pluginId}/actions/${localId}` },
-            occurrenceId: plugin.occurrenceId, correlationId, signal,
-            surface: 'ui' as const, isOccurrenceCurrent: () => !signal.aborted,
-            admittedRequesterAccountId: requesterAccountId,
-        };
-        const declaredTools = createPluginExecSystemToolResolver({
-            definitions: projectPluginSystemToolContributions(plugin.target.manifest.contributes.systemTools),
-            registerGrant() {},
         });
-        const services = createPluginInvocationServicesFromDescriptors(
-            seed, createPluginInvocationServiceBinding(plugin.occurrenceId, correlationId), {
-                loggerSink: { write(record) { process.stderr.write(`${record.message}\n`); } },
-                filesystemRoots: { pluginData, projects: new Map() },
-                exec: {
-                    executionKind: 'machine_native',
-                    agentCli: createPluginAgentCliReadinessService(),
-                    systemTools: declaredTools,
-                    async resolveExecutable(executable) {
-                        if (executable.kind === 'managedDependency' && managedTool) return managedTool;
-                        throw new PluginError({ code: 'plugin_managed_dependency_executable_unavailable',
-                            message: 'Ask someone with Manage access to install the review tool on this Machine.' });
-                    },
-                    async resolvePath() { throw new PluginError({ code: 'plugin_fs_unavailable' }); },
-                },
-            });
         const context: PluginInvocationContext = {
             plugin: seed.plugin, contribution: seed.contribution, surface: seed.surface,
             invocationId: correlationId, invokedAtMs: Date.now(), signal, services,

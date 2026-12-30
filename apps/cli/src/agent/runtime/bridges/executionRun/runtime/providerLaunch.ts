@@ -15,7 +15,7 @@ import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendT
 
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
+import { readLeasedAgentProviderNativeHome, readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { cleanupProviderLaunchAfterRefusal, prepareDirectProviderLaunch, type DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
 import type { PrepareProviderLaunchInput } from '@/providers/lifecycle/prepareLaunch';
 import type { ManagedPurposeLaunchContext } from '@/providers/lifecycle/managedPurposeLaunch';
@@ -91,6 +91,7 @@ export type PreparedExecutionRunProviderLaunch = Readonly<{
     ordinaryNativeHome?: string;
     /** Raw binding-selected bytes for native member projection; never persisted host config. */
     memberNativeConfig?: import('@/providers/spawn/compose').ComposedProviderBindingMaterialization['memberNativeConfig'];
+    memberNativeHome?: ReturnType<typeof readLeasedAgentProviderNativeHome>;
     generateBackgroundTaskText?: GenerateBackgroundTaskText;
     sanitizeDiagnosticText: (value: string) => string;
     additionalRedactionValues: readonly string[];
@@ -335,11 +336,13 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
         revalidateBeforeCommit: direct.revalidateBeforeCommit,
         cleanupOnExit: direct.cleanupOnExit,
     });
+    const memberNativeHome = direct.memberNativeConfig?.length ? readLeasedAgentProviderNativeHome({ lease, agentId: input.agentId }) : undefined;
     if (direct.kind === 'managedPurpose') return Object.freeze({
         environment: direct.environment, unsetEnvKeys: direct.unsetEnvKeys,
         connectedServices: direct.connectedServices ?? { v: 2 as const, bindingsByServiceId: {} },
         providerBinding: direct.providerBinding,
         memberNativeConfig: direct.memberNativeConfig,
+        memberNativeHome,
         sanitizeDiagnosticText: direct.sanitizeDiagnosticText, additionalRedactionValues: direct.additionalRedactionValues,
         revalidateBeforeCommit: direct.revalidateBeforeCommit, cleanupOnExit: direct.cleanupOnExit,
     });
@@ -382,6 +385,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             : {}),
         providerBinding: projectedProviderBinding,
         memberNativeConfig: direct.memberNativeConfig,
+        memberNativeHome,
         sanitizeDiagnosticText: direct.sanitizeDiagnosticText,
         additionalRedactionValues: direct.additionalRedactionValues,
         revalidateBeforeCommit: direct.revalidateBeforeCommit,

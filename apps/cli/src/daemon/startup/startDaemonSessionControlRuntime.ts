@@ -431,6 +431,7 @@ import {
   type ConnectedServiceQualifiedAuthGroupApi,
 } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import { isValidConnectedServiceRunMaterializeToken } from '../connectedServices/runs/capabilityToken';
+import { ConnectedAccountOwnMachineRequiredError } from '../connectedServices/connectedAccountMachinePlacement';
 import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps } from '../connectedServices/runs/executionRunMaterialization';
 import { createExecutionRunRequesterAccountAccess } from '../connectedServices/runs/requesterAccountContext';
 import { assertLentProviderKey, withLentProvider, withSelectedProvider } from '../providers/lentProvider';
@@ -11542,6 +11543,10 @@ export async function startDaemonSessionControlRuntime(
         let retained = false;
         try {
           await assertPreparationCurrent();
+          const member = input.agentLaunchTarget?.memberIdentity;
+          if (member && member.requester.accountId !== (context?.bootstrap.attribution.accountId ?? params.externalActionAccountId)) {
+            throw new ConnectedAccountOwnMachineRequiredError();
+          }
           const resolved = await withSessionAccountHome(context, () =>
             resolveConnectedServiceAuthForLaunch({
               ...input,
@@ -19606,6 +19611,7 @@ export async function startDaemonSessionControlRuntime(
 
   return {
     executeGuardLeftBehindAction,
+    materializeMemberRunConnectedServices: executionRunConnectedServicesBridge.materializeForMember,
     readRequesterNativeOfferedModel,
     multiProviderPoolLaunch,
     withSessionConfigOptionEnvironment,

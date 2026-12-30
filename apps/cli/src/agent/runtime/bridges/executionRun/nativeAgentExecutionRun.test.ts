@@ -1,3 +1,7 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { bindMemberReviewLaunch } from './memberReviewLaunch';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
@@ -70,6 +74,58 @@ import {
 afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+});
+
+it.each(['required', 'missing-binding', 'undeclared'] as const)('uses the declared finite Run placement (%s)', async placement => {
+    const services = createUnavailablePluginServices();
+    if (placement !== 'missing-binding') bindMemberReviewLaunch(services.exec, async () => {
+        throw new PluginError({ code: 'agent_isolation_unavailable', message: 'The required Linux user is unavailable.' });
+    });
+    const attribution = { accountId: 'member', machineId: 'machine', installationId: 'install', serverId: 'home' };
+    const requesterIdentity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: 'home',
+        requester: attribution };
+    const memberIdentity = { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 1010, agentGid: 1010 };
+    let directOpens = 0;
+    const runtime: AgentRuntime = { executionRuns: {
+        ...(placement !== 'undeclared' ? { memberProcess: true as const } : {}),
+        open(request, context) {
+            directOpens += 1;
+            return createFiniteExecutionRunHostRuntime({
+                request, signal: context.signal,
+                unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },
+                mapFailure: () => ({ code: 'native_failed', severity: 'error' }),
+                async execute() { return { status: 'complete' }; },
+            });
+        },
+    } };
+    const host = createNativeAgentExecutionRunHostRuntime({
+        runtime, services: Promise.resolve(services), supportsResume: false,
+        lease: { pluginId: 'example.finite', pluginVersion: '1.0.0', agentId: 'example.finite/default',
+            localAgentId: 'default', occurrenceId: 'member-placement', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'member-placement', scope: 'detached', backendId: 'example.finite/default',
+            permissionMode: 'read_only', start: { profileId: 'delegate' }, projectLaunchContext: {
+                isCurrent: () => true, resolveRuntime: async () => null,
+                async prepareNativeOperation(_cwd, signal) {
+                    return { requesterIdentity, homeServerIdentityId: 'home', memberIdentity, workingDirectory: '/repo',
+                        signal, materialTarget: { runtimeHome: '/member/operation', memberIdentity },
+                        agentIsolation: { requesterIdentity, read: () => undefined }, async dispose() {} };
+                },
+            } },
+    });
+    try {
+        if (placement !== 'undeclared') {
+            await expect(host.provisionRuntime({ initialPrompt: 'start' })).rejects.toMatchObject({
+                code: 'agent_isolation_unavailable',
+            });
+            expect(directOpens).toBe(0);
+        } else {
+            await host.provisionRuntime({ initialPrompt: 'start' });
+            await host.waitForTurnCompletion!();
+            expect(directOpens).toBe(1);
+        }
+    } finally {
+        await host.dispose();
+    }
 });
 
 it('keeps finite native cleanup and its credentials alive after host terminal retirement', async () => {

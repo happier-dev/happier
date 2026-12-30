@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
@@ -12,6 +12,9 @@ import { projectAdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecy
 import { bindPluginRuntimeSourceAuthority, resolvePluginSourceCustody } from '@/plugins/runtime/sourceAuthority';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
+import { bindMemberReviewLaunch, openMemberReview } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST as deepSec } from '../../../../../../packages/plugins/review-deepsec/src/manifest';
 import { PLUGIN_MANIFEST as clawpatch } from '../../../../../../packages/plugins/review-slices/src/manifest';
 import { createFilesystemEffectChannel } from './filesystemEffectChannel';
@@ -49,7 +52,7 @@ it.each([deepSec, clawpatch])('refuses $id Count before creating an operation on
 });
 
 it.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID_INTEGRATION !== '1')(
-  'runs both bundled Count handlers, their tools, and cleanup under the member UID', async () => {
+  'runs both Counts and reopens and stops a Hunt under the member UID', async () => {
     const root = await mkdtemp('/tmp/happier-member-count-');
     const member = join(root, 'member');
     const ownerFile = join(root, 'owner-file');
@@ -65,6 +68,9 @@ it.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID_INTEG
       installMemberDirectory(scratch);
       const sourceRoot = resolve(__dirname, '../../../../../..');
       const dist = join(root, 'dist');
+      const scripts = join(root, 'scripts');
+      await mkdir(scripts);
+      await copyFile(join(sourceRoot, 'apps/cli/scripts/process_tree.cjs'), join(scripts, 'process_tree.cjs'));
       const worker = join(root, 'worker.ts');
       const { SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE, SOURCE_RUNTIME_OUTPUT_OPTIONS,
         createWorkspaceSourceResolver, readWorkspacePackages } = await import('@happier-dev/cli-common/sourceRuntimeEntries');
@@ -72,8 +78,20 @@ it.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID_INTEG
 process.env.HOME = ${JSON.stringify(member)};
 process.env.HAPPIER_HOME_DIR = ${JSON.stringify(join(member, '.happier'))};
 process.env.TMPDIR = ${JSON.stringify(scratch)};
+if (process.argv[2] === 'agent-launch') {
+  const { readAgentLaunchFrame } = await import(${JSON.stringify(join(sourceRoot, 'apps/cli/src/daemon/agentIsolation/agentLaunchFrame.ts'))});
+  const { executeAgentLaunchPayload } = await import(${JSON.stringify(join(sourceRoot, 'apps/cli/src/daemon/agentIsolation/agentLaunchShim.ts'))});
+  const frame = await readAgentLaunchFrame(process.stdin, undefined, true);
+  const result = await executeAgentLaunchPayload(frame, { agentHome: process.env.HOME, input: process.stdin,
+    stdout: process.stdout, stderr: process.stderr, signal: new AbortController().signal });
+  process.exitCode = result.code ?? 1;
+} else if (process.argv[2] === 'member-review-effect') {
+  const { runMemberReviewEffect } = await import(${JSON.stringify(join(sourceRoot, 'apps/cli/src/agent/runtime/bridges/executionRun/memberReviewEffect.ts'))});
+  await runMemberReviewEffect(process.stdin, process.stdout, new AbortController().signal);
+} else {
 const { runFilesystemEffectInternal } = await import(${JSON.stringify(join(sourceRoot, 'apps/cli/src/rpc/handlers/fileSystem/filesystemEffectInternal.ts'))});
 await runFilesystemEffectInternal(process.stdin, process.stdout);
+}
 `);
       await build({
         entryPoints: { worker, deepsec: join(sourceRoot, 'packages/plugins/review-deepsec/src/index.ts'),
@@ -109,6 +127,27 @@ if (process.env.DEEPSEC_DATA_ROOT) {
   assert.equal(fs.statSync(directory).uid, 65534);
 } else {
   const directory = args[args.indexOf('--state-dir') + 1];
+  if (directory.startsWith(${JSON.stringify(join(member, '.happier') + '/')})) {
+    assert.equal(fs.statSync(directory).uid, 65534);
+    if (args[0] === 'init') {
+      fs.writeFileSync(join(directory, 'project.json'), '{}');
+      fs.writeFileSync(join(directory, 'config.json'), JSON.stringify({ exclude: [], provider: {} }));
+      for (const folder of ['features', 'runs', 'findings', 'locks']) fs.mkdirSync(join(directory, folder));
+    } else if (args[0] === 'map') {
+      const active = process.env.HUNT_STOP === 'yes';
+      if (active) fs.writeFileSync(join(directory, 'features', 'guest.json'),
+        JSON.stringify({ schemaVersion: 1, featureId: 'guest', status: 'pending' }));
+      process.stdout.write(JSON.stringify({ features: Number(active) }));
+    } else if (args[0] === 'review') {
+      fs.writeFileSync(join(scratch, 'tool-pid'), String(process.pid));
+      process.stderr.write('clawpatch review feature-start index=1 total=1 feature=guest\\n');
+      setInterval(() => {}, 1000);
+    } else {
+      assert.equal(args[0], 'clean-locks');
+      fs.writeFileSync(join(scratch, 'reopened'), '');
+    }
+    return;
+  }
   assert(directory.startsWith(scratch + '/'));
   assert.equal(process.cwd(), ${JSON.stringify(repository)});
   if (args[0] === 'init') fs.mkdirSync(directory, { recursive: true });
@@ -140,6 +179,56 @@ if (process.env.DEEPSEC_DATA_ROOT) {
         } finally { await channel.dispose(); }
         expect(execFileSync('/usr/bin/sudo', ['-n', '-u', 'nobody', '--', '/bin/ls', '-A', join(scratch, 'happier-65534')], { encoding: 'utf8' })).toBe('');
       }
+      const binary = join(root, 'happier');
+      await writeFile(binary, `#!/bin/sh\nexec /usr/bin/node ${join(dist, 'worker.mjs')} "$@"\n`, { mode: 0o755 });
+      const admitted = admittedCount(clawpatch, dist, join(dist, 'clawpatch.mjs'));
+      const exec = {} as PluginServices['exec'];
+      bindMemberReviewLaunch(exec, async request => {
+        const environment = { HOME: member, PATH: '/usr/bin:/bin', TMPDIR: scratch,
+          HUNT_STOP: request.launch?.env?.HUNT_STOP ?? 'no', HAPPIER_HOME_DIR: join(member, '.happier') };
+        return {
+          launch: { ...createUnixAgentIdentityLaunch({
+            managedHappierBinaryPath: binary, executable: binary, args: ['member-review-effect'], cwd: repository,
+            runtimeHome: scratch, environment, selectedEnvironmentKeys: Object.keys(environment), selectedMaterials: [],
+            memberIdentity: { username: 'nobody', primaryGroup: 'nogroup', agentUid: 65534, agentGid: 65534, home: member,
+              homeServerIdentityId: 'home', requester, digest: 'guest', workspaceRoot: repository,
+              ownershipMarker: join(member, 'binding.json') },
+          }), release() {} },
+          operation: { registration: { generation: admitted.generation, plugin: admitted.plugin,
+            agentId: 'clawpatch', localAgentId: 'clawpatch' }, requesterAccountId: requester.accountId,
+            managedTool: { command: clawpatchExe }, environmentKeys: Object.keys(environment) },
+        };
+      });
+      for (const runId of ['first', 'reopened', 'stopped']) {
+        const stopping = runId === 'stopped';
+        const runtime = await openMemberReview(exec, { kind: 'create', runId, cwd: repository,
+          ...(stopping ? { launchEnvironment: { values: { HUNT_STOP: 'yes' }, unset: [] } } : {}),
+          profile: { pluginId: clawpatch.id, localId: 'review' }, input: { text: 'Review', structuredInput: {
+            scope: 'repository', engines: {}, scmReviewScope: { scope: 'repository', status: 'supported', worktreeRoot: repository },
+          } } }, new AbortController().signal);
+        expect(runtime).toBeDefined();
+        const result = Promise.withResolvers<string>();
+        const inSlice = Promise.withResolvers<void>();
+        const subscription = runtime!.watch(event => {
+          if (event.kind === 'run-progress' && event.reviewProgress?.kind === 'slice') inSlice.resolve();
+          if (event.kind === 'run-complete' || event.kind === 'run-failed' || event.kind === 'run-cancelled') {
+            result.resolve(event.kind === 'run-failed' ? JSON.stringify(event.diagnostic) : event.kind);
+          }
+        });
+        try {
+          if (stopping) {
+            const started = await Promise.race([inSlice.promise.then(() => 'slice'), result.promise]);
+            expect(started).toBe('slice');
+            await runtime!.stop();
+          }
+          await expect(result.promise).resolves.toBe(stopping ? 'run-cancelled' : 'run-complete');
+        }
+        finally { subscription.dispose(); await runtime!.dispose(); }
+      }
+      execFileSync('/usr/bin/sudo', ['-n', '-u', 'nobody', '--', '/usr/bin/test', '-f', join(scratch, 'reopened')]);
+      const toolPid = Number(execFileSync('/usr/bin/sudo', ['-n', '-u', 'nobody', '--', '/bin/cat', join(scratch, 'tool-pid')], { encoding: 'utf8' }));
+      expect(() => process.kill(toolPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      expect(execFileSync('/usr/bin/sudo', ['-n', '-u', 'nobody', '--', '/bin/ls', '-A', join(scratch, 'happier-65534')], { encoding: 'utf8' })).toBe('');
       expect(process.getuid?.()).not.toBe(65534);
       expect((await stat(ownerFile)).uid).toBe(process.getuid?.());
     } finally {

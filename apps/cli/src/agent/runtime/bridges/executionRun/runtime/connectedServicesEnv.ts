@@ -290,6 +290,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
     cwd: string;
     modelId?: string;
     deps?: MaterializationDeps;
+    requestMaterialization?: MaterializationDeps['requestMaterialization'];
     recovery?: Readonly<{ activationId: string; nativeResumeId: string | null }>;
 }>): Promise<ResolvedExecutionRunConnectedServicesEnv | null> {
     params.signal?.throwIfAborted();
@@ -336,7 +337,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
     }
 
     params.signal?.throwIfAborted();
-    const response = await deps.requestMaterialization({
+    const response = await (params.requestMaterialization ?? deps.requestMaterialization)({
         runId: params.runId,
         runnerPid: deps.runnerPid,
         ...(params.controllerOccurrenceId ? { controllerOccurrenceId: params.controllerOccurrenceId } : {}),

@@ -1420,6 +1420,15 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             code: 'custom', path: ['launch'], message: 'Resolved authorization requires its launch tuple',
         });
     }))),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_exec.member_review.prepare_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        cwd: z.string(),
+        runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
+        env: z.optional(z.record(StringRecordKeySchema, z.string()).check(z.refine(hasSupportedStringRecordEntryCount))),
+        sessionEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
+    })),
     // Open while a launch is being authorized: whether a person still has to answer about the Project's setup steps.
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_exec.launch.setup_question.open_v1'),
@@ -1630,3 +1639,4 @@ export const RunnerDaemonPluginServiceResultV1Schema =
 export type RunnerDaemonPluginServiceResultV1 = z.infer<
     typeof RunnerDaemonPluginServiceResultV1Schema
 >;
+import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';

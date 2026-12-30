@@ -3195,6 +3195,7 @@ export async function startDaemon(
       purgeBrowserStorageForSessionDeleted,
       processLeftBehindPass: sessionControlLeftBehindPass,
       materializeSessionProcessEnvironment,
+      materializeMemberRunConnectedServices,
     } = await startDaemonSessionControlRuntime({
       ...(startupControl ? { startupControl } : {}),
       ...(startupSessionHosts ? { startupSessionHosts } : {}),
@@ -3544,6 +3545,7 @@ export async function startDaemon(
     requestManagedServiceRecovery = requestManagedServiceRecoveryFromSessionControl;
     machineRpcRouteAttachments.attachConnectedAccountPurposeBindingRuntime({
       ...connectedAccountPurposeBindingRuntime, materializeSessionProcessEnvironment,
+      materializeMemberRunConnectedServices,
     });
     machineRpcRouteAttachments.attachMachineReachabilityRoutes(createDaemonMachineReachabilityRoutes({
       getMachineClient: () => apiMachine, target: machineResourceTarget,

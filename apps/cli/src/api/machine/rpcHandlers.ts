@@ -432,6 +432,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   resolveManagedPurposeBindingIntent?: import('@/providers/managed/resolvePurposeBindingSnapshot').ResolveManagedProviderPurposeBindingIntent;
   resolveManagedPurposeBindingIntentSelection?: Parameters<typeof registerExecutionRunHandlers>[1]['resolveManagedPurposeBindingIntentSelection'];
   connectedAccountProviderLaunch?: Parameters<typeof registerExecutionRunHandlers>[1]['connectedAccountProviderLaunch'];
+  materializeMemberRunConnectedServices?: import('@/daemon/connectedServices/runs/executionRunMaterialization').MaterializeMemberRunConnectedServices;
   /** Invocation-owned Settings from this daemon's captured Home and authenticated Account. */
   executionRunAccountSettings?: Readonly<{
     serverUrl: string;
@@ -722,6 +723,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
             finally { await requester.dispose(); }
           } }) : undefined;
       return { ingress, ...(nativeOwner ?? {}), ...(operation ? { operation } : {}),
+        materializeMemberRunConnectedServices: params.deps?.materializeMemberRunConnectedServices,
         ...(context.requesterSessionBootstrap ? { requester: { bootstrap: context.requesterSessionBootstrap,
           isCurrent: context.requesterSessionBootstrap.isCurrent } } : {}),
         isCurrent: async () => !context.signal!.aborted && (!context.verifyMachineAdmissionCurrent || await context.verifyMachineAdmissionCurrent()),

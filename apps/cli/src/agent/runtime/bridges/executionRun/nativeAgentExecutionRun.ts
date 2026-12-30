@@ -35,6 +35,7 @@ import type {
     AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { openMemberReview, readMemberReviewLaunch } from './memberReviewLaunch';
 import {
     createFiniteExecutionRunHostRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -1123,7 +1124,7 @@ function resolveNativeExecutionRunConfiguration(
         }).configuration;
 }
 
-function createNativeAgentInvocationContext(params: Readonly<{
+export function createNativeAgentInvocationContext(params: Readonly<{
     lease: NativeAgentRuntimeLeaseIdentity;
     onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
     runId: string;
@@ -2122,7 +2123,15 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 const invocation = accountId
                     ? Object.freeze({ ...context, requesterAccount: Object.freeze({ accountId }) })
                     : context;
-                opened = { kind: 'finite', runtime: await directExecutionRuns!.open(admittedRequest, invocation) };
+                const placement = directExecutionRuns?.memberProcess;
+                if (placement && request.kind === 'create' && !readMemberReviewLaunch(invocation.services.exec)) {
+                    const native = await params.options.projectLaunchContext?.prepareNativeOperation?.(request.cwd, signal, request.runId);
+                    if (native?.memberIdentity) throw createExecutionRunCodedError(
+                        'agent_isolation_unavailable', 'Current member launch material is unavailable');
+                }
+                const member = placement
+                    ? await openMemberReview(invocation.services.exec, request, signal) : undefined;
+                opened = { kind: 'finite', runtime: member ?? await directExecutionRuns!.open(admittedRequest, invocation) };
             } else {
                 throw createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.');
             }

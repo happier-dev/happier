@@ -51,6 +51,7 @@ import type {
 } from '@happier-dev/plugin-sdk/storage';
 import { parseHostEventPayloadV1 } from '@happier-dev/protocol/plugins/events/hostV1';
 import type { HostPluginServices } from '@/agent/runtime/state/currentSessionUiTypes';
+import { bindMemberReviewLaunch, type PreparedMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
 import {
     bindPluginSessionsSubagentObservation,
     readPluginSessionsSubagentObservation,
@@ -3068,6 +3069,23 @@ export async function prepareRunnerDaemonPluginServices(
             }, options)), 'plugin_exec_launch_authorization_invalid', 'Daemon returned an invalid process launch authorization');
             return readAuthorizedExecLaunch(raw);
         },
+    });
+    bindMemberReviewLaunch(exec, async (request, signal) => {
+        const env = request.launch?.env;
+        const raw = await dispatch<{ operation: Uint8Array } | null>({
+            kind: 'plugin_exec.member_review.prepare_v1', ...requestBase(),
+            cwd: request.cwd, runnerAgentTarget: request.runnerAgentTarget,
+            ...(env ? { env } : {}), ...readSessionEnvironmentKeys(env),
+        }, { signal });
+        if (!raw) return undefined;
+        const launch = readAuthorizedExecLaunch(raw);
+        try {
+            const operation: PreparedMemberReviewLaunch['operation'] = JSON.parse(Buffer.from(raw.operation).toString('utf8'));
+            return { launch, operation };
+        } catch (error) {
+            await launch.release();
+            throw error;
+        }
     });
     let closeStarted = false;
     const closeInvocation = (): void => {

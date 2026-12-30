@@ -19,7 +19,11 @@ import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS 
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
 import { createContextFixture } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 
-it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted %s Run config and history home through preflight and ACP', async agentId => {
+it.skipIf(process.platform !== 'linux').each([
+  { agentId: 'fx', scope: 'session_owned' },
+  { agentId: 'kimi', scope: 'session_owned' },
+  { agentId: 'fx', scope: 'detached' },
+])('keeps the admitted $agentId $scope Run config through preflight and ACP', async ({ agentId, scope }) => {
   const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] } });
   const lifetime = new AbortController();
   const requester = { kind: 'isolated' as const, separationRequired: true,
@@ -62,18 +66,29 @@ it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted
       nativeHome: { descriptor: nativeHome.descriptor,
         sourceEnvironment: { HOME: join(fixture.happyHomeDir, 'empty-home') }, homeDir: join(fixture.happyHomeDir, 'empty-home') } });
     const environment = Object.fromEntries(provider.providerEnvironmentOverlay.flatMap(entry => typeof entry.value === 'string' ? [[entry.name, entry.value]] : []));
+    const selection = { environment, memberNativeConfig: provider.memberNativeConfig };
     owner = createExecutionRunNativeOperationOwner({ ingress: { signal: lifetime.signal }, agentIsolation: machine,
       resolveRequesterIdentity: async () => requester,
-      providerEnvironmentKeys: adapter.support.authIsolation.ownedEnvKeys,
-      providerLaunch: { agentId, descriptor: nativeHome.descriptor, read: async () => ({
-        providerAccountId: requester.requester.accountId, environment, memberNativeConfig: provider!.memberNativeConfig }) },
+      ...(scope === 'session_owned' ? {
+        providerEnvironmentKeys: adapter.support.authIsolation.ownedEnvKeys,
+        providerLaunch: { agentId, descriptor: nativeHome.descriptor, read: async () => ({
+          providerAccountId: requester.requester.accountId, ...selection }) },
+      } : {}),
       machine: { readMemberFolderOwner: async () => null,
         prepareNativeOperation: input => prepareRequesterNativeOperation(input, { machine, homeServerIdentityId: requester.homeServerIdentityId,
           machineId: 'machine', installationId: 'installation' }) },
     });
     const operation = await owner.prepareNativeOperation(fixture.happyHomeDir, lifetime.signal, 'attached-run');
     if (!operation) throw new Error('Missing admitted Run native operation');
-    const expectedRoot = resolveConnectedServiceMaterializedRootDir({ baseDir: member.home, agentId, materializationKey: 'attached-run' });
+    const expectedRoot = scope === 'session_owned'
+      ? resolveConnectedServiceMaterializedRootDir({ baseDir: member.home, agentId, materializationKey: 'attached-run' })
+      : operation.materialTarget.runtimeHome;
+    if (scope === 'detached') {
+      expect(operation.agentIsolation.read()?.launch?.selectedMaterials).toEqual([]);
+      operation.selectMemberLaunchMaterial?.({ provider: {
+        ...selection, descriptor: nativeHome.descriptor, environmentKeys: adapter.support.authIsolation.ownedEnvKeys,
+      } });
+    }
     for (const args of [['status'], ['--acp']]) {
       const launch = await authorizeResolvedProjectExecLaunchForHost({ agentIsolation: operation.agentIsolation,
         launch: { command: '/installed/agent', args, cwd: fixture.happyHomeDir, env: {} },
@@ -89,7 +104,8 @@ it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted
       launch.release?.();
     }
     await owner.disposeNativeOperation();
-    expect(retiredHomes).not.toContain(expectedRoot);
+    if (scope === 'session_owned') expect(retiredHomes).not.toContain(expectedRoot);
+    else expect(retiredHomes).toContain(expectedRoot);
     expect(retiredHomes).toHaveLength(1);
   } finally {
     await owner?.disposeNativeOperation();

@@ -61,6 +61,7 @@ function flattenCodexConfig(config: Readonly<Record<string, JsonValue>>, prefix 
  * translates that admitted input into the native repository-only contract. */
 export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
   return Object.freeze({
+    memberProcess: true,
     open(request, context) {
       if (request.kind !== 'create') throw new Error('clawpatch supports create only');
       return createFiniteExecutionRunHostRuntime({

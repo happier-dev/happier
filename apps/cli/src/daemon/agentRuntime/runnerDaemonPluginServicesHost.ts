@@ -1,3 +1,5 @@
+import { resolveMemberReviewRequester } from './memberReviewPlacement';
+import { readMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { createManagedProviderAuthorityError, readManagedProviderAuthorityRefusalSite } from './managedProviderAuthorityError';
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
@@ -478,6 +480,61 @@ function sameExecutable(
     right: ManagedExecutableRef,
 ): boolean {
     return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function retainAuthorizedLaunch(invocation: Invocation, launch: HostAuthorizedPluginExecLaunch) {
+    const authorizationId = randomUUID();
+    invocation.execAuthorizations.set(
+        authorizationId,
+        launch,
+    );
+    const secretValues = launch.secretRedactionLease?.values() ?? [];
+    return {
+        authorizationId,
+        // The runner spawns this launch and writes the Session transcript; it
+        // registers these values with its transcript redactor until release.
+        ...(secretValues.length ? { secretValues: [...secretValues] } : {}),
+        launch: {
+            command: launch.command,
+            args: [...launch.args],
+            env: { ...launch.env },
+            ...(launch.cwd ? { cwd: launch.cwd } : {}),
+            ...(launch.launcherCwd === undefined ? {} : { launcherCwd: launch.launcherCwd }),
+            ...(launch.stdin
+                ? {
+                    stdin:
+                        Buffer.from(launch.stdin)
+                            .toString('base64'),
+                }
+                : {}),
+            ...(launch.stdinPreamble === undefined ? {} : {
+                stdinPreamble: Buffer.from(launch.stdinPreamble).toString('base64'),
+            }),
+            ...(launch.timeoutMs !== undefined
+                ? { timeoutMs: launch.timeoutMs }
+                : {}),
+            ...(launch.maxStdoutBytes !== undefined
+                ? {
+                    maxStdoutBytes:
+                        launch.maxStdoutBytes,
+                }
+                : {}),
+            ...(launch.maxStderrBytes !== undefined
+                ? {
+                    maxStderrBytes:
+                        launch.maxStderrBytes,
+                }
+                : {}),
+            ...(launch.windowsVerbatimArguments
+                ? {
+                    windowsVerbatimArguments:
+                        true,
+                }
+                : {}),
+            ...(launch.processOwnerTag ? { processOwnerTag: launch.processOwnerTag } : {}),
+            ...(launch.waitForGracefulRootExitBeforeTreeStop ? { waitForGracefulRootExitBeforeTreeStop: true } : {}),
+        },
+    };
 }
 
 function result(
@@ -3081,6 +3138,24 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     ...(resolved.allowedArguments ? { allowedArguments: resolved.allowedArguments } : {}),
                 } });
             }
+            case 'plugin_exec.member_review.prepare_v1': {
+                const prepare = readMemberReviewLaunch(services.exec);
+                const preparationSignal = signal
+                    ? AbortSignal.any([invocation.controller.signal, signal]) : invocation.controller.signal;
+                if (!prepare) {
+                    if (await resolveMemberReviewRequester(invocation.agentIsolation, preparationSignal)) {
+                        return fail('agent_isolation_unavailable', 'Current member launch material is unavailable');
+                    }
+                    return result(operation, null);
+                }
+                const prepared = await prepare({
+                    cwd: operation.cwd, runnerAgentTarget: operation.runnerAgentTarget,
+                    launch: { env: operation.env, sessionEnvironmentKeys: operation.sessionEnvironmentKeys },
+                }, preparationSignal);
+                if (!prepared) return result(operation, null);
+                return result(operation, { ...retainAuthorizedLaunch(invocation, prepared.launch),
+                    operation: Buffer.from(JSON.stringify(prepared.operation)) });
+            }
             case 'plugin_exec.launch.authorize_v1':
             case 'plugin_exec.resolved_agent_launch.authorize_v1': {
                 if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1' && operation.phase === 'admit') {
@@ -3210,58 +3285,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         },
                     );
                 }
-                const authorizationId = randomUUID();
-                invocation.execAuthorizations.set(
-                    authorizationId,
-                    launch,
-                );
-                const secretValues = launch.secretRedactionLease?.values() ?? [];
-                return result(operation, {
-                    authorizationId,
-                    // The runner spawns this launch and writes the Session transcript; it
-                    // registers these values with its transcript redactor until release.
-                    ...(secretValues.length ? { secretValues: [...secretValues] } : {}),
-                    launch: {
-                        command: launch.command,
-                        args: [...launch.args],
-                        env: { ...launch.env },
-                        ...(launch.cwd ? { cwd: launch.cwd } : {}),
-                        ...(launch.launcherCwd === undefined ? {} : { launcherCwd: launch.launcherCwd }),
-                        ...(launch.stdin
-                            ? {
-                                stdin:
-                                    Buffer.from(launch.stdin)
-                                        .toString('base64'),
-                            }
-                            : {}),
-                        ...(launch.stdinPreamble === undefined ? {} : {
-                            stdinPreamble: Buffer.from(launch.stdinPreamble).toString('base64'),
-                        }),
-                        ...(launch.timeoutMs !== undefined
-                            ? { timeoutMs: launch.timeoutMs }
-                            : {}),
-                        ...(launch.maxStdoutBytes !== undefined
-                            ? {
-                                maxStdoutBytes:
-                                    launch.maxStdoutBytes,
-                            }
-                            : {}),
-                        ...(launch.maxStderrBytes !== undefined
-                            ? {
-                                maxStderrBytes:
-                                    launch.maxStderrBytes,
-                            }
-                            : {}),
-                        ...(launch.windowsVerbatimArguments
-                            ? {
-                                windowsVerbatimArguments:
-                                    true,
-                            }
-                            : {}),
-                        ...(launch.processOwnerTag ? { processOwnerTag: launch.processOwnerTag } : {}),
-                        ...(launch.waitForGracefulRootExitBeforeTreeStop ? { waitForGracefulRootExitBeforeTreeStop: true } : {}),
-                    },
-                });
+                return result(operation, retainAuthorizedLaunch(invocation, launch));
             }
             case 'plugin_exec.launch.setup_question.open_v1':
                 openSubscription(invocation, operation.subscriptionId, publish =>

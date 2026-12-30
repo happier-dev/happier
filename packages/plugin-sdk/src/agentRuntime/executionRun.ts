@@ -133,6 +133,8 @@ export interface AgentExecutionRunRuntime extends Disposable {
 }
 
 export interface AgentExecutionRunRuntimeFactory {
+  /** Open finite Runs in the admitted Linux member process when required by Machine policy. */
+  readonly memberProcess?: true;
   /** Decode one saved native Review without launching a reviewer. */
   readSavedReview?(document: string): Readonly<{
     summary: ReviewFindingsV2['summary'];

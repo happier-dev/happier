@@ -1220,7 +1220,10 @@ export class ApiMachineClient {
         DaemonConnectedAccountPurposeBindingRuntime,
         'activatePurposeBindings' | 'listActionFormConnectedAccountOptions' | 'owner' | 'readSessionPurposeBindingSnapshot'
         | 'resolveCurrentSessionPurposeBindingSnapshot' | 'admitActionPurposeBindings'
-    > & Readonly<{ materializeSessionProcessEnvironment?: SessionConnectedAccountProcessEnvironmentProducer }> | null = null;
+    > & Readonly<{
+        materializeSessionProcessEnvironment?: SessionConnectedAccountProcessEnvironmentProducer;
+        materializeMemberRunConnectedServices?: MachineRpcHandlerDeps['materializeMemberRunConnectedServices'];
+    }> | null = null;
     private readonly activateCapabilitiesPurposeBindings: DaemonConnectedAccountPurposeBindingRuntime['activatePurposeBindings'] = (input) => {
         const runtime = this.connectedAccountPurposeBindingRuntime;
         if (!runtime) {
@@ -3308,6 +3311,9 @@ export class ApiMachineClient {
                 currentServerId: configuration.activeServerId,
                 ...(executionRunRuntimeAccountId ? { executionRunRuntimeAccountId } : {}),
                 executionRunApprovalDeps,
+                materializeMemberRunConnectedServices: async (request, options) =>
+                    await this.connectedAccountPurposeBindingRuntime?.materializeMemberRunConnectedServices?.(request, options)
+                    ?? { ok: false, errorCode: 'connected_service_run_materialization_unavailable' },
                 executionRunAccountSettings: {
                     get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                     resolveAccountSettings: async (_actionId, demand) => (await resolveExecutionRunAccountSettingsSnapshot(demand))?.settings ?? null,
@@ -4899,7 +4905,10 @@ export class ApiMachineClient {
         DaemonConnectedAccountPurposeBindingRuntime,
         'activatePurposeBindings' | 'listActionFormConnectedAccountOptions' | 'owner' | 'readSessionPurposeBindingSnapshot'
         | 'resolveCurrentSessionPurposeBindingSnapshot' | 'admitActionPurposeBindings'
-    > & Readonly<{ materializeSessionProcessEnvironment?: SessionConnectedAccountProcessEnvironmentProducer }>): void {
+    > & Readonly<{
+        materializeSessionProcessEnvironment?: SessionConnectedAccountProcessEnvironmentProducer;
+        materializeMemberRunConnectedServices?: MachineRpcHandlerDeps['materializeMemberRunConnectedServices'];
+    }>): void {
         this.connectedAccountPurposeBindingRuntime = runtime;
     }
 

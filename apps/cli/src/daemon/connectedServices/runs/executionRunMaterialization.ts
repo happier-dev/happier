@@ -4,6 +4,7 @@ import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMach
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
 import { randomUUID } from 'node:crypto';
 import { readExecutionRunAgentDefinition } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import type { AgentLaunchMaterialization, AgentLaunchMaterializationTarget } from '@/daemon/agentIsolation/agentLaunchMaterials';
 
 import { logger } from '@/ui/logger';
 import { CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '@/daemon/connectedServices/accountGroups/generation/groupMutationCurrentnessFailure';
@@ -96,6 +97,7 @@ type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
     requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'] }> & Pick<
     Parameters<typeof resolveConnectedServiceAuthForSpawn>[0],
     | 'agentId'
+    | 'agentLaunchTarget'
     | 'connectedServicesBindingsRaw'
     | 'materializationKey'
     | 'sessionDirectory'
@@ -170,6 +172,7 @@ export type ExecutionRunTargetRegistration = Readonly<{
     sessionDirectory?: string | null;
     exactPurposeBindingSubjectId?: string;
     requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'];
+    agentLaunchMaterials?: AgentLaunchMaterialization;
 }>;
 
 /** The existing host registration callback; registration is captured runner custody, never wire input. */
@@ -194,6 +197,7 @@ export async function registerExecutionRunConnectedServicesTarget(input: Readonl
             connectedServiceSelectionsEnv: registration.connectedServiceSelectionsEnv,
             exactPurposeBindingSubjectId: registration.exactPurposeBindingSubjectId, sessionId: registration.sessionId,
             sessionDirectory: registration.sessionDirectory,
+            ...(registration.agentLaunchMaterials ? { agentLaunchMaterials: registration.agentLaunchMaterials } : {}),
             ...(context ? { requesterWorkAttributionV1: context.bootstrap.attribution } : {}) });
     }, undefined, input.signal, registration.requesterSessionBootstrap), input.signal);
 }
@@ -281,8 +285,16 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
 
 export type LentRunAccounts = Readonly<{ connectedAccountsOwner: ConnectedAccountPurposeBindingOwner; exactPurposeBindingSubjectId: string }>;
 
+/** Host-only route. Native placement never comes from a daemon HTTP request. */
+export type MaterializeMemberRunConnectedServices = (
+    request: Omit<ConnectedServiceRunMaterializeRequest, 'activationId'>,
+    options: Readonly<{ signal?: AbortSignal; target: AgentLaunchMaterializationTarget;
+        receive(material: AgentLaunchMaterialization): void }>,
+) => Promise<Awaited<ReturnType<typeof import('@/daemon/controlClient').requestExecutionRunConnectedServicesMaterialization>>>;
+
 export type ExecutionRunConnectedServicesBridge = Readonly<{
     materialize: ConnectedServiceRunMaterializationHandler;
+    materializeForMember: MaterializeMemberRunConnectedServices;
     readBroughtAgents: ConnectedServiceRunBroughtAgentsReader;
     /** A Run on lent accounts keeps them until it ends. Null for a Run whose accounts can change, which its target answers. */
     readLentRunCurrent: (input: Readonly<{ runId: string; runnerPid: number }>) => boolean | null;
@@ -972,7 +984,8 @@ export function createExecutionRunConnectedServicesBridge(
         });
     };
 
-    const materialize: ConnectedServiceRunMaterializationHandler = async (input, signal) => {
+    const materialize = async (input: ConnectedServiceRunMaterializeRequest, signal?: AbortSignal,
+        memberLaunch?: Parameters<MaterializeMemberRunConnectedServices>[1]): ReturnType<ConnectedServiceRunMaterializationHandler> => {
         signal?.throwIfAborted();
         const runKey = buildRunKey(input);
         return await withRunKeyMutation(runKey, async () => {
@@ -1081,6 +1094,7 @@ export function createExecutionRunConnectedServicesBridge(
                             connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null };
                     } else resolved = await deps.resolveAuthForSpawn({
                         signal,
+                        ...(memberLaunch ? { agentLaunchTarget: memberLaunch.target } : {}),
                         parentSessionId: runner.parentSessionId,
                         requesterSessionBootstrap: runner.requesterSessionBootstrap,
                         ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: runner.lentConnectedAccounts,
@@ -1258,6 +1272,20 @@ export function createExecutionRunConnectedServicesBridge(
                 let entry: RunReleaseEntry | null = null;
                 try {
                     signal?.throwIfAborted();
+                    const memberMaterial = resolved.agentLaunchMaterials;
+                    if (memberLaunch && (!memberMaterial || memberMaterial.runtimeHome !== memberLaunch.target.runtimeHome
+                        || memberMaterial.memberIdentity !== memberLaunch.target.memberIdentity)) {
+                        await cleanupUnadmittedMaterialization({
+                            runKey,
+                            cleanupFilesystem: cleanupOnFailure,
+                            releaseAccountContext: resolved.releaseAccountContext,
+                            contributionLease,
+                        });
+                        return { ok: false,
+                            errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable,
+                            errorMessage: 'Selected Connected Account material is unavailable for the member’s native target',
+                        };
+                    }
                     const env: Record<string, string> = { ...resolved.env };
                     const materializedRoot = resolved.targetMaterializedRoot ?? null;
                     const cleanupOnExit = resolved.cleanupOnExit
@@ -1329,6 +1357,7 @@ export function createExecutionRunConnectedServicesBridge(
                         sessionId: runner.parentSessionId,
                         requesterSessionBootstrap: runner.requesterSessionBootstrap,
                         sessionDirectory: input.cwd,
+                        ...(memberMaterial ? { agentLaunchMaterials: memberMaterial } : {}),
                     }, ...(signal ? [signal] as const : []));
                     signal?.throwIfAborted();
                     if (!entry.isCurrent()) throw new Error('execution_run_runner_retired');
@@ -1348,6 +1377,7 @@ export function createExecutionRunConnectedServicesBridge(
                         signal.addEventListener('abort', cancel, { once: true });
                     }
 
+                    if (memberLaunch && memberMaterial) memberLaunch.receive(memberMaterial);
                     return {
                         ok: true,
                         activationId,
@@ -1745,6 +1775,16 @@ export function createExecutionRunConnectedServicesBridge(
 
     return {
         materialize,
+        async materializeForMember(request, options) {
+            const response = await materialize({ ...request, activationId: randomUUID() }, options.signal, options);
+            if (!response.ok) return response;
+            const { ok, producedConnectedAccountPurposes, unsetEnvKeys, secretValues, ...result } = response;
+            return { ok, result: { ...result,
+                ...(producedConnectedAccountPurposes ? { producedConnectedAccountPurposes: [...producedConnectedAccountPurposes] } : {}),
+                ...(unsetEnvKeys ? { unsetEnvKeys: [...unsetEnvKeys] } : {}),
+                ...(secretValues ? { secretValues: [...secretValues] } : {}),
+            } };
+        },
         readLentRunCurrent,
         readBroughtAgents,
         readLentRunAccounts,

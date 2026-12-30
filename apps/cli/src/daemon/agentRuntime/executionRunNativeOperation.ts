@@ -8,7 +8,7 @@ import { isHostRequesterUnrestrictedOwner, resolveHostRequesterAgentExecutionIde
     type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveAgentLaunchNativeEnvironment } from '@/daemon/agentIsolation/agentLaunchRuntime';
 import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
-import type { AgentLaunchOperationMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
+import type { AgentLaunchMaterialization, AgentLaunchOperationMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerPreparedExecutionRunProviderLaunch } from './runnerExecutionRunProviderLaunch';
@@ -16,10 +16,25 @@ import { createAgentIsolationOperationContext } from '@/daemon/agentIsolation/ag
 import { resolveAgentLaunchNativeHome } from '@/daemon/agentIsolation/agentLaunchNativeHome';
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { projectMemberProviderNativeHome } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
+import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+
+type SelectedMemberRunLaunch = Readonly<{
+    connectedAccount?: AgentLaunchMaterialization;
+    provider?: Pick<RunnerPreparedExecutionRunProviderLaunch, 'environment' | 'memberNativeConfig'> & Readonly<{
+        descriptor?: ConnectedServiceStateSharingDescriptor | null;
+        unsetEnvKeys?: readonly string[];
+        environmentKeys?: readonly string[];
+    }>;
+}>;
 
 type PreparedNativeOperation = Awaited<ReturnType<ApiMachineClient['prepareNativeOperation']>>;
 /** Direct placement retains requester custody without inventing OS material. */
-export type ExecutionRunNativeOperation = Readonly<{ signal: AbortSignal }> & (PreparedNativeOperation
+export type ExecutionRunNativeOperation = Readonly<{
+    signal: AbortSignal;
+    requesterBeforePlacement?: HostRequesterExecutionIdentity;
+    admittedProviderEnvironment?: Readonly<Record<string, string>>;
+    selectMemberLaunchMaterial?(selected: SelectedMemberRunLaunch): void;
+}> & (PreparedNativeOperation
     | (Pick<PreparedNativeOperation, 'requesterIdentity' | 'agentIsolation' | 'workingDirectory' | 'dispose'>
         & Readonly<{ memberIdentity?: undefined; materialTarget?: undefined }>));
 
@@ -69,13 +84,21 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
             // config belong to this Run's already-admitted preparation.
             // Runtime-derived pointers may select only its declared paths.
             let usesSessionValue = false;
+            const admittedProviderEnvironment: Record<string, string> = {};
             for (const key of input.providerEnvironmentKeys ?? []) {
                 const value = launch.env?.[key];
                 if (value === undefined || provider?.environment[key] !== undefined
                     || launch.hostPolicyEnvKeys?.includes(key)) continue;
                 // A picked Saved Secret replaces the Session's value of the same name.
-                if (!provider && input.pickedSecretNames?.includes(key)) continue;
-                if (!provider && launch.sessionEnvironmentKeys?.includes(key)) { usesSessionValue = true; continue; }
+                if (!provider && input.pickedSecretNames?.includes(key)) {
+                    admittedProviderEnvironment[key] = value;
+                    continue;
+                }
+                if (!provider && launch.sessionEnvironmentKeys?.includes(key)) {
+                    admittedProviderEnvironment[key] = value;
+                    usesSessionValue = true;
+                    continue;
+                }
                 if (!provider || !declaredPaths.includes(value)) throw new PluginError({
                     code: 'credential_scope_denied', retryable: false,
                     message: 'Run Provider input has no matching host preparation' });
@@ -88,7 +111,7 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                     code: 'credential_scope_denied', retryable: false,
                     message: "A Run cannot launch with another person's Session values" });
             }
-            return pending ??= (async () => {
+            const operation = await (pending ??= (async () => {
                 const cancelPreparation = () => lifetime.abort(signal.reason);
                 signal.addEventListener('abort', cancelPreparation, { once: true });
                 try {
@@ -102,7 +125,7 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                     }
                     const placement = resolveHostRequesterAgentPlacementForHost({ identity, snapshot: input.agentIsolation.read() });
                     if (placement === 'daemon') return {
-                        requesterIdentity: identity, workingDirectory: cwd, signal: lifetime.signal,
+                        requesterIdentity: identity, requesterBeforePlacement: requester, workingDirectory: cwd, signal: lifetime.signal,
                         agentIsolation: { ...input.agentIsolation, requesterIdentity: identity, resolveRequesterIdentity: undefined },
                         async dispose() {},
                     };
@@ -144,7 +167,7 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                             const managedHappierBinaryPath = prepared.agentIsolation.managedHappierBinaryPath;
                             if (!managedHappierBinaryPath) throw new PluginError({ code: 'agent_isolation_unavailable',
                                 message: 'Run native executable is unavailable', retryable: false });
-                            return { ...prepared, signal: lifetime.signal,
+                            return { ...prepared, requesterBeforePlacement: requester, signal: lifetime.signal,
                                 agentIsolation: createAgentIsolationOperationContext({
                                     machine: { ...input.agentIsolation, read: () => prepared.agentIsolation.read() },
                                     managedHappierBinaryPath,
@@ -162,9 +185,29 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                             signal: lifetime.signal });
                         material = { materializationKey: correlationId, environment: selected.environment, selectedMaterials: selected.selectedMaterials };
                     }
-                    return { ...prepared, signal: lifetime.signal };
+                    return { ...prepared, requesterBeforePlacement: requester, signal: lifetime.signal,
+                        ...(member ? { selectMemberLaunchMaterial({ connectedAccount, provider }: SelectedMemberRunLaunch) {
+                            lifetime.signal.throwIfAborted();
+                            const target = prepared.materialTarget;
+                            const base = connectedAccount ?? { ...target, environment: {}, selectedMaterials: [] };
+                            const selected = projectMemberProviderNativeHome({ descriptor: provider?.descriptor,
+                                memberNativeConfig: provider?.memberNativeConfig,
+                                material: { ...base, environment: {
+                                    ...resolveAgentLaunchNativeEnvironment(member.home),
+                                    ...stripUnsetEnvironmentVariables(base.environment, provider?.unsetEnvKeys ?? []),
+                                    ...provider?.environment,
+                                } } });
+                            if (provider?.memberNativeConfig?.length && selected.selectedMaterials === base.selectedMaterials) {
+                                throw new PluginError({ code: 'agent_isolation_unavailable', retryable: false,
+                                    message: 'Run Provider native home is unavailable' });
+                            }
+                            material = { materializationKey: correlationId, environment: selected.environment,
+                                selectedMaterials: selected.selectedMaterials, accountSettingsApplication: selected.accountSettingsApplication,
+                                providerEnvironmentKeys: provider?.environmentKeys };
+                        } } : {}) };
                 } finally { signal.removeEventListener('abort', cancelPreparation); }
-            })();
+            })());
+            return operation ? { ...operation, admittedProviderEnvironment } : undefined;
         },
         async disposeNativeOperation() {
             lifetime.abort();

@@ -140,6 +140,7 @@ import { prepareProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgen
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 
 const codexProcessCleanups = new Set<() => Promise<void>>();
 const requesterAttribution = {
@@ -1152,6 +1153,31 @@ describe('composed finite Run model recovery', () => {
   });
   afterAll(async () => {
     await scenario?.close();
+  });
+  it('projects a detached Run’s selected account onto its admitted native target', async () => {
+    const home = join(scenario.root, 'member');
+    const memberIdentity = { ...deriveAgentIsolationMemberIdentity({
+      requester: requesterAttribution, homeServerIdentityId: requesterAttribution.serverId,
+    }), home, agentUid: 65534, agentGid: 65534 };
+    const runtimeHome = join(home, 'operation');
+    const received = vi.fn<Parameters<typeof scenario.bridge.materializeForMember>[1]['receive']>();
+    const result = await scenario.bridge.materializeForMember({
+      runId, runnerPid, agentId: 'codex', cwd: scenario.root, modelId,
+      connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
+      } },
+    }, { target: { memberIdentity, runtimeHome }, receive: received });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(result).not.toHaveProperty('result.agentLaunchMaterials');
+    expect(received).toHaveBeenCalledOnce();
+    const [material] = received.mock.calls[0]!;
+    expect(material.memberIdentity).toBe(memberIdentity);
+    expect(material.environment.CODEX_HOME).toBe(join(runtimeHome, 'native-home'));
+    const auth = material.selectedMaterials.find(file => file.relativePath === 'native-home/auth.json');
+    expect(auth).toBeDefined();
+    expect(JSON.parse(Buffer.from(auth!.contentBase64, 'base64').toString('utf8')).tokens.account_id)
+      .toBe('test-account-first');
   });
   it('starts repeated Runs from committed pool authority without applying a generation to the parent Session', async () => {
     scenario.blockActiveModel();

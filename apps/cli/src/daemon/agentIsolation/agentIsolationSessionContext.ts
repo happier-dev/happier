@@ -248,7 +248,7 @@ export function createAgentIsolationOperationContext(input: Readonly<{
       ...(input.daemonObservation ? { daemonObservation: input.daemonObservation } : {}),
       localTransport: { agentUid: identity.agentUid, agentGid: identity.agentGid },
       launch: { managedHappierBinaryPath, runtimeHome: projected.runtimeHome,
-        providerEnvironmentKeys: input.providerEnvironmentKeys,
+        providerEnvironmentKeys: material.providerEnvironmentKeys ?? input.providerEnvironmentKeys,
         environment: projected.environment, selectedEnvironmentKeys: Object.keys(projected.environment),
         selectedMaterials: projected.selectedMaterials,
         ...(projected.accountSettingsApplication ? { accountSettingsApplication: projected.accountSettingsApplication } : {}) } };

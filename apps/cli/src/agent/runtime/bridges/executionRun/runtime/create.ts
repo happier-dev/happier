@@ -6,6 +6,7 @@ import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import type { RestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
+import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from '@/daemon/connectedServices/runs/materializeContract';
 
 import type { AgentId } from '@happier-dev/agents';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -93,6 +94,8 @@ import { omitNativeSignInStandIns, resolveAgentNativeHomeLaunchEnvironment } fro
 import { createAgentCliHostResolutionEnvironment, createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '@/daemon/connectedServices/accountGroups/generation/groupMutationCurrentnessFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { AgentLaunchMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
+import type { ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
 
 /**
  * The Run's resolved connected-services selection, reported to its Run owner
@@ -460,6 +463,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let connectedServicesEnv: Awaited<
                 ReturnType<typeof resolveExecutionRunConnectedServicesEnv>
             > = null;
+            let memberAccountMaterial: AgentLaunchMaterialization | undefined;
+            let nativeOperation: ExecutionRunNativeOperation | undefined;
             let requesterHome: Awaited<ReturnType<typeof resolveExecutionRunRequesterHome>> | undefined;
             let usesHostHome = false;
             let secretReferenceRedaction: ReturnType<typeof createProviderRedactionLease> | null = null;
@@ -499,6 +504,15 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         agentContribution: credentialResolution.agent.identity ?? null,
                     });
                 }
+                if (opts.scope === 'detached' && (materializedConnectedServicesSelection || providerLaunch?.providerBinding)) {
+                    nativeOperation = await opts.projectLaunchContext?.prepareNativeOperation?.(opts.cwd, signal, connectedServicesRunKey);
+                }
+                const memberTarget = nativeOperation?.memberIdentity ? nativeOperation.materialTarget : undefined;
+                const materializeForMember = opts.projectLaunchContext?.materializeMemberRunConnectedServices;
+                if (memberTarget && materializedConnectedServicesSelection && !materializeForMember) {
+                    throw new ExecutionRunConnectedServicesError('Selected Connected Account material is unavailable for the member’s native target',
+                        CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable);
+                }
                 let teamPoolMember: ConnectedServiceRunTeamPoolMember | undefined;
                 const prepareTeamPool = opts.prepareAutomaticPoolTeamAccount;
                 connectedServicesEnv = await trace('connected_services_materialization', () => resolveExecutionRunConnectedServicesEnv({
@@ -526,6 +540,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         : undefined,
                     cwd: opts.cwd,
                     modelId: opts.teamCredentialModel?.modelId ?? boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId,
+                    ...(memberTarget && materializeForMember ? { requestMaterialization: (request, options) =>
+                        materializeForMember(request, { signal: options?.signal, target: memberTarget,
+                            receive(material) { memberAccountMaterial = material; } }) } : {}),
                 }));
                 activeConnectedServicesEnv = connectedServicesEnv;
                 signal.throwIfAborted();
@@ -552,9 +569,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 }
                 // A guest's own Session is signed in as the guest and holds only their values, so its Run is their own.
                 // The Agent's ordinary home there is still the computer owner's.
-                usesHostHome = opts.launchAuthority === 'installed_account' && !await isSignedInOnAnotherPersonsComputer();
+                usesHostHome = !memberTarget && opts.launchAuthority === 'installed_account' && !await isSignedInOnAnotherPersonsComputer();
                 // An account selected for this person already comes with their own home.
-                if (!usesHostHome && opts.launchAuthority !== 'unattributed' && !connectedServicesEnv) {
+                if (!memberTarget && !usesHostHome && opts.launchAuthority !== 'unattributed' && !connectedServicesEnv) {
                     requesterHome = await trace('requester_home', () => resolveExecutionRunRequesterHome({ signal,
                         runId: connectedServicesRunKey, agentId: credentialResolution.agentId, cwd: opts.cwd,
                         ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }));
@@ -562,6 +579,21 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             } catch (error) {
                 return await failStartup(error);
             }
+            const selectMemberLaunchMaterial = () => {
+                if (!nativeOperation?.memberIdentity) return;
+                const select = nativeOperation.selectMemberLaunchMaterial;
+                if (!select) throw new ExecutionRunConnectedServicesError('Member launch material is unavailable',
+                    'connected_service_run_materialization_unavailable');
+                const provider = providerLaunch?.providerBinding ? {
+                    environment: providerLaunch.environment,
+                    unsetEnvKeys: providerLaunch.unsetEnvKeys,
+                    memberNativeConfig: providerLaunch.memberNativeConfig,
+                    descriptor: providerLaunch.memberNativeHome?.descriptor,
+                    environmentKeys: AgentProviderRequirementsV1Schema.safeParse(
+                        credentialResolution.agent.definition?.providerRequirements).data?.authIsolation.ownedEnvKeys,
+                } : undefined;
+                select({ connectedAccount: memberAccountMaterial, provider });
+            };
             let secretReferenceEnvironment: Readonly<Record<string, string>> =
                 opts.secretReferenceEnvironment ?? {};
             const overlay = opts.secretReferenceOverlay;
@@ -806,6 +838,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             const next = await incumbent.rematerializeForRecovery(input.providerSessionId);
                             connectedServicesEnv = next;
                             activeConnectedServicesEnv = next;
+                            selectMemberLaunchMaterial();
                             ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = await composeIsolationEnvironment(next));
                             runnerAccount = await prepareFinalRunnerLaunch();
                             await opts.onConnectedServicesRegistration?.(next.registration);
@@ -929,6 +962,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 if (providerCurrent && !providerCurrent.ok) {
                     throw createExecutionRunProviderRefusal(providerCurrent.error);
                 }
+                selectMemberLaunchMaterial();
                 const selectedModelSupportsStructuredOutput = opts.start?.intent === 'review' || opts.start?.intent === 'scm_diff_summary'
                     ? providerLaunch?.providerBinding && effectiveBackendTarget
                         ? await readExecutionRunSelectedModelStructuredOutputSupport({ backendTarget: convertBackendTargetRefV2ToV1(credentialBackendTarget ?? effectiveBackendTarget),

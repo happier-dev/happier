@@ -28,6 +28,10 @@ import { createPluginInvocationHostEventsService, createStablePluginEventsBroker
 import { resolveAgentAccountSettingsApplicationContext } from './agentPluginSettings';
 import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOperation';
+import { bindMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
+import { prepareMemberReviewLaunch } from '@/daemon/agentRuntime/memberReviewPlacement';
+import type { ExecutionRunLaunchInput, ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
@@ -463,7 +467,7 @@ import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/re
 import {
     resolveFirstPartyManagedProviderRuntimeExecutable,
 } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
-import { resolveExecutableManagedDependenciesRegistry } from '../projection/registry/managedDependencyExecutables';
+import { resolveAgentRuntimeManagedDependencyId, resolveExecutableManagedDependenciesRegistry } from '../projection/registry/managedDependencyExecutables';
 import { resolvePluginStorePaths } from '../store/paths';
 import {
     resolveNotificationChannelSettingsContributions,
@@ -8018,6 +8022,43 @@ export async function resolveExecutablePluginRuntimeRegistry(
         } };
     }
 
+    function bindReviewPlacement(input: Readonly<{
+        exec: ExecService;
+        pluginId: string;
+        agentId: string;
+        localAgentId: string;
+        isolation?: HostAgentIsolationLaunchContext;
+        sourceCustody?: PluginSourceCustody;
+        isCurrent(): boolean;
+        prepare(signal: AbortSignal, cwd: string, launch?: ExecutionRunLaunchInput): Promise<ExecutionRunNativeOperation | undefined>;
+    }>): void {
+        if (!input.isolation) return;
+        bindMemberReviewLaunch(input.exec, (request, signal) => prepareMemberReviewLaunch({
+            request, signal, isolation: input.isolation,
+            prepareNativeOperation: () => input.prepare(signal, request.cwd, request.launch),
+            readRegistration() {
+                const [plugin] = resolvedRuntimeRegistry.readAdmittedBackgroundServicePlugins?.([input.pluginId]) ?? [];
+                if (!plugin || !input.sourceCustody || !pluginSourceCustodyEqual(plugin.sourceCustody, input.sourceCustody)
+                    || !input.isCurrent()) throw new PluginError({ code: 'plugin_generation_stale' });
+                return { plugin, generation: resolvedRuntimeRegistry.generation, agentId: input.agentId, localAgentId: input.localAgentId };
+            },
+            async readManagedTool({ plugin }) {
+                const agent = authoritativeContributes.agents.find(candidate =>
+                    candidate.pluginId === input.pluginId && (candidate.identity?.localId ?? candidate.id) === input.localAgentId);
+                const dependency = agent && resolveAgentRuntimeManagedDependencyId(agent);
+                try {
+                    if (dependency) return await resolveAgentPreflightManagedExecutable({ pluginId: input.pluginId,
+                        executable: { kind: 'managedDependency', id: dependency },
+                        isCurrent: () => input.isCurrent() && isCurrentPluginOccurrence(input.pluginId, plugin.occurrenceId) });
+                } catch (error) {
+                    if (!isPluginError(error) || error.code !== 'plugin_managed_dependency_executable_unavailable') throw error;
+                }
+                throw new PluginError({ code: 'plugin_managed_dependency_executable_unavailable',
+                    message: 'Ask someone with Manage access to install the review tool on this Machine.' });
+            },
+        }));
+    }
+
     const resolvedRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry = {
         withManagedDataEndpoint: createCapturedPluginInvocationServices.withManagedDataEndpoint,
         ...(params?.agentIsolation ? { scmCommandRunner: createHostScmCommandRunner({
@@ -9327,6 +9368,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ),
                 },
             );
+            if (agentParams.prepareNativeOperation) bindReviewPlacement({
+                exec: services.exec, pluginId: binding.pluginId, agentId: binding.agentId, localAgentId: binding.localAgentId,
+                isolation: agentParams.agentIsolation, sourceCustody: binding.sourceCustody,
+                isCurrent: agentParams.isOccurrenceCurrent, prepare: agentParams.prepareNativeOperation,
+            });
             const resourceDescriptors = retainedResources && services.availability('resources').status === 'available'
                 ? retainedResources.describe(services.resources) : {};
             const eventSubscriptions = Object.freeze(
@@ -9375,7 +9421,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         async createAgentInvocationServices(agentParams) {
             const prepared = await prepareAgentInvocationServiceOperation(agentParams);
-            return invocationServiceOwners.createOperationServices(prepared.seed, prepared.operation);
+            const services = invocationServiceOwners.createOperationServices(prepared.seed, prepared.operation);
+            if (agentParams.nativeOperation && agentParams.nativeOperation.requesterBeforePlacement?.kind !== 'owner_person') bindReviewPlacement({
+                exec: services.exec, pluginId: agentParams.pluginId, agentId: agentParams.agentId,
+                localAgentId: prepared.seed.contribution.id, isolation: agentParams.nativeOperation.agentIsolation,
+                sourceCustody: prepared.seed.sourceCustody, isCurrent: prepared.seed.isOccurrenceCurrent,
+                prepare: async () => agentParams.nativeOperation,
+            });
+            return services;
         },
         async prepareBackgroundServiceProcessAgentServices(agentParams) {
             const prepared = await prepareAgentInvocationServiceOperation({

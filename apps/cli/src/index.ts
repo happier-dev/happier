@@ -134,6 +134,16 @@ function runProgram(): void {
       try { await runFilesystemEffectInternal(process.stdin, process.stdout, controller.signal); }
       finally { process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop); }
     }).catch(() => { process.stderr.write('filesystem_effect_operation_failed\n'); process.exitCode = 1; });
+  } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'member-review-effect') {
+    void import('./agent/runtime/bridges/executionRun/memberReviewEffect').then(async ({ runMemberReviewEffect }) => {
+      if (readCliProcessArgs().length !== 1) throw new Error('member_review_effect_invalid');
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      process.once('SIGTERM', stop);
+      process.once('SIGINT', stop);
+      try { await runMemberReviewEffect(process.stdin, process.stdout, controller.signal); }
+      finally { process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop); }
+    }).catch(() => { process.stderr.write('member_review_effect_failed\n'); process.exitCode = 1; });
   } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'agent-install-effect') {
     // Private native installer/resolver: never bootstrap Account or daemon state.
     void import('./cli/compileCache').then(({ enableCliCompileCache }) => {
