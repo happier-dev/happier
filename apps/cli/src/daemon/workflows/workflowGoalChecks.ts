@@ -213,6 +213,11 @@ export function createWorkflowGoalCheckSettlement(
       return { ...output, [KEEP_GOING_SCOPE_CHANGED_FIELD]: true,
         ...(checker ? { verdict: 'progress' } : {}) };
     }
+    // A Goal that was reached while this check worked needs no further round, whatever the check found.
+    if (publication === 'reached') {
+      if (checker) return { ...output, verdict: 'done' };
+      return output.verdict === 'agree' ? result : { ...output, [KEEP_GOING_SCOPE_CHANGED_FIELD]: true };
+    }
     const met = publication === 'current' && judged.status === 'met';
     if (second) return output.verdict === 'agree' && !met ? { ...output, verdict: 'uncertain' } : result;
     return output.verdict === 'done' && !met ? { ...output, verdict: 'progress' } : result;

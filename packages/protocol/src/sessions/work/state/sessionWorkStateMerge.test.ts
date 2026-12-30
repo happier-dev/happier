@@ -13,7 +13,7 @@ import {
   writeSessionGoalConditionFieldsV1,
   settleSessionGoalEditV1,
 } from './sessionWorkStateMerge.js';
-import { areSessionGoalConditionsMetV1, readSessionGoalMutationRefusalV1 } from './sessionWorkStatePrimary.js';
+import { areSessionGoalConditionsMetV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1 } from './sessionWorkStatePrimary.js';
 
 function readItems(value: unknown): readonly unknown[] {
   if (!value || typeof value !== 'object' || !('items' in value)) {
@@ -475,6 +475,50 @@ describe('Happier Goal conditions on native Goals', () => {
       { changedAt: 3, answer: { conditionId: condition.id, person: { accountId: 'first-person', answeredAt: 2, answer: 'yes' } } },
       { changedAt: 4, answer: { conditionId: condition.id, person: { accountId: 'second-person', answeredAt: 3, answer: 'no' } } },
     ]);
+  });
+
+  it('reaches the Goal with the last yes of a person, and opens it again when they take it back', () => {
+    const looked = { ...condition, id: 'looked', proof: 'person' } as const;
+    const active = { ...goal, createdAt: 1, conditions: [condition, looked] };
+    const initial = mergeSessionWorkStateMetadataV1({ metadata: {}, nextOwned: { ...snapshot, items: [active] } });
+    const at = (state: { workState?: unknown; metadata: Record<string, unknown> }) =>
+      readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(state.metadata))!;
+    const revision = at({ metadata: initial }).revision!;
+    const check = (rev: string, verdict: 'met' | 'not_met', record: string) => withCheckedCondition({ conditionId: condition.id, revision: rev,
+      invocation: { runId: 'run', invocationRecordId: record, invocationAttempt: '0' }, verdict }, condition);
+    const publish = (metadata: Record<string, unknown>, answer: ReturnType<typeof check>, now: number) => {
+      const saved = writeSessionGoalCheckAnswersV1(metadata, { goalId: goal.id, revision: answer.revision, answers: [answer] }, now);
+      if (!saved.ok) throw new Error(saved.errorCode);
+      return saved;
+    };
+    const say = (metadata: Record<string, unknown>, rev: string, answer: 'yes' | 'no', now: number) =>
+      writeSessionGoalConditionFieldsV1(metadata, { conditionAnswer: { conditionId: looked.id, revision: rev, accountId: 'person', answeredAt: now, answer } }, now);
+    const saved = (result: ReturnType<typeof say>) => {
+      if (!result.ok) throw new Error(result.errorCode);
+      return result;
+    };
+
+    // Another condition doesn't hold, or was only said to hold before the Goal was changed: the yes alone isn't enough.
+    const wrong = publish(initial, check(revision, 'not_met', 'one'), 2);
+    expect(at(saved(say(wrong.metadata, revision, 'yes', 3))).status).toBe('active');
+    const met = publish(initial, check(revision, 'met', 'one'), 2);
+    const edited = saved(writeSessionGoalConditionFieldsV1(met.metadata, { conditions: [condition, { ...looked, words: 'Both of them.' }] }, 3));
+    const kept = saved(say(edited.metadata, at(edited).revision!, 'yes', 4));
+    expect(at(kept)).toMatchObject({ status: 'active', conditionAnswers: [{ conditionId: condition.id, revision }, { conditionId: looked.id }] });
+    // What a check finds afterwards never reaches a Goal by itself, and a yes for an earlier wording is refused.
+    expect(at(publish(kept.metadata, check(at(kept).revision!, 'met', 'two'), 5)).status).toBe('active');
+    expect(say(edited.metadata, revision, 'yes', 4)).toMatchObject({ ok: false, errorCode: 'goal_revision_conflict' });
+
+    const reached = saved(say(met.metadata, revision, 'yes', 4));
+    expect(at(reached)).toMatchObject({ status: 'complete', completedAt: 4, revision });
+    // The Agent's own Goal may still be reported open for a moment.
+    const late = mergeSessionWorkStateMetadataV1({ metadata: reached.metadata,
+      nextOwned: { ...snapshot, updatedAt: 5, items: [{ ...goal, createdAt: 1, updatedAt: 5 }] } });
+    expect(at({ metadata: late })).toMatchObject({ status: 'complete', completedAt: 4 });
+
+    const back = saved(say(late, revision, 'no', 6));
+    expect(at(back)).toMatchObject({ status: 'active' });
+    expect(at(back)).not.toHaveProperty('completedAt');
   });
 
   it('preserves the retained measurement for the answered condition and its sibling', () => {

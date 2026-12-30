@@ -195,6 +195,7 @@ export function buildSessionGoalConditionViews(
 ): Readonly<{ items: readonly SessionGoalConditionView[]; past: readonly SessionGoalPastAnswerView[] }> {
     const currentAnswers = readCurrentSessionGoalConditionAnswersV1(goal) ?? [];
     const earlier: readonly SessionGoalConditionHistoryEntryV1[] = goal.conditionHistory ?? [];
+    const reached = areSessionGoalConditionsMetV1(goal);
     const items = (goal.conditions ?? []).map((condition): SessionGoalConditionView => {
         const answers = currentAnswers.filter(candidate => candidate.conditionId === condition.id);
         const check = answers.find(isGoalCheckAnswer);
@@ -219,7 +220,8 @@ export function buildSessionGoalConditionViews(
             ...(open ? { open } : {}),
             ...(condition.caseIds?.length ? { needsReason: true as const } : {}),
             ...goalAnswerLink(answer, openInvocation, openReview),
-            ...(condition.proof === 'person' ? { personAnswer: said?.person.answer ?? null } : {}),
+            // A reached Goal has nothing left to confirm, but a yes too many can still be taken back.
+            ...(condition.proof === 'person' && (goal.status !== 'complete' || reached) ? { personAnswer: said?.person.answer ?? null } : {}),
             // Asked and not answered: by a person who hasn't looked, or by a check that couldn't tell.
             ...(answer?.verdict === 'not_known' || (condition.proof === 'person' && said?.person.answer !== 'yes') ? { stuck: true as const } : {}),
         };

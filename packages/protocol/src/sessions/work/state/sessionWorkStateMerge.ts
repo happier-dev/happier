@@ -507,6 +507,10 @@ function publishGoalConditionAnswers(
       answer, changedAt: now, ...(triggerChanged ? { reason: 'The trigger changed before the check finished.' } : {}),
     }))] } : {}),
   };
-  const settled = current ? mergeGoalStanding(nextGoal, goal) : nextGoal;
+  // The person who says the last open condition holds has said that the Goal is reached. Without that, a Goal whose
+  // Agent already stopped would wait for one more turn with nothing left to find out.
+  const reachedByPerson = nextGoal.status !== 'complete' && nextGoal.providerStatus === undefined
+    && fresh.some(answer => 'person' in answer && answer.person.answer === 'yes') && areSessionGoalConditionsMetV1(nextGoal);
+  const settled = current ? mergeGoalStanding(nextGoal, goal, reachedByPerson ? { source: 'person' } : undefined) : nextGoal;
   return { ok: true as const, current, ...replaceGoalInSnapshot(metadata, goal, settled) };
 }

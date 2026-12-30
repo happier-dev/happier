@@ -102,6 +102,24 @@ describe('a Goal in its conversation', () => {
         } finally { await act(async () => release()); }
     });
 
+    it('lets the person take back the yes that reached the goal, and nothing else', async () => {
+        const snapshot = { kind: 'qualitative', name: PHONE.name, words: PHONE.words };
+        const value = session({ status: 'complete', conditions: [PHONE], conditionAnswers: [
+            { conditionId: 'phone', revision: 'r1', verdict: 'met', person: { accountId: 'account-a', answeredAt: 60, answer: 'yes' }, condition: snapshot },
+        ] });
+        const screen = await renderEnds(value);
+        let release = () => {};
+        await act(async () => { release = offerGoalControl(value); });
+        try {
+            expect(screen.findByTestId('transcript-goal-condition-phone-leave-out')).toBeNull();
+            await screen.pressByTestIdAsync('transcript-goal-condition-phone-not-yet');
+            await vi.waitFor(() => expect(boundary.session).toHaveBeenCalledTimes(1));
+            expect(boundary.session.mock.calls[0]![0]).toMatchObject({
+                payload: { conditionAnswer: { conditionId: 'phone', revision: 'r1', answer: 'no' } },
+            });
+        } finally { await act(async () => release()); }
+    });
+
     it('changes the Goal inside the plan card, and keeps the fields when the save is refused', async () => {
         const cases = { ...TESTS, id: 'cases', name: 'Every service answers', words: 'All of them', caseIds: ['pay', 'mail'] };
         const value = session({ conditions: [TESTS, cases] });

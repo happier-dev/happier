@@ -317,7 +317,7 @@ export function SessionGoalControlContent(props: Readonly<{
                 <SessionGoalConditions
                     conditions={props.conditions.items}
                     past={props.conditions.past}
-                    onAnswer={canChangeConditions ? props.conditions.onAnswer ?? null : null}
+                    onAnswer={capabilities.canEdit && props.busy !== true ? props.conditions.onAnswer ?? null : null}
                     onEdit={canChangeConditions ? edit : null}
                     onLeaveOut={canChangeConditions ? props.conditions.onLeaveOut ?? null : null}
                     disabled={props.busy}

@@ -511,6 +511,12 @@ export function registerSessionControlHandlers(
     }
   };
 
+  const tellAgentGoalFinished = async <T extends object>(goal: SessionWorkStateItemV1, answer: T, signal?: AbortSignal) => {
+    const agentGoalFailure = await endFinishedNativeGoal(goal, signal);
+    return agentGoalFailure === null ? answer : { ...answer, agentGoalFailure,
+      message: `The Goal is finished. Its Agent couldn't be told (${agentGoalFailure}) and may keep working on it.` };
+  };
+
   for (const method of [SESSION_RPC_METHODS.SESSION_GOAL_SET, SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT,
     SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS]) {
     rpc.registerHandler(method, async (raw: unknown, context) => {
@@ -525,8 +531,13 @@ export function registerSessionControlHandlers(
           return { ok: false, errorCode: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON,
             error: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON };
         }
-        return await writeGoalConditions({ conditionAnswer: { ...conditionAnswer, accountId: context.actingAccountId,
+        const goal = readSessionWorkStatePrimaryGoalV1(readWorkState(opts.getSessionMetadata));
+        const answer = await writeGoalConditions({ conditionAnswer: { ...conditionAnswer, accountId: context.actingAccountId,
           answeredAt: Date.now() } }, context.signal);
+        // The last yes reaches the Goal like Finish does.
+        return goal && goal.status !== 'complete' && 'workState' in answer
+          && readSessionWorkStatePrimaryGoalV1(answer.workState)?.status === 'complete'
+          ? await tellAgentGoalFinished(goal, answer, context.signal) : answer;
       }
       if (writesConditions && !sessionGoalMutationHasNativeField(parsed.data)) {
         return await writeGoalConditions({ conditions, conditionChangeReason, expectedRevision }, context?.signal);
@@ -553,9 +564,7 @@ export function registerSessionControlHandlers(
           }, context.signal);
           if (!answer) return unsupported(method);
           if (answer.ok === false) return { ...answer, error: answer.errorCode };
-          const agentGoalFailure = await endFinishedNativeGoal(goal, context.signal);
-          return agentGoalFailure === null ? answer : { ...answer, agentGoalFailure,
-            message: `The Goal is finished. Its Agent couldn't be told (${agentGoalFailure}) and may keep working on it.` };
+          return await tellAgentGoalFinished(goal, answer, context.signal);
         }
       }
       if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {

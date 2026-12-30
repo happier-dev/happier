@@ -1,10 +1,12 @@
 import { writeSessionGoalCheckAnswersV1, type SessionGoalCheckBatchV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import type { StoredCredentials } from '@/persistence';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
-export type WorkflowGoalCheckPublication = 'current' | 'changed' | 'unavailable';
+/** `reached`: the Goal is complete with these answers, or a person finished it while the check worked. */
+export type WorkflowGoalCheckPublication = 'current' | 'reached' | 'changed' | 'unavailable';
 
 /** The Workflow host supplies only receipts evaluated from the admitted Session and Step. */
 export async function publishWorkflowGoalCheck(params: Readonly<{
@@ -33,7 +35,8 @@ export async function publishWorkflowGoalCheck(params: Readonly<{
         return metadata;
       }
       const result = writeSessionGoalCheckAnswersV1(metadata, params.batch, now);
-      publication = result.ok && result.current ? 'current' : 'changed';
+      publication = !result.ok || !result.current ? 'changed'
+        : readSessionWorkStatePrimaryGoalV1(result.workState)?.status === 'complete' ? 'reached' : 'current';
       return result.ok ? result.metadata : metadata;
     },
   });

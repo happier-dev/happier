@@ -109,6 +109,9 @@ describe('the conditions of a Goal', () => {
         expect(first(at('yes')).onOpen).toBeUndefined();
         expect(buildSessionGoalConditionViews(at('yes'), () => {}, people).items[1]).not.toHaveProperty('personAnswer');
         expect(readGoalConditionPeople(at('yes'))).toEqual(['ana']);
+        // Reached with that yes: it can be taken back. Finished with something open: nothing is left to say.
+        expect(first({ ...at('yes'), conditions: [mine], status: 'complete' })).toMatchObject({ personAnswer: 'yes' });
+        expect(first({ ...at(), status: 'complete' })).not.toHaveProperty('personAnswer');
     });
 
     it('does not let a person\'s yes hide a number that is wrong', () => {

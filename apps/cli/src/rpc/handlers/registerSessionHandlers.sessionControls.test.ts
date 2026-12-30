@@ -512,6 +512,19 @@ describe('registerSessionHandlers session controls', () => {
     await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({ status: 'complete' }, {
       ...automate, callerAuthority: 'present_user',
     })).resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] }, agentGoalFailure: 'codex_goal_thread_unavailable' });
+
+    // The yes that reaches the Goal is told to the Agent the same way. A yes that leaves it open isn't.
+    clearGoal.mockClear();
+    const person = { ...automate, callerAuthority: 'present_user' as const, actingAccountId: 'person' };
+    const looked = { ...condition, id: 'looked', proof: 'person' };
+    const say = () => handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS)!({
+      conditionAnswer: { conditionId: looked.id, revision: 'goal-1', answer: 'yes' } }, person);
+    metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [condition, looked] }] } };
+    await expect(say()).resolves.toMatchObject({ workState: { items: [{ status: 'active' }] } });
+    expect(clearGoal).not.toHaveBeenCalled();
+    metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [looked] }] } };
+    await expect(say()).resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
   });
 
   it('acknowledges guarded completion of a Goal already settled by native evidence', async () => {

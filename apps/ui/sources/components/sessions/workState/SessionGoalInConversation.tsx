@@ -83,14 +83,14 @@ function useSessionGoalLines({ goal, serverId, sessionId }: Address & Readonly<{
 const SessionGoalCardContent = React.memo(function SessionGoalCardContent(props: Address & Readonly<{ goal: SessionWorkStateItem }>) {
     const { goal, serverId, sessionId } = props;
     const running = useSessionSelector(sessionId, serverId, session => hasProjectedActiveTurnV1(session?.latestTurnStatus));
-    const { lines, changes, open } = useSessionGoalLines(props);
+    const { entry, lines, changes, open } = useSessionGoalLines(props);
     return (
         <SessionGoalCardView
             goal={goal}
             lines={lines}
             working={running && goal.status === 'active'}
             busy={changes.busy}
-            onAnswer={open ? changes.answer : null}
+            onAnswer={entry.available ? changes.answer : null}
             onLeaveOut={open ? changes.leaveOut : null}
         />
     );
@@ -125,7 +125,7 @@ export function useSessionGoalPlanSection(session: Address): SessionGoalPlanSect
                 conditions={lines.items}
                 past={lines.past}
                 onEdit={open ? onEdit ?? (() => entry.open()) : null}
-                onAnswer={open ? changes.answer : null}
+                onAnswer={entry.available ? changes.answer : null}
                 onLeaveOut={open ? changes.leaveOut : null}
                 disabled={changes.busy}
             />
