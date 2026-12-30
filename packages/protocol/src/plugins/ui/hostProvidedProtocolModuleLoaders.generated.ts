@@ -1038,6 +1038,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/browser/context/textMasking': () => require('@happier-dev/protocol/browser/context/textMasking'),
     '@happier-dev/protocol/browser/context/v1': () => require('@happier-dev/protocol/browser/context/v1'),
     '@happier-dev/protocol/browser/control/index': () => require('@happier-dev/protocol/browser/control/index'),
+    '@happier-dev/protocol/browser/control/pageEditorPicture': () => require('@happier-dev/protocol/browser/control/pageEditorPicture'),
     '@happier-dev/protocol/browser/control/v1': () => require('@happier-dev/protocol/browser/control/v1'),
     '@happier-dev/protocol/browser/diagnostics/egress/classifier': () => require('@happier-dev/protocol/browser/diagnostics/egress/classifier'),
     '@happier-dev/protocol/browser/diagnostics/egress/har': () => require('@happier-dev/protocol/browser/diagnostics/egress/har'),

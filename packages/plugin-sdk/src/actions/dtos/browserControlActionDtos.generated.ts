@@ -35,6 +35,7 @@ export type BrowserControlActionInputById = {
                 };
             }[];
         };
+        liveAnswers?: true | undefined;
     };
     readonly "browser.requestRules.read": {
         browserSessionId: string;
@@ -266,6 +267,7 @@ export type BrowserControlActionInputById = {
 export type BrowserControlActionResultById = {
     readonly "browser.requestRules.set": {
         ok: true;
+        changed?: boolean | undefined;
     };
     readonly "browser.requestRules.read": {
         services: {

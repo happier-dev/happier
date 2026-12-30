@@ -1037,6 +1037,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/browser/context/textMasking',
     '@happier-dev/protocol/browser/context/v1',
     '@happier-dev/protocol/browser/control/index',
+    '@happier-dev/protocol/browser/control/pageEditorPicture',
     '@happier-dev/protocol/browser/control/v1',
     '@happier-dev/protocol/browser/diagnostics/egress/classifier',
     '@happier-dev/protocol/browser/diagnostics/egress/har',
