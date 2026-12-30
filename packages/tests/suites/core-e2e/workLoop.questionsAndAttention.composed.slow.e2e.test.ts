@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
+import { connectUiPersonActionClient, mountUiInboxJourney } from '@happier-tests/ui-action-client';
 
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -324,16 +325,26 @@ it('answers a worker from Run Follow, reopens its other question and delivers it
       source: follow.source, once: null, onceDeliveries: [{ original: occurrence.original, event: occurrence.event }],
     }));
 
+    const noticeTitle = 'Work Loop';
+    const noticeMessage = 'An explicit send still uses the delivery Action.';
     const sent = await account.execute(NOTIFICATION_NOTIFY_ME_ACTION_ID, {
-      title: 'Work Loop', message: 'An explicit send still uses the delivery Action.',
+      title: noticeTitle, message: noticeMessage,
     }, { presentUserConfirmation: { actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID },
       externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
-    if (sent.ok) {
-      expect(NotificationsNotifyMeResultV1Schema.parse(sent.result).attemptedChannels).toBeGreaterThan(0);
-    } else {
-      expect(sent).toMatchObject({ errorCode: 'notification_delivery_unavailable',
-        details: { attemptedChannels: 1, deliveredChannels: 0 } });
-    }
+    if (!sent.ok) throw new Error(`The explicit notice failed with ${sent.errorCode}`);
+    expect(NotificationsNotifyMeResultV1Schema.parse(sent.result).attemptedChannels).toBe(0);
+    const noticeReceiver = await connectUiPersonActionClient({
+      serverUrl: home.server.baseUrl,
+      accountSecret: account.auth.accountSigningSeed,
+    });
+    let inbox: Awaited<ReturnType<typeof mountUiInboxJourney>> | undefined;
+    try {
+      inbox = await mountUiInboxJourney();
+      const notices = () => inbox?.getCurrent()?.openAccountNotices
+        .filter(entry => entry.header.title === noticeTitle) ?? [];
+      await waitFor(() => notices().length > 0, { context: 'The Work Loop notice reopens in the private Inbox' });
+      expect(notices().map(entry => entry.header.body)).toEqual([noticeMessage]);
+    } finally { try { await inbox?.unmount(); } finally { await noticeReceiver.close(); } }
   } catch (error) {
     failure = error;
     throw error;
