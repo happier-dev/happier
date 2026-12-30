@@ -128,7 +128,7 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
     serverId?: string | null;
     messageId: string;
     createdAt: number;
-    /** More than one queued update from this source, shown as this one notice. */
+    /** More than one queued update from this source: this notice says the latest, and how many stand behind it. */
     count?: number;
 }>) {
     const { original } = props.followInput;
@@ -136,8 +136,8 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
     const source = useSessionDisplayNameSource(sourceSessionId, props.serverId);
     const title = sessionDisplayTitle(source, props.serverId);
     const needsYou = followInputNeedsYou(props.followInput);
-    // What needs the person stands beside the name, and several updates have no one state.
-    const message = needsYou || (props.count ?? 1) > 1 ? describeFollowInputSource(props.followInput, title)
+    // What needs the person stands beside the name.
+    const message = needsYou ? describeFollowInputSource(props.followInput, title)
         : describeFollowInputLine(props.followInput, title, undefined);
     return <TranscriptEventRow event={{ type: 'message', message }}
         noticeState={needsYou
@@ -858,7 +858,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                                 }} />
                         ) : props.findSourceRanges?.length ? <FindHighlightedText text={text} ranges={props.findSourceRanges} selectable /> : text}
                         {props.noticeCount && props.noticeCount > 1
-                            ? <Text style={styles.noticeCount}>{` · ${t('sessionWork.workerUpdate.updateCount', { count: props.noticeCount })}`}</Text> : null}
+                            ? <Text style={styles.noticeCount}>{` ${t('sessionWork.workerUpdate.andMore', { count: props.noticeCount - 1 })}`}</Text> : null}
                     </Text>
                     {props.noticeState ? <Text style={[workStatusWordStyle('attention'), styles.noticeState]}>{props.noticeState}</Text> : null}
                     {detailText ? (

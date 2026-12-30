@@ -179,6 +179,8 @@ export type PendingMessagePresentation = PendingMessageContentPresentation & Rea
     folded: boolean;
     aggregate: boolean;
     count: number;
+    /** The updates one counted row stands for; null for a row of its own. */
+    groupedFollowInputs: readonly NonNullable<PendingMessageContentPresentation['followInput']>[] | null;
     opensSourceSession: boolean;
     /** `pendingMessageStatesBlockedReason`, except a new Bot's first-run seed, which never states one. */
     statesBlockedReason: boolean;
@@ -290,6 +292,7 @@ export function resolvePendingMessagesPresentation(
             hasBlockedEarlierRow: blockedIndex >= 0 && blockedIndex < row.index,
             followSourceKey: followInput ? followNoticeSourceKey(followInput) : null,
             count: aggregate ? group.count : 1,
+            groupedFollowInputs: aggregate ? group.followInputs : null,
             needsYou,
             opensSourceSession: needsYou && followInput !== null && 'sourceSessionId' in followInput.original,
             statesBlockedReason,

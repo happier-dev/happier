@@ -45,6 +45,7 @@ export const en = {
         state: {
             needsYou: "needs you",
             neededYou: "needed you",
+            quiet: "has gone quiet",
             stalled: "stalled",
             published: "published",
             failed: "failed",
@@ -59,7 +60,7 @@ export const en = {
         muteFailed: 'Couldn’t mute it',
         truncated: "Result shortened.",
         wokenBy: ({ count }: { count: number }) => (count === 1 ? 'Woken by an update' : `Woken by ${count} updates`),
-        updateCount: ({ count }: { count: number }) => (count === 1 ? '1 update' : `${count} updates`),
+        andMore: ({ count }: { count: number }) => `and ${count} more`,
         notFromYou: 'not a message from you',
     },
     allResults: allResultsTranslations.en,

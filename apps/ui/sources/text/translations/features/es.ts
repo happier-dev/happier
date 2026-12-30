@@ -19668,6 +19668,7 @@ const es: typeof en = {
         state: {
             needsYou: "te necesita",
             neededYou: "te necesitaba",
+            quiet: "lleva un rato en silencio",
             stalled: "atascada",
             published: "publicado",
             failed: "falló",
@@ -19682,7 +19683,7 @@ const es: typeof en = {
         muteFailed: 'No se pudo silenciar',
         truncated: "Resultado abreviado.",
         wokenBy: ({ count }) => (count === 1 ? 'Despertado por una actualización' : `Despertado por ${count} actualizaciones`),
-        updateCount: ({ count }) => (count === 1 ? '1 actualización' : `${count} actualizaciones`),
+        andMore: ({ count }) => `y ${count} más`,
         notFromYou: 'no es un mensaje tuyo',
     },
     allResults: allResultsTranslations.es,

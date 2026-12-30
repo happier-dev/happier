@@ -19801,6 +19801,7 @@ const pl: typeof en = {
         state: {
             needsYou: "potrzebuje Cię",
             neededYou: "potrzebował Cię",
+            quiet: "milczy od jakiegoś czasu",
             stalled: "utknęła",
             published: "opublikowano",
             failed: "niepowodzenie",
@@ -19815,7 +19816,7 @@ const pl: typeof en = {
         muteFailed: 'Nie udało się wyciszyć',
         truncated: "Wynik skrócony.",
         wokenBy: ({ count }) => (count === 1 ? 'Wybudzono przez aktualizację' : `Wybudzono przez aktualizacje: ${count}`),
-        updateCount: ({ count }) => (count === 1 ? '1 aktualizacja' : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14)) ? `${count} aktualizacje` : `${count} aktualizacji`),
+        andMore: ({ count }) => `i jeszcze ${count}`,
         notFromYou: 'to nie jest twoja wiadomość',
     },
     allResults: allResultsTranslations.pl,

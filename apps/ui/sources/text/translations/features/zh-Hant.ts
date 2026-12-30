@@ -19675,6 +19675,7 @@ const zhHant: typeof en = {
         state: {
             needsYou: "需要你",
             neededYou: "曾需要你",
+            quiet: "已安靜一段時間",
             stalled: "已停滯",
             published: "已發布",
             failed: "失敗",
@@ -19689,7 +19690,7 @@ const zhHant: typeof en = {
         muteFailed: '無法靜音',
         truncated: "結果已縮短。",
         wokenBy: ({ count }) => (count === 1 ? '由一則更新喚醒' : `由 ${count} 則更新喚醒`),
-        updateCount: ({ count }) => (count === 1 ? '1 則更新' : `${count} 則更新`),
+        andMore: ({ count }) => `還有 ${count} 則`,
         notFromYou: '不是你傳送的訊息',
     },
     allResults: allResultsTranslations['zh-Hant'],

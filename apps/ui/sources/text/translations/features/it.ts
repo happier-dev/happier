@@ -19778,6 +19778,7 @@ const it: typeof en = {
         state: {
             needsYou: "ha bisogno di te",
             neededYou: "aveva bisogno di te",
+            quiet: "non dà notizie da un po’",
             stalled: "in stallo",
             published: "pubblicato",
             failed: "non riuscito",
@@ -19792,7 +19793,7 @@ const it: typeof en = {
         muteFailed: 'Impossibile silenziare',
         truncated: "Risultato abbreviato.",
         wokenBy: ({ count }) => (count === 1 ? 'Risvegliato da un aggiornamento' : `Risvegliato da ${count} aggiornamenti`),
-        updateCount: ({ count }) => (count === 1 ? '1 aggiornamento' : `${count} aggiornamenti`),
+        andMore: ({ count }) => `e altri ${count}`,
         notFromYou: 'non è un tuo messaggio',
     },
     allResults: allResultsTranslations.it,

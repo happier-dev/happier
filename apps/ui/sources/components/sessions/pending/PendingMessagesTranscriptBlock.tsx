@@ -767,7 +767,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         // A new Bot's first-run seed is the host's line: the person never copies, edits or resends it as their words,
         // and a delivery that cannot run is the Session's failure, said once by its delivery presenter.
         const isHostOnboarding = presentation.hostOnboarding;
-        const followInput = presentation.followInput;
+        const { followInput, groupedFollowInputs } = presentation;
+        const groupOpen = groupedFollowInputs !== null && expandedMessageIds[message.id] === true;
         const visualState = getPendingMessageVisualState(message, {
             session,
             machineAccessRemoved,
@@ -1227,9 +1228,13 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             } : undefined}
                         >
                             <Pressable
-                                disabled={!presentation.canMutate}
+                                disabled={!presentation.canMutate && !groupedFollowInputs}
                                 onPress={(event) => {
                                     if (isWeb && !isTranscriptRowBodyTap(event?.target, event?.currentTarget)) return;
+                                    if (groupedFollowInputs) {
+                                        toggleMessageExpanded(message.id);
+                                        return;
+                                    }
                                     if (menuOpen) {
                                         closeMenu();
                                         return;
@@ -1239,15 +1244,19 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     openMenu();
                                 }}
                                 testID={`pendingMessages.message:${message.id}`}
-                                accessibilityRole={presentation.canMutate ? 'button' : undefined}
-                                accessibilityLabel={followInput ? t('session.pendingMessages.title') : text || t('session.pendingMessages.title')}
+                                accessibilityRole={presentation.canMutate || groupedFollowInputs ? 'button' : undefined}
+                                aria-expanded={groupedFollowInputs ? groupOpen : undefined}
+                                accessibilityLabel={groupedFollowInputs ? undefined : followInput ? t('session.pendingMessages.title') : text || t('session.pendingMessages.title')}
                                 style={({ pressed }) => ([
                                     !isHostFollowInput && !quotedAnswer ? styles.userMessageBubbleBody : null,
                                     isCollapsible || !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
                                     { opacity: pressed ? motionTokens.press.opacitySubtle : 1 },
                                 ])}
                             >
-                                {followInput ? (
+                                {groupOpen ? groupedFollowInputs.map((input, position) => (
+                                    <TranscriptFollowSourceNotice key={position} followInput={input}
+                                        messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
+                                )) : followInput ? (
                                     <TranscriptFollowSourceNotice followInput={followInput}
                                         count={presentation.aggregate ? presentation.count : undefined}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />

@@ -19714,6 +19714,7 @@ const ja: typeof en = {
         state: {
             needsYou: "対応が必要",
             neededYou: "対応が必要だった",
+            quiet: "しばらく動きなし",
             stalled: "停滞中",
             published: "公開済み",
             failed: "失敗",
@@ -19728,7 +19729,7 @@ const ja: typeof en = {
         muteFailed: 'ミュートできませんでした',
         truncated: "結果を短縮しました。",
         wokenBy: ({ count }) => (count === 1 ? '更新により再開' : `${count} 件の更新により再開`),
-        updateCount: ({ count }) => (count === 1 ? '1 件の更新' : `${count} 件の更新`),
+        andMore: ({ count }) => `ほか ${count} 件`,
         notFromYou: 'あなたからのメッセージではありません',
     },
     allResults: allResultsTranslations.ja,

@@ -19806,6 +19806,7 @@ const fr: typeof en = {
         state: {
             needsYou: "a besoin de toi",
             neededYou: "avait besoin de toi",
+            quiet: "ne donne plus de nouvelles",
             stalled: "bloquée",
             published: "publié",
             failed: "a échoué",
@@ -19820,7 +19821,7 @@ const fr: typeof en = {
         muteFailed: 'Impossible de masquer',
         truncated: "Résultat abrégé.",
         wokenBy: ({ count }) => (count === 1 ? 'Réveillé par une mise à jour' : `Réveillé par ${count} mises à jour`),
-        updateCount: ({ count }) => (count === 1 ? '1 mise à jour' : `${count} mises à jour`),
+        andMore: ({ count }) => `et ${count} de plus`,
         notFromYou: 'pas un message de ta part',
     },
     allResults: allResultsTranslations.fr,

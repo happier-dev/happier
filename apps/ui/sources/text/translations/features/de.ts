@@ -19772,6 +19772,7 @@ const de: typeof en = {
         state: {
             needsYou: "braucht dich",
             neededYou: "brauchte dich",
+            quiet: "meldet sich nicht",
             stalled: "stockt",
             published: "veröffentlicht",
             failed: "fehlgeschlagen",
@@ -19786,7 +19787,7 @@ const de: typeof en = {
         muteFailed: 'Stummschalten fehlgeschlagen',
         truncated: "Ergebnis gekürzt.",
         wokenBy: ({ count }) => (count === 1 ? 'Durch ein Update geweckt' : `Durch ${count} Updates geweckt`),
-        updateCount: ({ count }) => (count === 1 ? '1 Update' : `${count} Updates`),
+        andMore: ({ count }) => `und ${count} weitere`,
         notFromYou: 'keine Nachricht von dir',
     },
     allResults: allResultsTranslations.de,

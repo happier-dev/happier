@@ -19769,6 +19769,7 @@ const ca: typeof en = {
         state: {
             needsYou: "et necessita",
             neededYou: "et necessitava",
+            quiet: "fa una estona que no diu res",
             stalled: "encallada",
             published: "publicat",
             failed: "ha fallat",
@@ -19783,7 +19784,7 @@ const ca: typeof en = {
         muteFailed: 'No s’ha pogut silenciar',
         truncated: "Resultat escurçat.",
         wokenBy: ({ count }) => (count === 1 ? 'Despertat per una actualització' : `Despertat per ${count} actualitzacions`),
-        updateCount: ({ count }) => (count === 1 ? '1 actualització' : `${count} actualitzacions`),
+        andMore: ({ count }) => `i ${count} més`,
         notFromYou: 'no és un missatge teu',
     },
     allResults: allResultsTranslations.ca,

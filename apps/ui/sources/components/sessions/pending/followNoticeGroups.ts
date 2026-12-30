@@ -12,7 +12,9 @@ export type FollowNoticeRow = Readonly<{
 
 export type FollowNoticeGroupPresentation =
     | Readonly<{ kind: 'folded' }>
-    | Readonly<{ kind: 'lead'; count: number; followInput: SessionFollowInputV1 }>;
+    | Readonly<{ kind: 'lead'; count: number; followInput: SessionFollowInputV1;
+        /** Every update behind the one row, in the order they arrived. */
+        followInputs: readonly SessionFollowInputV1[] }>;
 
 export function followNoticeSourceKey(input: SessionFollowInputV1): string {
     const { original } = input;
@@ -41,7 +43,8 @@ export function groupFollowNoticesBySource(
     for (const members of bySource.values()) {
         if (members.length < 2) continue;
         const shown = [...members].reverse().find((member) => followInputNeedsYou(member.input)) ?? members[members.length - 1]!;
-        presentation.set(members[0]!.id, { kind: 'lead', count: members.length, followInput: shown.input });
+        presentation.set(members[0]!.id, { kind: 'lead', count: members.length, followInput: shown.input,
+            followInputs: members.map((member) => member.input) });
         for (const member of members.slice(1)) presentation.set(member.id, { kind: 'folded' });
     }
     return presentation;

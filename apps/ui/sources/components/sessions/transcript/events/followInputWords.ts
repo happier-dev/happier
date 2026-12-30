@@ -31,6 +31,7 @@ function followInputStateWord(input: SessionFollowInputV1): string | null {
         return word(status === 'completed' ? 'settled' : status);
     }
     if (!('event' in input)) return null;
+    if (input.event.kind === 'helper_quiet') return t('sessionWork.workerUpdate.state.quiet');
     return input.event.kind === 'finished' ? word('settled') : input.event.kind === 'stalled' ? word('stalled') : null;
 }
 

@@ -1330,12 +1330,30 @@ describe('PendingMessagesTranscriptBlock', () => {
                 event: { kind: 'finished' },
             }),
         });
-        const pendingMessages = [followed('a1', 1, 'worker-a'), followed('b1', 2, 'worker-b'), followed('a2', 3, 'worker-a'), followed('a3', 4, 'worker-a')];
+        const quiet: PendingMessage = { ...followed('a3', 4, 'worker-a'), pendingHostFollowInput: SessionFollowInputV1Schema.parse({
+            v: 1, delivery: 'next_turn', original: { sourceSessionId: 'worker-a', sourceMessage: { localId: 'quiet', seq: 9 } },
+            event: { kind: 'helper_quiet' },
+        }) };
+        const pendingMessages = [followed('a1', 1, 'worker-a'), followed('b1', 2, 'worker-b'), followed('a2', 3, 'worker-a'), quiet];
+        await act(async () => storage.getState().applySessions([createSessionFixture({ id: 'worker-a', serverId: homeA,
+            metadata: { ...createSessionFixture().metadata!, summary: { text: 'Page', updatedAt: 1 } } })]));
         const screen = await renderScreen(React.createElement(AppSessionTranscriptSourceProvider, { sessionId: 's1',
             children: React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', pendingMessages, discardedMessages: [] }) }));
         expect(['a1', 'b1', 'a2', 'a3'].map((id) => screen.findAllByTestId(`pendingMessages.row:${id}`).length)).toEqual([1, 1, 0, 0]);
-        expect(screen.getTextContent()).toContain(t('sessionWork.workerUpdate.updateCount', { count: 3 }));
-        expect(screen.getTextContent()).not.toContain(t('sessionWork.workerUpdate.updateCount', { count: 4 }));
+        // The row says what waits: the latest update in words, and how many stand behind it.
+        const row = () => screen.findByTestId('pendingMessages.row:a1');
+        const finished = t('sessionWork.workerUpdate.state.finished');
+        const words = () => JSON.stringify(row()!.findAll(node => typeof node.type === 'string').flatMap(node => node.children.filter(child => typeof child === 'string')));
+        expect(words()).toContain(`Page ${t('sessionWork.workerUpdate.state.quiet')}`);
+        expect(words()).toContain(t('sessionWork.workerUpdate.andMore', { count: 2 }));
+        expect(words()).not.toContain(finished);
+        // Opened, it says each of them, in the order they came; pressed again, it closes.
+        await screen.pressByTestIdAsync('pendingMessages.message:a1');
+        expect(words().split(finished)).toHaveLength(3);
+        expect(words().indexOf(finished)).toBeLessThan(words().indexOf(t('sessionWork.workerUpdate.state.quiet')));
+        expect(words()).not.toContain(t('sessionWork.workerUpdate.andMore', { count: 2 }));
+        await screen.pressByTestIdAsync('pendingMessages.message:a1');
+        expect(words()).toContain(t('sessionWork.workerUpdate.andMore', { count: 2 }));
         expect(renderedPendingOrder(screen)).toEqual(['a1', 'b1', 'a2', 'a3']);
     });
 
