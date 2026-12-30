@@ -27,9 +27,11 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import type { MachineStorageSummaryHookResult } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useLocalHistoryPage, type LocalHistoryQuery } from '@/sync/domains/machines/storage/useMachineLocalHistory';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { AgentRetentionRow, type AgentCleanupResult } from './AgentRetentionRow';
@@ -72,6 +74,9 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const { storage, dueAt } = props;
     const { target, totals, due } = props.history;
     const unsupported = storage.agentSessionsAvailable === false;
+    // The computer reads which Sessions Happier knows with its own Account, so it answers "Linked" to that Account only.
+    const viewerAccountId = target.key.expectedAccountId ?? undefined;
+    const foreign = useServerScopedMachine(props.serverId, props.machineId, machine => readForeignMachineRole(machine, viewerAccountId) !== undefined);
     const layout = useMachineTabCompactLayout();
     const dueRows = due.value?.rows;
     const [searchDraft, setSearchDraft] = React.useState('');
@@ -234,7 +239,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                                         count: totals.value?.leavingSoonCount?.toString() },
                                     ...(!projects ? [] : [
                                         { id: 'kept' as const, label: t('machineStorage.localHistory.keptFilter'), count: filter === 'kept' ? openCount : undefined },
-                                        { id: 'linked' as const, label: t('machineStorage.localHistory.linked'), count: filter === 'linked' ? openCount : undefined },
+                                        ...(foreign ? [] : [{ id: 'linked' as const, label: t('machineStorage.localHistory.linked'), count: filter === 'linked' ? openCount : undefined }]),
                                     ]),
                                 ]} activeTabId={filter} onSelectTab={showFilter} />
                             {sources.length > 1 && (!layout.compact || query.source) ? <PolicyValueSelect testID="local-history-source"

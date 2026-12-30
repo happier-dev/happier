@@ -392,6 +392,19 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(lists()).toMatchObject([{ source: { agentId: 'codex', sourceKey: 'native' } }]));
     });
 
+    it('offers no Linked filter on a computer of another Account, which never answers it there', async () => {
+        const source = { agentId: 'claude', sourceKey: 'native' };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, { isShared: true,
+            access: { role: 'manage', custodian: { accountId: 'somebody-else', displayName: 'Somebody' }, resourceMode: 'plain', accessState: 'ready' } }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true,
+                retention: null, olderThanDays: null, count: 1, sizeBytes: GB }], keptDueAtMs: null } satisfies LocalHistoryStatusResultV1;
+            return rpc.method === LOCAL_HISTORY_ACTION.list ? { rows: [], nextCursor: null, totalCount: 0, projectFacets: { paths: ['/work/site'], complete: true } } : undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('local-history-filter:kept')).not.toBeNull()); });
+        expect(screen.findByTestId('local-history-filter:linked')).toBeNull();
+    });
+
     it('filters by Kept, Linked and one Project where the computer lists its Projects, and pages with a range', async () => {
         const source = { agentId: 'claude', sourceKey: 'native' };
         const row = (id: string): LocalHistorySessionRowV1 => ({ source, remoteSessionId: id, title: id, project: '/work/one/app',
