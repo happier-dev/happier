@@ -238,21 +238,39 @@ describe('profile and admitted target inputs at the approval router', () => {
 
   it('knows every field an Action input can choose an approval profile with', () => {
     const names = new Set<string>();
-    const collect = (value: unknown): void => {
-      if (Array.isArray(value)) return value.forEach(collect);
+    const retainedFields = new Set(['approvalProfiles', 'machineApprovalProfiles', 'memberApprovalProfileSource']);
+    const collect = (id: ActionId, value: unknown, path = ''): void => {
+      if (Array.isArray(value)) return value.forEach(arm => collect(id, arm, path));
       if (!value || typeof value !== 'object') return;
       for (const [key, entry] of Object.entries(value)) {
-        if (key === 'properties') for (const name of Object.keys(entry as object)) if (/approval_?profile/iu.test(name)) names.add(name);
-        collect(entry);
+        if (key === 'properties') {
+          for (const [name, field] of Object.entries(entry as object)) {
+            const fieldPath = path ? `${path}.${name}` : name;
+            if (/approval_?profile/iu.test(name)) {
+              // Home accepts the retained plain start snapshot only from the verified
+              // present Account. Track these values at their exact retained paths.
+              names.add(id === 'session.spawn_new' && retainedFields.has(name) && fieldPath.startsWith('partA.')
+                ? `${id}:${fieldPath}` : name);
+            }
+            collect(id, field, fieldPath);
+          }
+        } else {
+          collect(id, entry, path);
+        }
       }
     };
-    for (const id of ACTION_IDS) collect(z.toJSONSchema(getActionSpec(id).inputSchema, { unrepresentable: 'any', io: 'input' }));
+    for (const id of ACTION_IDS) collect(id, z.toJSONSchema(getActionSpec(id).inputSchema, { unrepresentable: 'any', io: 'input' }));
     expect([...names].sort()).toEqual([
       ...Object.values(APPROVAL_PROFILE_CHOICE_FIELDS_V1),
       // A trigger edit reports its choice as `changesProfile`, and echoes what it was shown.
       'approvalProfileChoice', 'approvalProfileChosen',
       // An API token's own rules, not a choice for work an input starts.
       'approvalProfile', 'approvalProfileUnavailable', 'approvalProfileUpdating',
+      'session.spawn_new:partA.approvalProfiles',
+      'session.spawn_new:partA.definition.armedWorkflow.actionChoices.machineApprovalProfiles',
+      'session.spawn_new:partA.definition.armedWorkflow.approvalProfiles',
+      'session.spawn_new:partA.launchFacts.actionChoices.machineApprovalProfiles',
+      'session.spawn_new:partA.signIns.managedDefaults.memberApprovalProfileSource',
     ].sort());
   }, 60_000);
 
