@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -12,7 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
 const { diagnostics, importersOf, lastChecked, packagesToCheck, render, untried } = await import('./check.mjs');
-const { refusedPlugins, whyFailed } = await import('./generated.mjs');
+const { madeByScript, refusedPlugins, whyFailed } = await import('./generated.mjs');
+const { resolveGeneratorHostProjectionOutPaths } = await import('../../apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
 
@@ -661,6 +662,12 @@ test('keeps the failed generated landing visible at the same revision', async t 
   git('-C', join(worker, 'repo'), 'pull', '--ff-only');
   await round();
   assert.deepEqual(JSON.parse(readFileSync(workerState, 'utf8')).generated.missing, { needed: ['policies.mjs'], site: ['route-meta.mjs'] });
+});
+
+// On 30 December 2026 a new file of the plugins' writer was missing in the list, so the Home kept its first version.
+test('every file that the plugins\' writer makes is in the list of generated files', () => {
+  const files = Object.values(resolveGeneratorHostProjectionOutPaths(tooling)).map(path => relative(tooling, path));
+  assert.deepEqual(files.filter(file => !madeByScript(file)), []);
 });
 
 test('an unknown argument, also --help, starts no generator', () => {

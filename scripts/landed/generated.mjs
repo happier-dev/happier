@@ -50,6 +50,7 @@ export const generators = [
     { run: ['apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', '--root', '.', '--mode', 'write'],
       env: { HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact', HAPPIER_BUNDLED_PLUGIN_INSPECTORS: String(Math.min(4, Math.ceil(availableParallelism() / 4))) },
       writes: ['apps/cli/assets/bundled-plugin-manifests/', 'apps/cli/src/plugins/projection/registry/sources/generatedBundled',
+        'apps/server/sources/app/plugins/availability/generatedHomeCollectionDeclarations.ts',
         'apps/ui/sources/agents/registry/generated', 'apps/ui/sources/voice/registry/generated', 'apps/ui/sources/text/bundledPluginTranslation',
         'packages/agents/src/generated/', 'packages/protocol/src/agents/generated/', 'packages/protocol/src/agents/codex/nativeHomePolicy.ts',
         'packages/protocol/src/connect/generatedBuiltInLegacyConnectedAccountCompatibility.ts', 'packages/protocol/src/generated/',
