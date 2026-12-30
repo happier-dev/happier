@@ -952,8 +952,8 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       const result = await runSingleSpecialCommand({
         text: privateText, localId: 'diagnostic-input', runtime, onPromptFailure,
         ...(boundary === 'daemon refusal' || boundary === 'bridge refusal' ? { resolveComposerAttachmentForDispatch: async () => {
-          if (boundary === 'bridge refusal') throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
-          throw new PluginError({ code: 'triage_account_storage_unavailable', message: privateText, retryable: true });
+          if (boundary === 'bridge refusal') throw createNativeAgentSessionEffectBoundaryError('outcome_unknown_after_dispatch');
+          throw new PluginError({ code: 'triage_account_storage_unavailable', message: privateText, retryable: false });
         } } : {}),
         ...(boundary !== 'native send' ? { promptContext: { structuredInput: {
           // Match the retained mounted Ask envelope; identifiers/locator are synthetic.
@@ -979,7 +979,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
           : boundary !== 'native send' ? 'composer_attachment_resolution_failed' : 'ECONNRESET',
         sourceLocations: expect.any(Array),
         ...(boundary === 'daemon refusal' || boundary === 'bridge refusal' ? { preparationCause: {
-          code: boundary === 'bridge refusal' ? 'native_agent_privileged_effect_authority_unavailable'
+          code: boundary === 'bridge refusal' ? 'native_agent_privileged_effect_outcome_unknown'
             : 'triage_account_storage_unavailable', stage: 'dispatch',
         } } : {}),
       });
@@ -992,7 +992,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       if (boundary === 'structured input') {
         expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
         expect(result.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
-          kind: 'rejected_before_effect', reason: 'runtime_config_blocked',
+          kind: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
           diagnostic: expect.objectContaining({ code: 'composer_attachment_resolution_unavailable' }),
         }));
       }

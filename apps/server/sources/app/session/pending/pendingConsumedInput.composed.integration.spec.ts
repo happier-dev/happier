@@ -515,13 +515,15 @@ describe('consumed ACP input → host turn → Pending', () => {
             expect(onPromptFailure).toHaveBeenCalledWith(expect.objectContaining({
                 code: 'composer_attachment_resolution_unavailable', retryable: false,
             }), expect.objectContaining({ preparingPrompt: true }));
-            const receipt = await axios.get<{ pending: { localId: string; status: string; discardedReason: string | null }[] }>(
+            const receipt = await axios.get<{ pending: { localId: string; status: string; deliveryStatus: unknown }[] }>(
                 origin + '/v2/sessions/' + session.id + '/pending?includeDiscarded=true',
                 { headers: { Authorization: 'Bearer ' + token } },
             );
             const refused = receipt.data.pending.find(row => row.localId === localId);
-            expect({ status: refused?.status, discardedReason: refused?.discardedReason })
-                .toEqual({ status: 'discarded', discardedReason: 'attachment_unavailable' });
+            expect(refused).toMatchObject({ status: 'queued',
+                deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance',
+                    runtimeIssueV1: { failureCause: { code: 'composer_attachment_resolution_unavailable', retryable: false } } },
+            });
             const next = await consumer.waitForNextInput({ abortSignal: AbortSignal.timeout(5_000) });
             expect(next?.message).toMatchObject({ localId: nextId, text: 'Next ordinary input' });
             return;

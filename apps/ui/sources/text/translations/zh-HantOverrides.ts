@@ -8709,6 +8709,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             unauthorized: "提供者拒絕了憑證。請先更新憑證，再重新傳送訊息。",
           },
           runtimeFailure: {
+            composerAttachmentUnreadable: "無法讀取附件。請確認可以開啟附件，然後再試一次。",
+            composerAttachmentPluginUnavailable: "無法讀取附件。請在執行工作階段的電腦上檢查或更新此附件的外掛程式，然後再試一次。",
+            retryAttachment: "再試一次",
             outputLimit: '代理程式已達到輸出上限，因此停止。',
             cursorPaymentMethodRequired: 'Cursor 需要付款方式。',
             cursorProviderConnectionReset: 'Cursor 在回答完成前中斷了連線。請再試一次。',

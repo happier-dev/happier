@@ -33,7 +33,7 @@ import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testk
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
-import { blockPendingDelivery, deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, sendPendingDeliveryAsNew, settlePendingInputAdmission, updatePendingMessage } from './pendingMessageService';
+import { blockPendingDelivery, deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, sendPendingDeliveryAsNew, settlePendingInputAdmission, updatePendingMessage, updatePendingRequestedAction } from './pendingMessageService';
 
 const SERVER_IDENTITY_ID = 'srv_01234567890123456789012345678901';
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -414,6 +414,44 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
                 }),
             }),
         ]) });
+    });
+
+    it('offers later ordinary input after a definitive attachment refusal and retains exact retry', async () => {
+        const { owner, machine, session } = await placedSession();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const actor = { actorUserId: owner.id, sessionId: session.id };
+        const queue = (localId: string) => enqueuePendingMessage({ ...actor, localId, authentication,
+            messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } } });
+        const claim = () => materializeNextPendingMessage({ ...actor, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+        const original = { ...actor, localId: 'attachment', publisherAuthority };
+        const successor = { ...actor, localId: 'ordinary', publisherAuthority };
+        expect(await queue(original.localId)).toMatchObject({ ok: true, didWrite: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: original.localId } });
+        expect(await blockPendingDelivery({ ...original, reason: 'provider_rejected_before_acceptance',
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+                code: 'composer_attachment_resolution_failed', occurredAt: Date.now(),
+                failureCause: { phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false } },
+        })).toMatchObject({ ok: true, didUpdate: true });
+        expect(await queue(successor.localId)).toMatchObject({ ok: true, didWrite: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: successor.localId } });
+        expect(await settlePendingInputAdmission({ ...successor, decision: { kind: 'admit',
+            finalContent: { t: 'plain', v: { role: 'user', content: { type: 'text', text: successor.localId } } } } }))
+            .toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await resolveAcceptedPendingDelivery(successor)).toMatchObject({ ok: true, didResolve: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+        expect(await listPendingMessages({ ...actor, authentication })).toMatchObject({ ok: true, pending: expect.arrayContaining([
+            expect.objectContaining({ localId: original.localId, status: 'queued',
+                deliveryStatus: expect.objectContaining({ status: 'blocked', reason: 'provider_rejected_before_acceptance' }) }),
+        ]) });
+        expect(await updatePendingRequestedAction({ ...actor, localId: original.localId, authentication,
+            requestedAction: { v: 1, kind: 'send_now' } })).toMatchObject({ ok: true, didUpdate: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: original.localId } });
     });
 
     it.each(['accepted', 'refused before acceptance'] as const)(

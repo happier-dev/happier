@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { runConnectedAccountBindingStage, withConnectedAccountBindingDiagnostic } from '../connectedServices/purposeBindings/bindingDiagnostics';
 import { readAccountConnectionProviderBrokerFailureDiagnostic } from '@/providers/broker/accountConnectionClient';
 import { logger } from '@/ui/logger';
+import { classifyServerEndpointError } from '../../api/client/classifyServerEndpointError';
 import { closeFilesystemEffectAfterResult } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { withExternalSessionFollowRequestId } from '@/session/external/followFailureDiagnostic';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
@@ -120,7 +121,7 @@ import {
 export function projectRunnerDaemonPluginServicesFailure(
     error: unknown,
     preparationStage?: RunnerDaemonPluginServicesPreparationCauseV1['stage'],
-    options?: Readonly<{ preserveProviderError?: boolean }>,
+    options?: Readonly<{ preserveProviderError?: boolean; classifyHomeRead?: boolean }>,
 ): Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'] {
     const pluginError = isPluginError(error) ? error : null;
     const rawDetails = pluginError?.details;
@@ -156,7 +157,8 @@ export function projectRunnerDaemonPluginServicesFailure(
         ? retainedCause.data
         : { code: causeCode.success ? causeCode.data : code,
             stage: preparationStage ?? 'dispatch' };
-    const retryable = pluginError?.retryable ?? providerError?.retryable;
+    const retryable = pluginError?.retryable ?? providerError?.retryable
+        ?? (options?.classifyHomeRead ? classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable : undefined);
     const teamRefusal = readTeamCredentialRefusal(error);
     return {
         code,

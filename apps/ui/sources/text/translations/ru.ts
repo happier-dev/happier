@@ -10829,6 +10829,9 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       unauthorized: "Провайдер отклонил данные для входа. Обновите их перед повторной отправкой сообщения.",
     },
     runtimeFailure: {
+      composerAttachmentUnreadable: "Не удалось прочитать вложение. Убедитесь, что можете его открыть, и повторите попытку.",
+      composerAttachmentPluginUnavailable: "Не удалось прочитать вложение. Проверьте или обновите его плагин на компьютере сеанса и повторите попытку.",
+      retryAttachment: "Повторить попытку",
       outputLimit: 'Агент остановился, достигнув предела вывода.',
       cursorPaymentMethodRequired: "Cursor требует указать способ оплаты.",
       cursorProviderConnectionReset: "Cursor потерял соединение, не успев закончить ответ. Попробуйте ещё раз.",

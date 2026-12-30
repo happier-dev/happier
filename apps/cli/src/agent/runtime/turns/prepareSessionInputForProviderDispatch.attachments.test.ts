@@ -56,7 +56,7 @@ describe('Composer attachment dispatch failure classification', () => {
   it('distinguishes an absent dispatch service from a resolver that throws', async () => {
     const absent = await prepare({ sessionId: 'session-1' }).catch(error => error);
     expect(readStructuredInputPreparationFailure(absent)).toMatchObject({
-      code: 'composer_attachment_resolution_unavailable', retryable: true,
+      code: 'composer_attachment_resolution_unavailable', retryable: false,
     });
 
     const privateCause = 'PRIVATE attachment context /private/fixture';
@@ -65,7 +65,7 @@ describe('Composer attachment dispatch failure classification', () => {
       resolveComposerAttachmentForDispatch: async () => { throw new Error(privateCause); },
     }).catch(error => error);
     const diagnostic = readStructuredInputPreparationFailure(failed);
-    expect(diagnostic).toMatchObject({ code: 'composer_attachment_resolution_failed', retryable: true });
+    expect(diagnostic).toMatchObject({ code: 'composer_attachment_resolution_failed', retryable: false });
     expect(JSON.stringify(diagnostic)).not.toContain(privateCause);
     expect(failed).not.toHaveProperty('cause');
   });

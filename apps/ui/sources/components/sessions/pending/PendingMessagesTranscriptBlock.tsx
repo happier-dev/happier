@@ -390,7 +390,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             : settingsDefaults.sessionPendingQueueDeliveryTiming;
     const pendingQueueRuntimeReachable = session ? isSessionRuntimeRunning(session) : false;
     const computerUnreachable = useSessionMachineReachability(props.sessionId, props.serverId).machineReachability === 'unreachable';
-    const { sendNowActionLabel } = getPendingMessageSendPresentation(session,
+    const { sendNowActionLabel, endsRunningTurn } = getPendingMessageSendPresentation(session,
         props.recipient?.kind === 'execution_run' ? { inFlight: props.pendingRunTurnInFlight } : undefined);
     const deliversByResume = sessionDeliversHeldInputByResume(session);
     const canDeliverByResume = canDeliverHeldInputByResume(session);
@@ -971,7 +971,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	            } else if (!deliversByResume && (canUseDirectDeliveryActions || canRequestBrokerStartRetry(message, session))) {
 	                forward.push({
 	                    id: 'sendNow',
-	                    title: sendNowActionLabel,
+	                    title: deliveryBlockedPresentation?.retryAttachment && !endsRunningTurn
+                            ? t('session.runtimeFailure.retryAttachment') : sendNowActionLabel,
 	                    icon: 'paper-plane',
 	                });
 	            }
@@ -1308,6 +1309,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         startupDiagnostics,
         visiblePendingMessageIds,
         sendNowActionLabel,
+        endsRunningTurn,
         session,
         props.sessionId,
         runPendingDeliveryAction,

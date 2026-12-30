@@ -19,7 +19,7 @@ import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follo
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_AUTHORITY_META_KEY, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingMessage, DiscardedPendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { normalizePendingDeliveryStatusV1, type PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { projectSessionRuntimeIssueMetadataV1, projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -3539,6 +3539,40 @@ describe('PendingMessagesTranscriptBlock', () => {
         await hoverPendingMessageRow(screen, 'retired-model');
         await screen.pressByTestIdAsync('pendingMessages.sendNow:retired-model');
         await expectSendNowAction({ localId: 'retired-model', deliveryIntent: 'interrupt_and_send' });
+        expect(pendingWrites).toHaveLength(1);
+    });
+
+    it.each(['owner', 'viewer'] as const)('explains a broken attachment plugin from shared metadata (%s)', async role => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: true, ...(role === 'viewer' ? { access: createSessionAccessFixture('view') } : {}) };
+        const localId = 'task-start';
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{
+                ...queuedMessage(localId, 0), text: 'Fix this.', source: 'server_pending', pendingDeliveryStatus: 'blocked',
+                pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+                pendingDeliveryRuntimeIssue: projectSessionRuntimeIssueForRecipientV1(projectSessionRuntimeIssueMetadataV1({
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+                    code: 'composer_attachment_resolution_failed', occurredAt: 2, inputRejected: true,
+                    failureCause: {
+                        phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false,
+                        preparationCause: { code: 'plugin_daemon_module_load_failed', stage: 'dispatch' },
+                    },
+                }), role === 'owner'),
+            }],
+            discardedMessages: [],
+        }));
+
+        expect(screen.findByTestId(`pendingMessages.blockedDeliveryReason:${localId}`)?.props.children)
+            .toMatch(/read the attachment.*plugin/i);
+        await hoverPendingMessageRow(screen, localId);
+        if (role === 'viewer') {
+            expect(screen.findByTestId(`pendingMessages.sendNow:${localId}`)).toBeNull();
+            return;
+        }
+        expect(screen.findByTestId(`pendingMessages.sendNow:${localId}`)?.props.accessibilityLabel).toBe('Try again');
+        await screen.pressByTestIdAsync(`pendingMessages.sendNow:${localId}`);
+        await expectSendNowAction({ localId, deliveryIntent: 'interrupt_and_send' });
         expect(pendingWrites).toHaveLength(1);
     });
 

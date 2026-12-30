@@ -17233,9 +17233,10 @@ export async function startDaemonSessionControlRuntime(
             let releaseLease: (() => Promise<void>) | undefined;
             try {
               // An advisory registry can precede development-root restoration.
-              // Ordinary composition uses the executable lease before attesting the retained Agent.
+              // Composition and attachment dispatch need the restored executable registry.
               const lease = runSnapshot ? { ...runSnapshot.snapshot.runtimeRegistryLease, release: async () => {} }
-                : request.operation.kind === 'turn_contributions.resolve' && request.operation.request.kind === 'composition'
+                : request.operation.kind === 'turn_contributions.resolve'
+                    && (request.operation.request.kind === 'composition' || request.operation.request.kind === 'composerAttachment')
                   ? await acquireExecutableAuthoritativePluginRuntimeRegistryLease({
                       happyHomeDir: configuration.happyHomeDir, controller: pluginRuntimeController, signal: context.signal,
                     })
@@ -17806,6 +17807,8 @@ export async function startDaemonSessionControlRuntime(
             } catch (error) {
               return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(
                 error, releaseLease ? 'dispatch' : 'registry_acquisition',
+                { classifyHomeRead: request.operation.kind === 'turn_contributions.resolve'
+                  && request.operation.request.kind === 'composerAttachment' },
               ) };
             } finally {
               await releaseLease?.();

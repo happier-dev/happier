@@ -21,6 +21,8 @@ import {
     readSessionPreparationFailureCode,
     readSessionStartupConfigurationRefusalPreview,
     isAgentIsolationLaunchMaterialFailureCode,
+    isComposerAttachmentResolutionIssue,
+    readComposerAttachmentPluginRepairCode,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -1005,6 +1007,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     summary: string | null;
     /** When present, replaces the stored diagnostic preview in Session history. */
     transcriptSummary: string | null;
+    retryAttachment?: true;
     /** A localized history line whose native reason belongs in Technical details. */
     transcriptNativeReasonInDetails?: true;
     /** A next step for a failed Session turn that keeps the original diagnosis visible. */
@@ -1024,6 +1027,16 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     providerKeyError?: ProviderErrorV1;
 }> {
     const providerCode = ProviderErrorCodeV1Schema.safeParse(issue?.code);
+    const attachmentCause = issue && isComposerAttachmentResolutionIssue(issue) ? issue : null;
+    const pluginCause = attachmentCause?.failureCause?.preparationCause;
+    const pluginRepairCode = attachmentCause?.attachmentPluginRepairCode ?? readComposerAttachmentPluginRepairCode(pluginCause?.code);
+    const attachmentFailure = attachmentCause
+        ? t(pluginRepairCode
+            || attachmentCause.failureCause?.code === 'composer_attachment_resolution_unavailable'
+            || attachmentCause.failureCause?.code === 'composer_attachment_resolution_result_invalid'
+            ? 'session.runtimeFailure.composerAttachmentPluginUnavailable'
+            : 'session.runtimeFailure.composerAttachmentUnreadable')
+        : null;
     const modelTransition = readSessionModelTransitionFailureStatus(issue?.code);
     const directTranscriptCopy = providerCode.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[providerCode.data] : undefined;
     const carriedCauseCode = directTranscriptCopy ? undefined : issue?.failureCause?.code;
@@ -1086,7 +1099,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     ]) : null;
     const mcpStartupFailure = presentMcpStartupFailure(issue?.failureCause, issue?.agentId);
     const managedStartupExit = readManagedStartupExit(issue?.failureCause);
-    const localized = mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = attachmentFailure ?? mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
@@ -1110,7 +1123,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t('session.runtimeFailure.inputRejected') : null;
     const message = transitionTitle ? formatSessionFailureLine([transitionTitle, refusedBecause, localized])
         : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? inputRefusal ?? issue?.sanitizedPreview ?? null;
-    const requestId = issue?.failureCause?.requestId;
+    const requestId = issue?.failureCause?.requestId ?? pluginCause?.requestId;
     const httpStatus = issue?.failureCause?.httpStatus;
     const carrierFailure = issue?.failureCause?.carrierFailure;
     // A usage limit is said as the limit itself; the provider's advice stays in Details.
@@ -1137,7 +1150,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
         ...(mcpStartupFailure || managedStartupExit ? { transcriptNativeReasonInDetails: true } : {}),
-        transcriptSummary: teamAccountNotRestored ? null : mcpStartupFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
+        ...(attachmentFailure ? { retryAttachment: true as const } : {}),
+        transcriptSummary: teamAccountNotRestored ? null : attachmentFailure ?? mcpStartupFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
             // The stored line carries the bare code; these say which switch or access to look at.
             ?? (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection' ? localized : null)),
         transcriptRecovery: context?.sessionRestart === 'unavailable'
@@ -1147,7 +1161,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,
-            issue.failureCause?.phase, httpStatus,
+            issue.failureCause?.phase, pluginCause?.code, httpStatus,
             carrierFailure ? `${carrierFailure.closingSide}: ${carrierFailure.closingStage}` : null,
             requestId ? t('session.startFailure.requestId', { id: requestId }) : null].filter(value => value != null).join('\n') : null,
         technicalLines: issue ? [
@@ -1155,6 +1169,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
             { key: 'code', label: t('common.error'), value: issue.code },
             issue.failureCause?.phase ? { key: 'phase', label: t('approvals.failureTechnicalLabels.phase'), value: issue.failureCause.phase } : null,
             issue.failureCause?.code && issue.failureCause.code !== issue.code ? { key: 'cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: issue.failureCause.code } : null,
+            pluginCause ? { key: 'attachment-cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: pluginCause.code } : null,
             issue.failureCause?.providerErrorCode ? { key: 'provider-code', label: t('approvals.failureTechnicalLabels.providerCode'),
                 value: String(issue.failureCause.providerErrorCode) } : null,
             httpStatus === undefined ? null : { key: 'http-status', label: t('approvals.failureTechnicalLabels.httpStatus'), value: String(httpStatus) },

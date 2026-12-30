@@ -159,10 +159,9 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
         } catch (cause) {
           const error = projectNativeAgentSessionHostServiceError(cause);
           if (isAbortLikeError(error) || error instanceof StructuredInputComposerAttachmentResolutionError) throw error;
-          const pluginError = isPluginError(error);
           throw new StructuredInputComposerAttachmentResolutionError(
             'composer_attachment_resolution_failed',
-            pluginError ? error.retryable : true,
+            isPluginError(error) && error.retryable,
             'Composer attachment resolver failed before provider dispatch',
             readComposerPreparationCause(error),
           );

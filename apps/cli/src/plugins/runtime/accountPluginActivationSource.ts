@@ -13,6 +13,7 @@ import { createPluginUiArtifactArchiveV1, openPluginUiArtifactArchiveV1 } from '
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { classifyServerEndpointError } from '../../api/client/classifyServerEndpointError';
 import {
     assertIntentPage, postAvailability, readAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
     readNamedAccountPluginIntentReads, type AccountReadBinding,
@@ -201,6 +202,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
             // or retaining transport content that may contain credentials.
             throw new PluginError({ code: 'plugin_account_execution_unavailable',
                 message: 'Account execution custody is unavailable',
+                retryable: classifyServerEndpointError(error).retryable,
                 failureCause: projectActionFailureCauseV1(error, 'plugin.account_execution.revalidate') });
         }
     };

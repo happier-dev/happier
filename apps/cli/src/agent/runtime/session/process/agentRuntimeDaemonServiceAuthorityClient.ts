@@ -563,7 +563,7 @@ export async function resolveCurrentAgentRuntimeDaemonTurnContributions(
     // The daemon has settled a pre-dispatch refusal. Preserve only its code
     // and closed diagnostic; its message may contain private source content.
     throw new PluginError({ code: response.error.code, message: 'Session input preparation was refused',
-      retryable: response.error.retryable ?? true,
+      retryable: response.error.retryable ?? (input.request.kind !== 'composerAttachment'),
       ...(preparationCause || failureCause ? { details: {
         ...(preparationCause ? { cause: preparationCause } : {}),
         ...(failureCause ? { failureCause } : {}),

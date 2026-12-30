@@ -477,6 +477,23 @@ export const RunnerDaemonPluginServicesPreparationCauseV1Schema = lazyZodSchema(
 export type RunnerDaemonPluginServicesPreparationCauseV1 =
   z.infer<typeof RunnerDaemonPluginServicesPreparationCauseV1Schema>;
 
+const ComposerAttachmentPluginRepairCodeSchema = lazyZodSchema(() => z.enum([
+  'plugin_daemon_module_load_failed',
+  'plugin_account_execution_artifact_unavailable',
+  'composer_attachment_unavailable',
+  'composer_attachment_callback_unavailable',
+  'composer_attachment_callback_failed',
+]));
+
+export function readComposerAttachmentPluginRepairCode(code: unknown) {
+  return ComposerAttachmentPluginRepairCodeSchema.safeParse(code).data;
+}
+
+export function isComposerAttachmentResolutionIssue(issue: SessionRuntimeIssueV1): boolean {
+  return issue.source === 'dependency_failure'
+    && (issue.failureCause?.code ?? issue.code).startsWith('composer_attachment_resolution_');
+}
+
 /** Content-free native carrier diagnostics; never a credential refusal or authority fact. */
 export const SessionRuntimeCarrierFailureV1Schema = lazyZodSchema(() => z.strictObject({
   closingSide: z.enum(['initiator', 'broker', 'peer_or_transport', 'unknown']),
@@ -563,6 +580,7 @@ export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => {
     temporaryThrottle: z.optional(SessionRuntimeTemporaryThrottleDetailsV1Schema),
     inputRejected: z.optional(z.literal(true)),
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
+    attachmentPluginRepairCode: z.optional(ComposerAttachmentPluginRepairCodeSchema),
     agentProcessExitAfterSwitch: z.optional(SessionRuntimeAgentProcessExitAfterSwitchDetailsV1Schema),
   }));
   return z.codec(z.unknown(), output, {

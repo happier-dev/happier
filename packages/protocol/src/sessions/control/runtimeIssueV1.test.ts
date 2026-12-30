@@ -13,7 +13,7 @@ import {
   readSessionPreparationFailureCode,
   readSessionStartupFailurePreview,
 } from './runtimeIssueV1.js';
-import { projectSessionRuntimeIssueMetadataV1 } from './runtimeIssueMetadataV1.js';
+import { projectSessionRuntimeIssueForRecipientV1, projectSessionRuntimeIssueMetadataV1 } from './runtimeIssueMetadataV1.js';
 
 describe('workspace launch diagnostics', () => {
   const cause = { phase: 'workspace', code: 'workspace_not_directory', failureReason: 'workspace_preparation_failed' };
@@ -27,6 +27,42 @@ describe('workspace launch diagnostics', () => {
     ]) {
       expect(SessionRuntimeFailureCauseV1Schema.safeParse(candidate).success).toBe(false);
     }
+  });
+});
+
+describe('public Composer attachment repair metadata', () => {
+  it('keeps only the allowlisted plugin repair identifier across repeated projection', () => {
+    const issue = SessionRuntimeIssueV1Schema.parse({
+      v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+      code: 'composer_attachment_resolution_failed', occurredAt: 1,
+      sanitizedPreview: 'Private source text',
+      failureCause: {
+        phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false,
+        requestId: 'private-turn-request',
+        preparationCause: { code: 'plugin_daemon_module_load_failed', stage: 'dispatch', requestId: 'private-plugin-request' },
+      },
+    });
+
+    const publicIssue = SessionRuntimeIssueV1Schema.parse(projectSessionRuntimeIssueMetadataV1(issue));
+    expect(publicIssue.attachmentPluginRepairCode).toBe('plugin_daemon_module_load_failed');
+    expect(publicIssue.failureCause?.preparationCause).toBeUndefined();
+    expect(publicIssue.failureCause?.requestId).toBeUndefined();
+    expect(publicIssue.sanitizedPreview).toBeUndefined();
+    const storedIssue = projectSessionRuntimeIssueMetadataV1(publicIssue);
+    expect(storedIssue).toEqual(publicIssue);
+    for (const isOwner of [true, false]) {
+      const readerIssue = projectSessionRuntimeIssueForRecipientV1(storedIssue, isOwner);
+      expect(readerIssue.attachmentPluginRepairCode).toBe('plugin_daemon_module_load_failed');
+      expect(readerIssue.failureCause?.requestId).toBeUndefined();
+      expect(readerIssue.sanitizedPreview).toBeUndefined();
+    }
+
+    const otherPluginDiagnostic = SessionRuntimeIssueV1Schema.parse({
+      ...issue, failureCause: {
+        ...issue.failureCause, preparationCause: { code: 'private_task_identifier', stage: 'dispatch' },
+      },
+    });
+    expect(projectSessionRuntimeIssueMetadataV1(otherPluginDiagnostic).attachmentPluginRepairCode).toBeUndefined();
   });
 });
 

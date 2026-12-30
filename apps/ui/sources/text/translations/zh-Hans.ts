@@ -9971,6 +9971,9 @@ export const zhHans: TranslationStructure = {
       unauthorized: "提供商拒绝了凭据。请更新凭据后再重新发送消息。",
     },
     runtimeFailure: {
+      composerAttachmentUnreadable: "无法读取附件。请确认可以打开附件，然后重试。",
+      composerAttachmentPluginUnavailable: "无法读取附件。请在运行会话的电脑上检查或更新此附件的插件，然后重试。",
+      retryAttachment: "重试",
       outputLimit: '智能体已达到输出上限，因而停止。',
       cursorPaymentMethodRequired: "Cursor 需要付款方式。",
       cursorProviderConnectionReset: "Cursor 在回答完成前断开了连接。请重试。",

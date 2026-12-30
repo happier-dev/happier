@@ -115,10 +115,15 @@ export class StructuredInputComposerAttachmentResolutionError extends Error {
   ) {
     super(message);
     this.name = 'StructuredInputComposerAttachmentResolutionError';
-    if (transcriptPreview !== undefined) {
-      this.#transcriptPreview = transcriptPreview;
-      this.failureCause = { phase: 'turn_start', failureReason: 'unknown', code, retryable };
-    }
+    this.#transcriptPreview = transcriptPreview;
+    this.failureCause = {
+      phase: 'turn_start', failureReason: 'unknown', code, retryable,
+      ...(preparationCause ? { preparationCause } : {}),
+    };
+  }
+
+  get status(): 'preparation_pending' | undefined {
+    return this.retryable ? 'preparation_pending' : undefined;
   }
 
   get transcriptPreview(): string | undefined { return this.#transcriptPreview; }
@@ -129,7 +134,7 @@ export class StructuredInputComposerAttachmentUnavailableError
   constructor() {
     super(
       'composer_attachment_resolution_unavailable',
-      true,
+      false,
       'Composer attachment resolution is unavailable for this target',
     );
     this.name = 'StructuredInputComposerAttachmentUnavailableError';
@@ -544,7 +549,7 @@ function correlateComposerAttachmentResolution(params: Readonly<{
   if (!parsed.success || parsed.data.attachments.length !== params.requested.length) {
     throw composerAttachmentResolutionError({
       code: 'composer_attachment_resolution_result_invalid',
-      retryable: true,
+      retryable: false,
       message: `Composer attachment '${params.attachment.pluginId}/${params.attachment.localId}' returned an invalid resolution`,
     });
   }
@@ -554,7 +559,7 @@ function correlateComposerAttachmentResolution(params: Readonly<{
     if (!requestedIds.has(outcome.instanceId) || byInstanceId.has(outcome.instanceId)) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_result_invalid',
-        retryable: true,
+        retryable: false,
         message: `Composer attachment '${params.attachment.pluginId}/${params.attachment.localId}' returned an invalid resolution`,
       });
     }
@@ -566,7 +571,7 @@ function correlateComposerAttachmentResolution(params: Readonly<{
     if (!outcome) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_result_invalid',
-        retryable: true,
+        retryable: false,
         message: `Composer attachment '${params.attachment.pluginId}/${params.attachment.localId}' returned an invalid resolution`,
       });
     }
@@ -689,7 +694,7 @@ async function resolveComposerAttachments(params: ComposerAttachmentDispatchRequ
     if (!entry) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_result_invalid',
-        retryable: true,
+        retryable: false,
         message: 'Composer attachment resolution omitted a selected attachment',
       });
     }

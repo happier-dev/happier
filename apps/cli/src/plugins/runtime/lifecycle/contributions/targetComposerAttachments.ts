@@ -112,9 +112,10 @@ function callbackUnavailableError(
     });
 }
 
-function staleError(attachment: PluginContributionIdentityV1): PluginError {
+function staleError(attachment: PluginContributionIdentityV1, phase?: TargetComposerAttachmentPhase): PluginError {
     return new PluginError({
         code: 'plugin_generation_stale',
+        retryable: phase === 'resolveForDispatch',
         message: `Composer attachment '${attachment.pluginId}/${attachment.localId}' is no longer current`,
     });
 }
@@ -358,7 +359,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
             throw unavailableError(paramsForCall.attachment);
         }
         const lifecycle = params.resolveOccurrenceLifecycle(paramsForCall.attachment.pluginId);
-        if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment);
+        if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment, paramsForCall.phase);
         if (!hasPhase(entry.registration.value, paramsForCall.phase)) {
             throw callbackUnavailableError(paramsForCall.attachment, paramsForCall.phase);
         }
@@ -383,7 +384,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
         ]);
         const abortError = (): PluginError => {
             if (lifecycle.retirementSignal.aborted || !isEntryCurrent(entry, lifecycle)) {
-                return staleError(paramsForCall.attachment);
+                return staleError(paramsForCall.attachment, paramsForCall.phase);
             }
             return notCurrentError(paramsForCall.attachment);
         };
@@ -401,7 +402,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
             });
             invocation = createdInvocation;
             if (signal.aborted) throw abortError();
-            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment);
+            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment, paramsForCall.phase);
             const aborted = new Promise<never>((_resolve, reject) => {
                 const rejectAbort = () => reject(abortError());
                 if (signal.aborted) {
@@ -416,11 +417,11 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 aborted,
             ]);
             if (signal.aborted) throw abortError();
-            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment);
+            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment, paramsForCall.phase);
             return result;
         } catch (error) {
             if (signal.aborted) throw abortError();
-            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment);
+            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment, paramsForCall.phase);
             if (paramsForCall.phase === 'afterMessageAccepted') {
                 try {
                     invocation?.context.services.logger.diagnostic({

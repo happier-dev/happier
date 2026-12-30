@@ -10961,6 +10961,9 @@ const enSession = {
     unauthorized: "The provider rejected the credential. Update it before sending again.",
   },
   runtimeFailure: {
+    composerAttachmentUnreadable: "Couldn’t read the attachment. Check that you can open it, then try again.",
+    composerAttachmentPluginUnavailable: "Couldn’t read the attachment. Check or update its plugin on the session computer, then try again.",
+    retryAttachment: "Try again",
     outputLimit: 'The agent stopped at its output limit.',
     cursorPaymentMethodRequired: 'Cursor requires a payment method.',
     cursorProviderConnectionReset: 'Cursor lost its connection before finishing the answer. Try again.',

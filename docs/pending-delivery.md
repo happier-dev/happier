@@ -1449,11 +1449,15 @@ through the owner's Account, because `accountActor` then names the owner.
 
 A host preparation failure before native turn dispatch releases its local claim
 only after Home acknowledges the exact input's durable block. This lets Send now
-materialize the retained original after access or configuration is repaired,
-then release later queued input in order. Failed block writes retain local
-custody, as do provider paths where late acceptance remains possible. The action
-uses current input authorization and the existing Pending activation owner;
-it adds no recovery poll or runtime supervisor.
+materialize the retained original after access or configuration is repaired.
+Failed block writes retain local custody, as do provider paths where late
+acceptance remains possible. The action uses current input authorization and the
+existing Pending activation owner.
+
+In 0.3 development, a definite Composer attachment refusal in a Session leaves
+the original Pending row available for **Try again** and lets later ordinary
+messages proceed. The shared runtime issue carries the allowlisted plugin repair
+identifier when available. It omits source text and request identifiers.
 
 `delivery_outcome_uncertain` means an effect may already exist. Its visible
 recovery is Dismiss, Mark handled after confirming it was handled, or an explicit

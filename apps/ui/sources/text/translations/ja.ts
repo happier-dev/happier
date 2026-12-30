@@ -10591,6 +10591,9 @@ localTailscale: {
       unauthorized: "プロバイダーが認証情報を拒否しました。更新してからメッセージを再送信してください。",
     },
     runtimeFailure: {
+      composerAttachmentUnreadable: "添付を読み込めませんでした。開けることを確認して、もう一度お試しください。",
+      composerAttachmentPluginUnavailable: "添付を読み込めませんでした。セッションを実行しているコンピューターでプラグインを確認または更新して、もう一度お試しください。",
+      retryAttachment: "もう一度試す",
       outputLimit: 'エージェントは出力上限に達したため停止しました。',
       cursorPaymentMethodRequired: "Cursor にはお支払い方法が必要です。",
       cursorProviderConnectionReset: "回答が完了する前に Cursor の接続が切れました。もう一度お試しください。",

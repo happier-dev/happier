@@ -100,6 +100,7 @@ export type PendingDeliveryBlockedReasonPresentation = Readonly<{
     /** An owner-localized cause that replaces the generic delivery label. */
     message?: string;
     waitsForOwner?: true;
+    retryAttachment?: true;
     chooseModel?: true;
     /**
      * The block is the Session's account, not this message: the Session says it once with this
@@ -479,6 +480,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
             ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
             ...(requesterSignIn ? { message: requesterSignIn } : {}),
             ...(providerMessage ? { message: providerMessage } : {}),
+            ...(providerRefusal?.retryAttachment ? { retryAttachment: true as const } : {}),
             ...(modelRefusal && !message.recipient ? { chooseModel: true as const } : {}),
             ...(followSourceUnavailable ? { message: t('session.follow.notificationBody.sourceUnavailable') } : {}),
             ...(startupIssue && !runnerAuthorityUnavailable && !requesterSignIn && !followSourceUnavailable ? {

@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { logger } from '@/ui/logger';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
@@ -2806,7 +2807,7 @@ describe('runPermissionModePromptLoop', () => {
       .toMatchObject({ code: 'provider_binding_changed' });
   });
 
-  it('resolves selected attachments immediately before dispatch and settles a failed resolution without retiring durable custody', async () => {
+  it.each(['temporary', 'lasting'] as const)('handles a %s attachment failure before dispatch', async (failure) => {
     const session = createPromptLoopSession();
     const observeProviderInputSettlement = vi.spyOn(session, 'observeProviderInputSettlement').mockImplementation(
       (() => Promise.resolve(false)) as typeof session.observeProviderInputSettlement,
@@ -2817,15 +2818,25 @@ describe('runPermissionModePromptLoop', () => {
     }));
     const queue = createModeQueue();
     const runtime = createRuntime();
-    const resolveComposerAttachmentForDispatch = vi.fn(async () => ({
-      attachments: [{
-        instanceId: 'review-comment-1',
-        status: 'failed',
-        retryable: false,
-        message: 'The selected review comment no longer exists.',
-      }],
-    }));
-    queue.push({
+    const recovered = vi.spyOn(session, 'waitForMetadataUpdate').mockResolvedValue(true);
+    let attempts = 0;
+    const resolveComposerAttachmentForDispatch = vi.fn<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['resolveComposerAttachmentForDispatch']>>(async () => {
+      attempts += 1;
+      if (failure === 'lasting' && attempts === 1) {
+        throw new PluginError({
+          code: 'plugin_daemon_module_load_failed',
+          details: { cause: { code: 'plugin_daemon_module_load_failed', stage: 'dispatch' } },
+          retryable: false,
+        });
+      }
+      if (attempts === 1) return {
+        attachments: [{ instanceId: 'review-comment-1', status: 'unavailable', retryable: true }],
+      };
+      return {
+        attachments: [{ instanceId: 'review-comment-1', status: 'ready', context: 'Current review comment.' }],
+      };
+    });
+    const prompt = {
       text: 'Review this selected comment.',
       localId: 'local-attachment-preparation-unavailable',
       userMessageSeq: 42,
@@ -2841,10 +2852,11 @@ describe('runPermissionModePromptLoop', () => {
           presentation: { label: 'Review comment', typeLabel: 'Review comment' },
         }],
       },
-    }, { permissionMode: 'default' });
+    } satisfies PermissionModeQueuedPrompt;
+    queue.push(prompt, { permissionMode: 'default' });
 
     let shouldExit = false;
-    await runPermissionModePromptLoop({
+    const run = () => runPermissionModePromptLoop({
       providerName: 'Test Provider',
       agentMessageType: 'qwen',
       explicitPermissionMode: undefined,
@@ -2874,7 +2886,20 @@ describe('runPermissionModePromptLoop', () => {
       formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
       registerProviderAcceptedEffect: () => undefined,
     } as Parameters<typeof runPermissionModePromptLoop>[0]);
+    await run();
 
+    if (failure === 'temporary') {
+      expect(recovered).toHaveBeenCalled();
+      expect(attempts).toBe(2);
+      expect(runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('Current review comment.'),
+        expect.objectContaining({ localId: 'local-attachment-preparation-unavailable' }),
+      );
+      expect(observeProviderInputSettlement).not.toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'rejected_before_effect' }),
+      );
+      return;
+    }
     expect(runtime.beginTurnLifecycle).not.toHaveBeenCalled();
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(resolveComposerAttachmentForDispatch).toHaveBeenCalledWith({
@@ -2895,18 +2920,29 @@ describe('runPermissionModePromptLoop', () => {
       kind: 'rejected_before_effect',
       localId: 'local-attachment-preparation-unavailable',
       userMessageSeq: 42,
-      reason: 'attachment_unavailable',
+      reason: 'provider_rejected_before_acceptance',
       diagnostic: {
         code: 'composer_attachment_resolution_failed',
         severity: 'error',
         message: expect.any(String),
         details: { v: 1, source: 'dependency_failure',
           failureCause: { phase: 'turn_start', failureReason: 'unknown',
-            code: 'composer_attachment_resolution_failed', retryable: false } },
+            code: 'composer_attachment_resolution_failed', retryable: false,
+            preparationCause: { code: 'plugin_daemon_module_load_failed', stage: 'dispatch' } } },
       },
       retryable: false,
       retireLocalCustodyAfterDurableBlock: true,
     });
+
+    // Home materializes the same pending input after the user retries.
+    shouldExit = false;
+    queue.push(prompt, { permissionMode: 'default' });
+    await run();
+    expect(attempts).toBe(2);
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('Current review comment.'),
+      expect.objectContaining({ localId: prompt.localId }),
+    );
   });
 
   it('applies a queued permission mode override before dispatching the prompt', async () => {

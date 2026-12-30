@@ -1,4 +1,9 @@
-import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from './runtimeIssueV1.js';
+import {
+  isComposerAttachmentResolutionIssue,
+  readComposerAttachmentPluginRepairCode,
+  readSessionRuntimeIssueCode,
+  type SessionRuntimeIssueV1,
+} from './runtimeIssueV1.js';
 
 // Match the 128-character provider diagnostic code budget at the publication boundary.
 const PUBLIC_PROVIDER_ERROR_CODE = /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/u;
@@ -38,6 +43,9 @@ export function readUnsentDirectShareWithdrawalV1(issue: SessionRuntimeIssueV1 |
 export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
   const { usageLimit, temporaryThrottle, failureCause } = issue;
   const providerErrorCode = failureCause?.providerErrorCode;
+  const pluginRepairCode = isComposerAttachmentResolutionIssue(issue)
+    ? issue.attachmentPluginRepairCode ?? readComposerAttachmentPluginRepairCode(failureCause?.preparationCause?.code)
+    : undefined;
   const unsentWithdrawal = readUnsentDirectShareWithdrawalV1(issue);
   return {
     v: issue.v, scope: issue.scope, status: issue.status,
@@ -50,6 +58,7 @@ export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV
       quotaScope: usageLimit.quotaScope, recoverability: usageLimit.recoverability,
     } } : {}),
     ...(temporaryThrottle ? { temporaryThrottle } : {}),
+    ...(pluginRepairCode ? { attachmentPluginRepairCode: pluginRepairCode } : {}),
     ...(failureCause ? { failureCause: {
       phase: failureCause.phase, failureReason: failureCause.failureReason,
       ...(failureCause.code === undefined ? {} : { code: failureCause.code }),

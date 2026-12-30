@@ -87,7 +87,7 @@ import {
   resetAssistantTextSnapshotTurnScope,
   type AssistantTextSnapshotTurnScope,
 } from '@/agent/runtime/turns/assistantTextSnapshotTurnScope';
-import type { StructuredInputCatalogReaders, StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import { StructuredInputComposerAttachmentResolutionError, type StructuredInputCatalogReaders, type StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { prepareSessionInputForProviderDispatch, renderSessionInputProviderPrompt, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, type ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { logger } from '@/ui/logger';
 import { projectProviderFailureSourceLocations } from '@/providers/diagnostics';
@@ -2242,7 +2242,9 @@ export async function runPermissionModePromptLoop(opts: {
           })
           : null;
         const dependencyFailure: Pick<PreTurnFailure, 'reason'> = {
-          reason: issue?.code === 'attachment_unavailable' ? issue.code : 'runtime_config_blocked',
+          reason: error instanceof StructuredInputComposerAttachmentResolutionError
+            ? 'provider_rejected_before_acceptance'
+            : issue?.code === 'attachment_unavailable' ? issue.code : 'runtime_config_blocked',
         };
         const causeCode = issue?.failureCause?.code ?? issue?.code;
         const preDispatchCode = isPreDispatchInputRejectionCodeV1(causeCode) ? causeCode : undefined;
