@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { AgentIsolationMemberNativeIdentitySchema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
 import { CodingPromptBehaviorOverridesV1Schema } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
@@ -85,6 +86,7 @@ const RetainedRunStateSchema = z.strictObject({
   })),
   status: ExecutionRunStatusSchema, startedAtMs: z.number().check(z.int(), z.nonnegative()), finishedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   reviewWorkPreparedCwd: z.optional(z.string().check(z.minLength(1))),
+  reviewWorkMember: z.optional(AgentIsolationMemberNativeIdentitySchema),
   terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
   ownedVendorSessionId: z.optional(z.string().check(z.minLength(1))),
   attention: z.optional(ExecutionRunPermissionAttentionSchema),

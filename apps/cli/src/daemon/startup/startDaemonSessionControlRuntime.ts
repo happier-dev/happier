@@ -1254,6 +1254,7 @@ export async function continueRuntimeAuthBeforeReplacementLaunch(input: Readonly
 export async function startDaemonSessionControlRuntime(
   params: Readonly<{
     agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
+    removeMemberReviewWork?: import('../executionRunRegistry').RemoveMemberReviewWork;
     observeSessionScopeExit?: (tracked: TrackedSession) => Promise<void>;
     subscribeSessionHostHomeFeatures?: import('@/daemon/sessionHost/daemonSessionHost').SessionHostHomeFeaturesSource['subscribe'];
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
@@ -13384,7 +13385,7 @@ export async function startDaemonSessionControlRuntime(
         const retiredPids = await managedServiceDurabilityOwner!.retireEndedSessionRunnerOwnedProjections({ processOwnership: processOwnershipRuntime });
         if (retiredPids.length) logger.infoFile('[DAEMON RUN] Retired retained managed services of ended owners', { retiredPids });
       }
-      await collectEndedExecutionRunMarkers(params.trackedSessionsByKey, reason, params.credentials);
+      await collectEndedExecutionRunMarkers(params.trackedSessionsByKey, reason, params.credentials, params.removeMemberReviewWork);
     });
     endedRunnerStateRetirement = retirement.catch(() => undefined);
     return retirement;

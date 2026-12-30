@@ -73,7 +73,7 @@ import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
-import { deleteAttachedExecutionRunHistory } from '../executionRunRegistry';
+import { deleteAttachedExecutionRunHistory, type RemoveMemberReviewWork } from '../executionRunRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
@@ -611,6 +611,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   resolveCurrentMachineExecutionOriginContext?: () => Promise<CurrentMachineExecutionOriginContext | null>;
   resolveRequesterSessionRuntimeContext?: ResolveRequesterSessionRuntimeContext;
   cleanupArchivedManagedCheckout?: (sessionId: string) => Promise<void>;
+  removeMemberReviewWork?: RemoveMemberReviewWork;
   readRequesterSessionCredentialBindings?: () => Promise<RequesterSessionCredentialBindingsResult>;
   releaseRequesterSessionRuntimeContext?: (context: RequesterSessionRuntimeContext) => Promise<void>;
   dispatchSessionFollowOccurrence?: (request: import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowOccurrenceDispatch) => Promise<import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowReceiverRangeResult | import('@/daemon/sessions/sessionActivityChangedContract').SessionActivityChangedResult | void>;
@@ -1091,7 +1092,7 @@ export async function bootstrapMachineSyncRuntime(
         onSessionDeletedChange: listener => connectedApiMachine.onSessionDeletedChange(async change => {
           await listener(change);
           if (change.deletedFromHomeId !== undefined) {
-            await deleteAttachedExecutionRunHistory({ sessionId: change.sessionId, homeId: change.deletedFromHomeId });
+            await deleteAttachedExecutionRunHistory({ sessionId: change.sessionId, homeId: change.deletedFromHomeId }, params.removeMemberReviewWork);
           }
         }),
         onSessionAccessReset: (listener) => connectedApiMachine.onSessionAccessReset(listener),

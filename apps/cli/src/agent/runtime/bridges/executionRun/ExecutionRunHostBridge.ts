@@ -194,6 +194,7 @@ import {
   deleteRetainedExecutionRunHistory,
   notifyDetachedExecutionRunChanged,
   openFiniteReviewWork,
+  prepareMemberFiniteReviewWork,
   readPendingExecutionRunWorkerUpdates,
   retainExecutionRunWorkerUpdate,
   reconcileRetainedExecutionRunRecord,
@@ -2490,6 +2491,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     let toolNormalizationSource: ExecutionRunHostRuntime['toolNormalizationSource'];
     const run = opts.runId ? this.runs.get(opts.runId) : undefined;
     const cwd = opts.cwd ?? opts.start?.cwd ?? this.cwd;
+    const retainPreparedReviewWork = async (runId: string,
+      member?: ExecutionRunState['reviewWorkMember'], ready = true) => {
+      const current = this.runs.get(runId);
+      if (!current) throw new Error('Review Run disappeared before retaining its checkpoint.');
+      const checkpoint = { ...current, ...(member ? { reviewWorkMember: member } : {}),
+        ...(ready ? { reviewWorkPreparedCwd: cwd } : {}) };
+      this.runs.set(runId, checkpoint);
+      await this.enqueueMarkerWrite(runId, () => retainExecutionRunState(checkpoint));
+    };
     const runScope = run?.sessionId;
     const scope = (
       (typeof runScope === 'string' && runScope.trim().length > 0)
@@ -2798,13 +2808,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(finiteAccountUsage ? { finiteAccountUsage } : {}),
         ...(workflowUsageBound ? { workflowUsageBound: true as const } : {}),
         ...(run?.intent === 'review' && run.runClass === 'bounded' && run.requesterWorkAttributionV1
-          ? { openReviewWork: () => openFiniteReviewWork(run, cwd, async () => {
-            const current = this.runs.get(run.runId);
-            if (!current) throw new Error('Review Run disappeared before retaining its checkpoint.');
-            const checkpoint = { ...current, reviewWorkPreparedCwd: cwd };
-            this.runs.set(run.runId, checkpoint);
-            await this.enqueueMarkerWrite(run.runId, () => retainExecutionRunState(checkpoint));
-          }) } : {}),
+          ? {
+            openReviewWork: () => openFiniteReviewWork(run, cwd, () => retainPreparedReviewWork(run.runId)),
+            prepareMemberReviewWork: async (member: NonNullable<ExecutionRunState['reviewWorkMember']>) => {
+              const work = await prepareMemberFiniteReviewWork(run, cwd, member, () => retainPreparedReviewWork(run.runId, member));
+              try { await retainPreparedReviewWork(run.runId, member, false); }
+              catch (error) { await work.close(); throw error; }
+              return work;
+            },
+          } : {}),
       } : null,
       happyHomeDir: this.happyHomeDir,
       ...(opts.engineRegistry ? { engineRegistry: opts.engineRegistry } : {}),

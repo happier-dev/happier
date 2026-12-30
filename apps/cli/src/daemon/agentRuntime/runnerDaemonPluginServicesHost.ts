@@ -3154,7 +3154,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 }, preparationSignal);
                 if (!prepared) return result(operation, null);
                 return result(operation, { ...retainAuthorizedLaunch(invocation, prepared.launch),
-                    operation: Buffer.from(JSON.stringify(prepared.operation)) });
+                    memberIdentity: prepared.memberIdentity, operation: Buffer.from(JSON.stringify(prepared.operation)) });
             }
             case 'plugin_exec.launch.authorize_v1':
             case 'plugin_exec.resolved_agent_launch.authorize_v1': {

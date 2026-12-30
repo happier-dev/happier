@@ -51,6 +51,7 @@ import type {
 } from '@happier-dev/plugin-sdk/storage';
 import { parseHostEventPayloadV1 } from '@happier-dev/protocol/plugins/events/hostV1';
 import type { HostPluginServices } from '@/agent/runtime/state/currentSessionUiTypes';
+import { AgentIsolationMemberNativeIdentitySchema } from './agentRuntimeRunnerProtocol';
 import { bindMemberReviewLaunch, type PreparedMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
 import {
     bindPluginSessionsSubagentObservation,
@@ -3072,7 +3073,7 @@ export async function prepareRunnerDaemonPluginServices(
     });
     bindMemberReviewLaunch(exec, async (request, signal) => {
         const env = request.launch?.env;
-        const raw = await dispatch<{ operation: Uint8Array } | null>({
+        const raw = await dispatch<{ operation: Uint8Array; memberIdentity: unknown } | null>({
             kind: 'plugin_exec.member_review.prepare_v1', ...requestBase(),
             cwd: request.cwd, runnerAgentTarget: request.runnerAgentTarget,
             ...(env ? { env } : {}), ...readSessionEnvironmentKeys(env),
@@ -3081,9 +3082,9 @@ export async function prepareRunnerDaemonPluginServices(
         const launch = readAuthorizedExecLaunch(raw);
         try {
             const operation: PreparedMemberReviewLaunch['operation'] = JSON.parse(Buffer.from(raw.operation).toString('utf8'));
-            return { launch, operation };
+            return { launch, operation, memberIdentity: AgentIsolationMemberNativeIdentitySchema.parse(raw.memberIdentity) };
         } catch (error) {
-            await launch.release();
+            await Promise.resolve().then(() => launch.release()).catch(() => undefined);
             throw error;
         }
     });

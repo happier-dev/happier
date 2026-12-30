@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DaemonExecutionRunMarkerSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizePluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -139,6 +139,33 @@ describe('executionRunRegistry', () => {
       ...previous, runId: 'retry-review',
       intentInput: { ...previous.intentInput, reviewRound: { reviewId: 'review', roundOrdinal: 2 }, reviewRetryFromRunId: previous.runId },
     };
+    const memberHome = join(happyHomeDir, 'member');
+    const member = { requester, homeServerIdentityId: 'home', digest: 'binding', username: 'reviewer',
+      primaryGroup: 'reviewer', home: memberHome, workspaceRoot: memberHome, ownershipMarker: 'member',
+      agentUid: 1001, agentGid: 1001 };
+    const memberPrevious = { ...previous, runId: 'prior-member-review', reviewWorkPreparedCwd: happyHomeDir, reviewWorkMember: member };
+    await executionRunRegistry.retainExecutionRunState(memberPrevious, undefined, requester);
+    const prepareMember = (state: import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState,
+      checkpoint: () => Promise<void>) =>
+      executionRunRegistry.prepareMemberFiniteReviewWork(state, happyHomeDir, member, checkpoint);
+    const saved = await prepareMember(memberPrevious, async () => {});
+    expect(saved.work.phase).toBe('prepare');
+    expect(saved.work.directory.startsWith(memberHome + '/')).toBe(true);
+    expect(existsSync(saved.work.directory)).toBe(false);
+    await saved.close();
+    const mustContinue = { ...next, intentInput: { ...next.intentInput, reviewRoundSettlement: 'execution', reviewRetryFromRunId: memberPrevious.runId } };
+    await expect(prepareMember({
+      ...mustContinue, requesterWorkAttributionV1: { ...requester, accountId: 'other' },
+    }, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
+    const retryWithoutCheckpoint = await prepareMember(mustContinue, async () => {
+      throw new Error('Review checkpoint could not be written');
+    });
+    expect(retryWithoutCheckpoint.work).toMatchObject({ phase: 'continue', source: saved.work.directory });
+    expect(existsSync(retryWithoutCheckpoint.work.directory)).toBe(false);
+    await expect(retryWithoutCheckpoint.markPrepared()).rejects.toMatchObject({ code: 'review_work_unavailable' });
+    await retryWithoutCheckpoint.close();
+    expect((await executionRunRegistry.readRetainedExecutionRunRecord(memberPrevious.runId))?.state.reviewWorkPreparedCwd)
+      .toBe(happyHomeDir);
     const crossAccount = await executionRunRegistry.openFiniteReviewWork({
       ...next, runId: 'cross-account-review', requesterWorkAttributionV1: { ...requester, accountId: 'other' },
     }, happyHomeDir, async () => {});
@@ -199,6 +226,47 @@ describe('executionRunRegistry', () => {
 
     await executionRunRegistry.deleteRetainedExecutionRunHistory(next.runId);
     expect(existsSync(retry.directory)).toBe(false);
+
+    const expiredMember = { ...sibling, runId: 'expired-member-review' };
+    const privateWork = await prepareMember(expiredMember, async () => {});
+    mkdirSync(privateWork.work.directory, { recursive: true });
+    const checkpoint = { ...expiredMember, reviewWorkMember: member };
+    await executionRunRegistry.retainExecutionRunState(checkpoint, undefined, requester);
+    const removeMemberReviewWork = vi.fn<NonNullable<Parameters<typeof executionRunRegistry.gcExecutionRunMarkers>[0]['removeMemberReviewWork']>>()
+      .mockRejectedValueOnce(new Error('member unavailable')).mockResolvedValue(undefined);
+    const collect = () => executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
+      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false,
+      removeMemberReviewWork });
+    await collect();
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(expiredMember.runId)).not.toBeNull();
+    await collect();
+    expect(removeMemberReviewWork.mock.calls).toEqual([
+      [basename(dirname(privateWork.work.directory)), member],
+      [basename(dirname(privateWork.work.directory)), member],
+    ]);
+    expect(existsSync(privateWork.work.directory)).toBe(true);
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(expiredMember.runId)).toBeNull();
+
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const attached = { ...checkpoint, runId: 'attached-member-review', sessionId: 'session', retentionPolicy: 'resumable' as const,
+      executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-admission', binding: {
+        serverIdentityId: 'home', accountId: requester.accountId, custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: requester.machineId, installationId: requester.installationId,
+        actionId: 'review.start', requestId: 'fixture-request', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: requester.machineId },
+      } }),
+    };
+    await executionRunRegistry.retainExecutionRunState(attached, undefined, requester);
+    const removeAttachedWork = vi.fn<(key: string, identity: typeof member) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('member unavailable')).mockResolvedValue(undefined);
+    const deleteAttached = () => executionRunRegistry.deleteAttachedExecutionRunHistory(
+      { sessionId: attached.sessionId, homeId: 'home' }, removeAttachedWork,
+    );
+    await expect(deleteAttached()).rejects.toThrow('member unavailable');
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(attached.runId)).not.toBeNull();
+    await deleteAttached();
+    expect(removeAttachedWork).toHaveBeenLastCalledWith(createHash('sha256').update(JSON.stringify([attached.runId])).digest('hex'), member);
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(attached.runId)).toBeNull();
   });
 
   const originalHappyHomeDir = process.env.HAPPIER_HOME_DIR;

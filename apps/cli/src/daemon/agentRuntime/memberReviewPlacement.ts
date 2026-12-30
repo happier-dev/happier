@@ -31,7 +31,7 @@ export async function prepareMemberReviewLaunch(input: Readonly<{
     signal: AbortSignal;
     prepareNativeOperation?(): Promise<ExecutionRunNativeOperation | undefined>;
     readRegistration(): MemberReviewRegistration;
-    readManagedTool(registration: MemberReviewRegistration): Promise<ResolvedPluginExecutable>;
+    readManagedTool(registration: MemberReviewRegistration): Promise<ResolvedPluginExecutable | undefined>;
 }>): Promise<PreparedMemberReviewLaunch | undefined> {
     const { isolation, request, signal } = input;
     const requester = await resolveMemberReviewRequester(isolation, signal);
@@ -58,7 +58,7 @@ export async function prepareMemberReviewLaunch(input: Readonly<{
     const secretRedactionLease = createProviderRedactionLease({ values: Object.values(providerEnvironment).filter(Boolean) });
     const release = () => {
         secretRedactionLease.close();
-        try { tool.release?.(); }
+        try { tool?.release?.(); }
         catch { process.stderr.write('Review tool release failed.\n'); }
     };
     try {
@@ -74,8 +74,9 @@ export async function prepareMemberReviewLaunch(input: Readonly<{
             providerEnvironmentKeys: material.providerEnvironmentKeys, selectedMaterials: material.selectedMaterials,
         });
         return { launch: { ...launch, launcherCwd: process.cwd(), secretRedactionLease, release },
+            memberIdentity: member.memberIdentity,
             operation: { registration, runner, requesterAccountId: requester.requester.accountId,
-                managedTool: { command: tool.command, args: tool.args, ...(tool.env?.PATH ? { env: { PATH: tool.env.PATH } } : {}) },
+                ...(tool ? { managedTool: { command: tool.command, args: tool.args, ...(tool.env?.PATH ? { env: { PATH: tool.env.PATH } } : {}) } } : {}),
                 environmentKeys: Object.keys(environment) } };
     } catch (error) {
         release();

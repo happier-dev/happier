@@ -2130,7 +2130,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         'agent_isolation_unavailable', 'Current member launch material is unavailable');
                 }
                 const member = placement
-                    ? await openMemberReview(invocation.services.exec, request, signal) : undefined;
+                    ? await openMemberReview(invocation.services.exec, request, signal, params.options.start?.prepareMemberReviewWork, placement === true ? undefined : placement) : undefined;
                 opened = { kind: 'finite', runtime: member ?? await directExecutionRuns!.open(admittedRequest, invocation) };
             } else {
                 throw createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.');

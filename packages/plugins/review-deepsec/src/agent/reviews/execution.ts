@@ -315,8 +315,30 @@ function createOutput(params: Readonly<{
 }
 
 
+type CreateReview = Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>;
+
+function resolveReviewStart(request: CreateReview, agentId: string, signal: AbortSignal) {
+  const startInput = normalizeDeepSecStart({
+    intentInput: request.input.structuredInput ?? {},
+    fallbackInstructions: request.input.text,
+    profileId: `${request.profile.pluginId}/${request.profile.localId}`,
+    agentId,
+  });
+  const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
+  return { startInput, mode };
+}
+
+function needsDeepSecSavedReviewWork(request: CreateReview, agentId: string, signal: AbortSignal): boolean {
+  try {
+    return resolveReviewStart(request, agentId, signal).mode === 'repository_security_audit';
+  } catch (error) {
+    if (signal.aborted || !isPluginError(error)) throw error;
+    return false;
+  }
+}
+
 function createRuntime(
-  request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>,
+  request: CreateReview,
   context: AgentRuntimeContext,
 ): AgentExecutionRunRuntime {
   return createFiniteExecutionRunHostRuntime({
@@ -339,13 +361,7 @@ function createRuntime(
       if (context.services.availability('exec').status !== 'available') {
         throw new Error('DeepSec execution requires the host process service');
       }
-      const startInput = normalizeDeepSecStart({
-        intentInput: request.input.structuredInput ?? {},
-        fallbackInstructions: request.input.text,
-        profileId: `${request.profile.pluginId}/${request.profile.localId}`,
-        agentId: context.agent.id,
-      });
-      const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
+      const { startInput, mode } = resolveReviewStart(request, context.agent.id, signal);
       const selectedScope = startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
         || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
         ? await resolveSelectedScopePaths({ context, cwd: request.cwd, scope: startInput.scmScope, signal })
@@ -498,6 +514,7 @@ function findingCount(count: number): string {
 
 export function createDeepSecExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
   return Object.freeze({
+    memberProcess: Object.freeze({ needsSavedReviewWork: needsDeepSecSavedReviewWork }),
     readSavedReview(document: string) {
       const findings = normalizeDeepSecFindings(parseDeepSecExport(document));
       // The export lists findings and has no scan completion or coverage field.

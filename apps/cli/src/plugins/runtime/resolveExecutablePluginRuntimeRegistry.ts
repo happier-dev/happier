@@ -8046,8 +8046,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const agent = authoritativeContributes.agents.find(candidate =>
                     candidate.pluginId === input.pluginId && (candidate.identity?.localId ?? candidate.id) === input.localAgentId);
                 const dependency = agent && resolveAgentRuntimeManagedDependencyId(agent);
+                if (!dependency) return undefined;
                 try {
-                    if (dependency) return await resolveAgentPreflightManagedExecutable({ pluginId: input.pluginId,
+                    return await resolveAgentPreflightManagedExecutable({ pluginId: input.pluginId,
                         executable: { kind: 'managedDependency', id: dependency },
                         isCurrent: () => input.isCurrent() && isCurrentPluginOccurrence(input.pluginId, plugin.occurrenceId) });
                 } catch (error) {

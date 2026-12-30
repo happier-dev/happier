@@ -16,6 +16,7 @@ export type ExecutionRunBackendStartContext = Readonly<{
   admittedRequesterAccountId?: string;
   /** Host-only private custody for native finite Review work files. */
   openReviewWork?: Extract<import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest, { kind: 'create' }>['openReviewWork'];
+  prepareMemberReviewWork?: (member: import('@/daemon/agentIsolation/agentIsolationNativeIdentity').AgentIsolationMemberNativeIdentity) => Promise<import('@/daemon/executionRunRegistry').OpenedMemberFiniteReviewWork>;
   /** Host-admitted parent source for the first bounded side-question open. */
   sideQuestionNativeFork?: Readonly<{
     source: Extract<import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest, { kind: 'fork' }>['source'];

@@ -3098,6 +3098,10 @@ export async function startDaemon(
     }, externalActionAccountId ? { serverId: requesterRuntimeServerId, accountId: externalActionAccountId } : undefined);
 
     let recordingTransferLifecycle: import('@/machines/transfer/directTransferServerLifecycle').DirectTransferServerLifecycle | null = null;
+    const removeMemberReviewWork: import('./executionRunRegistry').RemoveMemberReviewWork = async (key, member) => {
+      const { expireMemberReviewWork } = await import('./agentRuntime/expireMemberReviewWork');
+      await expireMemberReviewWork(agentIsolation, key, member, homeTransportCancellation.signal);
+    };
     const { startDaemonSessionControlRuntime } = await import('./startup/startDaemonSessionControlRuntime');
     subscribeSessionHostHomeFeatures = (listener, retire) => {
       const signal = homeTransportCancellation.signal;
@@ -3197,6 +3201,7 @@ export async function startDaemon(
       materializeSessionProcessEnvironment,
       materializeMemberRunConnectedServices,
     } = await startDaemonSessionControlRuntime({
+      removeMemberReviewWork,
       ...(startupControl ? { startupControl } : {}),
       ...(startupSessionHosts ? { startupSessionHosts } : {}),
       observeGuardApprovalActivity: createLeftBehindApprovalActivityObserver({
@@ -4589,6 +4594,7 @@ export async function startDaemon(
       isShuttingDown: admissionDrain.isFinalShutdown,
       isQuiescing: admissionDrain.isPublicationQuiescing,
       bootstrapRuntime: machineBootstrapRuntime = createDaemonMachineBootstrapRuntime({
+        removeMemberReviewWork,
         predecessorDaemonPid: ownershipGate.predecessorPid,
         readStartingTrackedSessions: () => trackedSessionsByKey.values(),
         cleanupArchivedManagedCheckout,

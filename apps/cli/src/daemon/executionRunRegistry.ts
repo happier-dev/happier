@@ -34,6 +34,8 @@ import {
   writeProtectedLocalStateFileAtomic,
 } from '../utils/fs/protectedLocalState';
 import { isPidPresent } from '@happier-dev/cli-common/process';
+import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
+import { resolveMemberReviewWorkRoot } from '@/daemon/agentRuntime/memberReviewWorkPath';
 import { processGenerationProvesReuse, readCurrentProcessStartTimeMs, readProcessIdentityByPid } from './processIdentity';
 import {
   RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState, projectExecutionRunHostLoss,
@@ -1374,9 +1376,13 @@ export async function removeExecutionRunMarker(runId: string): Promise<void> {
 }
 
 /** The bridge admits deletion; this writer removes only Happier-owned history. */
-export async function deleteRetainedExecutionRunHistory(runId: string, pendingLocalIds: readonly string[] = []): Promise<void> {
+export async function deleteRetainedExecutionRunHistory(
+  runId: string,
+  pendingLocalIds: readonly string[] = [],
+  memberWork?: Readonly<{ member: AgentIsolationMemberNativeIdentity; remove?: RemoveMemberReviewWork }>,
+): Promise<void> {
   await serializeRetainedStateWrite(runId, async () => {
-    await rm(finiteReviewWorkRoot(runId), { recursive: true, force: true });
+    await removeFiniteReviewWorkRoot(runId, memberWork?.member, memberWork?.remove);
     await removeExecutionRunMarkerFiles(runId);
     for (const localId of pendingLocalIds) {
       try { await removeProtectedLocalStateFile(retainedExecutionRunWorkerUpdatePath(runId, localId)); }
@@ -1388,22 +1394,38 @@ export async function deleteRetainedExecutionRunHistory(runId: string, pendingLo
 }
 
 /** Consume Home's deletion after the Session runner has settled its Run writes. */
-export async function deleteAttachedExecutionRunHistory(scope: Readonly<{ sessionId: string; homeId: string }>): Promise<void> {
-  const pendingByRun = new Map<string, string[]>();
+export async function deleteAttachedExecutionRunHistory(
+  scope: Readonly<{ sessionId: string; homeId: string }>,
+  removeMemberReviewWork?: RemoveMemberReviewWork,
+): Promise<void> {
+  const pendingByRun = new Map<string, { pendingLocalIds: string[]; member?: AgentIsolationMemberNativeIdentity }>();
   for (const record of await readRetainedExecutionRunRecords()) {
     if (record.state.sessionId === scope.sessionId && record.sessionHomeId === scope.homeId) {
-      pendingByRun.set(record.state.runId, []);
+      pendingByRun.set(record.state.runId, { pendingLocalIds: [], member: record.state.reviewWorkMember });
     }
   }
   if (pendingByRun.size === 0) return;
 
   // An undelivered report can still contain the Run's answer. Its destination is gone.
   for (const update of await readPendingExecutionRunWorkerUpdates()) {
-    if (update.sessionId === scope.sessionId) pendingByRun.get(update.update.workerId)?.push(update.localId);
+    if (update.sessionId === scope.sessionId) pendingByRun.get(update.update.workerId)?.pendingLocalIds.push(update.localId);
   }
-  for (const [runId, pendingLocalIds] of pendingByRun) {
-    await deleteRetainedExecutionRunHistory(runId, pendingLocalIds);
+  for (const [runId, { pendingLocalIds, member }] of pendingByRun) {
+    await deleteRetainedExecutionRunHistory(runId, pendingLocalIds, member ? { member, remove: removeMemberReviewWork } : undefined);
   }
+}
+
+export type RemoveMemberReviewWork = (key: string, member: AgentIsolationMemberNativeIdentity) => Promise<void>;
+
+async function removeFiniteReviewWorkRoot(
+  runId: string, member: AgentIsolationMemberNativeIdentity | undefined, removeMemberReviewWork: RemoveMemberReviewWork | undefined,
+): Promise<void> {
+  if (!member) {
+    await rm(finiteReviewWorkRoot(runId), { recursive: true, force: true });
+    return;
+  }
+  if (!removeMemberReviewWork) throw new Error('Member Review work removal is unavailable');
+  await removeMemberReviewWork(digestEntryIdentity([runId]), member);
 }
 
 function finiteReviewWorkRoot(runId: string): string {
@@ -1441,6 +1463,71 @@ async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string,
   return previous;
 }
 
+async function releaseConsumedReviewWork(previous: RetainedExecutionRunRecord): Promise<void> {
+  if (previous.state.retentionPolicy !== 'ephemeral') return;
+  const { reviewWorkPreparedCwd: _consumed, ...state } = previous.state;
+  await writeRetainedExecutionRunRecord({ ...previous, state }).catch(error => {
+    logger.warn('[executionRunRegistry] Could not release consumed Review work', error);
+  });
+}
+
+function reviewWorkUnavailable(): PluginError {
+  return new PluginError({ code: 'review_work_unavailable', message: 'The Review Run could not open its saved work.' });
+}
+
+export type MemberFiniteReviewWork =
+  | Readonly<{ directory: string; phase: 'prepare' }>
+  | Readonly<{ directory: string; phase: 'continue'; source: string }>;
+
+export type OpenedMemberFiniteReviewWork = Readonly<{
+  work: MemberFiniteReviewWork;
+  markPrepared(): Promise<void>;
+  close(): Promise<void>;
+}>;
+
+/** Admit retry custody before launch. The member carries out the file effect. */
+export async function prepareMemberFiniteReviewWork(
+  run: ExecutionRunState, cwd: string, member: AgentIsolationMemberNativeIdentity, retainPreparedCheckpoint: () => Promise<void>,
+): Promise<OpenedMemberFiniteReviewWork> {
+  const directoryFor = (runId: string) => join(resolveMemberReviewWorkRoot(member.home, digestEntryIdentity([runId])), 'data');
+  const directory = directoryFor(run.runId);
+  const prepare: OpenedMemberFiniteReviewWork = { work: { directory, phase: 'prepare' }, async markPrepared() {
+    try { await retainPreparedCheckpoint(); }
+    catch { throw reviewWorkUnavailable(); }
+  }, async close() {} };
+  const { reviewRetryFromRunId: previousId, reviewRoundSettlement } = readRecord(run.intentInput);
+  if (typeof previousId !== 'string') return prepare;
+  if (previousId === run.runId) {
+    if (reviewRoundSettlement === 'execution') throw reviewWorkUnavailable();
+    return prepare;
+  }
+  const admission = Promise.withResolvers<OpenedMemberFiniteReviewWork>();
+  const notice = Promise.withResolvers<boolean>();
+  const settled = serializeRetainedStateWrite(previousId, async () => {
+    const previous = await findFiniteReviewRetrySource(run, cwd, previousId);
+    if (!previous || !isDeepStrictEqual(previous.state.reviewWorkMember, member)) {
+      if (reviewRoundSettlement === 'execution') throw reviewWorkUnavailable();
+      admission.resolve(prepare);
+      return;
+    }
+    admission.resolve({
+      work: { directory, phase: 'continue', source: directoryFor(previousId) },
+      async markPrepared() { notice.resolve(true); await settled; },
+      async close() { notice.resolve(false); await settled.catch(() => undefined); },
+    });
+    if (await notice.promise) {
+      await prepare.markPrepared();
+      await releaseConsumedReviewWork(previous);
+    }
+  }).catch(() => {
+    const error = reviewWorkUnavailable();
+    admission.reject(error);
+    throw error;
+  });
+  void settled.catch(() => undefined);
+  return await admission.promise;
+}
+
 /** Storage and retry eligibility for the existing finite Review Run. Vendor state stays opaque. */
 export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
   retainPreparedCheckpoint: () => Promise<void>): Promise<Readonly<{
@@ -1450,11 +1537,9 @@ export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
 }>> {
   const root = finiteReviewWorkRoot(run.runId);
   const directory = join(root, 'data');
-  const fail = () => new PluginError({ code: 'review_work_unavailable',
-    message: 'The Review Run could not open its saved work.' });
   const markPrepared = async () => {
     try { await retainPreparedCheckpoint(); }
-    catch { throw fail(); }
+    catch { throw reviewWorkUnavailable(); }
   };
   try {
     const input = readRecord(run.intentInput);
@@ -1463,30 +1548,25 @@ export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
       && await serializeRetainedStateWrite(previousId, async () => {
         const previous = await findFiniteReviewRetrySource(run, cwd, previousId);
         if (!previous) return false;
+        if (previous.state.reviewWorkMember) throw reviewWorkUnavailable();
         const source = join(finiteReviewWorkRoot(previousId), 'data');
         await verifyProtectedLocalStatePath(source, 'directory');
         await ensureProtectedLocalStateDirectory(root);
         await cp(source, directory, { recursive: true, force: false, errorOnExist: true });
         await verifyProtectedLocalStatePath(directory, 'directory');
         await markPrepared();
-        if (previous.state.retentionPolicy === 'ephemeral') {
-          // The successor now owns a durable copy. Release the predecessor's saved-work hold.
-          const { reviewWorkPreparedCwd: _consumed, ...state } = previous.state;
-          await writeRetainedExecutionRunRecord({ ...previous, state }).catch(error => {
-            logger.warn('[executionRunRegistry] Could not release consumed Review work', error);
-          });
-        }
+        await releaseConsumedReviewWork(previous);
         return true;
       });
     if (copied) return { directory, phase: 'continue', markPrepared };
-    if (typeof previousId === 'string' && input.reviewRoundSettlement === 'execution') throw fail();
+    if (typeof previousId === 'string' && input.reviewRoundSettlement === 'execution') throw reviewWorkUnavailable();
     // Marker publication can create this owned directory before the first Review Run.
     await ensureProtectedLocalStateDirectory(resolveExecutionRunMarkerDir(), { authority: 'owned' });
     await ensureProtectedLocalStateDirectory(root);
     await ensureProtectedLocalStateDirectory(directory);
     return { directory, phase: 'prepare', markPrepared };
   } catch {
-    throw fail();
+    throw reviewWorkUnavailable();
   }
 }
 
@@ -1684,6 +1764,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
   /** How long the marker of an ended Run that is kept stays, so that lists still name it. Same as above when left out. */
   keptRunMarkerTtlMs?: number;
   expiredEphemeralRunsOnly?: boolean;
+  removeMemberReviewWork?: RemoveMemberReviewWork;
   sessionRequestCredentials?: StoredCredentials;
   isPidAlive: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess: (pid: number) => boolean | Promise<boolean>;
@@ -1860,9 +1941,9 @@ export async function gcExecutionRunMarkers(params: Readonly<{
         && !readRetryableSavedReviewWorkCwd(current.state)) {
         if (current.state.intent === 'review' && current.state.runClass === 'bounded') {
           try {
-            await rm(finiteReviewWorkRoot(run.runId), { recursive: true, force: true });
-          } catch (error) {
-            logger.debug('[executionRunRegistry] Failed to remove expired Review work', error);
+            await removeFiniteReviewWorkRoot(run.runId, current.state.reviewWorkMember, params.removeMemberReviewWork);
+          } catch {
+            logger.debug('[executionRunRegistry] Failed to remove expired Review work', { runId: run.runId });
             return; // Keep the record so the next sweep can retry the cleanup.
           }
         }

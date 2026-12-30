@@ -387,6 +387,8 @@ export type ExecutionRunState = Readonly<{
   status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timeout';
   /** Private checkpoint binding recorded by the finite Review Run owner after preparation. */
   reviewWorkPreparedCwd?: string;
+  /** Native custody of private Review work, retained even after a successor consumes it. */
+  reviewWorkMember?: import('@/daemon/agentIsolation/agentIsolationNativeIdentity').AgentIsolationMemberNativeIdentity;
   /** Host-observed native transcript identity; private and independent of a resume handle. */
   ownedVendorSessionId?: string;
   /** Original terminal fact, retained independently of optional parent-report ACK. */
