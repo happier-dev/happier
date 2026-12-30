@@ -19,7 +19,7 @@ afterEach(() => { env.restore(); reloadConfiguration(); });
 
 it.each([
   { files: 'unverified', text: 'The Home gateway refused the connection (HTTP 400)' },
-  { files: 'gone', text: 'The configured Home certificate or private key file is missing.' },
+  { files: 'gone', text: 'none is set up, or its file is missing.' },
   { files: 'dropped', text: 'The Home gateway closed the connection' },
   { files: 'accepted', text: 'The Home gateway refused the connection (HTTP 400)' },
   { files: 'marked', text: "Couldn't check your plugins with your Home." },

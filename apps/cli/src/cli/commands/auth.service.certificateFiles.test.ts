@@ -366,7 +366,7 @@ it('uses saved files for Account Service sign-in after the active Home is remove
 }, 60_000);
 
 it.each([
-  ['missing', /certificate or private key file is missing/u],
+  ['missing', /none is set up, or its file is missing/u],
   ['expired', /certificate chain is outside its validity period/u],
   ['unreadable', /certificate or private key cannot be read/u],
   ['untrusted', /gateway (refused the configured client certificate|closed the connection)/u],
@@ -447,7 +447,7 @@ it.each(['/v1/features', '/v1/auth/entry'] as const)('shows a missing certificat
     await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => true, promptInput: async () => 'x' });
     expect(calls.map(call => call.path).at(-1)).toBe(removeAfter);
     expect(tlsFailures()).toBe(0);
-    expect(output.mock.calls.flat().join('\n')).toMatch(/certificate or private key file is missing/u);
+    expect(output.mock.calls.flat().join('\n')).toMatch(/none is set up, or its file is missing/u);
     expect(process.exitCode).toBe(1);
     const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
     const selected = await session.readSelection();
@@ -501,7 +501,7 @@ it('prints the selected service address before the certificate reason in status'
     await handleAuthServiceCommand(['status']);
     expect(output.mock.calls.map(([line]) => line)).toEqual([
       `Selected sign-in service: ${origin}`,
-      expect.stringMatching(/certificate or private key file is missing/u),
+      expect.stringMatching(/none is set up, or its file is missing/u),
     ]);
     expect(process.exitCode).toBe(1);
     expect(calls).toEqual([]);

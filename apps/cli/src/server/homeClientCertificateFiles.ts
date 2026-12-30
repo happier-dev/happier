@@ -17,7 +17,7 @@ export type HomeClientCertificateFiles = Readonly<{
 }>;
 
 const unavailableReasons = {
-  missing: 'The configured Home certificate or private key file is missing.',
+  missing: 'This Home needs a certificate, and this computer has none it can use: none is set up, or its file is missing.',
   unreadable: 'The configured Home certificate or private key cannot be read by this user.',
   invalid_chain: 'The configured Home certificate chain is invalid.',
   invalid_key: 'The configured Home private key cannot be used.',
@@ -41,7 +41,8 @@ export function describeHomeCertificateFailure(
 ): string {
   const message = formatHomeCertificateFailureReason(reason);
   if (serverId === undefined || reason === 'managed_identity_unavailable' || reason === 'handshake_closed') return message;
-  return `${message} Replace the certificate and key files, or choose others with `
+  const repair = reason === 'missing' ? 'Choose the certificate and key files with ' : 'Replace the certificate and key files, or choose others with ';
+  return `${message} ${repair}`
     + `\`${readCliToolName()} server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\``
     + (options?.restartServiceAfterChoosingFiles ? ' and then restart the service.' : '.');
 }

@@ -44,8 +44,8 @@ it.each([
   { name: 'TLS close with a certificate', state: { certificateReason: 'handshake_closed' }, reason: 'The Home gateway closed the connection before the Home answered.', remedy: 'ask whoever runs the gateway.' },
   { name: 'TLS close without a certificate', state: { waitingReason: 'home_unreachable' }, reason: 'Can’t reach this Home at its saved address.', remedy: 'This computer keeps trying and connects when the Home is back.' },
   { name: 'gateway rejection despite a configured certificate', state: { readinessRefusal: { status: 400, retryable: true } }, reason: 'The Home gateway refused the connection (HTTP 400)', remedy: 'Check this computer’s client certificate' },
-  { name: 'missing gateway certificate', state: { certificateReason: 'missing' }, reason: 'The configured Home certificate or private key file is missing.', remedy: 'happier server set --server-id' },
-  { name: 'missing file', state: { certificateReason: 'missing' }, reason: 'The configured Home certificate or private key file is missing.', remedy: 'happier server set --server-id' },
+  { name: 'missing gateway certificate', state: { certificateReason: 'missing' }, reason: 'This Home needs a certificate, and this computer has none it can use: none is set up, or its file is missing.', remedy: 'happier server set --server-id' },
+  { name: 'missing file', state: { certificateReason: 'missing' }, reason: 'This Home needs a certificate, and this computer has none it can use: none is set up, or its file is missing.', remedy: 'happier server set --server-id' },
   { name: 'expired certificate', state: { certificateReason: 'expired' }, reason: 'The configured Home certificate chain is outside its validity period.', remedy: 'happier server set --server-id' },
 ])('reports a saved Home $name while the daemon keeps retrying', async ({ name, state, reason, remedy }) => {
   const server = await createEphemeralTlsServerFixture();
