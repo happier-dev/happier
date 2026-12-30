@@ -201,7 +201,7 @@ async function finishHelper(execute: Execute, releasePath: string, sessionId: st
     { context: `the ${helper} helper completes`, timeoutMs: actionWaitMs });
 }
 
-it('keeps quiet stretches and admitted choices on an attached helper after ordinary Send', { timeout: 600_000 }, async () => {
+it('keeps quiet stretches and admitted choices on an attached helper after ordinary Send', async () => {
   let checkpoint = 'start the disposable Postgres Home';
   onTestFailed(() => { console.info(`Quiet helper checkpoint: ${checkpoint}`); });
   const testDir = run.testDir('attached-quiet-helper');
