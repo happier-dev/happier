@@ -1777,7 +1777,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const ask = taskReview?.ask;
   const hasAsk = ask !== undefined;
   const personHasTask = hasAsk && (ask.answer === undefined
-    || (ask.answer === 'taken' && taskReview?.state === 'started' && !startedTaskReadyForReview));
+    || (ask.answer === 'taken' && taskReview?.state === 'started' && startedTaskGroup !== 'ready_for_review'));
   const sourceInstanceId = selected?.sourceInstanceId;
   const taskTitle = snapshot?.title;
   const attachmentTitle = actionPresentation?.label;
