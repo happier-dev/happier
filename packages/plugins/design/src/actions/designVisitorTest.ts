@@ -1,4 +1,4 @@
-import { DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod/v4';

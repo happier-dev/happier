@@ -39,6 +39,7 @@ export { DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1 } from './machineRoles.js';
 export { DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from './deployment.js';
 export { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from './deployment.js';
 export { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from './deployment.js';
+export { DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1 } from './deployment.js';
 export { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from './deployment.js';
 export { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from './deployment.js';
 export { DISCUSSION_QUICK_REACTIONS } from './discussionContent.js';

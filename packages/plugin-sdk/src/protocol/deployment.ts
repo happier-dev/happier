@@ -1,6 +1,7 @@
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { CloudflareTunnelConnectorsPerMachineV1Schema } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
 export { DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
+export { DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { DeploymentDeploySemanticInputV1Schema, type DeploymentDeploySemanticInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentCorrelationV1Schema, type DeploymentCorrelationV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { EnvironmentVariableBindingV1Schema, type EnvironmentVariableBindingV1, DeploymentSecretBindingSourceV1Schema,

@@ -263,6 +263,7 @@ export {
     ProtocolDeploymentControllerAvailabilityV1Schema,
     DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE,
     ProtocolCloudflareTunnelConnectorsPerMachineV1Schema,
+    DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     areDeploymentSourceLabelsEqualV1,
     deploymentRevisionShortLabelV1,
