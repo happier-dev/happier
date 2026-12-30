@@ -92,6 +92,22 @@ describe('Returned results from the Artifact browser inventory', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('leaves a snapshot somebody posted out, unless the list asks for snapshots', async () => {
+        const serverId = storage.getState().settingsScope!.serverId;
+        const posted = { v: 1, at: 40, by: { kind: 'account', id: fixture.accountId, sessionId },
+            source: { itemId: 'kept-page', revision: '3' } } satisfies ArtifactReturnedV1;
+        fixture.inventory = [document(10, { returned: returnedToSession }), document(11, { returned: posted })];
+        const scope = { kind: 'session', serverId, sessionId } as const;
+        const hook = await renderHook(({ snapshots }: { snapshots?: true }) => useReturnedResults(scope, { enabled: true, snapshots }),
+            { initialProps: {} });
+        try {
+            await fixture.settleInventory();
+            expect(hook.getCurrent().rows.map(row => row.key)).toEqual([artifactId(10)]);
+            const all = await hook.rerender({ snapshots: true });
+            expect(all.rows.map(row => row.key)).toEqual([artifactId(11), artifactId(10)]);
+        } finally { await hook.unmount(); }
+    });
+
     it('starts no read while disabled, keeps held rows through a failed refresh, and releases inventory demand', async () => {
         const serverId = storage.getState().settingsScope!.serverId;
         fixture.inventory = [document(10, { projectKey, returned: returnedToSession })];

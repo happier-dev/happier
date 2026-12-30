@@ -33,21 +33,21 @@ export function readArtifactProvenanceFallback(artifact: Readonly<{ access?: str
 }
 
 /** The session and machine names a provenance names, from the store's narrow display projections. */
-function useProvenanceNames(provenance: Provenance, returned: ArtifactReturnedV1 | null): Readonly<{ sessionId: string | null; session: string; machine: string | null }> {
-    const sessionId = 'sessionId' in provenance ? provenance.sessionId : null;
+function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null): Readonly<{ sessionId: string | null; session: string; machine: string | null }> {
+    const sessionId = provenance === null ? returned?.by.sessionId ?? null : 'sessionId' in provenance ? provenance.sessionId : null;
     const source = useSessionDisplayNameSource(sessionId ?? '');
     const isSessionVisible = useSessionRecordingVisibility();
     const identityVisible = sessionId === null || isSessionVisible({ sessionId, serverId: source?.serverId });
-    const machineIds = React.useMemo(() => [provenance.machineId], [provenance.machineId]);
+    const machineId = provenance?.machineId ?? null;
+    const machineIds = React.useMemo(() => machineId === null ? [] : [machineId], [machineId]);
     const machines = useMachineDisplayNamesById(machineIds);
-    const fileName = provenance.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance.path;
     return {
         sessionId,
-        session: !identityVisible ? t('message.provenanceSession') : source ? getSessionName(source)
+        session: !identityVisible || (provenance === null && !source) ? t('message.provenanceSession') : source ? getSessionName(source)
             // What an agent gave back came from its work, not from the file it wrote.
             : returned ? t(returned.by.kind === 'workflow_run' ? 'artifacts.browser.provenance.workflowWork' : 'artifacts.browser.provenance.agentWork')
-                : t('artifacts.browser.provenance.fromFile', { name: fileName }),
-        machine: identityVisible ? machines[provenance.machineId] ?? null : null,
+                : t('artifacts.browser.provenance.fromFile', { name: provenance?.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance?.path ?? '' }),
+        machine: identityVisible && machineId !== null ? machines[machineId] ?? null : null,
     };
 }
 
@@ -65,11 +65,12 @@ export const ArtifactProvenanceLabel = React.memo(function ArtifactProvenanceLab
     serverId?: string | null;
     testID?: string;
 }>) {
-    if (props.provenance === null) return <ProvenanceText icon="user-circle" session={props.fallback} machine={null} presentation={props.presentation} testID={props.testID} />;
+    // A posted snapshot has no source file; it came from the conversation whose page it shows.
+    if (props.provenance === null && props.returned?.by.kind !== 'account') return <ProvenanceText icon="user-circle" session={props.fallback} machine={null} presentation={props.presentation} testID={props.testID} />;
     return <SourcedProvenance provenance={props.provenance} returned={props.returned ?? null} presentation={props.presentation} serverId={props.serverId} testID={props.testID} />;
 });
 
-function SourcedProvenance(props: Readonly<{ provenance: Provenance; returned: ArtifactReturnedV1 | null; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
+function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; returned: ArtifactReturnedV1 | null; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
     const names = useProvenanceNames(props.provenance, props.returned);
     const sessionId = names.sessionId;
     const router = useRouter();

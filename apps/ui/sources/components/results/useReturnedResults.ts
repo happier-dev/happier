@@ -40,9 +40,11 @@ function readReturned(header: Readonly<Record<string, unknown>>) {
 }
 
 /** A view of the current Account's admitted browser inventory. Disabled views still read held store rows. */
-export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuseCurrent }: Readonly<{
+export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuseCurrent, snapshots }: Readonly<{
     enabled: boolean;
     reuseCurrent?: true;
+    /** Also the snapshots people posted. Nobody gave those back, so only a list of everything asks for them. */
+    snapshots?: true;
 }>): Readonly<{
     rows: readonly ReturnedResultRow[];
     loaded: boolean;
@@ -78,7 +80,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
             const header = artifact.rawHeader;
             if (!header) continue;
             const returned = readReturned(header);
-            if (!returned) continue;
+            if (!returned || (returned.by.kind === 'account' && !snapshots)) continue;
             const artifactServerId = artifact.sourceServerId ?? inventoryServerId;
             if (project !== undefined) {
                 if (typeof header.projectKey !== 'string'
@@ -94,6 +96,6 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
         matching.sort((left, right) => right.returned.at - left.returned.at);
         previousRows.current = retainKeyedRows(previousRows.current, matching, row => row.key);
         return previousRows.current;
-    }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, serverId, sessionId, workspaceRefs]);
+    }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, serverId, sessionId, snapshots, workspaceRefs]);
     return { rows, loaded: inventoryServerId !== null && inventoryLoaded, failed: inventoryServerId !== null && inventory.failed, retry: inventory.retry };
 }

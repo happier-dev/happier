@@ -305,6 +305,18 @@ describe('/projects/results', () => {
         expect(listRequests()).toHaveLength(0);
     });
 
+    it.each([['desk', 1440], ['phone', 390]] as const)('lists a posted snapshot as a snapshot of its conversation, never as an agent\'s work (%s)', async (_, width) => {
+        fixture.inventory = [document(1, 'Sales board', { mime: 'text/html',
+            returned: { v: 1, at: 30, by: { kind: 'account', id: fixture.accountId, sessionId }, source: { itemId: 'kept-page', revision: '3' } } }, 1)];
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        const said = textOf(page.findHostByTestId(row(1))!);
+        expect(said).toContain('Sales board');
+        expect(said).toContain(t('sessionWork.allResults.snapshot'));
+        expect(page.findHostByTestId(`${row(1)}:by`)).not.toBeNull();
+        expect(said).not.toContain(t('artifacts.browser.provenance.agentWork'));
+    });
+
     it('closes a withdrawn result beside the table and leaves the other row', async () => {
         fixture.inventory = [document(1, 'Withdrawn return', { returned }, 1), document(2, 'Kept return')];
         const page = await openPage({ serverId: serverId(), sessionId });

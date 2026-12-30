@@ -67,7 +67,7 @@ export function AllResultsScreen(): React.ReactElement {
 
 function ScopedResults({ scope, purpose }: Readonly<{ scope: ReturnedResultsScope; purpose: string | null }>) {
     const focused = useIsFocused();
-    const { rows, loaded, failed, retry } = useReturnedResults(scope, { enabled: focused, reuseCurrent: true });
+    const { rows, loaded, failed, retry } = useReturnedResults(scope, { enabled: focused, reuseCurrent: true, snapshots: true });
     return <AllResults rows={rows} purpose={purpose} onRetry={retry}
         state={failed ? 'failed' : loaded ? 'ready' : 'reading'} />;
 }
@@ -168,7 +168,12 @@ export function AllResults(props: Readonly<{
 const keyOf = (row: ReturnedResultRow) => row.key;
 
 /** The same words and mark the small What came back gives it. */
-const present = ({ artifact }: ReturnedResultRow) => presentReturnedResult(readReturnedArtifactReference(artifact));
+const present = ({ artifact, returned }: ReturnedResultRow) => {
+    const said = presentReturnedResult(readReturnedArtifactReference(artifact));
+    return isSnapshot(returned) ? { ...said, fact: t('sessionWork.allResults.snapshot') } : said;
+};
+
+const isSnapshot = (returned: ReturnedResultRow['returned']) => returned.by.kind === 'account';
 
 const versionWords = (row: ReturnedResultRow) => t('artifacts.browser.history.version', { n: row.returnedVersion });
 
@@ -181,11 +186,11 @@ const changedWords = (row: ReturnedResultRow) => formatShortRelativeTime(row.art
 function CameFrom({ row }: Readonly<{ row: ReturnedResultRow }>) {
     const provenance = readArtifactProvenance(row.artifact);
     const fallback = readArtifactProvenanceFallback(row.artifact);
-    return provenance === null && fallback === null ? null
+    return !hasOrigin(row) ? null
         : <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} returned={row.returned} serverId={row.serverId} presentation="line" testID={`results:row:${row.key}:by`} />;
 }
 
-const hasOrigin = (row: ReturnedResultRow) => readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;
+const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;
 
 function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], phone: boolean): CollectionAnatomy<ReturnedResultRow> {
     const { theme } = useUnistyles();
@@ -195,7 +200,7 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], phone: boolean
         glyph: row => <Icon name={present(row).icon} size={phone ? ICON_SIZE.md : ICON_SIZE.sm} color={theme.colors.text.secondary} />,
         title: row => present(row).title,
         ...(phone ? { where: (row: ReturnedResultRow) => <View style={styles.facts}>
-            <Text variant="meta" style={styles.fact}>{[versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text>
+            <Text variant="meta" style={styles.fact}>{[isSnapshot(row.returned) ? present(row).fact : versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text>
             {hasOrigin(row) ? <Text variant="meta" style={styles.fact}>·</Text> : null}
             <CameFrom row={row} />
         </View> } : {

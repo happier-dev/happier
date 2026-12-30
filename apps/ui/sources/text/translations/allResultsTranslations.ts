@@ -5,6 +5,8 @@ type AllResultsCopy = Readonly<{
     inSession: string;
     search: string;
     result: string;
+    /** What a snapshot somebody posted of a live page is. */
+    snapshot: string;
     version: string;
     /** Beside the returned version, once a newer one was saved. */
     latest: (params: Readonly<{ n: number }>) => string;
@@ -27,6 +29,7 @@ export const allResultsTranslations = {
         inSession: 'What came back to this conversation.',
         search: 'Search results',
         result: 'Result',
+        snapshot: 'Snapshot',
         version: 'Version',
         latest: ({ n }) => `Latest: ${n}`,
         cameFrom: 'Came from',
@@ -46,6 +49,7 @@ export const allResultsTranslations = {
         inSession: 'Was in dieses Gespräch zurückkam.',
         search: 'Ergebnisse suchen',
         result: 'Ergebnis',
+        snapshot: 'Momentaufnahme',
         version: 'Version',
         latest: ({ n }) => `Neueste: ${n}`,
         cameFrom: 'Herkunft',
@@ -65,6 +69,7 @@ export const allResultsTranslations = {
         inSession: 'Lo que volvió a esta conversación.',
         search: 'Buscar resultados',
         result: 'Resultado',
+        snapshot: 'Instantánea',
         version: 'Versión',
         latest: ({ n }) => `Última: ${n}`,
         cameFrom: 'Procedencia',
@@ -84,6 +89,7 @@ export const allResultsTranslations = {
         inSession: 'Ce qui est revenu dans cette conversation.',
         search: 'Rechercher un résultat',
         result: 'Résultat',
+        snapshot: 'Instantané',
         version: 'Version',
         latest: ({ n }) => `Dernière : ${n}`,
         cameFrom: 'Origine',
@@ -103,6 +109,7 @@ export const allResultsTranslations = {
         inSession: 'Ciò che è tornato in questa conversazione.',
         search: 'Cerca risultati',
         result: 'Risultato',
+        snapshot: 'Istantanea',
         version: 'Versione',
         latest: ({ n }) => `Ultima: ${n}`,
         cameFrom: 'Provenienza',
@@ -122,6 +129,7 @@ export const allResultsTranslations = {
         inSession: 'O que voltou para esta conversa.',
         search: 'Procurar resultados',
         result: 'Resultado',
+        snapshot: 'Instantâneo',
         version: 'Versão',
         latest: ({ n }) => `Mais recente: ${n}`,
         cameFrom: 'Origem',
@@ -141,6 +149,7 @@ export const allResultsTranslations = {
         inSession: 'El que ha tornat a aquesta conversa.',
         search: 'Cerca resultats',
         result: 'Resultat',
+        snapshot: 'Instantània',
         version: 'Versió',
         latest: ({ n }) => `Darrera: ${n}`,
         cameFrom: 'Procedència',
@@ -160,6 +169,7 @@ export const allResultsTranslations = {
         inSession: 'Co wróciło do tej rozmowy.',
         search: 'Szukaj wyników',
         result: 'Wynik',
+        snapshot: 'Migawka',
         version: 'Wersja',
         latest: ({ n }) => `Najnowsza: ${n}`,
         cameFrom: 'Pochodzenie',
@@ -179,6 +189,7 @@ export const allResultsTranslations = {
         inSession: 'Что вернулось в этот разговор.',
         search: 'Поиск результатов',
         result: 'Результат',
+        snapshot: 'Снимок',
         version: 'Версия',
         latest: ({ n }) => `Последняя: ${n}`,
         cameFrom: 'Источник',
@@ -198,6 +209,7 @@ export const allResultsTranslations = {
         inSession: 'この会話に返されたもの。',
         search: '成果を検索',
         result: '成果',
+        snapshot: 'スナップショット',
         version: 'バージョン',
         latest: ({ n }) => `最新: ${n}`,
         cameFrom: '作成元',
@@ -217,6 +229,7 @@ export const allResultsTranslations = {
         inSession: '交回到此对话的内容。',
         search: '搜索成果',
         result: '成果',
+        snapshot: '快照',
         version: '版本',
         latest: ({ n }) => `最新：${n}`,
         cameFrom: '来源',
@@ -236,6 +249,7 @@ export const allResultsTranslations = {
         inSession: '交回到此對話的內容。',
         search: '搜尋成果',
         result: '成果',
+        snapshot: '快照',
         version: '版本',
         latest: ({ n }) => `最新：${n}`,
         cameFrom: '來源',
