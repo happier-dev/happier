@@ -563,7 +563,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         ...witness, credentials: input.credentials,
       })
     : await resolveExistingSessionAttachContext({
-        token: input.credentials.token, sessionId, credentials: input.credentials,
+        token: input.credentials.token, sessionId, credentials: input.credentials, signal,
         admittedE2ee: created.encryptionMode === 'e2ee',
       });
   const acceptedTeamModel = attach.ok ? attach.attachPayload.snapshot?.acceptedTeamCredentialBinding : null;

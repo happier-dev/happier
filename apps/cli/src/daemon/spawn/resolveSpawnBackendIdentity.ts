@@ -138,6 +138,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
   agentTarget: AgentExecutionTargetV1 | undefined;
   backendTarget: BackendTargetRefV2 | undefined;
   credentials: StoredCredentials | null;
+  signal?: AbortSignal;
   admittedExistingSessionDetail?: Parameters<typeof resolveExistingSessionAttachContext>[0]['rawSession'];
   admittedPendingSessionAttach?: SpawnSessionOptions['admittedPendingSessionAttach'];
 }>): Promise<ResolveSpawnBackendIdentitySuccess | ResolveSpawnBackendIdentityFailure> {
@@ -198,6 +199,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
       token: tokenForFetch,
       sessionId: normalizedExistingSessionId,
       credentials: effectiveCredentials,
+      signal: params.signal,
       admittedE2ee: params.sessionEncryptionMode === 'e2ee',
       ...(params.admittedExistingSessionDetail?.id === normalizedExistingSessionId
         ? { rawSession: params.admittedExistingSessionDetail } : {}),

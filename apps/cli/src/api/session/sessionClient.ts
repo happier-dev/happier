@@ -1,3 +1,4 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { isAxiosError } from 'axios';
 import { readSessionAccessGrants } from '@/api/sessionAccessGrantEnvelopeHost';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
@@ -900,6 +901,7 @@ export class ApiSessionClient extends EventEmitter {
     // Ordinary writes drain during connected close; terminal input custody
     // retires earlier, before that drain begins.
     private readonly socketAckAbortController = new AbortController();
+    private readonly sessionDetailReadAbortController = new AbortController();
     /** At a planned hand-over a silent Home must not hold up the save: rows stored on this computer are sent by the next host. */
     private readonly handoverSaveAbortController = new AbortController();
     private readonly disposeHandoverSave = onHostedSessionHandover(async () => {
@@ -3665,9 +3667,10 @@ export class ApiSessionClient extends EventEmitter {
         return this.metadataAuthorityKind;
     }
 
-    private syncSessionSnapshotFromServer(opts: { reason: SessionSnapshotRefreshReason }): Promise<boolean> {
+    private syncSessionSnapshotFromServer(opts: { reason: SessionSnapshotRefreshReason; waitForRateLimit?: AbortSignal }): Promise<boolean> {
         if (this.closed) return Promise.resolve(false);
-        if (this.snapshotSyncInFlight) {
+        const signal = opts.waitForRateLimit && AbortSignal.any([opts.waitForRateLimit, this.sessionDetailReadAbortController.signal]);
+        if (!signal && this.snapshotSyncInFlight) {
             if (opts.reason !== 'pending-retry') return this.snapshotSyncInFlight;
             // An existing read may have started before Home confirmed the choice and rearmed the input.
             const readAfterClaim = () => this.syncSessionSnapshotFromServer(opts);
@@ -3703,6 +3706,7 @@ export class ApiSessionClient extends EventEmitter {
                     currentMetadata: this.metadata,
                     currentAgentState: this.agentState,
                     sessionConnectionSupervisor: this.sessionConnectionSupervisor,
+                    waitForRateLimit: signal,
                     isClosed: () => this.closed,
                     setOrganizationSnapshot: (organization) => {
                         this.rolePromptOrganization = organization;
@@ -3761,6 +3765,7 @@ export class ApiSessionClient extends EventEmitter {
                     reason: opts.reason,
                 }));
             } catch (error) {
+                signal?.throwIfAborted();
                 logger.debug('[API] Failed to sync session snapshot from server', {
                     reason: opts.reason,
                     error: serializeAxiosErrorForLog(error),
@@ -3788,9 +3793,9 @@ export class ApiSessionClient extends EventEmitter {
                 this.snapshotSyncInFlight = null;
             }
         });
-        this.snapshotSyncInFlight = inFlight;
-
-        return this.snapshotSyncInFlight;
+        // Signalled startup readers use transport-level sharing for each GET.
+        if (!signal) this.snapshotSyncInFlight = inFlight;
+        return inFlight;
     }
 
     /**
@@ -3845,8 +3850,10 @@ export class ApiSessionClient extends EventEmitter {
 
     private async reconcileTurnStatusBeforePendingMaterializationIfNeeded(): Promise<boolean> {
         if (this.materializationRuntime.hasCurrentAppliedLocalTerminal()) return true;
-        if (this.materializationRuntime.shouldForceRefreshStaleBlockedTurnStatus()) {
-            await this.syncSessionSnapshotFromServer({ reason: 'explicit-drain' });
+        if (this.materializationRuntime.shouldForceRefreshStaleBlockedTurnStatus()
+            && await this.syncSessionSnapshotFromServer({ reason: 'explicit-drain' })) {
+            this.materializationRuntime.markTurnStatusRefreshPendingVersion();
+            return true;
         }
         if (!this.materializationRuntime.shouldRefreshTurnStatusBeforePendingMaterialization()) {
             return true;
@@ -3938,11 +3945,14 @@ export class ApiSessionClient extends EventEmitter {
      * Startup authority handoff uses this fail-closed surface after the publisher claim. Callers
      * must not substitute the cached `ensureMetadataSnapshot` or the best-effort refresh.
      */
-    async refreshSessionSnapshotFromServerRequired(opts?: { reason?: SessionSnapshotRefreshReason; afterCurrentRead?: boolean }): Promise<void> {
+    async refreshSessionSnapshotFromServerRequired(opts?: { reason?: SessionSnapshotRefreshReason; afterCurrentRead?: boolean; waitForRateLimit?: AbortSignal }): Promise<void> {
         // A caller acting on an already committed external intent cannot use
         // a response captured by an earlier read. After this barrier, the next
         // sync either starts a read or joins one started after this invocation.
-        if (opts?.afterCurrentRead && this.snapshotSyncInFlight) await this.snapshotSyncInFlight;
+        if (opts?.afterCurrentRead && this.snapshotSyncInFlight) {
+            const signal = opts.waitForRateLimit && AbortSignal.any([opts.waitForRateLimit, this.sessionDetailReadAbortController.signal]);
+            await raceWithAbort(this.snapshotSyncInFlight, signal);
+        }
         await this.interactionApi.refreshSessionSnapshotFromServerRequired(opts);
     }
 
@@ -4668,6 +4678,7 @@ export class ApiSessionClient extends EventEmitter {
 
     updateMetadataAsCurrentPublisher(
         handler: (metadata: Metadata) => Metadata,
+        signal?: AbortSignal,
     ): Promise<void> {
         // The current-publisher precondition is an owner tuple-write condition.
         // Refuse before the authority-check round trip rather than emitting it.
@@ -4676,23 +4687,36 @@ export class ApiSessionClient extends EventEmitter {
                 'Current-publisher Session metadata authority',
             ));
         }
-        return this.commitMetadataAsCurrentPublisher(handler, this.socketAckAbortController.signal);
+        const lifetime = this.sessionDetailReadAbortController.signal;
+        // Close retires reads that could wait. Lifecycle cleanup still publishes
+        // its final facts using one attempt on the write transport.
+        const readSignal = signal ? AbortSignal.any([signal, lifetime]) : lifetime.aborted ? undefined : lifetime;
+        return this.commitMetadataAsCurrentPublisher(handler, readSignal, signal !== undefined);
     }
 
     private async commitMetadataAsCurrentPublisher(
         handler: (metadata: Metadata) => Metadata,
-        signal: AbortSignal,
+        readSignal: AbortSignal | undefined,
+        waitForRateLimit: boolean,
     ): Promise<void> {
-        const queuedAt = performance.now();
+        const signal = readSignal ?? this.socketAckAbortController.signal;
+        signal.throwIfAborted();
         let admitted = this.admittedMetadataPublisher;
         // A new connection becomes current only after the saved changes were delivered, and those need
         // `metadataLock`. So wait for the connection first, and give the lock back when it is gone again.
         const contract = admitted && this.isCurrentPublisherClaimServerContract(admitted.contract)
             ? admitted.contract
             : await this.waitForPublisherClaimServerContract(signal);
+        const credentials = readSignal ? await this.traceMetadataTuplePhase('publisher_metadata', 'owner_credentials', () =>
+            this.readCurrentOwnerCredentials()) : null;
+        const snapshot = credentials?.token === this.token
+            ? await this.acquireMetadataTupleWriterSnapshot(credentials, 'publisher_metadata', readSignal, waitForRateLimit)
+            : undefined;
+        const queuedAt = performance.now();
         const written = await this.metadataLock.inLock(async () => {
             logger.infoFile('[API] Session tuple mutation phase', { operation: 'publisher_metadata', phase: 'lock_wait',
                 durationMs: Math.round(performance.now() - queuedAt) });
+            signal.throwIfAborted();
             if (!this.isCurrentPublisherClaimServerContract(contract)) return false;
             // The commit checks the admitted fence. Reconnect/startup owns a
             // new admission; each ordinary metadata write carries its proof.
@@ -4711,17 +4735,34 @@ export class ApiSessionClient extends EventEmitter {
                     },
                 );
             }
+            let writerSnapshot = snapshot;
+            if (snapshot && (
+                !this.isMetadataSnapshotCurrent(snapshot.initialSnapshot.metadataLayoutVersion, snapshot.initialSnapshot.metadataVersion)
+                || (this.metadataLayoutVersion === snapshot.initialSnapshot.metadataLayoutVersion
+                    && this.agentStateVersion > snapshot.initialSnapshot.agentStateVersion)
+            )) {
+                const current = this.appliedOwnerTuple;
+                // A stale tuple can return a no-op without hitting the Home CAS.
+                // Reuse the complete applied tuple, or prepare again outside the lock.
+                if (!current || !isDeepStrictEqual(current.basis, snapshot.basis)
+                    || current.snapshot.metadataLayoutVersion !== this.metadataLayoutVersion
+                    || current.snapshot.metadataVersion !== this.metadataVersion
+                    || current.snapshot.agentStateVersion !== this.agentStateVersion) return false;
+                writerSnapshot = { ...snapshot, basis: current.basis, initialSnapshot: current.snapshot,
+                    acceptedTeamCredentialBinding: this.acceptedTeamCredentialBindingSnapshot };
+            }
             await this.traceMetadataTuplePhase('publisher_metadata', 'locked_mutation', () =>
-                this.updateMetadataLocked(handler, publisherPrecondition));
+                this.updateMetadataLocked(handler, publisherPrecondition, undefined, writerSnapshot));
             return true;
         });
-        if (!written) await this.commitMetadataAsCurrentPublisher(handler, signal);
+        if (!written) await this.commitMetadataAsCurrentPublisher(handler, readSignal, waitForRateLimit);
     }
 
     private async updateMetadataLocked(
         handler: (metadata: Metadata, context?: SessionMetadataMutationContext) => Metadata,
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
+        publisherSnapshot?: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>>,
     ): Promise<void> {
         let goalChanged = false;
         let goalTransition: Readonly<{
@@ -4755,7 +4796,7 @@ export class ApiSessionClient extends EventEmitter {
                 updaterStack: new Error('Committed Goal updater').stack,
             } : undefined;
             return updated;
-        }, publisherPrecondition, expectedMetadataRevision);
+        }, publisherPrecondition, expectedMetadataRevision, publisherSnapshot);
         // Field names only (never values): attributes each committed tuple write to its producer.
         logger.infoFile('[API] Session metadata fields changed', {
             sessionId: this.sessionId, publisher: publisherPrecondition !== undefined, fields: changedFields,
@@ -4778,6 +4819,7 @@ export class ApiSessionClient extends EventEmitter {
         handler: (metadata: Metadata, context?: SessionMetadataMutationContext) => Metadata,
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
+        publisherSnapshot?: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>>,
     ): Promise<void> {
         if (this.transport.sessionDetailProof !== undefined && this.metadata) {
             // Only this runner holds the recap a moved Session started with, so what became of it stays here too.
@@ -4818,7 +4860,14 @@ export class ApiSessionClient extends EventEmitter {
         await this.withInFlightTupleCommit(async () => {
             const updated = await this.runSessionRequest(async () => {
                 const cryptoContext = this.getMetadataTupleCryptoContext();
-                const admission = await this.acquireMetadataTupleWriterSnapshot(credentials, operation);
+                let admission;
+                if (publisherSnapshot && isDeepStrictEqual(publisherSnapshot.credentials, credentials)) {
+                    this.committedOwnerTuple = null;
+                    this.committedLaunchTuple = undefined;
+                    admission = publisherSnapshot;
+                } else {
+                    admission = await this.acquireMetadataTupleWriterSnapshot(credentials, operation);
+                }
                 acquired = admission;
                 const { initialSnapshot, accountEncryptionCurrentness, acceptedTeamCredentialBinding } = admission;
                 return await this.traceMetadataTuplePhase(operation, 'tuple_commit', () => updateSessionMetadataEnvelopeTupleWithRetry({
@@ -4996,17 +5045,25 @@ export class ApiSessionClient extends EventEmitter {
     private async acquireMetadataTupleWriterSnapshot(
         credentials: StoredCredentials,
         operation: 'metadata' | 'publisher_metadata' | 'agent_state',
+        signal?: AbortSignal,
+        waitForRateLimit = false,
     ) {
         const { admittedSessionDataKey } = this.getMetadataTupleCryptoContext();
         // Reuse this writer's admitted tuple and encryption context. A changed
         // credential or applied version needs admission; CAS owns conflicts.
         const seed = this.committedOwnerTuple;
-        this.committedOwnerTuple = null;
+        if (!signal) this.committedOwnerTuple = null;
         const readSession = () => this.traceMetadataTuplePhase(operation, 'snapshot_read', () =>
             this.runSessionRequest(() => fetchSessionByIdCompat({
                 token: this.token,
                 sessionId: this.sessionId,
                 reason: 'waitForMetadataUpdate',
+                ...(signal ? {
+                    signal,
+                    supervisor: this.sessionConnectionSupervisor,
+                    ...(waitForRateLimit ? { waitForRateLimit: signal } : {}),
+                    publisherOutagePollIntervalMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs,
+                } : {}),
             })));
         const seedCurrent = seed !== null && isDeepStrictEqual(seed.credentials, credentials)
             && seed.snapshot.metadataLayoutVersion === this.metadataLayoutVersion
@@ -5017,7 +5074,7 @@ export class ApiSessionClient extends EventEmitter {
                 acceptedTeamCredentialBinding: seed.acceptedTeamCredentialBinding };
         }
         const launchTuple = this.committedLaunchTuple;
-        this.committedLaunchTuple = undefined;
+        if (!signal) this.committedLaunchTuple = undefined;
         // Plugin launch omits the stored sign-in's refresh credential. Compare
         // every other field exactly and never extend this to private custody.
         const launched = this.ownerCredentials;
@@ -5041,12 +5098,11 @@ export class ApiSessionClient extends EventEmitter {
                 acceptedTeamCredentialBinding: this.acceptedTeamCredentialBindingSnapshot,
             };
         }
-        const [accountEncryptionCurrentness, readRawSession] = await Promise.all([
+        const [accountEncryptionCurrentness, rawSession] = await Promise.all([
             this.traceMetadataTuplePhase(operation, 'account_currentness', () =>
                 this.runSessionRequest(() => this.getAccountEncryptionCurrentness())),
             readSession(),
         ]);
-        const rawSession = readRawSession;
         if (!rawSession) {
             throw Object.assign(new Error('Session not found'), {
                 code: 'session_not_found' as const,
@@ -6856,6 +6912,7 @@ export class ApiSessionClient extends EventEmitter {
 
     /** Begin close-time write retirement before host lifecycle projections drain. */
     prepareForClose(): void {
+        this.sessionDetailReadAbortController.abort();
         this.retireUndispatchedProviderInput();
         this.terminalPendingSettlementOperationAbortController.abort();
         this.socket?.off('disconnect', this.cancelDisconnectedCloseWrites);

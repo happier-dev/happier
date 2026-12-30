@@ -82,6 +82,7 @@ import { accountRoutes } from '../../../../server/sources/app/api/routes/account
 import { registerSessionPatchRoute } from '../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionCreateOrLoadRoute } from '../../../../server/sources/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerSessionLookupByTagsRoute } from '../../../../server/sources/app/api/routes/session/registerSessionLookupByTagsRoute';
+import { enableApiRateLimits } from '../../../../server/sources/app/api/utils/apiRateLimitPolicy';
 import { registerSessionListingRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionOrganizationRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionOrganizationRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
@@ -114,8 +115,9 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
     const harness = await createLightSqliteHarness({
         tempDirPrefix: 'happier-protected-first-input-', initAuth: true, initEncrypt: artifactPublication,
     });
+    let detailHome: ReturnType<typeof createAuthenticatedTestApp> | undefined;
     return {
-        close: () => harness.close(),
+        async close() { await detailHome?.close(); await harness.close(); },
         async createSession(text: string, options: Readonly<{
             enqueueImmediately?: boolean;
             enqueueViaAccountHttp?: boolean;
@@ -128,6 +130,8 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             encrypted?: boolean;
             loopbackHomeUrl?: string;
             metadata?: Partial<Metadata>;
+            detailRateLimit?: Readonly<{ max: number; window: string }>;
+            samePlainHome?: Readonly<{ accountId: string; machineId: string }>;
             start?: ProtectedSessionStart;
         }> = {}) {
             harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
@@ -139,8 +143,13 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(encryption.secret)).publicKey,
                 tweetnacl.sign.keyPair.fromSeed(encryption.secret),
             ) : createSignedAccountContentBinding();
-            const account = await db.account.create({ data: { ...enrollment, encryptionMode: encryption ? 'e2ee' : 'plain' } });
-            const machineId = randomUUID();
+            if (options.samePlainHome && (encryption || options.pairedTerminal || options.start)) {
+                throw new Error('A shared fixture identity needs a plain Account and ordinary Machine');
+            }
+            const account = options.samePlainHome
+                ? { id: options.samePlainHome.accountId }
+                : await db.account.create({ data: { ...enrollment, encryptionMode: encryption ? 'e2ee' : 'plain' } });
+            const machineId = options.samePlainHome?.machineId ?? randomUUID();
             let token = `header.${Buffer.from(JSON.stringify({ sub: account.id })).toString('base64url')}.signature`;
             let terminalBinding: { signInId: string; installationId: string; homeId: string } | undefined;
             if (options.pairedTerminal) {
@@ -150,13 +159,13 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 const signInId = (await auth.verifyToken(token))?.signIn?.id;
                 if (!signInId) throw new Error('Expected a signed-in terminal token');
                 terminalBinding = { signInId, installationId: `inst-${machineId}`, homeId: await getOrCreateServerIdentityId() };
-            } else if (options.encrypted) {
+            } else if (options.encrypted || options.detailRateLimit) {
                 token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
             }
             const machineCredentials: StoredCredentials = { token, encryption, credentialProvenance: 'stored_session' };
             const machineCodec = encryption ? createMachineContentCodec({ encryptionMode: 'e2ee',
                 encryptionKey: encryption.secret, encryptionVariant: 'legacy' }) : null;
-            await db.machine.create({ data: { id: machineId, accountId: account.id,
+            if (!options.samePlainHome) await db.machine.create({ data: { id: machineId, accountId: account.id,
                 metadata: machineCodec?.encodeStored({}) ?? (terminalBinding ? encodePlainMachineStoredContent({}) : '{}'),
                 ...(terminalBinding ? { signInId: terminalBinding.signInId, installationId: terminalBinding.installationId,
                     installationPublicKey: randomBytes(32), dataEncryptionKey: encryption ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -447,8 +456,17 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     pendingCount: state.pendingCount, pendingBlockedCount: state.pendingBlockedCount }, state.seq, randomUUID()));
             };
             const loopbackGet = axios.get;
-            const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+            const restoreHttp = options.samePlainHome ? () => {} : installEmptyProjectAccountRowsHttpBoundary();
             const realAuthentication = Boolean(terminalBinding || options.encrypted);
+            if (options.detailRateLimit && !detailHome) {
+                vi.stubEnv('HAPPIER_API_RATE_LIMITS_ENABLED', 'true');
+                vi.stubEnv('HAPPIER_SESSION_DETAIL_RATE_LIMIT_MAX', String(options.detailRateLimit.max));
+                vi.stubEnv('HAPPIER_SESSION_DETAIL_RATE_LIMIT_WINDOW', options.detailRateLimit.window);
+                detailHome = createAuthenticatedTestApp({ authentication: 'real' });
+                await enableApiRateLimits(detailHome, process.env);
+                registerSessionListingRoutes(detailHome);
+                await detailHome.ready();
+            }
             const pendingApp = createAuthenticatedTestApp(realAuthentication ? { authentication: 'real' } : {});
             const authHeaders = realAuthentication ? { authorization: `Bearer ${token}` } : { 'x-test-user-id': account.id };
             sessionPendingRoutes(pendingApp);
@@ -460,7 +478,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             if (encryption) registerSessionListingRoutes(pendingApp);
             await pendingApp.ready();
             const isRunPendingPath = (path: string) => path.startsWith(`/v2/sessions/${sessionId}/execution-runs/`) && path.endsWith('/pending');
-            const priorPatch = axios.patch;
+            const priorPatch = vi.isMockFunction(axios.patch) ? axios.patch.getMockImplementation()! : axios.patch;
             const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, payload, ...args) => {
                 const pathname = new URL(String(url)).pathname;
                 if (pathname === `/v2/sessions/${sessionId}`) {
@@ -516,6 +534,13 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
                     expect(response.statusCode, response.body).toBe(200);
                     return { status: response.statusCode, data: response.json() };
+                }
+                if (options.detailRateLimit && pathname === `/v2/sessions/${sessionId}`) {
+                    const response = await detailHome!.inject({ method: 'GET', url: pathname + search, headers: {
+                        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                        authorization: String(args[0]?.headers?.Authorization),
+                    } });
+                    return { status: response.statusCode, data: response.json(), headers: response.headers };
                 }
                 if (encryption && pathname === `/v2/sessions/${sessionId}`) {
                     const response = await pendingApp.inject({ method: 'GET', url: pathname,
@@ -662,14 +687,16 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     if (captured.status !== 'captured') throw new Error('Expected the current Stop target');
                     expect(await presence.finalizeExplicitMachineStop({ target: captured.target })).toMatchObject({ status: 'closed' });
                 },
-                async withdrawFirstInput(reason: import('@happier-dev/protocol/sessions/control/pendingWithdrawV1').SessionPendingWithdrawReasonV1) {
+                async withdrawFirstInput(reason?: import('@happier-dev/protocol/sessions/control/pendingWithdrawV1').SessionPendingWithdrawReasonV1) {
                     const response = await injectJson(pendingApp, { method: 'POST',
                         url: `/v2/sessions/${sessionId}/pending/${localId}/withdraw`, headers: authHeaders, payload: { reason } });
                     expect(response.statusCode, response.body).toBe(200);
+                    await publishPendingChanged();
                     return response.json();
                 },
                 async retryFirstInput() {
                     await setRequestedAction(localId, 'enqueue');
+                    await publishPendingChanged();
                 },
                 async enqueueFirstInput() {
                     await enqueue();

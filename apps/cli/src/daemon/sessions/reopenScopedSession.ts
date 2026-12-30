@@ -35,6 +35,7 @@ type ScopedSessionHost = Readonly<{
   serverId: string;
   machineId: string;
   serverHttpBaseUrl: string;
+  signal?: AbortSignal;
 }>;
 type ScopedReopenHost = ScopedSessionHost & Readonly<{
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
@@ -176,9 +177,10 @@ async function reportFailedStart(host: ScopedSessionHost, authority: ScopedSessi
  * Reads the Session from the Home as this Machine's own. Without access nothing runs, but the owner can let the person
  * in again, so only a Session that is gone or moved to another computer is forgotten. Null for that one.
  */
-export async function readScopedSessionHere(host: Pick<ScopedSessionHost, 'token'>, { sessionId }: Pick<StoppedScopedSession, 'sessionId'>, detailProof: DetailProof) {
+export async function readScopedSessionHere(host: Pick<ScopedSessionHost, 'token' | 'signal'>, { sessionId }: Pick<StoppedScopedSession, 'sessionId'>, detailProof: DetailProof, waitForRateLimit?: AbortSignal) {
   const detail = await fetchRestrictedSessionAttachDetail({ token: host.token, sessionId,
-    reason: 'manual-recovery', resolveAuthorizationHeaders: detailProof }).catch((error: unknown) => {
+    reason: 'manual-recovery', resolveAuthorizationHeaders: detailProof,
+    signal: host.signal, waitForRateLimit }).catch((error: unknown) => {
     if (readHomeRefusalCode(error) === 'credential_scope_denied') return 'no_access' as const;
     throw error;
   });
@@ -189,7 +191,7 @@ export async function readScopedSessionHere(host: Pick<ScopedSessionHost, 'token
 /** Reads the admitted start, or the input covered by this recovery trigger. */
 async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScopedSession, detailProof: DetailProof,
   untaken?: Readonly<{ authority: ScopedSessionAuthority; scope: UntakenMessageScope }>): Promise<ReopenInput | null> {
-  const detail = await readScopedSessionHere(host, stopped, detailProof);
+  const detail = await readScopedSessionHere(host, stopped, detailProof, host.signal);
   if (!detail || detail === 'no_access') return null;
   const waiting = detail.session.pendingActivationAuthorization;
   const { machineId, installationId } = stopped.scopedSessionRequester.attribution;
@@ -299,7 +301,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt,
       localPersonStopAt: stopped.personStoppedAt, requester, followedApprovalProfile,
       readMachineRole: async () => {
-        const detail = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => readScopedSessionHere(host, stopped, detailProof));
+        const detail = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => readScopedSessionHere(host, stopped, detailProof, host.signal));
         return detail && detail !== 'no_access' ? detail.machineRole : undefined;
       } },
     spawnActionContext: { externalActionExecutionAuthorization: authorization,

@@ -1,6 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+
+import { classifyServerEndpointError, type ServerEndpointErrorClassification } from '@/api/client/classifyServerEndpointError';
 
 export type HomeOperationRetry = Readonly<{
   deadlineMs: number;
@@ -19,7 +21,9 @@ export function isRetryableHomeOperationError(error: unknown): boolean {
 
 /** Only repeatable Home work belongs here; never replay a one-shot claim or native effect. */
 export async function retryHomeOperation<T>(
-  lifetime: HomeOperationRetry | Readonly<{ deadlineMs?: never; signal: AbortSignal; pollIntervalMs?: number }>,
+  lifetime: (HomeOperationRetry | Readonly<{ deadlineMs?: number; signal: AbortSignal; pollIntervalMs?: number }>) & Readonly<{
+    shouldRetry?: (failure: ServerEndpointErrorClassification) => boolean;
+  }>,
   operation: () => Promise<T>,
 ): Promise<T> {
   while (true) {
@@ -31,13 +35,21 @@ export async function retryHomeOperation<T>(
       const failure = classifyServerEndpointError(error);
       // Callers without a polling cadence only follow an explicit Home rate-limit delay.
       if (lifetime.pollIntervalMs === undefined && failure.kind !== 'rate_limited') throw error;
-      if (!failure.retryable || failure.kind === 'generation_conflict') throw error;
+      if (!failure.retryable || failure.kind === 'generation_conflict' || lifetime.shouldRetry?.(failure) === false) throw error;
       const remainingMs = lifetime.deadlineMs === undefined ? undefined : lifetime.deadlineMs - Date.now();
       if (remainingMs !== undefined && remainingMs <= 0) throw error;
       const retryDelayMs = failure.retryAfterMs ?? lifetime.pollIntervalMs;
       if (retryDelayMs === undefined) throw error;
-      await delay(remainingMs === undefined ? retryDelayMs : Math.min(retryDelayMs, remainingMs), undefined,
-        { signal: lifetime.signal });
+      const waitMs = failure.kind === 'rate_limited' && failure.retryAfterMs !== undefined
+        ? retryDelayMs + Math.floor(retryDelayMs * DEFAULT_MANAGED_CONNECTION_POLICY.jitterRatio * Math.random())
+        : retryDelayMs;
+      try {
+        await delay(remainingMs === undefined ? waitMs : Math.min(waitMs, remainingMs), undefined,
+          { signal: lifetime.signal });
+      } catch (waitError) {
+        lifetime.signal?.throwIfAborted();
+        throw waitError;
+      }
       lifetime.signal?.throwIfAborted();
       // Preserve the last Home failure when its existing lifetime runs out.
       if (lifetime.deadlineMs !== undefined && Date.now() >= lifetime.deadlineMs) throw error;

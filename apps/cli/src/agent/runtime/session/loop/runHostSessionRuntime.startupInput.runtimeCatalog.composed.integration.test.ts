@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
@@ -43,7 +44,8 @@ it.each([
     // The person has to change something first, so the message is refused for that reason.
     { attached: true, blank: false, code: 'agent_tool_list_unsupported' },
     { attached: true, blank: false, code: sharedReconnect },
-    { attached: true, blank: false, code: 'provider_endpoint_unreachable', observeFreshOpen: true },
+    { attached: true, blank: false, code: 'provider_endpoint_unreachable', observeFreshOpen: 'retry' },
+    { attached: true, blank: false, code: 'provider_endpoint_unreachable', observeFreshOpen: 'dismiss' },
     { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'first-send' },
     { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'already-pending' },
 ])('preserves custody after native-open failure (attached=$attached, blank=$blank, code=$code, openCode=$openCode, observeFreshOpen=$observeFreshOpen)', async ({ attached, blank, code = 'agent_startup_rpc_rejected', openCode, observeFreshOpen }) => {
@@ -202,6 +204,36 @@ it.each([
                 deliveryBlockedReason: code === 'agent_tool_list_unsupported' ? 'provider_rejected_before_acceptance' : 'provider_unavailable_before_acceptance',
                 content: { t: 'plain', v: { content: { type: 'text', text } } } }]);
         }, { timeout: 10_000 });
+        if (observeFreshOpen) {
+            const second = await fixture.enqueueOwnerInput('B');
+            const third = await fixture.enqueueOwnerInput('C');
+            await fixture.restartPublisher({ retireBeforeDispatch: true });
+            expect(await fixture.client.materializeNextPendingMessageSafely()).toMatchObject({ type: 'no_pending' });
+            expect((await fixture.readPending()).find(row => row.localId === fixture.localId))
+                .toMatchObject({ deliveryState: 'blocked', deliveryFailure: { code } });
+            const dispatched: string[] = [];
+            const replacement = await startAnsweringRunner(fixture, { onInput: ids => dispatched.push(...ids) });
+            try {
+                await Promise.race([
+                    replacement.opened,
+                    replacement.outcome.then(error => { throw error ?? new Error('Replacement exited before opening'); }),
+                ]);
+                expect(dispatched).toEqual([]);
+                if (observeFreshOpen === 'dismiss') {
+                    // A definite refusal uses the existing Remove action.
+                    expect(await fixture.withdrawFirstInput()).toMatchObject({ ok: true, outcome: 'removed' });
+                } else await fixture.retryFirstInput();
+                const expected = observeFreshOpen === 'dismiss' ? [second, third] : [fixture.localId, second, third];
+                await vi.waitFor(async () => {
+                    expect(dispatched).toEqual(expected);
+                    expect(await fixture.readPending()).toEqual([]);
+                }, { timeout: 5000 });
+            } finally {
+                await replacement.stop();
+                await replacement.outcome;
+            }
+            return;
+        }
         await fixture.retryFirstInput();
         expect(await fixture.readPending()).toMatchObject([{ localId: fixture.localId, status: 'queued',
             requestedAction: { v: 1, kind: 'enqueue' }, deliveryState: null, deliveryBlockedReason: null,
@@ -368,3 +400,211 @@ it('delivers the first Pending input on the newer native choice in order after t
         await fixture.close();
     }
 }, 30_000);
+
+const agentId = 'acme-startup-detail';
+const answer = 'Answered once';
+const modelSelection = { v: 2, updatedAt: 1, ref: {
+    source: 'native', agentTargetKey: `backend:${agentId}`, modelId: 'native',
+} } as const;
+
+async function startAnsweringRunner(
+    fixture: Awaited<ReturnType<typeof home.createSession>>,
+    { onInput }: { onInput: (ids: readonly string[]) => void },
+) {
+    const opened = createDeferred<void>();
+    let stop: (() => Promise<void>) | undefined;
+    const credentials = { token: fixture.token, encryption: null };
+    const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+        scopeKey: resolveAccountSettingsScopeKey(credentials), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+        promptLibraryCatalog: { status: 'ready' as const, rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
+            record: emptyPromptLibraryRecordV1(key) })), tombstones: [], diagnostics: [] } };
+    setActiveAccountSettingsSnapshot(snapshot);
+    const pluginRuntime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+        contributes: createResolvedContributionRegistry({}), pluginIds: [],
+        scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() },
+    } });
+    onTestFinished(() => pluginRuntime.dispose());
+    const plan = await createNativeAgentRuntimeSessionPlan({
+        ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
+        sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path, startedBy: 'daemon',
+            backendTarget: { kind: 'backend', backendId: agentId }, existingSessionId: fixture.sessionId, modelSelection }),
+        runtime: { sessions: { async open(request, context) {
+            const models = context.session.services.models.bind({
+                read: () => ({ currentModelId: 'native', models: [{ id: 'native', name: 'Native' }] }),
+                subscribe: () => ({ dispose() {} }),
+            });
+            let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+            let sequence = 0;
+            const emit = (event: Record<string, unknown>) => listener?.({
+                sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence, ...event,
+            } as AgentSessionRuntimeEvent);
+            opened.resolve();
+            return {
+                async send(message) {
+                    if (message.delivery.kind !== 'newTurn') throw new Error('Expected the first native turn');
+                    onInput(message.inputIds);
+                    const { turnId } = message.delivery;
+                    emit({ kind: 'input-accepted', inputIds: message.inputIds, delivery: message.delivery });
+                    emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+                    emit({ kind: 'transcript-message-committed', turnId, messageId: turnId, role: 'assistant', text: answer });
+                    queueMicrotask(() => emit({ kind: 'turn-complete', turnId }));
+                    return { status: 'admitted' };
+                },
+                watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+                dispose() { models.dispose(); },
+            };
+        } } },
+    });
+    const delivered = runHostSessionRuntime({ credentials, directory: fixture.metadata.path,
+        startedBy: 'daemon', backendTarget: { kind: 'backend', backendId: agentId }, existingSessionId: fixture.sessionId, modelSelection,
+        accountSettingsContext: { ...snapshot, whenRefreshed: null } }, {
+        ...plan.config, pluginRuntimeRegistryLease: pluginRuntime.lease, runtimeActivityApplicability: 'not_applicable', processLifecycleOwnership: 'caller',
+        machineMetadata: { host: 'test', platform: process.platform, happyCliVersion: 'test', homeDir: fixture.metadata.path,
+            happyHomeDir: fixture.metadata.path, happyLibDir: fixture.metadata.path },
+        loadTerminalDisplay: async () => () => null, shouldRenderTerminalDisplay: () => false,
+        formatPromptErrorMessage: String, onRuntimeStopReady: value => { stop = value; },
+    }, {
+        initializeBackendApiContextFn: async () => ({ api: await ApiClient.create(credentials), machineId: fixture.machineId }),
+        initializeBackendRunSessionFn: async () => ({ session: fixture.client, reconnectionHandle: null,
+            reportedSessionId: fixture.sessionId, attachedToExistingSession: true }),
+    });
+    const outcome = delivered.then(() => null, (error: unknown) => error);
+    return { opened: opened.promise, delivered, outcome, stop: () => stop?.() };
+}
+
+it.each([
+    { count: 1, allowance: 1 },
+    { count: 1, allowance: 0 },
+    { count: 20, allowance: 20 },
+])('delivers one first input for each of $count starts with a Home allowance of $allowance', async ({ count, allowance }) => {
+    const input = 'Answer this once';
+    const fixtures: Array<Awaited<ReturnType<typeof home.createSession>>> = [];
+    for (let index = 0; index < count; index++) {
+        const fixture = await home.createSession(input, { enqueueImmediately: false, samePlainHome: fixtures[0],
+            ...(count === 20 ? { detailRateLimit: { max: allowance, window: '1 second' } } : {}), metadata: {
+            modelSelectionIntentV2: modelSelection,
+            mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] },
+        } });
+        fixtures.push(fixture);
+    }
+    const sessions = new Map(fixtures.map(fixture => [`/v2/sessions/${fixture.sessionId}`, {
+        reads: [] as Array<{ purpose: unknown; at: number; callers: string[] }>,
+        observedBeforeAnswer: 0,
+        retryPurpose: undefined as unknown,
+        refusalAt: undefined as number | undefined,
+        lastRefusedAt: new Map<unknown, number>(),
+    }]));
+    const get = vi.mocked(axios.get);
+    const priorGet = get.getMockImplementation()!;
+    const retryAfterMs = 100;
+    const limited: Array<{ at: number; retryAfter: string; purpose: unknown; sincePriorRefusalMs?: number }> = [];
+    const started = performance.now();
+    let answered = 0;
+    get.mockImplementation(async (url, config) => {
+        const state = sessions.get(new URL(String(url)).pathname);
+        if (!state) return priorGet(url, config);
+        const purpose = config?.headers?.['X-Happier-Request-Purpose'];
+        const at = performance.now();
+        state.reads.push({ purpose, at, callers: count === 1 ? (new Error().stack ?? '').split('\n')
+            .filter(frame => /sessionClient\.ts|snapshotSync\.ts|runHostSessionRuntime\.ts|lifecycle\.ts/.test(frame)) : [] });
+        if (count === 1 && purpose === 'session-detail:metadata-wait-catchup') {
+            if (state.refusalAt === undefined) {
+                if (state.reads.filter(read => read.purpose === purpose).length === 1 && allowance === 0) {
+                    state.refusalAt = at;
+                    state.retryPurpose = purpose;
+                    return { status: 429, data: { error: 'rate_limited' }, headers: { 'retry-after': String(retryAfterMs / 1000) } };
+                }
+            } else {
+                expect(at - state.refusalAt).toBeGreaterThanOrEqual(retryAfterMs - 5);
+            }
+        }
+        const response = await priorGet(url, config);
+        if (response.status === 429) {
+            const prior = state.lastRefusedAt.get(purpose);
+            limited.push({ at: Math.round(at - started), retryAfter: String(response.headers['retry-after']), purpose,
+                ...(prior === undefined ? {} : { sincePriorRefusalMs: Math.round(at - prior) }) });
+            state.lastRefusedAt.set(purpose, at);
+        } else state.lastRefusedAt.delete(purpose);
+        return response;
+    });
+
+    const run = async (fixture: typeof fixtures[number]) => {
+        const state = sessions.get(`/v2/sessions/${fixture.sessionId}`)!;
+        const dispatched: string[] = [];
+        const localId = await fixture.enqueueOwnerInput(input, undefined, withSessionMessageModelSelectionV1({}, modelSelection));
+        const runner = await startAnsweringRunner(fixture, { onInput: ids => {
+            dispatched.push(...ids);
+            state.observedBeforeAnswer = state.reads.length;
+        } });
+        const delivered = runner.delivered;
+        try {
+            await Promise.race([
+                delivered.then(() => { throw new Error('Session host ended before answering'); }),
+                vi.waitFor(async () => {
+                    const transcript = await fixture.readTranscript();
+                    expect(transcript.filter(row => row.messageRole === 'user').map(row => row.localId)).toEqual([localId]);
+                    expect(transcript.filter(row => row.messageRole === 'agent').map(row => row.content)).toEqual([
+                        expect.objectContaining({ t: 'plain', v: expect.objectContaining({ content: expect.objectContaining({
+                            type: 'acp', data: { type: 'message', message: answer },
+                        }) }) }),
+                    ]);
+                    expect(dispatched).toEqual([localId]);
+                    expect(await fixture.readPending()).toEqual([]);
+                }, { timeout: count === 1 ? 8000 : 35_000 }),
+            ]);
+            answered++;
+        } finally {
+            await runner.stop();
+            await runner.outcome;
+        }
+    };
+    try {
+        const results = await Promise.allSettled(fixtures.map(run));
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
+        const refused = [...sessions.values()].filter(state => state.refusalAt !== undefined);
+        if (count === 20) expect(limited.length).toBeGreaterThan(0);
+        else expect(refused).toHaveLength(count - allowance);
+        for (const state of refused) {
+            const retry = state.reads.find(read => read.purpose === state.retryPurpose && read.at > state.refusalAt!);
+            expect(retry).toBeDefined();
+            expect(retry!.at - state.refusalAt!).toBeGreaterThanOrEqual(retryAfterMs - 5);
+        }
+    } finally {
+        if (count === 20) console.info('Home account limiter result', JSON.stringify({
+            answered, refusals: limited.length, elapsedMs: Math.round(performance.now() - started), limited,
+        }));
+        if (count === 1) {
+            const state = sessions.values().next().value!;
+            console.info('Session detail reads through first answer', JSON.stringify({
+                count, allowance, ...state, reads: state.reads.slice(0, state.observedBeforeAnswer || undefined),
+            }));
+        }
+        for (const fixture of fixtures.reverse()) await fixture.close();
+    }
+}, 90_000);
+
+it('stops the startup detail wait before Home permits the next read', async () => {
+    const fixture = await home.createSession('Keep this input', { metadata: { modelSelectionIntentV2: modelSelection } });
+    const refused = createDeferred<void>();
+    const get = vi.mocked(axios.get);
+    const priorGet = get.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => {
+        if (new URL(String(url)).pathname === `/v2/sessions/${fixture.sessionId}`
+            && config?.headers?.['X-Happier-Request-Purpose'] === 'session-detail:startup-drain') {
+            refused.resolve();
+            return { status: 429, data: { error: 'rate_limited' }, headers: { 'retry-after': '5' } };
+        }
+        return priorGet(url, config);
+    });
+    const runner = await startAnsweringRunner(fixture, { onInput: () => { throw new Error('Stopped input reached the Agent'); } });
+    try {
+        await Promise.race([refused.promise, runner.outcome.then(error => { throw error ?? new Error('Startup ended before the refusal'); })]);
+        await runner.stop();
+        expect(await runner.outcome).toBeNull();
+        expect(await fixture.readPending()).toMatchObject([{ localId: fixture.localId, deliveryState: null }]);
+    } finally {
+        get.mockImplementation(priorGet);
+        await fixture.close();
+        await runner.outcome;
+    }
+}, 4000);

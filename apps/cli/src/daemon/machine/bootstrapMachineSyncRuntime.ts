@@ -2283,6 +2283,7 @@ export async function bootstrapMachineSyncRuntime(
           || !params.resolveCurrentMachineExecutionOriginContext
           || binding.attribution.machineId !== params.machineId) return { status: 'not-needed', reason: 'authorization-stale' } as const;
         return await activateRequesterPendingSession({ ...params, binding, hint, waitForStartupAgentIsolation, retryAfterEndpointPublication, pendingBootstrap, awaitSourceHandoff,
+          signal: followLifetime.signal,
           resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
           releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
@@ -2291,7 +2292,7 @@ export async function bootstrapMachineSyncRuntime(
         token: credentials.token, serverId: followHome.serverId, machineId: params.machineId, serverHttpBaseUrl: followHome.serverUrl,
         deviceLocalSecretStorage: params.deviceLocalSecretStorage, spawnSession: params.spawnSessionForInternalResume,
         settleMessageSends: params.sessionLaunchActivity?.settleMessageSends,
-        retryAfterEndpointPublication, awaitSourceHandoff,
+        retryAfterEndpointPublication, awaitSourceHandoff, signal: followLifetime.signal,
         refuseStart: async (sessionId: string) => {
           const start = await readWaitingGuestStart(sessionId);
           if (start) await connectedApiMachine.refuseGuestStart(start);
@@ -2345,6 +2346,7 @@ export async function bootstrapMachineSyncRuntime(
           sessionId: hint.sessionId,
           requestId: hint.requestId,
           pendingVersion: hint.pendingVersion,
+          signal: followLifetime.signal,
           ...(target ? { expectedTarget: target } : { activateWithRequesterCustody: async authorization => {
             const admitted = authorization.admittedTarget;
             const serverId = params.requesterServerId;
@@ -2504,7 +2506,8 @@ export async function bootstrapMachineSyncRuntime(
           }
         }
         const session = await runWithServerHttpBaseUrl(followHome.serverUrl, () => fetchSessionById({
-          reason: 'session-control', token: credentials.token, sessionId, serverUrl: followHome.serverUrl }));
+          reason: 'session-control', token: credentials.token, sessionId, serverUrl: followHome.serverUrl,
+          waitForRateLimit: followLifetime.signal }));
         const own = session && readOwnedWaitingActivation(session);
         if (own) return await activatePendingSession(own, undefined, descriptor);
         if (attribution) return;

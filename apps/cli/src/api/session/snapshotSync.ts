@@ -1,3 +1,4 @@
+import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import type { AgentState, Metadata } from '../types';
 import type { StoredCredentials } from '@/persistence';
@@ -22,7 +23,7 @@ import {
     type SessionMetadataSharedEditorSnapshot,
 } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { readKnownPendingQueueState, readPendingExecutionRunIds, type KnownPendingQueueState } from './pendingQueueState';
-import { resolveSessionSnapshotRequestCoalescingReason, type SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
+import { type SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
 import {
     readLatestTurnStatusSnapshot,
     type LatestTurnStatusSnapshot,
@@ -113,41 +114,26 @@ function canReuseAppliedSessionOwnerTuple(
         && applied.snapshot.agentStateCiphertext === (raw.agentState ?? null);
 }
 
-const rawSessionSnapshotInFlight = new Map<string, Promise<RawSessionSnapshot>>();
+type RawSnapshotRequest = {
+    token: string;
+    sessionId: string;
+    reason: SessionSnapshotRefreshReason;
+    sessionDetailProof?: Readonly<Record<string, string>>;
+    waitForRateLimit?: AbortSignal;
+    supervisor?: ManagedConnectionSupervisor | null;
+};
 
-function rawSessionSnapshotInFlightKey(opts: { token: string; sessionId: string; reason: SessionSnapshotRefreshReason }): string {
-    return `${opts.token}\u0000${opts.sessionId}\u0000${resolveSessionSnapshotRequestCoalescingReason(opts.reason)}`;
+function fetchRawSessionSnapshot(opts: RawSnapshotRequest): Promise<RawSessionSnapshot> {
+    // This snapshot consumes only the shared Session state.
+    return fetchSessionByIdCompat({ ...opts, projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
 }
 
-async function fetchRawSessionSnapshotOnce(opts: { token: string; sessionId: string; reason: SessionSnapshotRefreshReason; sessionDetailProof?: Readonly<Record<string, string>> }): Promise<RawSessionSnapshot> {
-    const key = rawSessionSnapshotInFlightKey(opts);
-    const existing = rawSessionSnapshotInFlight.get(key);
-    if (existing) {
-        return await existing;
-    }
-
-    // This snapshot consumes only shared Session state: the server skips the viewer's personal and the owner's launch facts.
-    const promise = fetchSessionByIdCompat({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason,
-        sessionDetailProof: opts.sessionDetailProof, projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
-    rawSessionSnapshotInFlight.set(key, promise);
-    try {
-        return await promise;
-    } finally {
-        if (rawSessionSnapshotInFlight.get(key) === promise) {
-            rawSessionSnapshotInFlight.delete(key);
-        }
-    }
-}
-
-export async function readSessionWorkflowOriginBinding(opts: { token: string; sessionId: string }): Promise<boolean | undefined> {
-    const snapshot = await fetchRawSessionSnapshotOnce({ ...opts, reason: 'connect' });
+export async function readSessionWorkflowOriginBinding(opts: { token: string; sessionId: string; signal?: AbortSignal }): Promise<boolean | undefined> {
+    const snapshot = await fetchRawSessionSnapshot({ token: opts.token, sessionId: opts.sessionId, reason: 'connect', waitForRateLimit: opts.signal });
     return snapshot?.workflowOriginBound;
 }
 
-export async function fetchSessionSnapshotUpdateFromServer(opts: {
-    token: string;
-    sessionId: string;
-    sessionDetailProof?: Readonly<Record<string, string>>;
+export async function fetchSessionSnapshotUpdateFromServer(opts: RawSnapshotRequest & {
     credentials?: StoredCredentials | null;
     /**
      * Owner is the default. A `shared_editor` client holds no Account content
@@ -167,7 +153,6 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     currentAgentStateVersion: number;
     currentMetadata?: Metadata | null;
     currentAgentState?: AgentState | null;
-    reason: SessionSnapshotRefreshReason;
 } & SessionStoredContentCryptoContext): Promise<{
     archivedAt?: number | null;
     acceptedTeamCredentialBinding?: { binding: NonNullable<RawSessionSnapshot>['acceptedTeamCredentialBinding']; metadataVersion: number };
@@ -184,7 +169,8 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     latestTurnStatus?: LatestTurnStatusSnapshot;
     latestTurnStatusObservedAt?: number;
 } | null> {
-    const raw = await fetchRawSessionSnapshotOnce({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason, sessionDetailProof: opts.sessionDetailProof });
+    const { token, sessionId, reason, sessionDetailProof, waitForRateLimit, supervisor } = opts;
+    const raw = await fetchRawSessionSnapshot({ token, sessionId, reason, sessionDetailProof, waitForRateLimit, supervisor });
     if (!raw) return null;
 
     const sessionEncryptionMode: 'e2ee' | 'plain' =

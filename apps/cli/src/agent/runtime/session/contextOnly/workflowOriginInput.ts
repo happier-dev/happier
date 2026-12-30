@@ -32,7 +32,7 @@ export type WorkflowOriginOwnerOptions = Readonly<{
 
 type WorkflowOriginInputOptions = Readonly<{
   storage: WorkflowOriginStorage;
-  readOriginBinding?: () => Promise<boolean | undefined>;
+  readOriginBinding?: (signal: AbortSignal) => Promise<boolean | undefined>;
   readDispatchFact: (localInputId: string, signal: AbortSignal) => Promise<'dispatched' | 'not_dispatched'>;
   onDispatchedInput: (input: Readonly<{ localInputId: string }>) => void;
   onError: (error: unknown) => void;
@@ -338,7 +338,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
     settledAtWake = null;
     try {
       if (bindingCheckedAtWake !== wake && pendingAcks.size === 0) {
-        const bound = await options.readOriginBinding?.();
+        const bound = await options.readOriginBinding?.(signal);
         if (signal.aborted) return { workers: [], steps: [], wakeWorker: null };
         if (bound === false) {
           settledAtWake = wake;

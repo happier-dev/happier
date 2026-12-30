@@ -31,6 +31,7 @@ import {
 } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { decryptStoredSessionPayload, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 
@@ -239,6 +240,76 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     } finally {
       store.dispose();
     }
+  });
+
+  it.each([429, 503])('preserves the publisher write when Home refuses its first tuple read with %s', async (status) => {
+    const owner = createOwnerSession('publisher-startup-retry');
+    row = owner.row;
+    serve();
+    const get = vi.mocked(axios.get);
+    const read = get.getMockImplementation()!;
+    const detailAttempts: number[] = [];
+    const retryAfterMs = 100;
+    get.mockImplementation(async (url, config) => {
+      if (new URL(String(url)).pathname === `/v2/sessions/${row.id}`
+        && config?.headers?.['X-Happier-Request-Purpose'] === 'session-detail:metadata-wait-catchup') {
+        detailAttempts.push(performance.now());
+        if (detailAttempts.length === 1) {
+          return { status, data: { error: 'temporarily_unavailable' }, headers: { 'retry-after-ms': String(retryAfterMs) } };
+        }
+      }
+      return read(url, config);
+    });
+    const client = createClient(owner.session);
+    await expect(client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, path: '/started' }),
+      status === 429 ? new AbortController().signal : undefined)).resolves.toBeUndefined();
+    expect(client.getMetadataSnapshot()?.path).toBe('/started');
+    expect(vi.mocked(axios.patch)).toHaveBeenCalledTimes(1);
+    expect(detailAttempts).toHaveLength(2);
+    expect(detailAttempts[1]! - detailAttempts[0]!).toBeGreaterThanOrEqual(95);
+  });
+
+  it('publishes a value removed by the writer ahead of it in the metadata lock', async () => {
+    const owner = createOwnerSession('publisher-stale-no-op');
+    row = owner.row;
+    serve();
+    const client = createClient(owner.session);
+    const originalPath = owner.session.metadata!.path;
+    const competingPatch = createDeferred<void>();
+    const allowCompetingPatch = createDeferred<void>();
+    const publisherRead = createDeferred<void>();
+    const patch = vi.mocked(axios.patch);
+    const applyPatch = patch.getMockImplementation()!;
+    patch.mockImplementationOnce(async (...args) => {
+      competingPatch.resolve();
+      await allowCompetingPatch.promise;
+      return applyPatch(...args);
+    });
+
+    const competitor = client.updateMetadata(metadata => ({ ...metadata, path: '/changed-by-competitor' }));
+    let publisher: Promise<void> | undefined;
+    try {
+      await Promise.race([competingPatch.promise, competitor]);
+      const get = vi.mocked(axios.get);
+      const read = get.getMockImplementation()!;
+      get.mockImplementation(async (...args) => {
+        const response = await read(...args);
+        if (new URL(String(args[0])).pathname === `/v2/sessions/${row.id}`) publisherRead.resolve();
+        return response;
+      });
+      publisher = client.updateMetadataAsCurrentPublisher(metadata =>
+        metadata.path === originalPath ? metadata : { ...metadata, path: originalPath });
+      await Promise.race([publisherRead.promise, publisher]);
+      expect(row.metadataVersion).toBe(owner.session.metadataVersion);
+    } finally {
+      allowCompetingPatch.resolve();
+      await competitor;
+      await publisher;
+    }
+
+    expect(client.getMetadataSnapshot()?.path).toBe(originalPath);
+    expect(row.metadataVersion).toBe(owner.session.metadataVersion + 2);
+    expect(sessionReads).toBe(2);
   });
 
   it('retains the accepted Project through the existing Session snapshot without reading on access', async () => {

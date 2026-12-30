@@ -64,7 +64,7 @@ it.each([
   });
 });
 
-it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'foreign-account', 'other-home', 'other-machine'] as const)('retires a stopped %s runner using only its own Account authority', async wiring => {
+it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'explicit-detail-rate-limited', 'foreign-account', 'other-home', 'other-machine'] as const)('retires a stopped %s runner using only its own Account authority', async wiring => {
   await withConfiguredDaemonTestHome({ prefix: 'stop-retirement-' }, async ({ homeDir }) => {
     const sessions = new Map<SessionTrackingKey, TrackedSession>();
     const credentials = { token: 'fixture-owner', encryption: null } satisfies StoredCredentials;
@@ -73,6 +73,8 @@ it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'foreign-account'
     const blockedProfile = new Promise<void>(resolve => { releaseProfile = resolve; });
     let raw: ReturnType<typeof createSessionRecordFixture> | undefined;
     const reads: string[] = [];
+    const detailRateLimited = wiring === 'explicit-detail-rate-limited';
+    let cleaningUp = false;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       reads.push(path);
@@ -80,7 +82,11 @@ it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'foreign-account'
         await blockedProfile;
         throw new Error('Requester runtime bootstrap remains unavailable');
       }
-      if (path.includes('/v2/sessions/') && raw) return { status: 200, data: { session: raw } };
+      if (path.includes('/v2/sessions/') && raw) {
+        if (detailRateLimited) return { status: 429, data: { error: 'rate_limited' },
+          headers: cleaningUp ? {} : { 'retry-after': '6' } };
+        return { status: 200, data: { session: raw } };
+      }
       if (path.endsWith('/encryption/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       throw new Error(`Unexpected Home read ${path}`);
@@ -147,7 +153,8 @@ it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'foreign-account'
       sessions.set(tracked.trackingKey, tracked);
       await writeSessionMarker({ trackingKey: tracked.trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
         processStartTimeMs: identity.processStartTimeMs, processCommandHash: hashProcessCommand(identity.command) });
-      const explicit = wiring === 'explicit-owner' || wiring === 'explicit-intent-refused';
+      const explicitRefused = wiring === 'explicit-intent-refused' || detailRateLimited;
+      const explicit = wiring === 'explicit-owner' || explicitRefused;
       if (!explicit) {
         child.kill('SIGTERM');
         await exited;
@@ -161,15 +168,17 @@ it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'foreign-account'
         .then(result => { receipt = result; return result; });
       void stopping.catch(() => {});
       if (wiring !== 'owner' && !explicit) releaseProfile();
-      await vi.waitFor(() => expect(receipt).toEqual(wiring === 'explicit-intent-refused'
+      await vi.waitFor(() => expect(receipt).toEqual(explicitRefused
         ? { status: 'incomplete', reason: 'explicit_stop_failed' } : { status: 'stopped' }), { timeout: 5000 });
       expect(retired).toBe(wiring === 'owner' || wiring === 'explicit-owner');
       expect(explicitIntent).toBe(wiring === 'explicit-owner');
       if (wiring === 'owner' || explicit) expect(reads.some(path => path.endsWith('/account/profile'))).toBe(false);
-      expect(sessions.size).toBe(wiring === 'explicit-intent-refused' ? 1 : 0);
-      if (wiring === 'explicit-intent-refused') expect(child.exitCode === null && child.signalCode === null).toBe(true);
+      expect(sessions.size).toBe(explicitRefused ? 1 : 0);
+      if (explicitRefused) expect(child.exitCode === null && child.signalCode === null).toBe(true);
+      if (detailRateLimited) expect(reads.filter(path => path === `/v2/sessions/${sessionId}`)).toHaveLength(1);
       console.info('[FIX64] physical Stop and Home retirement', { wiring, elapsedMs: Date.now() - started, reads });
     } finally {
+      cleaningUp = true;
       releaseProfile();
       await stopping?.catch(() => {});
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');

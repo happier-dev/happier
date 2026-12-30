@@ -31,15 +31,17 @@ export function applySessionRuntimeModes(metadata: Metadata, agentId: string, sn
 export function createSessionRuntimeModesPublisher(params: Readonly<{
   agentId: string;
   source: AgentSessionModesSource;
+  startupSignal?: AbortSignal;
   publishToDaemon?: (snapshot: AgentSessionModesSnapshot) => Promise<void>;
   session: Readonly<{
     getMetadataSnapshot(): Metadata | null;
-    updateMetadataAsCurrentPublisher(updater: (current: Metadata) => Metadata): Promise<void> | void;
+    updateMetadataAsCurrentPublisher(updater: (current: Metadata) => Metadata, signal?: AbortSignal): Promise<void> | void;
   }>;
 }>): Readonly<{ flush(): Promise<void>; stopAndDrain(): Promise<void>; dispose(): void }> {
   let lastDaemonObservation: string | undefined;
   let stopped = false;
   let pending = Promise.resolve();
+  let startupSignal = params.startupSignal;
   let saveError: unknown = null;
   let subscription: ReturnType<AgentSessionModesSource['subscribe']> | null = null;
   const stop = (): void => {
@@ -64,7 +66,7 @@ export function createSessionRuntimeModesPublisher(params: Readonly<{
           ? applySessionRuntimeModes(metadata, params.agentId, snapshot) === metadata
           : !projectSessionRuntimeModes({ agentId: params.agentId, snapshot })) return;
         await params.session.updateMetadataAsCurrentPublisher(current =>
-          applySessionRuntimeModes(current, params.agentId, snapshot));
+          applySessionRuntimeModes(current, params.agentId, snapshot), startupSignal);
       }
       saveError = null;
     }).catch((error: unknown) => {
@@ -77,6 +79,7 @@ export function createSessionRuntimeModesPublisher(params: Readonly<{
   if (stopped) void subscription.dispose();
   const flush = async (): Promise<void> => {
     await pending;
+    startupSignal = undefined;
     if (saveError !== null) throw saveError;
   };
   return Object.freeze({

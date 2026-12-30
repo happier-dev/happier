@@ -2,15 +2,21 @@ import type { PermissionModeQueuedPrompt, PermissionModeQueuedPromptMode } from 
 import { normalizePermissionModeQueuedPromptLocalIds } from '@/agent/runtime/permissions/queuedPrompt';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/session/input/_types';
 import type { HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 /** `held`: messages wait, but the Home hands none out until the person acts on the first. */
 export type FailedStartupInputs = 'refused' | 'none' | 'held';
+export type FailedStartupInputDiagnostic = Readonly<{
+    code: string;
+    severity: 'error';
+    details?: Pick<SessionRuntimeIssueV1, 'source' | 'failureCause'>;
+}>;
 
 /** Keep the host's existing custody available when native startup preceded input. */
 export async function serveFailedStartupInputs(params: Readonly<{
     consumer: SessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
     signal: AbortSignal;
-    diagnostic: Readonly<{ code: string; severity: 'error' }>;
+    diagnostic: FailedStartupInputDiagnostic;
     observe: (outcome: HostProviderInputOutcomeEvidence) => void;
     retireAfterInput: boolean;
     retryable: boolean;

@@ -443,6 +443,7 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
   token: string;
   sessionId: string;
   credentials: StoredCredentials | null;
+  signal?: AbortSignal;
   /** Already-fetched exact Session record from the same caller operation; skips a duplicate detail GET. */
   rawSession?: Parameters<typeof buildExistingSessionAttachContext>[0]['rawSession'];
   /** Already-observed Account encryption mode from the same caller operation; skips a duplicate currentness read. */
@@ -474,20 +475,22 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
         marks.detailRead = marks.slotAcquired;
         return Promise.resolve(_params.rawSession);
       }
+      const runAttempt = <T>(attempt: () => Promise<T>) => withExistingSessionAttachDetailReadSlot(async () => {
+        _params.signal?.throwIfAborted();
+        marks.slotAcquired ??= performance.now();
+        return await attempt();
+      });
+      const read = () => fetchSessionByIdCompat({ token, sessionId, reason: 'manual-recovery',
+        ...(_params.signal ? { waitForRateLimit: _params.signal, runAttempt } : {}) })
+        .finally(() => { marks.detailRead = performance.now(); });
+      if (_params.signal) return read();
       const key = JSON.stringify([resolveServerHttpBaseUrl(), token, sessionId]);
       const existingInFlight = inFlightExistingSessionAttachDetailReads.get(key);
       if (existingInFlight) {
         marks.slotAcquired = performance.now();
         return existingInFlight.finally(() => { marks.detailRead = performance.now(); });
       }
-      const pending = withExistingSessionAttachDetailReadSlot(async () => {
-        marks.slotAcquired = performance.now();
-        try {
-          return await fetchSessionByIdCompat({ token, sessionId, reason: 'manual-recovery' });
-        } finally {
-          marks.detailRead = performance.now();
-        }
-      }).finally(() => {
+      const pending = runAttempt(read).finally(() => {
         if (inFlightExistingSessionAttachDetailReads.get(key) === pending) {
           inFlightExistingSessionAttachDetailReads.delete(key);
         }
@@ -524,6 +527,7 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
       ...(_params.history ? { history: _params.history } : {}),
     });
   } catch (error) {
+    _params.signal?.throwIfAborted();
     const diagnostic = {
       ...readUnexpectedActionErrorDiagnosticV1(error),
       ...(error instanceof SessionDetailInvalidResponseError

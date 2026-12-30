@@ -110,7 +110,7 @@ const sessionSnapshotUrlSuffix = `/v2/sessions/${TEST_SESSION_ID}`;
 const isSessionSnapshotUrl = (url: unknown): boolean => typeof url === 'string'
     && (url.split('?', 1)[0]?.endsWith(sessionSnapshotUrlSuffix) ?? false);
 
-type SessionSnapshotHttpResponse = Readonly<{ status: number; data: unknown }>;
+type SessionSnapshotHttpResponse = Readonly<{ status: number; data: unknown; headers?: Record<string, string> }>;
 
 /**
  * The Session snapshot read is a real HTTP boundary (`GET /v2/sessions/:id`).
@@ -955,6 +955,49 @@ describe('ApiSessionClient pending queue materialization', () => {
             ]);
         },
     );
+
+    it.each(['retry', 'close'] as const)('lets another Pending observer read while a signaled Session snapshot awaits %s', async (outcome) => {
+        const sessionSocket = createApiSessionSocketStub({ connected: true });
+        bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket: createApiSessionSocketStub() });
+        const client = createClient(createMockSession({ pendingCount: 0, pendingVersion: 4 }));
+        await waitForPendingInputContract(client);
+        const firstRead = readSessionSnapshotRequestPurposes().length;
+        const retryAfterMs = outcome === 'close' ? 5000 : 100;
+        const requestTimes: number[] = [];
+        const get = vi.mocked(axios.get);
+        const otherGet = get.getMockImplementation();
+        get.mockImplementation(async (url, ...args) => {
+            if (isSessionSnapshotUrl(url)) {
+                requestTimes.push(performance.now());
+                if (requestTimes.length === 1) {
+                    return { status: 429, data: { error: 'rate-limited' }, headers: { 'retry-after-ms': String(retryAfterMs) } };
+                }
+                return createSessionSnapshotHttpResponse({ encryptionMode: 'plain', metadata: '{}',
+                    pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 5 });
+            }
+            return otherGet?.(url, ...args);
+        });
+        const controller = new AbortController();
+        const first = client.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain', waitForRateLimit: controller.signal })
+            .then(() => client.getPendingQueueState());
+        // Hold both outcomes so a refused first read cannot go unobserved before the second wake.
+        const firstOutcome = first.then(value => ({ value }), error => ({ error }));
+        await vi.waitFor(() => expect(requestTimes).toHaveLength(1), { interval: 5 });
+        const other = await client.readPendingQueueStateForLiveWork();
+        expect(requestTimes).toHaveLength(2);
+        expect(other).toMatchObject({ known: true, pendingCount: 1, pendingVersion: 5 });
+        if (outcome === 'close') {
+            await client.close();
+            expect(await firstOutcome).toMatchObject({ error: { name: 'AbortError' } });
+            expect(requestTimes).toHaveLength(2);
+            return;
+        }
+        expect(await firstOutcome).toMatchObject({ value: { known: true, pendingCount: 1, pendingVersion: 5 } });
+        expect(readSessionSnapshotRequestPurposes().slice(firstRead)).toEqual([
+            'session-detail:explicit-drain', 'session-detail:explicit-drain', 'session-detail:explicit-drain',
+        ]);
+        expect(requestTimes[2]! - requestTimes[0]!).toBeGreaterThanOrEqual(95);
+    });
 
     it('retries a pending message instead of stranding it when durable turn status refresh fails', async () => {
         const sessionSocket = createApiSessionSocketStub({
@@ -2730,7 +2773,8 @@ describe('ApiSessionClient pending queue materialization', () => {
         await waitForPendingInputContract(client);
 
         const result = await client.materializeNextPendingMessageSafely();
-        expectSessionSnapshotRead('session-detail:explicit-drain');
+        expect(readSessionSnapshotRequestPurposes().filter(purpose => purpose === 'session-detail:explicit-drain'))
+            .toEqual(['session-detail:explicit-drain']);
         expect(result.type).toBe('materialized');
     });
 

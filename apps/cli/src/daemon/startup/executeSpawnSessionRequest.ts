@@ -659,6 +659,7 @@ export async function executeSpawnSessionRequest(
         const prepared = await prepareExecuteSpawnSessionRequest({
             request: {
                 ...params,
+                signal: launchSignal,
                 options,
                 accountSettings: activeAccountSettingsSnapshot?.settings ?? {},
                 omitConnectedServiceDefaults: scopedSession,

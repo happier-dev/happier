@@ -123,6 +123,7 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
 export type PrepareExecuteSpawnSessionRequestInput = Readonly<{
     /** This computer. */
     machineId?: string;
+    signal?: AbortSignal;
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     options: SpawnSessionOptions;
     admittedExistingSessionDetail?: Parameters<typeof resolveSpawnBackendIdentity>[0]['admittedExistingSessionDetail'];
@@ -224,6 +225,7 @@ export async function prepareExecuteSpawnSessionRequest(
         agentTarget,
         backendTarget,
         credentials: params.request.credentials,
+        ...(params.request.signal ? { signal: params.request.signal } : {}),
         admittedExistingSessionDetail: params.request.admittedExistingSessionDetail,
         ...(options.admittedPendingSessionAttach ? { admittedPendingSessionAttach: options.admittedPendingSessionAttach } : {}),
     });

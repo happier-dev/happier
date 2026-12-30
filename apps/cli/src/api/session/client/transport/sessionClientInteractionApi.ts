@@ -551,7 +551,7 @@ export type SessionClientInteractionApi = Readonly<{
     waitForMetadataUpdate: (abortSignal?: AbortSignal, scope?: MetadataUpdateWaitScope) => Promise<boolean>;
     ensureMetadataSnapshot: (opts?: { timeoutMs?: number; abortSignal?: AbortSignal }) => Promise<Metadata | null>;
     refreshSessionSnapshotFromServerBestEffort: (opts?: { reason?: SessionSnapshotRefreshReason }) => Promise<void>;
-    refreshSessionSnapshotFromServerRequired: (opts?: { reason?: SessionSnapshotRefreshReason }) => Promise<void>;
+    refreshSessionSnapshotFromServerRequired: (opts?: { reason?: SessionSnapshotRefreshReason; waitForRateLimit?: AbortSignal }) => Promise<void>;
     close: () => Promise<void>;
     installSessionSocketEventHandlers: (socket: Socket<ServerToClientEvents, ClientToServerEvents>) => void;
     listPendingMessageQueueV2LocalIds: () => Promise<string[]>;
@@ -617,7 +617,7 @@ export function createSessionClientInteractionApi(
         getStartupMessageCatchUpStarted: () => boolean;
         setStartupMessageCatchUpStarted: (value: boolean) => void;
         enqueueSessionUserMessage: (params: Readonly<{ text: string; localId?: string; meta?: Record<string, unknown> }>) => Promise<void> | void;
-        syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason }) => Promise<boolean>;
+        syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason; waitForRateLimit?: AbortSignal }) => Promise<boolean>;
         reconcileTurnStatusBeforePendingMaterialization: () => Promise<boolean>;
         logPendingMaterializationSkip?: (stage: string) => void;
         maybeScheduleUserSocketDisconnect: () => void;
@@ -1332,7 +1332,7 @@ export function createSessionClientInteractionApi(
 
         async refreshSessionSnapshotFromServerRequired(opts) {
             const reason = opts?.reason ?? 'startup-drain';
-            const refreshed = await deps.syncSessionSnapshotFromServer({ reason });
+            const refreshed = await deps.syncSessionSnapshotFromServer({ reason, waitForRateLimit: opts?.waitForRateLimit });
             if (refreshed !== true) {
                 throw new Error(
                     `Required authoritative session snapshot refresh failed for ${deps.sessionId}`,

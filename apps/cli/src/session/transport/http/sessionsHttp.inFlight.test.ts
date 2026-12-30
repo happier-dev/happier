@@ -16,6 +16,25 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
     vi.resetModules();
   });
 
+  it('preserves the Home retry interval when the Session detail read is rate limited', async () => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+
+    const { fetchSessionById } = await import('./sessionsHttp');
+    const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
+    vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 429,
+      data: { error: 'rate-limited' },
+      headers: { 'retry-after': '5' },
+    });
+
+    try {
+      await fetchSessionById({ token: 'token-1', sessionId: 'sess-1', reason: 'waitForMetadataUpdate' });
+      throw new Error('Expected the Home to refuse the read');
+    } catch (error) {
+      expect(classifyServerEndpointError(error)).toMatchObject({ kind: 'rate_limited', retryAfterMs: 5000 });
+    }
+  });
+
   it('shares concurrent fetchSessionById requests for the same token and session', async () => {
     process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
 
@@ -48,6 +67,29 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
 
     await expect(fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' })).resolves.toMatchObject({ id: 'sess-1' });
     expect(getSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a cancelled observer leave a shared GET without cancelling the other observer', async () => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+    const { fetchSessionById } = await import('./sessionsHttp');
+    const { createDeferred } = await import('@/testkit/async/deferred');
+    const response = createDeferred<Awaited<ReturnType<typeof axios.get>>>();
+    const get = vi.spyOn(axios, 'get').mockReturnValue(response.promise);
+    const controller = new AbortController();
+    const request = { reason: 'session-query', token: 'token-1', sessionId: 'sess-1' } as const;
+
+    const first = fetchSessionById({ ...request, signal: controller.signal });
+    const firstResult = expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    const second = fetchSessionById(request);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await firstResult;
+    response.resolve({
+      status: 200,
+      data: { session: createSessionRecordFixture({ id: 'sess-1' }) },
+    } as Awaited<ReturnType<typeof axios.get>>);
+    await expect(second).resolves.toMatchObject({ id: 'sess-1' });
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it('never shares a runtime snapshot read with a concurrent full read of the same Session', async () => {

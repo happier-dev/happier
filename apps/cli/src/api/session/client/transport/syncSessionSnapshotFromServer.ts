@@ -1,4 +1,3 @@
-import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
 import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
 
 import type { AgentState, Metadata } from '../../../types';
@@ -30,6 +29,7 @@ export async function syncSessionSnapshotFromServer(
         currentMetadata: Metadata | null;
         currentAgentState: AgentState | null;
         sessionConnectionSupervisor: ManagedConnectionSupervisor | null;
+        waitForRateLimit?: AbortSignal;
         isClosed: () => boolean;
         setMetadataSnapshot: (metadata: Metadata | null, version: number, layoutVersion: number) => void;
         setAgentStateSnapshot: (agentState: AgentState | null, version: number) => void;
@@ -52,7 +52,7 @@ export async function syncSessionSnapshotFromServer(
         reason: SessionSnapshotRefreshReason;
     }> & SessionStoredContentCryptoContext,
 ): Promise<boolean> {
-    const request = () => fetchSessionSnapshotUpdateFromServer({
+    const update = await fetchSessionSnapshotUpdateFromServer({
         token: params.token,
         sessionId: params.sessionId,
         sessionDetailProof: params.sessionDetailProof,
@@ -71,16 +71,10 @@ export async function syncSessionSnapshotFromServer(
         currentMetadata: params.currentMetadata,
         currentAgentState: params.currentAgentState,
         reason: params.reason,
+        waitForRateLimit: params.waitForRateLimit,
+        supervisor: params.sessionConnectionSupervisor,
     });
-    const update = params.sessionConnectionSupervisor
-        ? await runSupervisedRequest({
-            supervisor: params.sessionConnectionSupervisor,
-            requireAuth: true,
-            requireOnline: false,
-            request,
-        })
-        : await request();
-
+    params.waitForRateLimit?.throwIfAborted();
     if (!update || params.isClosed()) return false;
     if (update.organization) params.setOrganizationSnapshot?.(update.organization);
     if ('projectKey' in update) params.setProjectKeySnapshot?.(update.projectKey);

@@ -28,6 +28,7 @@ export async function activateRequesterPendingSession(params: Readonly<{
   binding: Pick<RequesterSessionCredentialBinding, 'sessionId' | 'attribution'>;
   hint?: PendingSessionActivationInput;
   pendingBootstrap?: RequesterPendingSessionBootstrapRecovery;
+  signal?: AbortSignal;
   resolveRequesterSessionRuntimeContext: ResolveRequesterSessionRuntimeContext;
   releaseRequesterSessionRuntimeContext: ReleaseRequesterSessionRuntimeContext;
   resolveCurrentMachineExecutionOriginContext(): Promise<CurrentMachineExecutionOriginContext | null>;
@@ -50,13 +51,13 @@ export async function activateRequesterPendingSession(params: Readonly<{
     const { bootstrap } = context;
     const isCurrent = () => context.isCurrent();
     if (!await isCurrent()) return stale;
-    const current = await readRequesterPendingSessionActivation({ sessionId: binding.sessionId, bootstrap,
+    const current = await readRequesterPendingSessionActivation({ sessionId: binding.sessionId, bootstrap, signal: params.signal,
       resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
     if (!await isCurrent() || !current || hint && (hint.requestId !== current.requestId
       || hint.requestedAt !== undefined && hint.requestedAt !== current.requestedAt)) return stale;
     const result = await activatePendingInactiveSession({ credentials: bootstrap.credentials,
       machineId: params.machineId, sessionId: current.sessionId, requestId: current.requestId,
-      pendingVersion: hint?.pendingVersion ?? current.pendingVersion, requester: bootstrap,
+      pendingVersion: hint?.pendingVersion ?? current.pendingVersion, requester: bootstrap, signal: params.signal,
       waitForStartupAgentIsolation: params.waitForStartupAgentIsolation,
       retryAfterEndpointPublication: params.retryAfterEndpointPublication,
       expectedTarget: current.target,
@@ -71,7 +72,7 @@ export async function activateRequesterPendingSession(params: Readonly<{
     return result;
   };
   let signInUnavailable = false;
-  const context = await params.resolveRequesterSessionRuntimeContext(binding.sessionId, binding.attribution, undefined,
+  const context = await params.resolveRequesterSessionRuntimeContext(binding.sessionId, binding.attribution, params.signal,
     async refusal => {
       if (refusal.sessionId !== binding.sessionId) return;
       const settlement = await settleRequesterPendingSessionPreparationRefusal({ refusal, hint, onActivationRejected: params.onActivationRejected });
@@ -102,7 +103,7 @@ export async function settleRequesterPendingSessionPreparationRefusal(params: Re
       // Reconnect recovery can read the stamp through the retained bearer.
       authorization = hint?.requestedAt !== undefined ? hint
         : (await fetchSessionById({ reason: 'session-control', token: refusal.credentials.token,
-          sessionId: refusal.sessionId, serverUrl: refusal.serverHttpBaseUrl }))?.pendingActivationAuthorization;
+          sessionId: refusal.sessionId, serverUrl: refusal.serverHttpBaseUrl, ...(refusal.signal ? { signal: refusal.signal } : {}) }))?.pendingActivationAuthorization;
       if (refusal.signal?.aborted || !authorization || authorization.requestedAt === undefined) return;
       ({ didFail } = await reportPendingSessionActivationFailure({ token: refusal.credentials.token,
         sessionId: refusal.sessionId, requestId: authorization.requestId, requestedAt: authorization.requestedAt,
@@ -122,7 +123,7 @@ export async function settleRequesterPendingSessionPreparationRefusal(params: Re
 
 /** A protected local ref identifies the read; only fresh requester Home facts authorize recovery. */
 export async function readRequesterPendingSessionActivation(params: Readonly<{
-  sessionId: string; bootstrap: AdmittedRequesterSessionBootstrap;
+  sessionId: string; bootstrap: AdmittedRequesterSessionBootstrap; signal?: AbortSignal;
   resolveCurrentMachineExecutionOriginContext(): Promise<CurrentMachineExecutionOriginContext | null>;
 }>): Promise<(PendingSessionActivationInput & Readonly<{ session: RawSessionRecord }>) | null> {
   const { bootstrap, sessionId } = params;
@@ -130,7 +131,8 @@ export async function readRequesterPendingSessionActivation(params: Readonly<{
   if (!origin || origin.machineId !== bootstrap.attribution.machineId
     || bootstrap.getBoundSessionId() !== sessionId || !await bootstrap.isCurrent()) return null;
   const session = await runWithServerHttpBaseUrl(bootstrap.serverHttpBaseUrl,
-    () => fetchSessionById({ reason: 'session-control', token: bootstrap.credentials.token, sessionId, serverUrl: bootstrap.serverHttpBaseUrl }));
+    () => fetchSessionById({ reason: 'session-control', token: bootstrap.credentials.token, sessionId, serverUrl: bootstrap.serverHttpBaseUrl,
+      waitForRateLimit: params.signal }));
   const authorization = session?.pendingActivationAuthorization;
   const target = authorization?.admittedTarget;
   const attribution = bootstrap.attribution;

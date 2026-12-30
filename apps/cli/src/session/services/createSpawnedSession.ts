@@ -1546,7 +1546,7 @@ async function createSpawnedSessionInTransportScope(
   if (params.resumeOnly !== true && leadSessionId && !heldOrigin && params.admittedCrewLeadMemoryEnabled === undefined) {
     const lead = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: leadSessionId,
       ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
-      ...(params.signal ? { signal: params.signal } : {}) });
+      waitForRateLimit: params.signal });
     if (!lead || lead.id !== leadSessionId) throw createCodedError('Lead Context is unavailable', 'context_source_unavailable');
     // Reporting membership does not grant access to another Account's Context.
     const leadAccess = readSessionAccessProjectionRoleV1(lead);

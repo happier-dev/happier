@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
-import { serveFailedStartupInputs, type FailedStartupInputs } from './serveFailedStartupInputs';
+import { serveFailedStartupInputs, type FailedStartupInputDiagnostic, type FailedStartupInputs } from './serveFailedStartupInputs';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -1877,7 +1877,7 @@ async function runHostedSessionRuntime(
     | null = null;
   let constructionFailureCleanupPromise: Promise<void> | null = null;
   let nativeStartupFailure: { report: () => Promise<void>; afterPending?: true } | undefined;
-  let startupInputRefusal: Readonly<{ code: string; severity: 'error' }> | null = null;
+  let startupInputRefusal: FailedStartupInputDiagnostic | null = null;
   let serveRefusedStartupInputs: ((diagnostic: NonNullable<typeof startupInputRefusal>, retireAfterInput: boolean, retryable: boolean, reportBeforeWaiting?: () => Promise<void>) => Promise<FailedStartupInputs>) | null = null;
   const cleanupFailedConstruction = (
     continuationUnreachable: boolean,
@@ -1979,7 +1979,7 @@ async function runHostedSessionRuntime(
     startupStop.signal.throwIfAborted();
     if (!claimedSession.hasCommittedLaunchSnapshot) {
       await traceStartupAuthority('required_snapshot', claimedSession,
-        () => claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' }));
+        () => claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain', waitForRateLimit: startupStop.signal }));
     }
 
     if (persistedTakeoverAdmission) {
@@ -2016,7 +2016,7 @@ async function runHostedSessionRuntime(
       if (deferOwnerStartupMetadata) {
         // Admission can change the linked row through the daemon while the
         // runner still holds its earlier attach snapshot.
-        await claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain', afterCurrentRead: true });
+        await claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain', afterCurrentRead: true, waitForRateLimit: startupStop.signal });
         startupStop.signal.throwIfAborted();
         await publishDeferredMetadata?.();
       }
@@ -2036,7 +2036,7 @@ async function runHostedSessionRuntime(
         ) as typeof current;
       if (publisherAuthority.status === 'claimed') {
         await traceStartupAuthority('provider_binding_publication', claimedSession,
-          () => claimedSession.updateMetadataAsCurrentPublisher(updateBinding));
+          () => claimedSession.updateMetadataAsCurrentPublisher(updateBinding, startupStop.signal));
       } else {
         await traceStartupAuthority('provider_binding_publication', claimedSession,
           () => claimedSession.updateMetadata(updateBinding));
@@ -2084,7 +2084,7 @@ async function runHostedSessionRuntime(
     try {
       [, initialMachinePolicy] = await Promise.all([preparation, machinePolicy]);
     } catch (error) {
-      if (!startupStop.signal.aborted || error !== startupStop.signal.reason) throw error;
+      if (!startupStop.signal.aborted || !(error === startupStop.signal.reason || (error instanceof Error && error.name === 'AbortError'))) throw error;
       // Keep the real client for semantic End and drop deferred work before it can drain.
       startupBootstrapCancel?.();
     }
@@ -2348,7 +2348,7 @@ async function runHostedSessionRuntime(
       currentWorkflowInput = { sessionId: originSessionId, port: createWorkflowOriginContextInputPort({
         ...owner,
         storage: createWorkflowRunStorageClient({ token, machineId }),
-        readOriginBinding: () => readSessionWorkflowOriginBinding({ token, sessionId: originSessionId }),
+        readOriginBinding: (signal) => readSessionWorkflowOriginBinding({ token, sessionId: originSessionId, signal }),
         readDispatchFact: async (localInputId, signal) => {
           if (currentLifecycleSession.sessionId !== originSessionId) throw new Error('workflow_origin_session_changed');
           return await readWorkflowDispatchFact(localInputId, signal);
@@ -4046,7 +4046,7 @@ async function runHostedSessionRuntime(
   await createSessionTurnLifecycle({ session: currentLifecycleSession, agentId: policyAgentId }).confirmSessionOpened();
   if (standaloneResumeStop && !('status' in standaloneResumeStop)) {
     await currentLifecycleSession.updateMetadataAsCurrentPublisher(metadata =>
-      clearSessionExplicitStopV1FromMetadata(metadata, standaloneResumeStop.requestId) as typeof metadata);
+      clearSessionExplicitStopV1FromMetadata(metadata, standaloneResumeStop.requestId) as typeof metadata, startupStop.signal);
   }
   const parentRegistrationStartedAt = performance.now();
   // The accepted native open already admits ordinary input. Registration is
@@ -4632,13 +4632,14 @@ async function runHostedSessionRuntime(
             initialActiveSelection: activeSelection,
             initialActiveTarget: activeTarget,
             applyInitialMetadata,
+            startupSignal: startupStop.signal,
             session: currentLifecycleSession,
             source: hookRuntime.models,
           });
         } else if (!activeSelection) {
           await traceStartupAuthority('active_model_facts', claimedSession,
             () => claimedSession.updateMetadataAsCurrentPublisher((current) =>
-              applyInitialMetadata(applyActiveModelFacts(current, activeTarget, policyAgentId, null))));
+              applyInitialMetadata(applyActiveModelFacts(current, activeTarget, policyAgentId, null)), startupStop.signal));
         }
       } else if (publishOwnerRuntimeFacts && initialActiveTarget.sessionBindingMetadata
         && modelTransitionCoordinator!.readActiveTarget() === initialActiveTarget
@@ -4667,6 +4668,7 @@ async function runHostedSessionRuntime(
           agentId: config.policyAgentId,
           session: currentLifecycleSession,
           source: hookRuntime.modes,
+          startupSignal: startupStop.signal,
           ...(!writesOwnerMetadata && publishOwnerRuntimeFacts ? {
             publishToDaemon: async snapshot => {
               await publishOwnerRuntimeFacts({
@@ -5496,6 +5498,9 @@ async function runHostedSessionRuntime(
     ]).catch(reportTeardownFailure);
   }
   } catch (error) {
+    if (!lifecycleOwnsConstructionResources && startupStop.signal.aborted
+      && (error === startupStop.signal.reason || (error instanceof Error && error.name === 'AbortError'))
+      && await terminalizeBeforeAgentAdmission()) return;
     modelTransitionRpc.settle(null);
     runtimeStopCompletion?.reject(error);
     let preparationFailurePublished = false;
@@ -5566,7 +5571,14 @@ async function runHostedSessionRuntime(
         // A refusal wakes the daemon's exact-runner Stop owner. The input owner
         // only holds the report back while it can settle already admitted input.
         const retireAfterInput = deferredFailureProjection.afterInput !== undefined;
-        if (retireAfterInput && startupIssue) startupInputRefusal = { code: startupIssue.code, severity: 'error' };
+        if (retireAfterInput && startupIssue) startupInputRefusal = {
+          code: startupIssue.code,
+          severity: 'error',
+          details: {
+            source: startupIssue.source,
+            failureCause: startupIssue.failureCause ?? { phase: 'client_start', failureReason: 'unknown' },
+          },
+        };
         let pendingReport = nativeStartupFailure?.report;
         const reportRefusal = async () => {
           const report = pendingReport;

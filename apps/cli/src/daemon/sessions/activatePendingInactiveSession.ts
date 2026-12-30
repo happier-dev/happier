@@ -96,6 +96,7 @@ type PendingInactiveSessionActivationParams = Readonly<{
   requestId: string;
   pendingVersion: number;
   spawnSessionForInternalResume: PendingSessionResumePort;
+  signal?: AbortSignal;
   awaitSourceHandoff?: AwaitSourceHandoff;
   /** Waits for a start of the Session that is under way here, then says whether its process runs. */
   isSessionStartedHere?: (sessionId: string) => Promise<boolean>;
@@ -168,6 +169,7 @@ async function activateAtAdmittedHome(
     token: params.credentials.token,
     sessionId: params.sessionId,
     reason: 'manual-recovery',
+    waitForRateLimit: params.signal,
   });
   if (!rawSession || rawSession.id !== params.sessionId || !await isCurrent()
     || params.requester && readSessionAccessProjectionRoleV1(rawSession) !== 'owner') {
@@ -271,6 +273,7 @@ async function activateAtAdmittedHome(
       serverUrl: serverHttpBaseUrl,
       sessionId: params.sessionId,
       reason: 'manual-recovery',
+      waitForRateLimit: params.signal,
     });
     const finalAuthorization = finalRawSession?.pendingActivationAuthorization;
     if (

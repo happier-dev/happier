@@ -1,3 +1,7 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
+import { retryHomeOperation } from '@/api/client/retryHomeOperation';
+import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
@@ -51,6 +55,7 @@ import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBin
 
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import {
@@ -261,8 +266,9 @@ function throwAuthenticationStatusError(status: 401 | 403, body: unknown): never
   throw createAuthenticationHttpStatusError(status, `Unauthorized (${status})`, body);
 }
 
-function throwUnexpectedStatusError(path: string, status: number, body?: unknown): never {
-  throw createHttpStatusError(status, `Unexpected status from ${path}: ${status}`, readServerRefusalCode(body) ?? undefined);
+function throwUnexpectedStatusError(path: string, status: number, body?: unknown, retryAfterMs?: number): never {
+  const error = createHttpStatusError(status, `Unexpected status from ${path}: ${status}`, readServerRefusalCode(body) ?? undefined);
+  throw retryAfterMs === undefined ? error : Object.assign(error, { retryAfterMs });
 }
 
 class SessionListQueryHttpError extends HttpStatusError {
@@ -408,7 +414,7 @@ async function getSessionByIdResponse(params: Readonly<{
     error.name = 'AbortError';
     throw error;
   }
-  if (params.signal || deadlineRemainingMs !== null) {
+  if (resolvedAuthorizationHeaders || deadlineRemainingMs !== null) {
     return await axios.get(sessionDetailUrl, {
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -423,19 +429,6 @@ async function getSessionByIdResponse(params: Readonly<{
       validateStatus: () => true,
     });
   }
-  if (resolvedAuthorizationHeaders) {
-    return await axios.get(sessionDetailUrl, {
-      headers: {
-        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        ...resolvedAuthorizationHeaders,
-        'Content-Type': 'application/json',
-        'X-Happier-Request-Purpose': requestPurpose,
-        ...requestOriginHeaders({ ...REQUEST_ORIGIN, purpose: requestPurpose }),
-      },
-      timeout: configuration.sessionControlHttpTimeoutMs,
-      validateStatus: () => true,
-    });
-  }
   const timeoutMs = configuration.sessionControlHttpTimeoutMs;
   const key = buildSessionByIdInFlightKey({
     serverUrl,
@@ -445,7 +438,7 @@ async function getSessionByIdResponse(params: Readonly<{
     timeoutMs,
   });
   const existing = sessionByIdInFlightRequests.get(key);
-  if (existing) return await existing;
+  if (existing) return await raceWithAbort(existing, params.signal);
 
   const promise = axios.get(sessionDetailUrl, {
     headers: {
@@ -457,15 +450,13 @@ async function getSessionByIdResponse(params: Readonly<{
     },
     timeout: timeoutMs,
     validateStatus: () => true,
-  });
-  sessionByIdInFlightRequests.set(key, promise);
-  try {
-    return await promise;
-  } finally {
+  }).finally(() => {
     if (sessionByIdInFlightRequests.get(key) === promise) {
       sessionByIdInFlightRequests.delete(key);
     }
-  }
+  });
+  sessionByIdInFlightRequests.set(key, promise);
+  return await raceWithAbort(promise, params.signal);
 }
 
 type SessionByIdRequest = Readonly<{
@@ -479,6 +470,13 @@ type SessionByIdRequest = Readonly<{
   reason: SessionSnapshotRefreshReason;
   signal?: AbortSignal;
   deadlineAtMs?: number;
+  supervisor?: ManagedConnectionSupervisor | null;
+  /** Opt in to waiting for a Home Retry-After within this caller lifetime. */
+  waitForRateLimit?: AbortSignal;
+  /** Acquire the caller's concurrency slot for one request attempt. */
+  runAttempt?: <T>(attempt: () => Promise<T>) => Promise<T>;
+  /** Existing connection cadence for the current publisher's startup detail read. */
+  publisherOutagePollIntervalMs?: number;
   /** Require the complete current projection; unsupported Homes fail rather than falling back. */
   accessProjectionVersion?: 1;
   /** Exact Home snapshot already owned by the caller's runtime/connection; never fetched here. */
@@ -490,7 +488,7 @@ type SessionByIdRequest = Readonly<{
   sessionDetailProof?: Readonly<Record<string, string>>;
 }>;
 
-async function readSessionByIdPayload(params: SessionByIdRequest, onHttpRefusal?: (status: number) => void) {
+async function readSessionByIdPayloadOnce(params: SessionByIdRequest, onHttpRefusal?: (status: number) => void) {
   const accessProjectionVersion = resolveRequestedSessionDetailAccessProjectionVersion(params);
   const response = await getSessionByIdResponse({ ...params, accessProjectionVersion });
   if (response.status !== 200) onHttpRefusal?.(response.status);
@@ -525,22 +523,44 @@ async function readSessionByIdPayload(params: SessionByIdRequest, onHttpRefusal?
     }
   }
   if (response.status !== 200) {
-    throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status, response.data);
+    const retryAfterMs = response.status === 429 || params.publisherOutagePollIntervalMs !== undefined
+      ? classifyServerEndpointError({ response }).retryAfterMs
+      : undefined;
+    throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status, response.data, retryAfterMs);
   }
 
   return parseSessionByIdResponse(response.data, params.sessionId, accessProjectionVersion);
 }
 
+async function readSessionByIdPayload(params: SessionByIdRequest, onHttpRefusal?: (status: number) => void) {
+  const signal = params.waitForRateLimit ?? params.signal;
+  const request = () => readSessionByIdPayloadOnce({ ...params, signal }, onHttpRefusal);
+  const supervisedAttempt = () => params.supervisor
+    ? runSupervisedRequest({ supervisor: params.supervisor, requireOnline: false, request })
+    : request();
+  const attempt = () => params.runAttempt ? params.runAttempt(supervisedAttempt) : supervisedAttempt();
+  if (!signal || (!params.waitForRateLimit && params.publisherOutagePollIntervalMs === undefined)) return await attempt();
+  return await retryHomeOperation({
+    signal,
+    deadlineMs: params.deadlineAtMs,
+    pollIntervalMs: params.publisherOutagePollIntervalMs,
+    shouldRetry: failure => failure.kind === 'rate_limited'
+      ? params.waitForRateLimit !== undefined && failure.retryAfterMs !== undefined
+      : params.publisherOutagePollIntervalMs !== undefined
+        && (failure.statusCode === 503 || failure.kind === 'network' || failure.kind === 'timeout'),
+  }, attempt);
+}
+
 export async function fetchSessionById(params: SessionByIdRequest): Promise<RawSessionRecord | null> {
-  const { sessionDetailProof, token, sessionId, reason, signal } = params;
+  const { sessionDetailProof, token, sessionId, reason, signal, deadlineAtMs, supervisor, runAttempt, waitForRateLimit } = params;
   if (!sessionDetailProof) return (await readSessionByIdPayload(params))?.session ?? null;
-  const result = await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, resolveAuthorizationHeaders: () => sessionDetailProof });
+  const result = await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, deadlineAtMs, supervisor, runAttempt, waitForRateLimit, resolveAuthorizationHeaders: () => sessionDetailProof });
   return result?.session ?? null;
 }
 
 /** Read the exact Session and installation envelope under the installed Restricted bearer. */
 export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByIdRequest,
-  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal'> & Readonly<{
+  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal' | 'deadlineAtMs' | 'supervisor' | 'runAttempt' | 'waitForRateLimit'> & Readonly<{
   onHttpRefusal?: (status: number) => void;
 }>): Promise<Readonly<{
   session: RawSessionRecord;

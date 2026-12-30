@@ -21,6 +21,7 @@ type ModelPublisherSession = Readonly<{
   getMetadataSnapshot(): Metadata | null;
   updateMetadataAsCurrentPublisher(
     updater: (current: Metadata) => Metadata,
+    signal?: AbortSignal,
   ): Promise<void> | void;
   on(event: 'metadata-updated', listener: () => void): unknown;
   off(event: 'metadata-updated', listener: () => void): unknown;
@@ -254,6 +255,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   }> | null;
   initialActiveSelection?: SessionActiveModelSelection | null;
   initialActiveTarget?: AuthorizedSessionModelTransitionTarget;
+  startupSignal?: AbortSignal;
   applyInitialMetadata?: (metadata: Metadata) => Metadata;
   session: ModelPublisherSession;
   source: AgentSessionModelsSource;
@@ -419,7 +421,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
         if (desired) return { ...current, sessionModelsV1: desired };
         const { sessionModelsV1: _removed, ...rest } = current;
         return rest;
-      });
+      }, startupTarget ? params.startupSignal : undefined);
       initialActiveTarget = null;
     });
     ownOperation(operation);
