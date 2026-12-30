@@ -5,7 +5,7 @@ import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type Wo
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { executeSessionFollowAction } from '@/sync/api/session/sessionFollowApi';
+import { useSessionDeliveryMute } from '@/components/sessions/follow/useSessionDeliveryMute';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX, HappierWorkUpdateCard, type HappierWorkUpdateCardFact, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -239,32 +239,18 @@ function readWorkerMuteScope(update: WorkerUpdateV1): FollowDeliveryMuteScopeV1 
         ? { kind: 'source', source: { kind: 'execution_run', sessionId: pointer.sessionId, runId: pointer.runId } } : null;
 }
 
-/**
- * The receiver's Mute (A10): this session stops hearing from the worker, through the Follow
- * family's mute Action, with Undo while the card is in view. Nothing is read to draw it.
- */
 function WorkerUpdateMuteAction(props: Readonly<{ receiverSessionId: string; serverId: string; scope: FollowDeliveryMuteScopeV1 }>) {
-    const [state, setState] = React.useState<'idle' | 'busy' | 'muted' | 'failed'>('idle');
-    const change = (actionId: 'session.delivery.mute.set' | 'session.delivery.mute.remove') => {
-        setState('busy');
-        fireAndForget(executeSessionFollowAction({
-            actionId,
-            input: { receiver: { kind: 'session', sessionId: props.receiverSessionId }, scope: props.scope },
-            serverId: props.serverId,
-        }).then((result) => setState(result.kind === 'ok'
-                ? (actionId === 'session.delivery.mute.set' ? 'muted' : 'idle') : 'failed'),
-            () => setState('failed')), { tag: `WorkerUpdateMuteAction.${actionId}` });
-    };
+    const { state, change } = useSessionDeliveryMute(props.serverId, props.receiverSessionId, props.scope);
     if (state === 'muted') {
         return <View style={styles.muted}>
             <Text testID="worker-update-muted" style={styles.fact}>{t('sessionWork.workerUpdate.muted')}</Text>
             <RoundButton testID="worker-update-unmute" size="small" display="inverted" title={t('sessionWork.workerUpdate.unmute')}
-                onPress={() => change('session.delivery.mute.remove')} />
+                onPress={() => fireAndForget(change(false), { tag: 'WorkerUpdateMuteAction.undo' })} />
         </View>;
     }
     return <RoundButton testID="worker-update-mute" size="small" display="inverted"
         title={state === 'failed' ? t('sessionWork.workerUpdate.muteFailed') : t('sessionWork.workerUpdate.mute')}
-        loading={state === 'busy'} disabled={state === 'busy'} onPress={() => change('session.delivery.mute.set')} />;
+        loading={state === 'busy'} disabled={state === 'busy'} onPress={() => fireAndForget(change(true), { tag: 'WorkerUpdateMuteAction.mute' })} />;
 }
 
 

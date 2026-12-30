@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { composeExecutionRunWorkerUpdateHeadlineV1, composeExecutionRunWorkerUpdateV1, composeWorkflowRunWorkerUpdateHeadlineV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectTeamCredentialRuntimeIssueForSharedSessionV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ChangeDeliveryMuteRequestV1Schema, followDeliveryMuteScopeKeyV1, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 
@@ -13,6 +14,7 @@ import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptF
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit/render/renderScreen';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
@@ -52,8 +54,14 @@ const initialState = storage.getState();
 let screen: RenderScreenResult | null = null;
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 const mutePath = '/v2/sessions/lead/delivery-mutes';
+let mutedScopes: Map<string, FollowDeliveryMuteScopeV1>;
+let readMutes: () => Response | Promise<Response>;
+const muteRequests = () => home.requests.filter(request => request.path === mutePath)
+    .map(({ method, accountId, body }) => ({ method, accountId, body }));
 const workerMachine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'session-account' }), installationId: 'machine-1-installation' };
 beforeEach(async () => {
+    mutedScopes = new Map();
+    readMutes = () => Response.json({ scopes: [...mutedScopes.values()] });
     home = await serveSessionActionHome({
         homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true }],
         route: request => {
@@ -63,8 +71,17 @@ beforeEach(async () => {
             if (request.path === '/v1/machines') return Response.json([workerMachine]);
             if (request.path === '/v1/machines/machine-1') return Response.json({ machine: workerMachine });
             if (request.path !== mutePath) return undefined;
-            if (request.method === 'PUT') return Response.json({ changed: true, disposition: 'muted' });
-            if (request.method === 'DELETE') return Response.json({ changed: true, disposition: 'unmuted' });
+            if (request.method === 'GET') return readMutes();
+            if (request.method === 'PUT' || request.method === 'DELETE') {
+                const { scope } = ChangeDeliveryMuteRequestV1Schema.parse(request.body);
+                const key = followDeliveryMuteScopeKeyV1(scope);
+                if (request.method === 'PUT') {
+                    const changed = !mutedScopes.has(key);
+                    mutedScopes.set(key, scope);
+                    return Response.json({ changed, disposition: 'muted' });
+                }
+                return Response.json({ changed: mutedScopes.delete(key), disposition: 'unmuted' });
+            }
             return undefined;
         },
     });
@@ -100,27 +117,73 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const withOutput = await renderCard(update('The first check passed.'), getActiveServerSnapshot().serverId);
         expect(withOutput.getTextContent()).toContain('The first check passed.');
     });
-    it('mutes the exact worker for the receiving Session and exposes Undo', async () => {
+    async function renderMuteCards(workerIds: readonly string[], canMute = true) {
         const { serverId } = home;
         act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, active: true })]));
-        const update: WorkerUpdateV1 = {
-            v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled',
-            wake: 'finished', headline: 'Worker finished', canInspect: false,
-        };
         screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
-            <WorkerUpdateCard update={update} messageId="update" serverId={serverId} at={1} />
+            {workerIds.map((workerId, index) => <WorkerUpdateCard key={index} serverId={serverId}
+                messageId={canMute ? `report-${index}` : undefined} at={1} update={{
+                    v: 1, workerKind: 'session', workerId, ownerState: 'settled',
+                    wake: 'finished', headline: 'Worker finished', canInspect: false,
+                }} />)}
         </AppSessionTranscriptSourceProvider>);
-        const card = screen;
-        const muteRequests = () => home.requests.filter(request => request.path === mutePath)
-            .map(({ method, accountId, body }) => ({ method, accountId, body }));
+        return screen;
+    }
+
+    it('restores a worker mute on reopen and shares one read and the Undo across three reports', async () => {
+        const accountId = 'session-account';
         const body = { scope: { kind: 'sender_session', sessionId: 'worker' } };
+        const historical = await renderMuteCards(['worker'], false);
+        expect(historical.findAllHostsByTestId('worker-update-mute')).toHaveLength(0);
         expect(muteRequests()).toEqual([]);
+        await historical.unmount();
+
+        const card = await renderMuteCards(['worker', 'worker']);
+        await card.pressByTestIdAsync('worker-update-mute');
+        await vi.waitFor(() => expect(card.findAllHostsByTestId('worker-update-muted')).toHaveLength(2));
+        await card.unmount();
+
+        const reopened = await renderMuteCards(['worker', 'worker', 'other-worker']);
+        await vi.waitFor(() => expect(reopened.findAllHostsByTestId('worker-update-muted')).toHaveLength(2));
+        expect(reopened.findAllHostsByTestId('worker-update-mute')).toHaveLength(1);
+        // Both Undo controls refer to the same worker, so pressing either updates both reports.
+        await reopened.pressByTestIdAsync('worker-update-unmute');
+        await vi.waitFor(() => expect(reopened.findAllHostsByTestId('worker-update-mute')).toHaveLength(3));
+        expect(muteRequests()).toEqual([
+            { method: 'GET', accountId, body: undefined },
+            { method: 'PUT', accountId, body },
+            { method: 'GET', accountId, body: undefined },
+            { method: 'DELETE', accountId, body },
+        ]);
+    });
+
+    it('keeps Mute usable when an older Home lacks the list Action', async () => {
+        readMutes = () => new Response(null, { status: 404 });
+        const card = await renderMuteCards(['worker']);
+        await vi.waitFor(() => expect(muteRequests()).toEqual([
+            { method: 'GET', accountId: 'session-account', body: undefined },
+        ]));
+        expect(card.findAllHostsByTestId('worker-update-muted')).toHaveLength(0);
+        expect(card.getTextContent()).not.toContain(t('sessionWork.workerUpdate.muteFailed'));
         await card.pressByTestIdAsync('worker-update-mute');
         await vi.waitFor(() => expect(card.findByTestId('worker-update-muted')).not.toBeNull());
-        expect(muteRequests()).toEqual([{ method: 'PUT', accountId: 'session-account', body }]);
-        await card.pressByTestIdAsync('worker-update-unmute');
-        await vi.waitFor(() => expect(card.findByTestId('worker-update-mute')).not.toBeNull());
-        expect(muteRequests()).toEqual([{ method: 'PUT', accountId: 'session-account', body }, { method: 'DELETE', accountId: 'session-account', body }]);
+    });
+
+    it('keeps a successful Mute when an older list response arrives afterward', async () => {
+        const staleRead = createDeferred<Response>();
+        readMutes = () => staleRead.promise;
+        try {
+            const card = await renderMuteCards(['other-worker', 'worker']);
+            await vi.waitFor(() => expect(muteRequests().map(request => request.method)).toEqual(['GET']));
+            await card.pressByTestIdAsync('worker-update-mute');
+            await vi.waitFor(() => expect(card.findAllHostsByTestId('worker-update-muted')).toHaveLength(1));
+            await act(async () => {
+                staleRead.resolve(Response.json({ scopes: [{ kind: 'sender_session', sessionId: 'other-worker' }] }));
+            });
+            await vi.waitFor(() => expect(card.findAllHostsByTestId('worker-update-unmute')).toHaveLength(2));
+        } finally {
+            staleRead.resolve(Response.json({ scopes: [] }));
+        }
     });
 
     it.each([
