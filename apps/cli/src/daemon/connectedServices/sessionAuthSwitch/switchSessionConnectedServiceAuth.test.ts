@@ -73,6 +73,7 @@ import { RuntimeAuthRecoveryScheduler, type RuntimeAuthRecoveryIntent } from '..
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import { createConnectedServiceContinuationHandler } from '../continuation/switchRecovery';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { resolveSharedStateRequiredSwitchContinuity } from './sharedStateContinuity';
 import { commitConnectedServiceAccountSwitchSessionEvent } from '../runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import type { DaemonSessionMutationCustody } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -1412,6 +1413,65 @@ describe('switchSessionConnectedServiceAuth', () => {
       request: { sessionId: 'sess_idle', agentId: 'claude', bindings: bindings('new-profile') },
     })).resolves.toMatchObject({ ok: true, action: 'metadata_updated' });
   });
+
+  it.each(['new continuation', 'queued input', 'prior admission'] as const)(
+    'reports only a continuation this account switch admitted (%s)', async mode => {
+      const sessionId = 'c123456789012345678901234';
+      const turnId = 'interrupted-turn';
+      const accountId = 'fixture-owner';
+      const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`, encryption: null };
+      const turnInput = createTurnInputFixture({ inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+        actorAccountId: accountId, sessionRelationship: 'owner' } });
+      const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = String(url);
+        const turnRead = answerLatestTurnInputsRead(path, sessionId, turnId, [turnInput]);
+        if (turnRead) return turnRead;
+        if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+          mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+        } };
+        if (path.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: {
+          session: createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+            latestTurnId: turnId, latestTurnStatus: 'failed' }),
+        } };
+        throw new Error(`Unexpected Home read: ${path}`);
+      });
+      let appliedProfile = 'old-profile';
+      let offeredLocalId: string | undefined;
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        expect(new URL(String(url)).pathname).toBe(`/v2/sessions/${sessionId}/pending`);
+        expect(appliedProfile).toBe('new-profile');
+        expect(body.deliveryMode).toBe('continuation_if_no_queued_user_input');
+        offeredLocalId = body.localId;
+        return { status: 200, data: { didWrite: mode === 'new continuation', terminal: false,
+          ...(mode === 'queued input' ? { suppressed: true } : {}) } };
+      });
+      onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+
+      const result = await switchSessionConnectedServiceAuth({
+        core: createCore(), postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+        getChildren: () => [trackedSession({ happySessionId: sessionId })],
+        api: { listConnectedServiceProfiles: async () => ({ serviceId: 'happier.agent.claude/anthropic',
+          profiles: [{ profileId: 'new-profile', status: 'connected' }] }) },
+        resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+        restartSession: async () => { appliedProfile = 'new-profile'; },
+        persistSessionBindings: async () => {},
+        hotApply: async () => ({ ok: true }),
+        registerHotApplyTargets: () => {},
+        emitSessionEvent: () => {},
+        continueAfterRuntimeAuthSwitch: createConnectedServiceContinuationHandler({
+          credentials, interruptedOriginId: turnId, resumePromptMode: 'standard', resolveInterruption: () => 'provider_failed_turn',
+        }),
+        request: { sessionId, agentId: 'claude', bindings: bindings('new-profile') },
+      });
+
+      expect(offeredLocalId).toBeTruthy();
+      expect(SessionConnectedServiceAuthSwitchReceiptSchema.parse(result)).toEqual({
+        ok: true, action: 'restart_requested',
+        continuationV1: mode === 'new continuation' ? { status: 'admitted', localId: offeredLocalId } : { status: 'not_admitted' },
+      });
+    },
+  );
 
   it.each(['stopped', 'running, applied in place', 'running, restarted'] as const)('goes on with the new account when a Session was waiting for the old one (%s)', async state => {
     const waiting: SessionUsageLimitRecoveryV1 = { v: 1, status: 'waiting', resumePromptMode: 'off', issueFingerprint: 'usage-limit:claude:turn:1:5000',

@@ -18,6 +18,7 @@ import { UsageLimitWentOn } from './UsageLimitWentOn';
 import { readUsageLimitCrew } from './usageLimitWays';
 import { observeUsageLimitWentOn, readUsageLimitStandstill, type UsageLimitStandstill } from './usageLimitWentOn';
 import { useUsageLimitAccountChange } from './useUsageLimitAccountChange';
+import { watchUsageLimitLinkedTurn, type UsageLimitLinkedInput, type UsageLimitLinkedTurnResult } from './usageLimitLinkedTurn';
 
 type Props = Readonly<{
     lead: Readonly<{ address: ActionSessionAddressV1; agentId: string | null; limited: boolean; interruptedAtMs: number | null }>;
@@ -55,14 +56,14 @@ function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, childr
     const [before, setBefore] = React.useState<UsageLimitStandstill | null>(null);
     const { accounts, change, rows, account, close } = useUsageLimitAccountChange({ projection: open ? projection : null, lead });
     if (rows && account && before) {
-        const observed = observeUsageLimitWentOn({ rows, projection, turns, before, lead });
         const again = (keys: readonly string[]) => {
             // A refused change is asked again; one that ran into a limit again has its whole recovery in its own chat.
             if (rows.some(row => row.changed === 'refused' && keys.includes(row.key))) { void change(account, keys); return; }
             const item = projection.sessions.find(session => keys.includes(session.key));
             if (item?.open.kind === 'session') navigateToSession(item.open.sessionId, { serverId: lead.address.serverId }); else close();
         };
-        return <ComposerAuxiliaryFrame><UsageLimitWentOn rows={observed} account={account} onTryAgain={again} onClose={close} /></ComposerAuxiliaryFrame>;
+        return <UsageLimitAccountResult rows={rows} projection={projection} turns={turns} before={before} lead={lead}
+            account={account} onTryAgain={again} onClose={close} />;
     }
     const hasHeldHelpers = readUsageLimitCrew(projection, lead.agentId).held.length > 0;
     const card = children(hasHeldHelpers && onChooseOther ? () => setOpen(true) : onChooseOther, open);
@@ -80,6 +81,29 @@ function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, childr
                 }}
                 onWait={onWait ? () => { setOpen(false); onWait(); } : undefined} /></View>} />
     </View>);
+}
+
+function UsageLimitAccountResult({ account, onTryAgain, onClose, ...input }: Parameters<typeof observeUsageLimitWentOn>[0] & Readonly<{
+    account: string;
+    onTryAgain: (keys: readonly string[]) => void;
+    onClose: () => void;
+}>) {
+    const [linkedResults, setLinkedResults] = React.useState<ReadonlyMap<UsageLimitLinkedInput, UsageLimitLinkedTurnResult>>(() => new Map());
+    const report = React.useCallback((linkedInput: UsageLimitLinkedInput, result: UsageLimitLinkedTurnResult) => {
+        setLinkedResults(previous => new Map(previous).set(linkedInput, result));
+    }, []);
+    return <ComposerAuxiliaryFrame>
+        {input.rows.map(row => row.linkedInput && <WatchLinkedTurn key={row.key} input={row.linkedInput} report={report} />)}
+        <UsageLimitWentOn rows={observeUsageLimitWentOn({ ...input, linkedResults })} account={account} onTryAgain={onTryAgain} onClose={onClose} />
+    </ComposerAuxiliaryFrame>;
+}
+
+function WatchLinkedTurn({ input, report }: Readonly<{
+    input: UsageLimitLinkedInput;
+    report: (input: UsageLimitLinkedInput, result: UsageLimitLinkedTurnResult) => void;
+}>) {
+    React.useEffect(() => watchUsageLimitLinkedTurn(input, result => report(input, result)), [input, report]);
+    return null;
 }
 
 const styles = StyleSheet.create(theme => ({

@@ -7,7 +7,10 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceUxDiagnosticCodeV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import type { SessionConnectedServiceAuthSwitchErrorCode } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import type {
+  SessionConnectedServiceAuthSwitchContinuationV1,
+  SessionConnectedServiceAuthSwitchErrorCode,
+} from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { ConnectedAccountServiceKeySchema, ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ConnectedServiceCredentialRevisionV1Schema, isConnectedServiceCredentialHealthStatusReconnectRequired, isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
@@ -21,6 +24,7 @@ import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTr
 import type { TrackedSession } from '@/daemon/types';
 import type { PlannedRunnerRestartNotSignaledReason } from '@/daemon/plannedRunnerRestart/types';
 import { SessionTranscriptRuntimeUnavailableError } from '@/session/transport/rpc/localSessionRpcChannel';
+import type { ConnectedServiceContinuationOutcome } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
 import type { ConnectedServiceAccountTransitionVerificationResult } from '../runtimeAuth/types';
 import { buildConnectedServiceUxDiagnostic } from '@/daemon/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import {
@@ -232,6 +236,7 @@ export type SessionConnectedServiceAuthSwitchResult =
       verificationByServiceId?: AcceptedConnectedServiceAccountVerificationByServiceId;
       materializedTargetByServiceId?: ConnectedServiceMaterializedTargetsByServiceId;
       publishedAccountSwitchServiceIds?: readonly ConnectedServiceId[];
+      continuationV1?: SessionConnectedServiceAuthSwitchContinuationV1;
     }>
   | Readonly<{
       ok: false;
@@ -725,7 +730,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     wait: SessionUsageLimitRecoveryV1;
   }>): Promise<void>;
   recoverAfterRuntimeAuthSwitch?(input: SwitchPostAuthRecoveryInput): Promise<SwitchPostAuthRecoveryResult>;
-  continueAfterRuntimeAuthSwitch?(input: SwitchContinuationRecoveryInput): Promise<unknown>;
+  continueAfterRuntimeAuthSwitch?(input: SwitchContinuationRecoveryInput): Promise<ConnectedServiceContinuationOutcome | void>;
   verifyProviderAccountAdoption?(input: Readonly<{
     tracked: TrackedSession;
     sessionId: string;
@@ -1128,13 +1133,13 @@ function continuationRecoveryFailed(input: Readonly<{
 async function runContinuationRecovery(input: SwitchContinuationRecoveryInput & Readonly<{
   continueAfterRuntimeAuthSwitch: SwitchSessionConnectedServiceAuthInput['continueAfterRuntimeAuthSwitch'];
   reason: ConnectedServiceSessionAuthSwitchReason;
-}>): Promise<readonly string[]> {
+  warnings: string[];
+}>): Promise<SessionConnectedServiceAuthSwitchContinuationV1 | undefined> {
   // Runtime-auth recovery continues only after coordinator settlement, with its
   // persisted identity and current-work admission. The primitive serves manual callers.
-  if (input.reason !== 'manual') return [];
-  if (!input.continueAfterRuntimeAuthSwitch) return [];
+  if (input.reason !== 'manual' || !input.continueAfterRuntimeAuthSwitch) return;
   try {
-    await input.continueAfterRuntimeAuthSwitch({
+    const continuation = await input.continueAfterRuntimeAuthSwitch({
       tracked: input.tracked,
       sessionId: input.sessionId,
       attemptId: input.attemptId,
@@ -1145,9 +1150,12 @@ async function runContinuationRecovery(input: SwitchContinuationRecoveryInput & 
       switchReason: input.reason,
       ...(input.runtimeAuthSelectionsByServiceId ? { runtimeAuthSelectionsByServiceId: input.runtimeAuthSelectionsByServiceId } : {}),
     });
-    return [];
+    if (!continuation) return;
+    return continuation.status === 'enqueued' && continuation.admittedLocalId
+      ? { status: 'admitted', localId: continuation.admittedLocalId }
+      : { status: 'not_admitted' };
   } catch {
-    return [CONNECTED_SERVICE_SWITCH_CONTINUATION_NOT_SENT_WARNING];
+    input.warnings.push(CONNECTED_SERVICE_SWITCH_CONTINUATION_NOT_SENT_WARNING);
   }
 }
 
@@ -1973,20 +1981,22 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
 
     // The person asked this Session to go on after the limit. With another account nothing is left to
     // wait for: the work continues now, or the message that is already queued starts the Session instead.
+    let continuationV1: SessionConnectedServiceAuthSwitchContinuationV1 | undefined;
     if (endedWait) {
       const serviceIds = new Set(changedServiceIds);
-      warnings.push(...await runContinuationRecovery({
-        continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason,
+      continuationV1 = await runContinuationRecovery({
+        continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason, warnings,
         tracked: null, endedWait, sessionId: input.request.sessionId,
         attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action: 'restart_requested', serviceIds,
           normalizedBindings: normalized.normalized }),
         normalizedBindings: normalized.normalized, serviceIds, action: 'restart_requested',
-      }));
+      });
     }
 
     return {
       ok: true,
       action: 'metadata_updated',
+      ...(continuationV1 ? { continuationV1 } : {}),
       normalizedBindings: normalized.normalized,
       continuityByServiceId,
       ...(publishedAccountSwitchServiceIds.length > 0 ? { publishedAccountSwitchServiceIds } : {}),
@@ -2386,15 +2396,15 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     );
   }
 
-  warnings.push(...await runContinuationRecovery({
-    continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason,
+  const continuationV1 = await runContinuationRecovery({
+    continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason, warnings,
     tracked, ...(endedWait ? { endedWait } : {}), sessionId: input.request.sessionId,
     attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action, serviceIds: changedServiceIdSet,
       normalizedBindings: normalized.normalized,
       expectedGroupGenerationByServiceId: input.request.expectedGroupGenerationByServiceId }),
     normalizedBindings: normalized.normalized, serviceIds: changedServiceIdSet, action,
     ...(runtimeAuthSelectionsByServiceId.size === 0 ? {} : { runtimeAuthSelectionsByServiceId }),
-  }));
+  });
 
   const publishedAccountSwitchServiceIds: ConnectedServiceId[] = [];
   const switchEvidenceAdmitted = await admitSettledSwitchEvidence(async () => await emitSwitchEvents({
@@ -2414,6 +2424,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     action,
     normalizedBindings: normalized.normalized,
     continuityByServiceId,
+    ...(continuationV1 ? { continuationV1 } : {}),
     ...(publishedAccountSwitchServiceIds.length > 0 ? { publishedAccountSwitchServiceIds } : {}),
     warnings: switchEvidenceAdmitted
       ? warnings

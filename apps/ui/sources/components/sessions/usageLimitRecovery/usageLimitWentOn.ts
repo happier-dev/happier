@@ -3,6 +3,8 @@ import type { WorkProjection } from '@/components/sessions/work/workProjection';
 import { t } from '@/text';
 
 import { isUsageLimitedWorkItem } from './usageLimitHelpers';
+import type { UsageLimitLinkedInput, UsageLimitLinkedTurnResult } from './usageLimitLinkedTurn';
+import type { UsageLimitAccountChangeRow } from './useUsageLimitAccountChange';
 
 /** The latest turn of the lead (`lead`) and of each helper, by row key. */
 export type UsageLimitTurns = ReadonlyMap<string, string | null>;
@@ -23,7 +25,8 @@ export function readUsageLimitStandstill(projection: WorkProjection, leadInterru
  * or a working status without a new turn, is neither.
  */
 export function observeUsageLimitWentOn(input: Readonly<{
-    rows: readonly WorkWentOnRow[];
+    rows: readonly UsageLimitAccountChangeRow[];
+    linkedResults?: ReadonlyMap<UsageLimitLinkedInput, UsageLimitLinkedTurnResult>;
     projection: WorkProjection;
     turns: UsageLimitTurns;
     before: UsageLimitStandstill;
@@ -35,6 +38,14 @@ export function observeUsageLimitWentOn(input: Readonly<{
         const now = row.key === 'lead' ? input.lead : item ? {
             limited: isUsageLimitedWorkItem(item), interruptedAtMs: item.usageLimit?.interruptedAtMs ?? null,
         } : null;
+        if (row.linkedInput) {
+            const exact = input.linkedResults?.get(row.linkedInput);
+            if (exact?.kind === 'failed' || exact?.kind === 'cancelled') return { ...row, line: item?.status.word ?? row.line, wentOn: now?.limited ? 'not_seen' : 'stopped' };
+            if (exact?.turnId && (exact.turnStatus === 'in_progress' || exact.turnStatus === 'completed') && !now?.limited) {
+                return { ...row, line: item?.facts[0] ?? item?.status.word ?? t('stayInCharge.atWorkAgain'), wentOn: 'seen' };
+            }
+            return row;
+        }
         if (!now) return row;
         if (now.limited) {
             const before = input.before.interruptedAtMs.get(row.key);

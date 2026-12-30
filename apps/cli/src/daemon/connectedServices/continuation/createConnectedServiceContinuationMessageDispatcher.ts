@@ -20,6 +20,10 @@ export type RuntimeAuthRecoveryContinuationAdmission = Readonly<{
   recordLocalId?: (localId: string, endedReason?: string) => Promise<boolean>;
 }>;
 
+export type ConnectedServiceContinuationOutcome =
+  | Readonly<{ status: 'not_interrupted' | 'disabled' | 'suppressed_newer_user_input' }>
+  | Readonly<{ status: 'enqueued'; localId: string; admittedLocalId?: string }>;
+
 type ConnectedServiceContinuationMessageDispatcherDeps = Readonly<{
   credentials: StoredCredentials;
   sendMessage?: typeof sendSessionContinuationMessage;
@@ -54,7 +58,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
       queuedInputOnly?: boolean;
       continueBeforeQueuedInput?: boolean;
       pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
-    }>): Promise<Readonly<{ suppressed: boolean; localId: string }>> {
+    }>): Promise<Readonly<{ suppressed: boolean; localId: string; admittedLocalId?: string }>> {
       const sent = await sendMessage({
         credentials: deps.credentials,
         idOrPrefix: input.sessionId,
@@ -77,7 +81,13 @@ export function createConnectedServiceContinuationMessageDispatcher(
         await input.onContinuationRejected?.(sent.admissionResult?.status === 'rejected' ? sent.admissionResult.code : sent.code);
         throw new Error(`continuation_prompt_send_failed:${sent.code}`);
       }
-      return { suppressed: sent.suppressed === true, localId: sent.localId };
+      return {
+        suppressed: sent.suppressed === true,
+        localId: sent.localId,
+        // A replay or a queued user input may proceed without a new recovery input.
+        ...(!sent.suppressed && sent.admissionResult?.status === 'accepted'
+          ? { admittedLocalId: sent.admissionResult.localId } : {}),
+      };
     },
 
     async enqueueInterruptedOriginContinuation(input: Readonly<{
@@ -93,10 +103,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
       afterUsageLimitReset?: boolean;
       runtimeAuthRecovery?: RuntimeAuthRecoveryContinuationAdmission;
       isCurrent?: Parameters<typeof sendSessionMessage>[0]['canAdmitPendingInput'];
-    }>): Promise<
-      | Readonly<{ status: 'not_interrupted' | 'disabled' | 'suppressed_newer_user_input' }>
-      | Readonly<{ status: 'enqueued'; localId: string }>
-    > {
+    }>): Promise<ConnectedServiceContinuationOutcome> {
       const deliver = async (prompt: string, queuedInputOnly?: boolean) => {
         const localId = createContinuationLocalId(input.sessionId, input.attemptId, input.interruptedOriginId);
         const recovery = input.runtimeAuthRecovery;
@@ -139,7 +146,11 @@ export function createConnectedServiceContinuationMessageDispatcher(
           continueBeforeQueuedInput: input.recoveryKind === 'usage_limit' && input.interruption === 'provider_failed_turn',
           ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}),
         });
-        return sent.suppressed ? { status: 'suppressed_newer_user_input' as const } : { status: 'enqueued' as const, localId: sent.localId };
+        return sent.suppressed ? { status: 'suppressed_newer_user_input' as const } : {
+          status: 'enqueued' as const,
+          localId: sent.localId,
+          ...(sent.admittedLocalId ? { admittedLocalId: sent.admittedLocalId } : {}),
+        };
       };
       const continuation = await continueConnectedServiceRecoveryForScope({
         scope: { kind: 'session', sessionId: input.sessionId },

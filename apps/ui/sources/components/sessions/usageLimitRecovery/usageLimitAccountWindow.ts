@@ -7,6 +7,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import {
     SessionConnectedServiceAuthSwitchOptionsResultSchema,
     SessionConnectedServiceAuthSwitchReceiptSchema,
+    type SessionConnectedServiceAuthSwitchContinuationV1,
     type SessionConnectedServiceAuthSwitchOption,
     type SessionConnectedServiceAuthSwitchOptionsResult,
 } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
@@ -38,6 +39,7 @@ export type UsageLimitAccountChange = Readonly<{
     outcome: SelectedTargetOutcome<WorkerIdentity>;
     /** Null when the owner cannot confirm whether the credential changed. */
     changed: boolean | null;
+    continuationV1?: SessionConnectedServiceAuthSwitchContinuationV1;
 }>;
 
 function readAccountOptionKey(option: SessionConnectedServiceAuthSwitchOption) {
@@ -114,7 +116,8 @@ function projectChange(target: WorkerIdentity, row: BulkSessionChangeRow): Usage
     const result = row.result;
     const receipt = SessionConnectedServiceAuthSwitchReceiptSchema.safeParse(result?.ok ? result.result : result?.details);
     if (receipt.success && receipt.data.ok) {
-        return { outcome: { target, status: 'done' }, changed: receipt.data.action !== 'unchanged' };
+        return { outcome: { target, status: 'done' }, changed: receipt.data.action !== 'unchanged',
+            ...(receipt.data.continuationV1 ? { continuationV1: receipt.data.continuationV1 } : {}) };
     }
     if (result && !result.ok) {
         const failure = selectedTargetActionFailure(target, result);

@@ -15,13 +15,16 @@ import { t } from '@/text';
 
 import { changeUsageLimitAccounts, readUsageLimitAccountWindow, type UsageLimitAccountChoice, type UsageLimitAccountChange, type UsageLimitAccountWorker } from './usageLimitAccountWindow';
 import { readUsageLimitCrew } from './usageLimitWays';
+import type { UsageLimitLinkedInput } from './usageLimitLinkedTurn';
 
 const EMPTY_ACCOUNTS: readonly UsageLimitAccountChoice[] = [];
+
+export type UsageLimitAccountChangeRow = WorkWentOnRow & Readonly<{ linkedInput?: UsageLimitLinkedInput }>;
 
 export type UsageLimitAccountChangeState = Readonly<{
     accounts: readonly Readonly<{ key: string; label: string; leftRatio: number | null }>[] | null;
     change: (accountKey: string, memberKeys?: readonly string[]) => Promise<void>;
-    rows: readonly WorkWentOnRow[] | null;
+    rows: readonly UsageLimitAccountChangeRow[] | null;
     account: string | null;
     close: () => void;
 }>;
@@ -30,7 +33,7 @@ type Moment = Readonly<{
     binding: ServerCredentialAccountScopeBinding;
     sessionId: string;
     choice: UsageLimitAccountChoice;
-    rows: readonly WorkWentOnRow[];
+    rows: readonly UsageLimitAccountChangeRow[];
 }>;
 
 function readWorkers(projection: WorkProjection, lead: Readonly<{ address: ActionSessionAddressV1; agentId: string | null }>) {
@@ -53,12 +56,22 @@ function pendingRow({ key, title, agentId }: UsageLimitAccountWorker): WorkWentO
     return { key, title, agentId, line: t('stayInCharge.notYet'), changed: 'pending', wentOn: 'pending' };
 }
 
-function readAccountChangeRow({ changed, outcome }: UsageLimitAccountChange): WorkWentOnRow {
+function readAccountChangeRow(
+    { changed, outcome, continuationV1 }: UsageLimitAccountChange,
+    binding: ServerCredentialAccountScopeBinding,
+): UsageLimitAccountChangeRow {
     const row = pendingRow(outcome.target);
     const refused = outcome.status === 'refused';
     const line = outcome.status === 'done' ? row.line
         : outcome.status === 'pending' && !outcome.code ? row.line : presentSessionAuthSwitchFailure(outcome.code);
-    return { ...row, line, changed: changed === true || outcome.status === 'done' ? 'done' : refused ? 'refused' : 'pending' };
+    return {
+        ...row,
+        line,
+        changed: changed === true || outcome.status === 'done' ? 'done' : refused ? 'refused' : 'pending',
+        ...(continuationV1?.status === 'admitted' ? { linkedInput: {
+            binding, sessionId: outcome.target.address.sessionId, localId: continuationV1.localId,
+        } } : {}),
+    };
 }
 
 /** Mount with the account window. A null Work projection suspends choice reads while retaining an open result. */
@@ -130,7 +143,7 @@ export function useUsageLimitAccountChange({ projection, lead }: Readonly<{
                 const results = await changeUsageLimitAccounts({ account: { ...currentChoice, targets: [target] }, executeConfirmed: frontDoor.confirmed,
                     context: { surface: 'ui', serverId } });
                 if (!binding.isCurrent()) return;
-                const settled = new Map(results.map(result => [result.outcome.target.key, readAccountChangeRow(result)]));
+                const settled = new Map(results.map(result => [result.outcome.target.key, readAccountChangeRow(result, binding)]));
                 setMoment(previous => previous?.binding === binding && previous.sessionId === sessionId && previous.choice === choice
                     ? { ...previous, rows: previous.rows.map(row => settled.get(row.key) ?? row) } : previous);
             }));

@@ -8,6 +8,7 @@ import {
 } from './connectedServiceBindings.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema } from './connectedServiceUxDiagnostics.js';
+import { PendingLocalIdSchema } from '../sessions/pending/pendingLocalId.js';
 
 export const SessionConnectedServiceAuthSwitchRpcParamsSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.trim(), z.minLength(1)),
@@ -93,9 +94,18 @@ const SwitchErrorCodeSchema = lazyZodSchema(() => z.enum([
 
 export type SessionConnectedServiceAuthSwitchErrorCode = z.infer<typeof SwitchErrorCodeSchema>;
 
+const SwitchContinuationV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('admitted'), localId: PendingLocalIdSchema }),
+  z.strictObject({ status: z.literal('not_admitted') }),
+]));
+
+export type SessionConnectedServiceAuthSwitchContinuationV1 = z.infer<typeof SwitchContinuationV1Schema>;
+
 export const SessionConnectedServiceAuthSwitchSuccessSchema = lazyZodSchema(() => z.object({
   ok: z.literal(true),
   action: z.enum(['unchanged', 'restart_requested', 'hot_applied', 'metadata_updated']),
+  // Older receipts carry no continuation evidence. This field does not authorize a new send.
+  continuationV1: z.optional(SwitchContinuationV1Schema),
 }));
 
 const SwitchServiceReceiptSchema = lazyZodSchema(() => z.object({

@@ -15,8 +15,8 @@ export type WorkWentOnRow = Readonly<{
     /** What it does now, or why the change was refused. */
     line: string;
     changed: 'pending' | 'done' | 'refused';
-    /** Only work that was really seen after the change is `seen`. */
-    wentOn: 'pending' | 'seen' | 'not_seen';
+    /** Only work that was really seen after the change is `seen`; `not_seen` ran into a limit again, `stopped` ended otherwise. */
+    wentOn: 'pending' | 'seen' | 'not_seen' | 'stopped';
 }>;
 
 /** Two moments for each helper, never one: what was changed, then that its work was really seen going on. */
