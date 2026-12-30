@@ -168,18 +168,17 @@ export function buildCodexShellSessionOverrides(env: Readonly<Record<string, str
     return serializeTomlConfigEntries(buildCodexShellSessionConfig(env));
 }
 
-export function assignInjectedServerKeys(serverNames: readonly string[]): Map<string, string> {
+export function assignInjectedServerKeys(
+    serverNames: readonly string[],
+    configuredKeys: readonly string[] = [],
+): Map<string, string> {
     const assigned = new Map<string, string>();
-    const usedKeys = new Set<string>();
+    const usedKeys = new Set(configuredKeys);
 
     for (const serverName of [...serverNames].sort((left, right) => left.localeCompare(right))) {
-        if ((serverName === 'happier' || serverName === 'happy') && !usedKeys.has(serverName)) {
-            usedKeys.add(serverName);
-            assigned.set(serverName, serverName);
-            continue;
-        }
-
-        const baseKey = createCodexInjectedMcpServerKey(serverName);
+        const baseKey = isFirstPartyHappierMcpBridgeServerName(serverName)
+            ? serverName
+            : createCodexInjectedMcpServerKey(serverName);
         let candidate = baseKey;
         let suffix = 2;
         while (usedKeys.has(candidate)) {
@@ -207,15 +206,19 @@ export function buildCodexAppServerConfigOverrides(
         functionTools?: AgentSessionOpenRequest['functionTools'];
         promptProfile?: AgentSessionOpenRequest['promptProfile'];
         mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
+        mcpServerKeys?: ReadonlyMap<string, string>;
     }> & CodexToolRestrictionConfiguration & CodexCodeModePreference = {},
 ): Readonly<{
     processOverrides: readonly string[];
     mcpOverrides: readonly string[];
     processConfig: Record<string, JsonValue>;
     mcpConfig: Record<string, JsonValue>;
+    mcpServerKeys: ReadonlyMap<string, string>;
 }> {
-    const serverNames = listCodexAppServerMcpServerNames(mcpServers, options);
-    const injectedKeys = assignInjectedServerKeys(serverNames);
+    const injectedKeys = options.mcpServerKeys ?? assignInjectedServerKeys(
+        listCodexAppServerMcpServerNames(mcpServers, options),
+        options.processEnv ? readCodexMcpServerKeysFromConfigToml(options.processEnv).map(({ key }) => key) : [],
+    );
     const processConfig: Record<string, JsonValue> = {
         ...buildCodexUnlistedToolConfigRecord(options),
         ...buildCodexNativeHelperConfig(options),
@@ -242,7 +245,7 @@ export function buildCodexAppServerConfigOverrides(
     // when it cannot initialize. Optional servers only get Codex's own short grace, so
     // a slow or hung third-party server joins later instead of holding the first turn.
     const happierMcpStartupTimeoutMs = readCodexAppServerStartupRpcTimeoutMs(options.processEnv ?? {});
-    if (serverNames.some(name => !isFirstPartyHappierMcpBridgeServerName(name) && options.mcpToolPolicy?.[name])) {
+    if ([...injectedKeys.keys()].some(name => !isFirstPartyHappierMcpBridgeServerName(name) && options.mcpToolPolicy?.[name])) {
         // Codex 0.162.1's tool-approval elicitation contains a human title but
         // no tool id or call id. Its requestUserInput path carries itemId and
         // reaches the existing canonical MCP correlation/host permission codec.
@@ -251,10 +254,8 @@ export function buildCodexAppServerConfigOverrides(
 
     // These entries carry Session values and are delivered only by thread RPC.
     const mcpConfig: Record<string, JsonValue> = {};
-    for (const serverName of [...serverNames].sort((left, right) => left.localeCompare(right))) {
+    for (const [serverName, injectedKey] of injectedKeys) {
         const config = mcpServers[serverName];
-        const injectedKey = injectedKeys.get(serverName);
-        if (!injectedKey) continue;
         if (options.unlistedTools === 'deny' && !Array.isArray(config.enabledTools)) {
             throw new PluginError({
                 code: 'codex_tool_restriction_catalog_unavailable',
@@ -319,5 +320,6 @@ export function buildCodexAppServerConfigOverrides(
         mcpOverrides: serializeTomlConfigEntries(mcpConfig),
         processConfig,
         mcpConfig,
+        mcpServerKeys: injectedKeys,
     };
 }

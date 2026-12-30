@@ -80,7 +80,7 @@ import {
 } from './sharedServer.js';
 import { buildCodexExecutionRunBaseEnv } from '../../executionRuns/environment.js';
 import { readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
-import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import { buildCodexAppServerConfigOverrides } from './config/overrides.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
 import { readCodexReasoningSummaries } from '../../../agentSettings/reasoningSummaries.js';
@@ -1108,7 +1108,7 @@ export async function openCodexNativeAppServerConversation(
       throw new PluginError({ code: 'agent_session_fork_unavailable', retryable: false,
         message: 'Codex point fork requires a native turn identifier.' });
     }
-    const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, {
+    const { processOverrides, mcpConfig, mcpServerKeys } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, {
       ...request.configuration, ...codeModePreference, processEnv, skills: request.skills,
       mcpToolPolicy: request.mcpToolPolicy, promptProfile: session?.request.promptProfile,
     });
@@ -1124,7 +1124,7 @@ export async function openCodexNativeAppServerConversation(
       configOverrides: processOverrides,
       disableUserMcpServers: request.configuration?.unlistedTools === 'deny',
       toolRestrictionRequired: mustProveCodexToolRestriction(request.configuration, request.backgroundTask),
-      toolRestrictionAllowedMcpServerKeys: [...assignInjectedServerKeys(listCodexAppServerMcpServerNames(request.mcpServers ?? {}, request.configuration)).values()],
+      toolRestrictionAllowedMcpServerKeys: [...mcpServerKeys.values()],
       // The fork owner already supplies cancellation. Let a slow-but-live Codex initialize instead of
       // converting the generic startup budget into a false native-fork failure.
       initializeRequestOptions: { signal: context.signal, timeoutMs: null },

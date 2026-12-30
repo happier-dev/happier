@@ -46,6 +46,7 @@ export function formatCodexMcpToolSource(source: CodexRolloutToolSource): string
 export function readCodexMcpToolSource(
     payload: Readonly<Record<string, unknown>>,
     name: string,
+    readServerName: (serverName: string) => string = normalizeCodexMcpServerName,
 ): CodexRolloutToolSource | undefined {
     const parsedName = parseMcpToolName(name);
     const namespaceServerName = (() => {
@@ -73,7 +74,7 @@ export function readCodexMcpToolSource(
 
     return {
         kind: 'mcp',
-        serverName: normalizeCodexMcpServerName(rawServerName),
+        serverName: readServerName(rawServerName),
         toolName,
     };
 }

@@ -6,6 +6,7 @@ import { ExecutionRunCancelTurnResponseSchema, ExecutionRunGetResponseSchema, Ex
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { applyReducedMessages } from '@happier-dev/session-core';
 import type { Message } from '@happier-dev/session-core/messages';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeToolCallForRendering, resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
@@ -419,6 +420,63 @@ describe('Detached Run results', () => {
     } finally { await run.dispose(); }
   }));
 });
+
+it.each([
+  ['Session', false], ['Run', false], ['Session', true], ['Run', true],
+] as const)('opens a Codex %s with the Happier bridge (personal happier server: %s)', (surface, personalMcp) =>
+  withCodexEngine(async engine => {
+    const conversation = surface === 'Session' ? await openSession(engine, 'Use the Happier bridge')
+      : await startRun(engine, 'Use the Happier bridge', { delegate: true, provedStarter: true });
+    try {
+      await vi.waitFor(() => {
+        if ('readRun' in conversation) expect(conversation.readRun()?.error).toBeUndefined();
+        expect(engine.vendor.prompts).toHaveLength(1);
+      });
+      const thread = engine.vendor.permissionRequests('thread/start').at(-1);
+      const config = thread?.config;
+      const bridgeKey = personalMcp ? 'happier_2' : 'happier';
+      expect(config).toMatchObject({
+        [`mcp_servers.${bridgeKey}.command`]: process.execPath,
+        [`mcp_servers.${bridgeKey}.required`]: true,
+        [`mcp_servers.${bridgeKey}.tools.action_spec_search.approval_mode`]: 'approve',
+      });
+      if (surface === 'Session') {
+        expect(thread?.developerInstructions).toContain(`mcp__${bridgeKey}__session_compact`);
+        expect(thread?.developerInstructions).toContain(`mcp__${bridgeKey}__change_title`);
+      } else if (personalMcp) {
+        expect(thread?.developerInstructions).toContain(`mcp__${bridgeKey}__`);
+      }
+      const item = { type: 'mcpToolCall', id: 'bridge-call', server: bridgeKey, tool: 'action_spec_search',
+        arguments: { query: 'bridge' }, status: 'completed', error: null,
+        result: { content: [{ type: 'text', text: 'Bridge result' }] } };
+      await engine.vendor.replay!([
+        { method: 'item/started', params: { threadId: '$conversation', turnId: '$turn',
+          item: { ...item, status: 'inProgress', result: null } } },
+        { method: 'item/completed', params: { threadId: '$conversation', turnId: '$turn', item } },
+      ]);
+      await engine.vendor.say('The bridge responded.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(async () => {
+        const { rows, agentState } = 'readAppTranscript' in conversation ? {
+          rows: normalizeRawMessages((await conversation.readAppTranscript()).transcript?.messages.flatMap(row =>
+            row.content.t === 'plain' ? [{
+              id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+              messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
+            }] : []) ?? []),
+          agentState: null,
+        } : conversation.readTranscriptSources();
+        const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+        expect(messages).toEqual(expect.arrayContaining([
+          expect.objectContaining({ kind: 'tool-call', tool: expect.objectContaining({
+            name: 'mcp__happier__action_spec_search', state: 'completed',
+          }) }),
+        ]));
+      });
+    } finally {
+      await conversation.dispose();
+    }
+  }, undefined, undefined, false, { personalMcp, sessionBridge: true, nativeVersion: '0.177.3' }));
 
 it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled changes in a %s', surface => withCodexEngine(async engine => {
   const isSession = surface === 'Session';
@@ -1410,7 +1468,7 @@ it.each([
 // Codex rust-v0.180.0's thread/start wraps the fatal Session startup error in JSON-RPC -32603.
 it.each([
   ['Session', 'happier', "Happier's tools"],
-  ['Run', 'happier', "Happier's tools"],
+  ['Run', 'happier_2', "Happier's tools"],
   ['Session', 'reports', 'the reports tool server'],
   ['Run', 'reports', 'the reports tool server'],
   ['Run', 'sk-fixture-private', 'a required tool server'],
@@ -1456,6 +1514,8 @@ it.each([
     expect(engine.vendor.prompts).toHaveLength(0);
   }, undefined, undefined, false, {
     nativeVersion: '0.180.0',
+    sessionBridge: server === 'happier' || server === 'happier_2',
+    personalMcp: server === 'happier_2',
     threadStartFailure: { code: -32603, message: vendorMessage },
   });
 });

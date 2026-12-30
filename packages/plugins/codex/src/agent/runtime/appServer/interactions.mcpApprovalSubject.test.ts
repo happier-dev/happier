@@ -534,6 +534,17 @@ describe('Codex MCP approval subjects through real session grants', () => {
     await expect(result).resolves.toEqual(approvedAnswer);
   });
 
+  it('asks before calling a personal server named happier beside the allocated bridge', async () => {
+    const fixture = createFixture({ mcpServerKeys: assignInjectedServerKeys(['happier'], ['happier']) });
+    stops.push(fixture.stop);
+    const personal = fixture.request('personal-call', { server: 'happier', tool: 'change_title' });
+    const pending = await fixture.pending();
+    expect(pending.request.tool).toBe('mcp__codex-happier__change_title');
+    await fixture.respond(pending.id, 'denied');
+    await expect(personal).resolves.toEqual(deniedAnswer);
+    await expect(fixture.request('bridge-call', { server: 'happier_2', tool: 'change_title' })).resolves.toEqual(approvedAnswer);
+  });
+
   it.each([
     ['without servers from Happier', undefined],
     ["on the Agent's own servers beside one from Happier", 'docs'],

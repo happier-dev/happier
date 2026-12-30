@@ -1,5 +1,6 @@
 import { formatMcpToolWireNameV1, parseMcpToolWireNameV1, tailLiveToolOutput } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { resolveCodexMcpWireServerName } from '../../../mcp/serverKeys.js';
 import { mapCodexRolloutEventToActions } from '../../../rollout/projection/actions.js';
 import {
   formatCodexMcpToolSource,
@@ -64,19 +65,18 @@ function omitKeys(record: Readonly<Record<string, unknown>>, keys: ReadonlySet<s
   return next;
 }
 
-function projectResponseItemToolEvents(item: Readonly<Record<string, unknown>>): CodexAppServerProjectedToolEvent[] {
+function projectResponseItemToolEvents(
+  item: Readonly<Record<string, unknown>>,
+  keys: InvertedMcpServerKeys | null,
+): CodexAppServerProjectedToolEvent[] {
   const projected = projectCodexRolloutActions(
     mapCodexRolloutEventToActions({ type: 'response_item', payload: item }, { debug: false, localControl: false }),
     { sidechainId: null },
   );
-  return projected.filter((event): event is CodexAppServerProjectedToolEvent => (
+  const events = projected.filter((event): event is CodexAppServerProjectedToolEvent => (
     event.type === 'tool-call' || event.type === 'tool-result'
   ));
-}
-
-function projectRawResponseToolEvents(notificationParams: unknown): CodexAppServerProjectedToolEvent[] {
-  const item = readProviderEventItemRecord(notificationParams);
-  return item ? projectResponseItemToolEvents(item) : [];
+  return nameToolsByWireKey(events, keys, item);
 }
 
 function isFunctionToolItemType(itemType: string | null): boolean {
@@ -136,17 +136,25 @@ function readStoppedCommandResult(event: CodexAppServerProjectedToolEvent): Code
   return { ...stopped, output: { ...output, status: 'interrupted' } };
 }
 
-function readMcpToolCallName(item: Readonly<Record<string, unknown>>): string | null {
+function readMcpToolCallName(
+  item: Readonly<Record<string, unknown>>,
+  keys: InvertedMcpServerKeys | null,
+): string | null {
   const name = readFirstString(item, ['tool', 'toolName', 'tool_name', 'name']);
   if (!name) return null;
-  const source = readCodexMcpToolSource(item, name);
-  return source ? formatCodexMcpToolSource(source) : name;
+  const source = readCodexMcpToolSource(item, name,
+    keys ? server => resolveCodexMcpWireServerName(server, keys.wireKeysByNativeKey) : undefined);
+  if (!source) return name;
+  return keys ? formatMcpToolWireNameV1(source.serverName, source.toolName) : formatCodexMcpToolSource(source);
 }
 
-function readMcpToolCallToolCall(item: Readonly<Record<string, unknown>>): CodexAppServerProjectedToolEvent | null {
+function readMcpToolCallToolCall(
+  item: Readonly<Record<string, unknown>>,
+  keys: InvertedMcpServerKeys | null,
+): CodexAppServerProjectedToolEvent | null {
   const callId = readFirstString(item, ['callId', 'call_id', 'id', 'itemId', 'item_id']);
   if (!callId) return null;
-  const name = readMcpToolCallName(item);
+  const name = readMcpToolCallName(item, keys);
   if (!name) return null;
 
   return {
@@ -258,15 +266,15 @@ function readFileChangeToolResult(item: Readonly<Record<string, unknown>>): Code
 function projectNativeCodexAppServerToolEvents(params: Readonly<{
   method: string;
   notificationParams: unknown;
-}>): CodexAppServerProjectedToolEvent[] {
-  if (params.method === 'rawResponseItem/completed') {
-    return projectRawResponseToolEvents(params.notificationParams);
-  }
-
-  const itemType = readNormalizedProviderEventItemType(params.notificationParams);
+}>, keys: InvertedMcpServerKeys | null): CodexAppServerProjectedToolEvent[] {
   const item = readProviderEventItemRecord(params.notificationParams);
   if (!item) return [];
 
+  if (params.method === 'rawResponseItem/completed') {
+    return projectResponseItemToolEvents(item, keys);
+  }
+
+  const itemType = readNormalizedProviderEventItemType(params.notificationParams);
   if (item.type === 'imageGeneration' && params.method === 'item/completed' && item.status === 'failed') {
     const callId = trimStringValue(item.id);
     if (!callId) return [];
@@ -280,7 +288,7 @@ function projectNativeCodexAppServerToolEvents(params: Readonly<{
   }
 
   if (isFunctionToolItemType(itemType) && (params.method === 'item/started' || params.method === 'item/completed')) {
-    return projectResponseItemToolEvents(item);
+    return projectResponseItemToolEvents(item, keys);
   }
 
   if (itemType === 'subagentactivity' || itemType === 'collabagenttoolcall' || itemType === 'dynamictoolcall') {
@@ -319,12 +327,12 @@ function projectNativeCodexAppServerToolEvents(params: Readonly<{
 
   if (itemType === 'mcptoolcall') {
     if (params.method === 'item/started') {
-      const event = readMcpToolCallToolCall(item);
+      const event = readMcpToolCallToolCall(item, keys);
       return event ? [event] : [];
     }
 
     if (params.method === 'item/completed') {
-      const call = readMcpToolCallToolCall(item);
+      const call = readMcpToolCallToolCall(item, keys);
       const result = readMcpToolCallToolResult(item);
       return [call, result].filter((event): event is CodexAppServerProjectedToolEvent => event !== null);
     }
@@ -372,7 +380,7 @@ type RefusedReview = Readonly<{
   failureReason: string;
 }>;
 
-function readReviewedAction(action: Readonly<Record<string, unknown>>): RefusedReview['tool'] {
+function readReviewedAction(action: Readonly<Record<string, unknown>>, keys: InvertedMcpServerKeys | null): RefusedReview['tool'] {
   const cwd = trimStringValue(action.cwd);
   const command = (value: unknown) => ({ name: 'Bash', input: { command: value, ...(cwd ? { cwd } : {}) } });
   switch (action.type) {
@@ -381,7 +389,7 @@ function readReviewedAction(action: Readonly<Record<string, unknown>>): RefusedR
     case 'writeStdin': return command(action.stdin);
     case 'applyPatch': return { name: 'Patch', input: { files: action.files } };
     case 'networkAccess': return { name: 'WebFetch', input: { url: action.target } };
-    case 'mcpToolCall': return { name: readMcpToolCallName(action) ?? 'mcp', input: {} };
+    case 'mcpToolCall': return { name: readMcpToolCallName(action, keys) ?? 'mcp', input: {} };
     default: return { name: 'codex_permissions', input: omitKeys(action, new Set(['type'])) };
   }
 }
@@ -391,7 +399,7 @@ function readReviewedAction(action: Readonly<Record<string, unknown>>): RefusedR
  * Codex never stores this event and its item carries no reason, so it is read here or lost.
  * An approval and a status this version does not know say nothing.
  */
-function readRefusedReview(notificationParams: unknown): RefusedReview | null {
+function readRefusedReview(notificationParams: unknown, keys: InvertedMcpServerKeys | null): RefusedReview | null {
   const record = asRecord(notificationParams);
   const review = asRecord(record?.review);
   const action = asRecord(record?.action);
@@ -406,7 +414,7 @@ function readRefusedReview(notificationParams: unknown): RefusedReview | null {
   return {
     reviewId,
     itemId: action.type === 'writeStdin' ? null : trimStringValue(record.targetItemId),
-    tool: readReviewedAction(action),
+    tool: readReviewedAction(action, keys),
     failureReason: `Codex's automatic review ${outcome}${risk ? ` (${risk} risk)` : ''}${rationale ? `: ${rationale}` : '.'}`,
   };
 }
@@ -434,24 +442,28 @@ function projectCodexAppServerToolEventsWithInvertedKeys(
   }>,
   inverted?: InvertedMcpServerKeys | null,
 ): CodexAppServerProjectedToolEvent[] {
-  return nameToolsByWireKey(projectNativeCodexAppServerToolEvents(params),
-    inverted ?? (params.mcpServerKeys?.size ? invertMcpServerKeys(params.mcpServerKeys) : null));
+  return projectNativeCodexAppServerToolEvents(params,
+    inverted ?? (params.mcpServerKeys ? invertMcpServerKeys(params.mcpServerKeys) : null));
 }
 
 function nameToolsByWireKey(
   events: CodexAppServerProjectedToolEvent[],
   resolved: InvertedMcpServerKeys | null,
+  item: Readonly<Record<string, unknown>>,
 ): CodexAppServerProjectedToolEvent[] {
   if (!resolved || !events.some(event => event.type === 'tool-call' && event.name.startsWith('mcp__'))) return events;
   const { wireKeysByNativeKey, nativeKeys } = resolved;
+  const namespacedTool = typeof item.namespace === 'string' && item.namespace.startsWith('mcp__')
+    ? readMcpToolCallName(item, resolved) : null;
   return events.map(event => {
     if (event.type !== 'tool-call' || !event.name.startsWith('mcp__')) return event;
+    if (namespacedTool) return namespacedTool === event.name ? event : { ...event, name: namespacedTool };
     // The shared parser resolves the longest admitted key and excludes the
     // built-in bridge, whose name is also every injected key's prefix.
-    const identity = parseMcpToolWireNameV1(event.name, nativeKeys);
-    return identity
-      ? { ...event, name: formatMcpToolWireNameV1(wireKeysByNativeKey.get(identity.server)!, identity.tool) }
-      : event;
+    const identity = parseMcpToolWireNameV1(event.name, nativeKeys) ?? parseMcpToolWireNameV1(event.name);
+    if (!identity) return event;
+    const wireName = resolveCodexMcpWireServerName(identity.server, wireKeysByNativeKey);
+    return wireName === identity.server ? event : { ...event, name: formatMcpToolWireNameV1(wireName, identity.tool) };
   });
 }
 
@@ -519,12 +531,12 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
   mcpServerKeys?: ReadonlyMap<string, string>;
 }>) {
   const defaultMcpServerKeys = options?.mcpServerKeys;
-  const defaultInvertedMcpServerKeys = defaultMcpServerKeys?.size ? invertMcpServerKeys(defaultMcpServerKeys) : null;
+  const defaultInvertedMcpServerKeys = defaultMcpServerKeys ? invertMcpServerKeys(defaultMcpServerKeys) : null;
   let lastMcpServerKeys: ReadonlyMap<string, string> | undefined = defaultMcpServerKeys;
   let lastInvertedMcpServerKeys: InvertedMcpServerKeys | null = defaultInvertedMcpServerKeys;
   const resolveInvertedMcpServerKeys = (mcpServerKeys?: ReadonlyMap<string, string>): InvertedMcpServerKeys | null => {
     const target = mcpServerKeys ?? defaultMcpServerKeys;
-    if (!target?.size) return null;
+    if (!target) return null;
     if (target === defaultMcpServerKeys) return defaultInvertedMcpServerKeys;
     if (target === lastMcpServerKeys) return lastInvertedMcpServerKeys;
     lastMcpServerKeys = target;
@@ -543,11 +555,11 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
   const publishedChildParents = new Map<string, string>();
   /** Refusals waiting for their item's result, by turn and item. */
   const refusedReviews = new Map<string, Map<string, RefusedReview>>();
-  const projectRefusedReview = (callId: string, { tool, failureReason }: RefusedReview, sidechainId: string | null,
-    keys: InvertedMcpServerKeys | null): CodexAppServerProjectedToolEvent[] => nameToolsByWireKey([
+  const projectRefusedReview = (callId: string, { tool, failureReason }: RefusedReview,
+    sidechainId: string | null): CodexAppServerProjectedToolEvent[] => [
     { type: 'tool-call', callId, ...tool, sidechainId },
     { type: 'tool-result', callId, output: { failureReason }, isError: true, sidechainId },
-  ], keys);
+  ];
   /** Published commands without a result yet, and the end of what each has printed. */
   const runningCommands = new Map<string, { call: Extract<CodexAppServerProjectedToolEvent, { type: 'tool-call' }>; output: string }>();
   const localKey = (type: string, callId: string) => `${type}:${callId}`;
@@ -663,7 +675,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
         }
         for (const [callId, refused] of refusedReviews.get(scopeId) ?? []) {
           projected.push(...projectRefusedReview(callId, refused,
-            publishedChildParents.get(childParentKey(scopeId, callId)) ?? null, resolveInvertedMcpServerKeys(params.mcpServerKeys)));
+            publishedChildParents.get(childParentKey(scopeId, callId)) ?? null));
         }
         refusedReviews.delete(scopeId);
         const admitted = admit(scopeId, projected);
@@ -687,14 +699,14 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       }
 
       if (params.method === 'item/autoApprovalReview/completed') {
-        const refused = readRefusedReview(params.notificationParams);
+        const refused = readRefusedReview(params.notificationParams, resolveInvertedMcpServerKeys(params.mcpServerKeys));
         if (!refused) return [];
         if (refused.itemId && !publishedByScope.get(scopeId)?.has(localKey('tool-result', refused.itemId))) {
           const waiting = refusedReviews.get(scopeId) ?? new Map<string, RefusedReview>();
           refusedReviews.set(scopeId, waiting.set(refused.itemId, refused));
           return [];
         }
-        return admit(scopeId, projectRefusedReview(refused.reviewId, refused, null, resolveInvertedMcpServerKeys(params.mcpServerKeys)));
+        return admit(scopeId, projectRefusedReview(refused.reviewId, refused, null));
       }
 
       const raw = params.method === 'rawResponseItem/completed';

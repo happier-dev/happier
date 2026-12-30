@@ -716,6 +716,7 @@ export function createCodexAppServerTurnFailure(
     turnRateLimits?: unknown;
     /** The native request owner proved application rejection before any provider work. */
     providerStartRejected?: 'thread/start' | 'turn/start';
+    resolveMcpServerName?: (nativeName: string) => string;
   }>,
 ): Error {
   const primary = readCodexAppServerPrimaryFailure(params.value);
@@ -886,7 +887,7 @@ export function createCodexAppServerTurnFailure(
   // Use the raw reply only for classification. Publish the name only if it survived exec redaction.
   const mcpServerName = failedMcpServer && params.value instanceof Error
     && params.value.message.includes(`MCP servers failed to initialize: ${failedMcpServer}: `)
-    ? normalizeCodexMcpServerName(failedMcpServer)
+    ? (params.resolveMcpServerName ?? normalizeCodexMcpServerName)(failedMcpServer)
     : undefined;
   const requiredMcpFailure = failedMcpServer ? {
     ...projectActionFailureCauseV1(params.value, 'codex.required_mcp_server_startup'),

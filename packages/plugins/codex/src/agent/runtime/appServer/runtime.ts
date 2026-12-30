@@ -104,10 +104,11 @@ import {
   readCodexAppServerRealtimeStartTimeoutMs,
   readCodexAppServerResumeRecoveryTimeoutMs,
 } from './client/timeout.js';
+import { readCodexMcpServerKeysFromConfigToml } from '../../mcp/configServers.js';
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
-import { isFirstPartyHappierMcpBridgeServerName } from '../../mcp/serverKeys.js';
+import { isFirstPartyHappierMcpBridgeServerName, resolveCodexMcpWireServerName } from '../../mcp/serverKeys.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
 import {
   CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID,
@@ -966,7 +967,13 @@ export function createCodexAppServerRuntime(
       message: 'Codex daemon proxy cannot apply MCP tool filters to its already-running server.' });
   }
   const mcpServers = normalizeMcpServers(params.mcpServers);
-  const mcpServerKeys = assignInjectedServerKeys(listCodexAppServerMcpServerNames(mcpServers, params.toolRestriction));
+  const readRuntimeProcessEnv = (): Readonly<Record<string, string | undefined>> =>
+    params.processEnv ?? params.host.baseProcessEnv;
+  const configuredMcpServers = readCodexMcpServerKeysFromConfigToml(readRuntimeProcessEnv());
+  const mcpServerKeys = assignInjectedServerKeys(listCodexAppServerMcpServerNames(mcpServers, params.toolRestriction),
+    configuredMcpServers.map(({ key }) => key));
+  const wireKeysByNativeKey = new Map([...mcpServerKeys].map(([wireName, nativeName]) => [nativeName, wireName]));
+  const resolveMcpServerName = (nativeName: string) => resolveCodexMcpWireServerName(nativeName, wireKeysByNativeKey);
   const captureMcpDiscovery = (appServerClient: DisposableCodexAppServerClient, threadId: string): void => {
     if (params.happierSessionId === undefined) return;
     const managedServers = [...mcpServerKeys].filter(([wireName]) => !isFirstPartyHappierMcpBridgeServerName(wireName));
@@ -1005,8 +1012,6 @@ export function createCodexAppServerRuntime(
     ? params.happierSessionId
     : params.executionRunId;
   const nativeAttachmentThreadName = `Happier session ${runtimeTargetId}`;
-  const readRuntimeProcessEnv = (): Readonly<Record<string, string | undefined>> =>
-    params.processEnv ?? params.host.baseProcessEnv;
   const apiKeyOperationIdentity = !params.initialProviderConnectionId
     && usesCodexOpenAiApiKey(params.initialProviderBinding?.modelProvider)
     ? readCodexOpenAiApiKeyOperationIdentity(readRuntimeProcessEnv())
@@ -2696,6 +2701,7 @@ export function createCodexAppServerRuntime(
       isChildThread: nativeChildren.isChildThread,
       ...(params.host.ui?.bindNativeChildApproval ? { readChildApproval: nativeChildren.readApproval } : {}),
       mcpServerKeys,
+      resolveMcpServerName,
     });
     nextClient.registerNotificationHandler('account/rateLimits/updated', (notificationParams) => {
       if (pendingTurn) pendingTurn.rateLimits = notificationParams;
@@ -2876,7 +2882,7 @@ export function createCodexAppServerRuntime(
       const nativeName = trimStringValue(report?.name);
       if (report?.status !== 'failed' || !nativeName) return;
       // Codex's own reason can carry the launch configuration, so only the server is named.
-      const name = [...mcpServerKeys].find(([, key]) => key === nativeName)?.[0] ?? nativeName;
+      const name = resolveMcpServerName(nativeName);
       publishNotice(notificationParams, { type: 'message', message: `${name} couldn't start`,
         [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1, items: [{ kind: 'mcp_server', name, code: 'mcp_server_start_failed' }] } });
     });
@@ -3059,6 +3065,7 @@ export function createCodexAppServerRuntime(
       const processEnv = readRuntimeProcessEnv();
       const { processOverrides, processConfig, mcpConfig } = buildCodexAppServerConfigOverrides(mcpServers, {
         processEnv,
+        mcpServerKeys,
         ...params.toolRestriction,
         workspaceWrites: currentWorkspaceWrites,
         ...params.codeModePreference,
@@ -3292,6 +3299,19 @@ export function createCodexAppServerRuntime(
       // budget and still retain the turn until Codex emits its terminal event.
       ...(params.executionRunId !== undefined ? { 'features.unbounded_connection_retries': false } : {}),
     };
+    const bridgeKey = mcpServerKeys.get('happier') ?? mcpServerKeys.get('happy');
+    const instructions = typeof options?.developerInstructions === 'string' ? options.developerInstructions : undefined;
+    let developerInstructions = instructions;
+    if (bridgeKey && bridgeKey !== 'happier') {
+      if (instructions !== undefined) {
+        developerInstructions = instructions
+          .replaceAll('mcp__happier__change_title', `mcp__${bridgeKey}__change_title`)
+          .replaceAll('mcp__happier__session_compact', `mcp__${bridgeKey}__session_compact`);
+      } else if (params.happierSessionId === undefined && params.executionRunId !== undefined) {
+        // Run plans can arrive in the first input along with the person's text.
+        developerInstructions = `Use the mcp__${bridgeKey}__ namespace for Happier tools, including when a Run plan refers to mcp__happier__.`;
+      }
+    }
     const commonFields = {
       ...(currentModelId ? { model: currentModelId } : {}),
       ...(params.initialProviderBinding
@@ -3300,8 +3320,8 @@ export function createCodexAppServerRuntime(
       ...buildThreadServiceTierParams(currentServiceTier, hasServiceTierOverride),
       ...(Object.keys(threadConfig).length > 0 ? { config: threadConfig } : {}),
       ...permissionFields,
-      ...(typeof options?.developerInstructions === 'string'
-        ? { developerInstructions: options.developerInstructions }
+      ...(typeof developerInstructions === 'string'
+        ? { developerInstructions }
         : {}),
     };
     const requestWithPermissionFallback = async (
@@ -3462,6 +3482,7 @@ export function createCodexAppServerRuntime(
           const failure = createCodexAppServerTurnFailure({
             value: error,
             phase: 'thread_open',
+            resolveMcpServerName,
             sourceAccountIdentity: apiKeyOperationIdentity ?? latestConnectedServiceRuntimeIdentity,
             providerStartRejected: turnSeq === 0 && pendingTurn === null ? 'thread/start' : undefined,
           });
@@ -3497,14 +3518,14 @@ export function createCodexAppServerRuntime(
     if (observedThreadId === nextThreadId && typeof observedPath === 'string' && observedPath.length > 0) {
       nativeTranscript = { threadId: nextThreadId, path: observedPath };
     }
-    if (requestedThreadId && typeof options?.developerInstructions === 'string') {
+    if (requestedThreadId && instructions !== undefined) {
       // Codex 0.162.1 replays the old initial developer context even on cold resume.
       // Native injection appends the current plan at developer priority on both transports.
       await appServerClient.request('thread/inject_items', {
         threadId: nextThreadId,
         items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: [
           'This is the complete current Happier session plan. It supersedes all earlier Happier startup instructions and session plans, including instructions removed from this version.',
-          options.developerInstructions || 'The current plan is empty.',
+          developerInstructions || 'The current plan is empty.',
         ].join('\n\n') }] }],
       }, { timeoutMs: null });
     }
@@ -3630,7 +3651,7 @@ export function createCodexAppServerRuntime(
       await waitForConnectedServiceAuthApply();
       activeThreadId = await ensureThreadId().catch(error => {
         if (isExecLaunchRefusal(error)) throw error;
-        throw createCodexAppServerTurnFailure({ value: error, phase: 'thread_open' });
+        throw createCodexAppServerTurnFailure({ value: error, phase: 'thread_open', resolveMcpServerName });
       });
       await waitForConnectedServiceAuthApply();
       if (pendingTurn && !pendingTurn.compaction) {
@@ -3645,7 +3666,7 @@ export function createCodexAppServerRuntime(
     } catch (error) {
       const execNotStarted = isExecLaunchRefusal(error);
       const failure = createCodexAppServerTurnFailure({ value: error,
-        phase: execNotStarted ? 'client_start' : 'thread_open', inputNotDispatched: true });
+        phase: execNotStarted ? 'client_start' : 'thread_open', inputNotDispatched: true, resolveMcpServerName });
       Object.assign(failure, { runtimeIssueV1: buildCodexAppServerTurnFailureIssue(failure) });
       params.host.logger.warn('Codex app-server turn preparation failed', {
         ...buildCodexAppServerSafeErrorIdentity(execNotStarted ? error : failure), ...readCodexAppServerFailureLogFacts(failure),

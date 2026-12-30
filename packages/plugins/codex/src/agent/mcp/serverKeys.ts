@@ -23,3 +23,14 @@ export function normalizeCodexMcpServerName(serverName: string): string {
     if (normalized === `${CODEX_HAPPIER_INJECTED_MCP_SERVER_KEY_PREFIX}happier`) return 'happier';
     return normalized;
 }
+
+/** Only a key in the launch allocation can identify a Happier-managed server. */
+export function resolveCodexMcpWireServerName(
+    nativeName: string,
+    wireKeysByNativeKey: ReadonlyMap<string, string>,
+): string {
+    return wireKeysByNativeKey.get(nativeName)
+        ?? (isFirstPartyHappierMcpBridgeServerName(nativeName) || nativeName.startsWith(CODEX_HAPPIER_INJECTED_MCP_SERVER_KEY_PREFIX)
+            ? `codex-${nativeName}`
+            : nativeName);
+}

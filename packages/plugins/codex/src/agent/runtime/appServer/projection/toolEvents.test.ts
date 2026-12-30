@@ -321,6 +321,22 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
             expect(events[0]).toMatchObject({ name: `mcp__${wireKey}__tool__with__segments` });
         }
     });
+  it('projects the assigned bridge and a personal lookalike from native function namespaces', () => {
+    const mcpServerKeys = new Map([['happier', 'happier_2'], ['team', 'happier__team']]);
+    const project = (method: string, server: string, name: string) =>
+      projectCodexAppServerToolEventsFromNotification({ method, mcpServerKeys, notificationParams: {
+        item: { type: 'function_call', call_id: 'tool', namespace: `mcp__${server}`, name, arguments: '{}' },
+      } });
+    expect(project('item/started', 'happier_2', 'session_compact')).toMatchObject([
+      { type: 'tool-call', name: 'mcp__happier__session_compact' },
+    ]);
+    expect(project('rawResponseItem/completed', 'happier', 'team__change_title')).toMatchObject([
+      { type: 'tool-call', name: 'mcp__codex-happier__team__change_title' },
+    ]);
+    expect(project('rawResponseItem/completed', 'happier__x', 'tool')).toMatchObject([
+      { type: 'tool-call', name: 'mcp__codex-happier__x__tool' },
+    ]);
+  });
   it('projects app-server command executions while preserving command context', () => {
     expect(projectCodexAppServerToolEventsFromNotification({
       method: 'item/started',

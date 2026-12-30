@@ -297,6 +297,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   isChildThread?(threadId: string): boolean;
   readChildApproval?(threadId: string, turnId: string): NativeChildApproval | undefined;
   mcpServerKeys?: ReadonlyMap<string, string>;
+  resolveMcpServerName?: (nativeName: string) => string;
 }>): (raw: unknown) => boolean {
   const matchesCurrentThread = (value: unknown): value is RecordLike => {
     const threadId = readString(readRecord(value)?.threadId);
@@ -574,7 +575,8 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         return { action: 'decline', content: null, _meta: null };
       }
       const mode = readString(raw.mode);
-      const serverName = readString(raw.serverName) ?? 'MCP server';
+      const nativeName = readString(raw.serverName) ?? 'MCP server';
+      const serverName = params.resolveMcpServerName?.(nativeName) ?? nativeName;
       const isFormMode = mode === 'form' || mode === 'openai/form';
       if (isFormMode && raw.requestedSchema === undefined) {
         return { action: 'cancel', content: null, _meta: null };

@@ -1,4 +1,4 @@
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   AgentExecutionRunConversationRuntimeV1, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1,
@@ -64,8 +64,10 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
     'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'
     | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'
-    | 'reportResumedCollaborationMode'>) => {
+    | 'reportResumedCollaborationMode'>
+    & Readonly<{ personalMcp?: boolean; sessionBridge?: boolean }>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
+  let readThreadConfig: () => Record<string, unknown> | undefined = () => undefined;
   let calls = 0;
   let refusal: string | null = null;
   let answerLost = false;
@@ -85,6 +87,9 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   const recordedThreads = new Set<string>();
   const childModelRequests = new Map<string, { turnId: string; abort: AbortController; interruptible: boolean }>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
+    if (fixtureOptions?.personalMcp) {
+      await writeFile(join(directory, 'config.toml'), '[mcp_servers.happier]\nurl = "http://127.0.0.1:49152/mcp"\n');
+    }
     const codex = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });
     const authBytes = Buffer.from(JSON.stringify(buildCodexCloudAuthFile({
@@ -97,6 +102,22 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
     function open(request: AgentExecutionRunOpenRequest, host: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1>;
     function open(request: AgentSessionOpenRequest, host: AgentSessionRuntimeContext): Promise<AgentSessionRuntime>;
     function open(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest, host: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1) {
+      if (fixtureOptions?.sessionBridge) {
+        request = {
+          ...request,
+          mcpServers: { happier: { command: process.execPath, args: ['fixture-bridge.cjs'] }, ...request.mcpServers },
+        };
+        if ('runId' in request) {
+          // The Run host owns its launch environment independently of the Session test host.
+          request = { ...request, launchEnvironment: { values: { ...request.launchEnvironment?.values, CODEX_HOME: directory },
+            unset: request.launchEnvironment?.unset?.filter(key => key !== 'CODEX_HOME') ?? [] } };
+        } else if (request.kind === 'create') {
+          request = { ...request, startupInstructions: { v: 1, id: 'happier.coding_session_plan', revision: 1,
+            instructions: 'Use mcp__happier__session_compact to compact the Session and mcp__happier__change_title to rename it.' } };
+        }
+      }
+      if ('runId' in request && 'executionRun' in host && !connectedAccount) return codex.sessions.open(request, host);
+      if ('sessionId' in request && host.session && !connectedAccount) return codex.sessions.open(request, host);
       if (request.providerBinding) throw new Error('Expected native sign-in without a Provider binding');
       if ('runId' in request && 'executionRun' in host) {
         return codex.sessions.open({ ...request, launchEnvironment: {
@@ -110,8 +131,9 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       }
       throw new Error('Unexpected Codex conversation scope');
     }
-    const runtime = connectedAccount ? { ...codex, sessions: { ...codex.sessions, open } } : codex;
+    const runtime = connectedAccount || fixtureOptions?.sessionBridge ? { ...codex, sessions: { ...codex.sessions, open } } : codex;
     const sent = (method: string) => requests.filter(request => request.method === method).map(request => request.params);
+    readThreadConfig = () => sent('thread/start').at(-1)?.config as Record<string, unknown> | undefined;
     readTurnStarts = () => sent('turn/start');
     publishBeforeRefusal = () => emitNotification('turn/completed', {
       threadId: readTurnStarts().at(-1)?.threadId, turn: { id: 'unacknowledged-turn', status: 'completed' },
@@ -319,7 +341,13 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
     ] },
     ...fixtureOptions,
     get collaborationModeListFailure() { return fixtureOptions?.collaborationModeListFailure; },
-    get threadStartFailure() { return fixtureOptions?.threadStartFailure ?? (refusal === null ? undefined : { code: -32000, message: refusal }); },
+    get threadStartFailure() {
+      if (fixtureOptions?.personalMcp && readThreadConfig()?.['mcp_servers.happier.command']) {
+        // Codex 0.177.3 merges thread config with the user's TOML before validating transport.
+        return { code: -32600, message: 'failed to load configuration: url is not supported for stdio in mcp_servers.happier' };
+      }
+      return fixtureOptions?.threadStartFailure ?? (refusal === null ? undefined : { code: -32000, message: refusal });
+    },
     get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
     async beforeTurnStartResponse() {
       if (readTurnStarts().length === activityBeforeRefusalAt) publishBeforeRefusal();

@@ -1,7 +1,27 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { withCodexNativeAttachFixture } from './runtime.nativeAttach.test-support.js';
 
 describe('Codex native startup instruction replacement', () => {
+  it('uses the allocated bridge in the resumed config and injected developer history', async () => {
+    await withCodexNativeAttachFixture(async fixture => {
+      await writeFile(join(fixture.launchEnvironment.values.CODEX_HOME, 'config.toml'),
+        '[mcp_servers.happier]\nurl = "http://127.0.0.1:8080/mcp"\n');
+      const session = await fixture.openConfiguredSession('retained-thread', { happier: { command: process.execPath } });
+      try {
+        const instructions = 'Use mcp__happier_2__change_title and mcp__happier_2__session_compact.';
+        expect(fixture.requests.find(request => request.method === 'thread/resume')?.params.developerInstructions).toBe(instructions);
+        expect(fixture.requests.find(request => request.method === 'thread/inject_items')?.params).toMatchObject({
+          items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: expect.stringContaining(instructions) }] }],
+        });
+      } finally {
+        await session.dispose();
+      }
+    }, { startupInstructions: { v: 1, id: 'happier.coding_session_plan', revision: 1,
+      instructions: 'Use mcp__happier__change_title and mcp__happier__session_compact.' } });
+  });
+
   it('fails the open when native developer delivery is rejected', async () => {
     await withCodexNativeAttachFixture(async fixture => {
       await expect(fixture.openConfiguredSession('retained-thread')).rejects.toThrow();
