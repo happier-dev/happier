@@ -76,6 +76,7 @@ export function writePackagedRegistry(
         assert.deepStrictEqual(plugin.readCompiledAccountResourceIds?.(), compiledAccountResourceIds.get(plugin.pluginId));
     }
     for (const action of registry.actions ?? []) {
+        assert(action.identity, 'Packaged action has no identity');
         assert.equal(restored.registry.resolveActionContribution?.(action.identity).status, 'available');
     }
 }

@@ -27,7 +27,7 @@ export type PackagedRegistryData = Readonly<{
     compiledAccountResourceIds: ReadonlyMap<string, readonly string[] | null>;
 }>;
 type PackagedFieldRange = readonly [offset: number, length: number];
-type PackagedRegistryIndex = Pick<PackagedRegistryGraph, 'root' | 'rows'> & Readonly<{
+type PackagedRegistryIndex = ReturnType<typeof packRegistryRows> & Readonly<{
     fieldRanges: readonly PackagedFieldRange[];
 }>;
 export type PackagedRegistryFile = readonly [inputs: string, graph: PackagedRegistryIndex];
@@ -98,6 +98,7 @@ function openPackagedRegistry(): PackagedRegistryData | undefined {
     } catch (error) {
         if (bytes === undefined && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
         logger.debug('[plugins] Falling back to live bundled declarations');
+        return undefined;
     }
 }
 

@@ -1029,15 +1029,19 @@ export function selectPluginContributionInputs(
     return filtered as ResolvedContributionInputs;
 }
 
+function isPackagedDefaultRegistry(inputs: ResolvedContributionInputs): inputs is ResolvedContributionRegistry {
+    return PACKAGED_DEFAULT_REGISTRY in inputs && 'actionsById' in inputs;
+}
+
 export function createMergedContributionRegistry(
     plugin: ResolvedContributionInputs,
     fallback: ResolvedContributionInputs,
 ): ResolvedContributionRegistry {
-    if (PACKAGED_DEFAULT_REGISTRY in fallback && 'actionsById' in fallback
+    if (isPackagedDefaultRegistry(fallback)
         && Object.values(plugin).every(value => value === undefined
             || (Array.isArray(value) ? value.length === 0 : Object.keys(value).length === 0))) {
         // The packaged default already holds the indexes and targeted admission of this exact set.
-        return Object.freeze({ ...(fallback as ResolvedContributionRegistry),
+        return Object.freeze({ ...fallback,
             unavailablePlugins: fallback.unavailablePlugins ?? Object.freeze([]),
         });
     }
