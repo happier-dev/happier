@@ -110,20 +110,20 @@ function describeTarget(endpoint: EndpointStatus): string {
     });
 }
 
-/** Why deliveries keep retrying, in words. A code without its own sentence reads as the general one, never as the code. */
-function describeRetryReason(code: string): string {
+/** The one place that knows failure codes. A code without its own sentence reads as the general one, never as the code. */
+function readFailureReason(code: string | null) {
     switch (code) {
-        case 'gitlab.version-unavailable': return t('settingsPlugins.webhookAdministration.retryReason.gitlabVersionUnavailable');
-        case 'bitbucket.revision-unavailable': return t('settingsPlugins.webhookAdministration.retryReason.bitbucketCommitUnavailable');
-        case 'target_offline': return t('settingsPlugins.webhookAdministration.retryReason.computerOffline');
-        default: return t('settingsPlugins.webhookAdministration.retryReason.other');
+        case 'gitlab.version-unavailable': return 'gitlabVersionUnavailable';
+        case 'bitbucket.revision-unavailable': return 'bitbucketCommitUnavailable';
+        case 'target_offline': return 'computerOffline';
+        default: return 'other';
     }
 }
 
 function describeQueue(endpoint: EndpointStatus): string {
     const { retryErrorCode, ...counts } = endpoint.queue;
     const summary = t('settingsPlugins.webhookAdministration.queueSubtitle', counts);
-    return retryErrorCode === undefined ? summary : `${summary}\n${describeRetryReason(retryErrorCode)}`;
+    return retryErrorCode === undefined ? summary : `${summary}\n${t(`settingsPlugins.webhookAdministration.retryReason.${readFailureReason(retryErrorCode)}`)}`;
 }
 
 const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props: Readonly<{
@@ -745,7 +745,7 @@ const WebhookDeadLetterSection = React.memo(function WebhookDeadLetterSection(pr
             <Item
                 title={t('settingsPlugins.webhookAdministration.deliveryStatus')}
                 subtitle={t('settingsPlugins.webhookAdministration.deliverySubtitle', {
-                    errorCode: props.delivery.errorCode ?? t('common.unavailable'),
+                    reason: t(`settingsPlugins.webhookAdministration.endedReason.${readFailureReason(props.delivery.errorCode)}`),
                     attempts: props.delivery.attemptCount,
                     replays: props.delivery.replayCount,
                     machineId: props.delivery.targetMaterialization.machineId,

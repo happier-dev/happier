@@ -681,6 +681,29 @@ describe('PluginWebhookAdministrationScreen', () => {
         expect(withoutCause.getTextContent()).not.toContain('retryReason');
     });
 
+    it.each([
+        ['gitlab.version-unavailable', 'gitlabVersionUnavailable'],
+        ['bitbucket.revision-unavailable', 'bitbucketCommitUnavailable'],
+        ['target_offline', 'computerOffline'],
+        ['acme.unknown-code', 'other'],
+        [null, 'other'],
+    ] as const)('explains why a delivery ended with %s without showing the code or promising a retry', async (errorCode, reason) => {
+        const client = createClient();
+        const status = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+        const readStatus = vi.fn(async () => PluginWebhookAccountStatusResultV1Schema.parse({
+            ...status, deadLetters: status.deadLetters.map(delivery => ({ ...delivery, errorCode })),
+        }));
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const screen = await renderScreen(<PluginWebhookAdministrationScreen client={{ ...client, readStatus }} />);
+
+        const text = screen.getTextContent();
+        expect(text).toContain(`settingsPlugins.webhookAdministration.endedReason.${reason}`);
+        expect(text).toContain('attempts=12');
+        expect(text).not.toContain('retryReason');
+        if (errorCode) expect(text).not.toContain(errorCode);
+        expect(screen.findByTestId('settings.plugins.webhooks.delivery.delivery-dead.replay')).toBeTruthy();
+    });
+
     it('renders the unavailable state without reading status when the server webhook feature is off', async () => {
         setWebhookFeature(false);
         const client = createClient();
