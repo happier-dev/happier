@@ -8,7 +8,7 @@ import { createActionOperationStore } from '@/sync/domains/actionOperations/acti
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import { projectWork, type WorkProjectionInput, type WorkReportSessionSource } from '../../work/workProjection';
-import { projectSessionOverviewGroups } from './sessionOverviewGroups';
+import { projectSessionOverviewGroups } from './overviewWorkGroups';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');

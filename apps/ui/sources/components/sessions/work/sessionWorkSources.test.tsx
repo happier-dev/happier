@@ -38,7 +38,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { t } = await import('@/text');
 // Load the real Work graph at collection so the test budget measures the journey.
 const { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, toWorkReportSessionSource } = await import('./sessionWorkSources');
-const { useSessionOverviewGroups } = await import('@/components/sessions/companion/overview/sessionOverviewGroups');
+const { useSessionOverviewGroups } = await import('@/components/sessions/companion/overview/overviewWorkGroups');
 const { useSessionLineage } = await import('./sessionLineage');
 const { resolveSessionInstructionsPolicy, useSessionInstructionsDetail } = await import('./useSessionInstructionsSource');
 const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');

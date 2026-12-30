@@ -31,7 +31,7 @@ import { t } from '@/text';
 import { SessionSummaryApprovals, SessionSummaryAsk, type SessionSummaryDestinationHandlers } from '../summary/SessionSummaryCard';
 import type { SessionSummaryCardModel } from '../summary/sessionSummaryProjection';
 import { OverviewGroup } from './OverviewGroup';
-import { useSessionOverviewGroups } from './sessionOverviewGroups';
+import { useSessionOverviewGroups } from './overviewWorkGroups';
 
 /** The newest results stand here; "All results" beside the heading has the rest. */
 const CAME_BACK_ROWS = 5;
