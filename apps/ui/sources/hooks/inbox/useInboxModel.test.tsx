@@ -31,7 +31,7 @@ import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1, MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, type ManagedMachineSignInOccurrenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
-import { createDeferred, createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineMetadataFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -663,6 +663,60 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(readAccountNoticeArtifactHeader(storage.getState().artifacts[artifact.id]!, 'account-a'))
                 .toMatchObject({ type, healthPhase: 'open', resolved: false });
         } finally { await screen.unmount(); actionOperationStore.reset(); }
+    });
+
+    it('opens the named computer from its stored outage and keeps the return readable after removal', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        // Header, body and key marker replay the caretaking SQLite writer's persisted Plain Account rows.
+        const machineId = '0bb71d7d-ca46-4c1d-bcf2-9bf6677449d1';
+        const outage = {
+            id: '4ceea8ae-f3f8-4844-a085-a79023e36fee',
+            header: 'eyJ0IjoicGxhaW4iLCJ2Ijp7InYiOjEsInNvdXJjZSI6eyJraW5kIjoiaG9zdCIsInRvcGljIjoibWFuYWdlZF9jb21wdXRlciIsImNhdXNlIjoid2VudF9vZmZsaW5lIiwidGFyZ2V0Ijp7ImtpbmQiOiJtYWNoaW5lIiwiaWQiOiIwYmI3MWQ3ZC1jYTQ2LTRjMWQtYmNmMi05YmY2Njc3NDQ5ZDEifX0sInR5cGUiOiJ1cGRhdGUiLCJyZXNvbHZlZCI6ZmFsc2UsImtpbmQiOiJhY2NvdW50X25vdGljZS52MSIsInRpdGxlIjoiQSBtYWNoaW5lIHlvdSBmb2xsb3cgd2VudCBvZmZsaW5lIiwic3RhdHVzIjoib3BlbiJ9fQ==',
+            body: 'eyJ0IjoicGxhaW4iLCJ2Ijp7ImJvZHkiOiJ7XCJ2XCI6MSxcInR5cGVcIjpcInVwZGF0ZVwiLFwicmVzb2x2ZWRcIjpmYWxzZSxcInNvdXJjZVwiOntcImtpbmRcIjpcImhvc3RcIixcInRvcGljXCI6XCJtYW5hZ2VkX2NvbXB1dGVyXCIsXCJjYXVzZVwiOlwid2VudF9vZmZsaW5lXCIsXCJ0YXJnZXRcIjp7XCJraW5kXCI6XCJtYWNoaW5lXCIsXCJpZFwiOlwiMGJiNzFkN2QtY2E0Ni00YzFkLWJjZjItOWJmNjY3NzQ0OWQxXCJ9fX0ifX0=',
+        };
+        const backOnline = {
+            id: '47263b78-d5d6-48de-a225-e0c0a6760a13',
+            header: 'eyJ0IjoicGxhaW4iLCJ2Ijp7InYiOjEsInNvdXJjZSI6eyJraW5kIjoiaG9zdCIsInRvcGljIjoibWFuYWdlZF9jb21wdXRlciIsImNhdXNlIjoiYmFja19vbmxpbmUiLCJ0YXJnZXQiOnsia2luZCI6Im1hY2hpbmUiLCJpZCI6IjBiYjcxZDdkLWNhNDYtNGMxZC1iY2YyLTliZjY2Nzc0NDlkMSJ9fSwidHlwZSI6InVwZGF0ZSIsInJlc29sdmVkIjpmYWxzZSwia2luZCI6ImFjY291bnRfbm90aWNlLnYxIiwidGl0bGUiOiJBIG1hY2hpbmUgeW91IGZvbGxvdyBpcyBiYWNrIG9ubGluZSIsInN0YXR1cyI6Im9wZW4ifX0=',
+            body: 'eyJ0IjoicGxhaW4iLCJ2Ijp7ImJvZHkiOiJ7XCJ2XCI6MSxcInR5cGVcIjpcInVwZGF0ZVwiLFwicmVzb2x2ZWRcIjpmYWxzZSxcInNvdXJjZVwiOntcImtpbmRcIjpcImhvc3RcIixcInRvcGljXCI6XCJtYW5hZ2VkX2NvbXB1dGVyXCIsXCJjYXVzZVwiOlwiYmFja19vbmxpbmVcIixcInRhcmdldFwiOntcImtpbmRcIjpcIm1hY2hpbmVcIixcImlkXCI6XCIwYmI3MWQ3ZC1jYTQ2LTRjMWQtYmNmMi05YmY2Njc3NDQ5ZDFcIn19fSJ9fQ==',
+        };
+        const storeNotice = (notice: typeof outage) => artifactStore.replaceStoredRow({
+            ...notice, ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+            kind: 'other', kindHint: 'account_notice.v1', dataEncryptionKey: 'eyJ0IjoicGxhaW4iLCJ2IjpudWxsfQ==',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+        const noticeRow = (id: string) => `inbox.item.notice:${serverId}:${id}`;
+        const machine = createMachineFixture({
+            id: machineId, kind: 'persistent', activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ displayName: 'West bench' }),
+        });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        storeNotice(outage);
+        const screen = await renderModel(<MountedInboxContent view="updates" />);
+        try {
+            const offlineRow = noticeRow(outage.id);
+            const offlineItem = screen.findByTestId(offlineRow);
+            expect(offlineItem).not.toBeNull();
+            expect(screen.getTextContent(offlineItem!)).toContain('West bench went offline');
+            const push = vi.mocked((await import('expo-router')).router.push);
+            push.mockClear();
+            await screen.pressByTestIdAsync(offlineRow);
+            expect(push).toHaveBeenCalledExactlyOnceWith(`/machines/${encodeURIComponent(machineId)}?serverId=${encodeURIComponent(serverId)}`);
+
+            // The producer retired the original row and published the return.
+            artifactStore.clear();
+            storeNotice(backOnline);
+            const { sync } = await import('@/sync/sync');
+            await act(async () => { await sync.fetchArtifactsList({ selection: 'inboxOpen' }); });
+            const returnRow = noticeRow(backOnline.id);
+            expect(screen.findByTestId(offlineRow)).toBeNull();
+            const returnItem = screen.findByTestId(returnRow);
+            expect(returnItem).not.toBeNull();
+            expect(screen.getTextContent(returnItem!)).toContain('West bench is back online');
+
+            await act(async () => storage.getState().applyMachines([], true, { sourceServerId: serverId }));
+            expect(screen.getTextContent(screen.findByTestId(returnRow)!)).toContain('A computer is back online');
+        } finally { await screen.unmount(); }
     });
 
     it('exposes exact readable reboot downtime in Updates and returns to actual presence after settlement', async () => {

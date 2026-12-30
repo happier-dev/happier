@@ -12145,6 +12145,8 @@ const fr: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "Ce foyer n’a pas pu confirmer le redémarrage automatique.",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name} est passé hors ligne` : "Un ordinateur est passé hors ligne",
+        back_online: ({ name }: { name: string | null }) => name ? `${name} est de nouveau en ligne` : "Un ordinateur est de nouveau en ligne",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} absent après redémarrage` : "Ordinateur absent après redémarrage",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} a trop redémarré` : "Un ordinateur a trop redémarré",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} est de retour après une réparation automatique` : "Un ordinateur est de retour après une réparation automatique",

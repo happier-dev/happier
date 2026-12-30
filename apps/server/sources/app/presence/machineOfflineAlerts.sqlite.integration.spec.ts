@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { AlwaysOnServerEnrollmentSetResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
-import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
@@ -703,26 +704,34 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         const readPresence = () => db.machine.findUniqueOrThrow({ where: { id: row.id }, select: { active: true, lastActiveAt: true } });
         const accountArtifacts = { where: { accountId: owner.id } };
         const countNotices = () => db.artifact.count(accountArtifacts);
-        const openNotice = async (artifact: Awaited<ReturnType<typeof db.artifact.findMany>>[number]) => {
-            const header = openArtifactStoredContentBytes({ accountId: owner.id, artifactId: artifact.id, field: 'header',
-                mode, content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey });
-            if (!header) throw new Error('Inbox artifact has no readable header');
-            let decoded: unknown;
-            if (mode === 'e2ee') {
-                expect(decodePlainArtifactStoredContent(header)).toBeNull();
-                const key = openEncryptedDataKeyEnvelopeV1({ envelope: artifact.dataEncryptionKey,
-                    recipientSecretKeyOrSeed: recipient.secretKey });
-                if (!key) throw new Error('Inbox data key was not sealed to the recipient');
-                const opened = await openSessionDataKeyBundle(header, key);
+        const openNotice = async (
+            artifact: Awaited<ReturnType<typeof db.artifact.findMany>>[number],
+            cause: 'went_offline' | 'back_online',
+        ) => {
+            const key = mode === 'e2ee' ? openEncryptedDataKeyEnvelopeV1({ envelope: artifact.dataEncryptionKey,
+                recipientSecretKeyOrSeed: recipient.secretKey }) : null;
+            if (mode === 'e2ee' && !key) throw new Error('Inbox data key was not sealed to the recipient');
+            const read = async (field: 'header' | 'body') => {
+                const bytes = openArtifactStoredContentBytes({ accountId: owner.id, artifactId: artifact.id, field,
+                    mode, content: artifact[field], dataEncryptionKey: artifact.dataEncryptionKey });
+                if (!bytes) throw new Error(`Inbox artifact has no readable ${field}`);
+                const plain = decodePlainArtifactStoredContent(bytes);
+                if (!key) return plain;
+                expect(plain).toBeNull();
+                const opened = await openSessionDataKeyBundle(bytes, key);
                 if (opened.status !== 'authenticated') throw new Error('Expected authenticated Inbox content');
-                decoded = opened.value;
-            } else {
-                decoded = decodePlainArtifactStoredContent(header);
-            }
-            const notice = AccountNoticeArtifactHeaderV1Schema.parse(decoded);
-            expect(notice).toMatchObject({ type: 'update', source: { kind: 'host', topic: 'notify_me' } });
-            expect(JSON.stringify(notice)).not.toContain('private-machine-name');
-            return notice;
+                return opened.value;
+            };
+            const source = { kind: 'host', topic: 'managed_computer', cause, target: { kind: 'machine', id: row.id } };
+            const header = AccountNoticeArtifactHeaderV1Schema.parse(await read('header'));
+            expect(header).toMatchObject({ type: 'update', source });
+            expect(header.source).toEqual(source);
+            const envelope = ArtifactBodyEnvelopeV1Schema.parse(await read('body'));
+            if (typeof envelope.body !== 'string') throw new Error('Inbox notice body is not inline');
+            const body = AccountNoticeArtifactBodyV1Schema.parse(JSON.parse(envelope.body));
+            expect(body.source).toEqual(source);
+            expect(JSON.stringify({ header, body })).not.toContain('private-machine-name');
+            return header;
         };
 
         await alive();
@@ -772,14 +781,15 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         }
         const outage = await db.artifact.findMany(accountArtifacts);
         expect(outage).toHaveLength(1);
-        const outageNotice = await openNotice(outage[0]!);
+        const outageNotice = await openNotice(outage[0]!, 'went_offline');
 
         await alive();
         await alive();
         expect(await readPresence()).toMatchObject({ active: true });
-        const both = await db.artifact.findMany(accountArtifacts);
-        expect(both).toHaveLength(2);
-        const returned = await openNotice(both.find(artifact => artifact.id !== outage[0]!.id)!);
+        const afterReturn = await db.artifact.findMany(accountArtifacts);
+        expect(afterReturn).toHaveLength(1);
+        expect(afterReturn[0]!.id).not.toBe(outage[0]!.id);
+        const returned = await openNotice(afterReturn[0]!, 'back_online');
         expect(returned.title).not.toBe(outageNotice.title);
 
         const disabled = accountSettingsParse(buildMachineOfflineAlertSettingMutation(settings, row.id, false));
@@ -788,7 +798,7 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         await vi.advanceTimersByTimeAsync(machineTimeoutMs);
         await stopLocalMachinePresenceTimeout();
         await alive();
-        expect(await countNotices()).toBe(2);
+        expect(await countNotices()).toBe(1);
         const forComputer = messages().filter(message => MachineRemoteAlertV1Schema.safeParse(message.data).data?.machineId === row.id);
         expect(forComputer).toEqual([]);
     });

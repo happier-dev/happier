@@ -12007,6 +12007,8 @@ const es: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "Este hogar no pudo confirmar el reinicio automático.",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name} se desconectó` : "Un equipo se desconectó",
+        back_online: ({ name }: { name: string | null }) => name ? `${name} vuelve a estar en línea` : "Un equipo vuelve a estar en línea",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} no volvió tras reiniciar` : "Un equipo no volvió tras reiniciar",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} se reinició de más` : "Un equipo se reinició de más",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} vuelve a funcionar tras una reparación automática` : "Un equipo vuelve a funcionar tras una reparación automática",

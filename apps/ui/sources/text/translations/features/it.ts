@@ -12120,6 +12120,8 @@ const it: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "Questa casa non ha potuto confermare il riavvio automatico.",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name} è andato offline` : "Un computer è andato offline",
+        back_online: ({ name }: { name: string | null }) => name ? `${name} è di nuovo online` : "Un computer è di nuovo online",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} assente dopo il riavvio` : "Computer assente dopo il riavvio",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `Troppi riavvii di ${name}` : "Un computer si è riavviato troppo",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} è di nuovo attivo dopo una riparazione automatica` : "Un computer è di nuovo attivo dopo una riparazione automatica",

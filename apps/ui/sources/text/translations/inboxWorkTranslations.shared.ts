@@ -210,6 +210,8 @@ export const en = {
     },
     managedComputer: {
         restartNotConfirmed: "This Home could not confirm the automatic restart.",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name} went offline` : "A computer went offline",
+        back_online: ({ name }: { name: string | null }) => name ? `${name} is back online` : "A computer is back online",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} didn’t come back after a restart` : "A computer didn’t come back after a restart",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} restarted too often` : "A computer restarted too often",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} is back after an automatic repair` : "A computer is back after an automatic repair",

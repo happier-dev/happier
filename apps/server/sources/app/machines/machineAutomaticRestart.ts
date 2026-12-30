@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { MachineAutomaticRestartReportV1, MachineMaintenanceAdmissionV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
-import { recordMachineOutageNotice, reportMachineStartLimitInTx } from '@/app/activity/machineRestartNoticeOutages';
+import { recordMachineOutageNotice, reportMachineStartLimitInTx, wasAutomaticRepairOutageReportedInTx } from '@/app/activity/machineRestartNoticeOutages';
 import { writeManagedComputerNoticeInTx } from '@/app/activity/writeManagedComputerNotice';
 import { markAccountChanged, acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { lockMachinePresenceInTx, type MachinePresenceRow } from '@/app/presence/persistMachinePresence';
@@ -136,6 +136,7 @@ async function settleMissedRestartInTx(tx: Tx, receipt: AutomaticRestartReceipt,
 
 async function tellAccountAboutAutomaticRepairReturnInTx(tx: Tx, receipt: AutomaticRestartReceipt) {
     if (!receipt.repair || receipt.repair.explicit) return;
+    if (await wasAutomaticRepairOutageReportedInTx(tx, receipt, receipt.dueAt - returnWindowMs)) return;
     await writeManagedComputerNoticeInTx(tx, receipt.accountId, { kind: 'host', topic: 'managed_computer',
         cause: 'automatic_repair_completed', target: { kind: 'machine', id: receipt.machineId } });
 }

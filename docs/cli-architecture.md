@@ -12615,10 +12615,12 @@ in caretaking. An observed disconnect updates Online presence immediately.
 Caretaking qualifies that outage at the existing Machine heartbeat deadline
 (default 180 seconds from the last committed heartbeat). A reconnect before the
 deadline skips the caretaker notice. With **Tell you** enabled, the presence
-owner records one generic Account Inbox notice for the outage and one on the
-next admitted return. The Inbox works without a registered phone, and the
-existing Account and device policies still govern phone delivery. The watch
-and its current outage observation live on the existing enrollment row.
+owner records an Account Inbox notice for the outage. On the next admitted
+return it replaces that notice with the return notice. Each points to the
+Machine by id. The App resolves the name from its Machine inventory. The Inbox
+works without a registered phone, and the existing Account and device policies
+still govern phone delivery. The watch and its current outage observation live
+on the existing enrollment row.
 
 These development paths do not claim released availability or physical push
 certification.

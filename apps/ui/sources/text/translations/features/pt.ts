@@ -12106,6 +12106,8 @@ const pt: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "Esta casa não conseguiu confirmar o reinício automático.",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name} ficou offline` : "Um computador ficou offline",
+        back_online: ({ name }: { name: string | null }) => name ? `${name} voltou a ficar online` : "Um computador voltou a ficar online",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} não voltou após reiniciar` : "Um computador não voltou após reiniciar",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} reiniciou vezes demais` : "Um computador reiniciou vezes demais",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} voltou após um reparo automático` : "Um computador voltou após um reparo automático",

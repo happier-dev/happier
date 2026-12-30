@@ -12156,6 +12156,8 @@ const ru: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "Этот Дом не смог подтвердить автоматическую перезагрузку.",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name} не в сети` : "Компьютер не в сети",
+        back_online: ({ name }: { name: string | null }) => name ? `${name} снова в сети` : "Компьютер снова в сети",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} не вернулся после перезапуска` : "Компьютер не вернулся после перезапуска",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} слишком часто перезапускался` : "Слишком много перезапусков",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} снова работает после автоматического восстановления` : "Компьютер снова работает после автоматического восстановления",

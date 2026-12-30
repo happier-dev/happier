@@ -5,6 +5,8 @@ import { writeAccountNoticeInTx } from './writeAccountNotice';
 export const STOPPED_COMPUTER_FILES_DELETION_NOTICE_TITLE = 'Files on a stopped computer will be deleted';
 
 const titles: Record<Exclude<ManagedComputerNoticeSourceV1['cause'], 'spending_limit'>, string> = {
+    went_offline: 'A machine you follow went offline',
+    back_online: 'A machine you follow is back online',
     automatic_repair_completed: 'A computer came back after automatic repair',
     missed_restart: "A computer didn’t come back after a restart",
     repeated_restarts: "A computer restarted too often",

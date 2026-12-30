@@ -12067,6 +12067,8 @@ const ja: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "このホームは自動再起動を確認できませんでした。",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name}がオフラインになりました` : "コンピューターがオフラインになりました",
+        back_online: ({ name }: { name: string | null }) => name ? `${name}がオンラインに戻りました` : "コンピューターがオンラインに戻りました",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name}が再起動後に復帰せず` : "再起動後に復帰しないコンピューター",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}の再起動回数が上限に到達` : "コンピューターの再起動回数が上限に到達",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name}が自動修復後に復帰` : "コンピューターが自動修復後に復帰",

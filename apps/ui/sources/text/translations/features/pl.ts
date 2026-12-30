@@ -12147,6 +12147,8 @@ const pl: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "Ten Dom nie mógł potwierdzić automatycznego restartu.",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name} jest offline` : "Komputer jest offline",
+        back_online: ({ name }: { name: string | null }) => name ? `${name} jest znów online` : "Komputer jest znów online",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} offline po restarcie` : "Komputer offline po restarcie",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}: zbyt wiele restartów` : "Za wiele restartów komputera",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} znów działa po automatycznej naprawie` : "Komputer znów działa po automatycznej naprawie",

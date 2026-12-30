@@ -1,11 +1,13 @@
-import { randomUUID } from 'node:crypto';
 import { resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import type { MachineCaretakingObservationV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { z } from 'zod/mini';
 
 import { recordMachineOutageNotice } from '@/app/activity/machineRestartNoticeOutages';
-import { writeAccountNoticeInTx } from '@/app/activity/writeAccountNotice';
+import { writeManagedComputerNoticeInTx } from '@/app/activity/writeManagedComputerNotice';
+import { retireAccountNoticeInTx } from '@/app/artifacts/artifactWriteService';
 import { invalidateMachineProjectionInTx } from '@/app/changes/markAccountChanged';
 import { listInactiveManagedServerEnrollmentMachines, managedServerEnrollmentKey } from '@/app/plans/accountPlanEntitlement';
 import { db } from '@/storage/db';
@@ -30,7 +32,7 @@ export async function retainPendingMachineCaretakingInTx(tx: Tx, enrollment: Enr
     await tx.simpleCache.updateMany({ where: enrollment, data: { value: pendingValue } });
 }
 const outageSchema = z.object({
-    downSince: z.number(), toldAt: z.nullable(z.number()), lastLookedAt: z.number(),
+    downSince: z.number(), toldAt: z.nullable(z.number()), lastLookedAt: z.number(), noticeId: z.optional(z.string()),
 });
 
 function readOutage(value: string) {
@@ -72,16 +74,6 @@ async function wantsCaretakingNotice(tx: Tx, machine: MachinePresenceRow) {
         && current.policy.machineOffline.machineIds.includes(machine.id);
 }
 
-function writeNotice(tx: Tx, machine: MachinePresenceRow, recovered: boolean) {
-    return writeAccountNoticeInTx(tx, {
-        accountId: machine.accountId,
-        title: recovered ? 'A machine you follow is back online' : 'A machine you follow went offline',
-        logModule: 'machine-caretaking',
-        body: { v: 1, type: 'update', resolved: false,
-            source: { kind: 'host', topic: 'notify_me', actionRequestId: randomUUID() } },
-    });
-}
-
 /** The presence deadline owns maturity. Its locked Machine serializes outage and return. */
 export async function recordMachineCaretakingOutageInTx(
     tx: Tx, machine: MachinePresenceRow, enrollment: Enrollment,
@@ -96,10 +88,14 @@ export async function recordMachineCaretakingOutageInTx(
     if (downSince === undefined) return false;
     const lastLookedAt = Date.now();
     const tell = await wantsCaretakingNotice(tx, machine);
-    const id = tell ? await writeNotice(tx, machine, false) : null;
-    const toldAt = id ? lastLookedAt : null;
-    if (toldAt !== null) await recordMachineOutageNotice(tx, { accountId: machine.accountId, machineId: machine.id }, 'offline', toldAt);
-    await tx.simpleCache.updateMany({ where: enrollment, data: { value: JSON.stringify({ downSince, toldAt, lastLookedAt }) } });
+    const noticeId = tell ? await writeManagedComputerNoticeInTx(tx, machine.accountId, {
+        kind: 'host', topic: 'managed_computer', cause: 'went_offline', target: { kind: 'machine', id: machine.id },
+    }) : null;
+    const toldAt = noticeId ? lastLookedAt : null;
+    if (noticeId) {
+        await recordMachineOutageNotice(tx, { accountId: machine.accountId, machineId: machine.id }, 'caretaking', downSince);
+    }
+    await tx.simpleCache.updateMany({ where: enrollment, data: { value: JSON.stringify({ downSince, toldAt, lastLookedAt, noticeId: noticeId ?? undefined }) } });
     if (alreadyOffline) {
         await invalidateMachineProjectionInTx(tx, { accountId: machine.accountId, machineId: machine.id });
     }
@@ -113,7 +109,14 @@ export async function recordMachineCaretakingRecoveryInTx(tx: Tx, machine: Machi
     const outage = readOutage(enrollment.value);
     if (!outage && !isPendingMachineCaretaking(enrollment)) return false;
     await tx.simpleCache.updateMany({ where: enrollment, data: { value: enrolledValue } });
-    if (!outage || outage.toldAt === null || !await wantsCaretakingNotice(tx, machine)) return false;
-    await writeNotice(tx, machine, true);
+    if (!outage || outage.toldAt === null) return false;
+    if (outage.noticeId) {
+        await retireAccountNoticeInTx(tx, machine.accountId, outage.noticeId,
+            deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }));
+    }
+    if (!await wantsCaretakingNotice(tx, machine)) return false;
+    await writeManagedComputerNoticeInTx(tx, machine.accountId, {
+        kind: 'host', topic: 'managed_computer', cause: 'back_online', target: { kind: 'machine', id: machine.id },
+    });
     return true;
 }

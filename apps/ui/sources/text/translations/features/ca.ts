@@ -12112,6 +12112,8 @@ const ca: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "Aquesta llar no ha pogut confirmar el reinici automàtic.",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name} s’ha desconnectat` : "Un ordinador s’ha desconnectat",
+        back_online: ({ name }: { name: string | null }) => name ? `${name} torna a estar en línia` : "Un ordinador torna a estar en línia",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} no torna després de reiniciar` : "Un ordinador no torna després de reiniciar",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} s’ha reiniciat massa` : "Un ordinador s’ha reiniciat massa",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} torna a funcionar després d’una reparació automàtica` : "Un ordinador torna a funcionar després d’una reparació automàtica",

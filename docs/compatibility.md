@@ -7504,6 +7504,16 @@ shared default without reading Account reminder preferences. The notice uses
 a new managed-computer source arm. Earlier 0.3 readers that validate the closed
 source may skip that notice until the reader is updated.
 
+The 0.3 development Home records caretaking notices with the
+`managed_computer` causes `went_offline` and `back_online`. The accepting App
+uses the Machine target to resolve the name within the notice's Home and Account
+and to open the Machine page. With the Machine unavailable the App can still
+show the generic translated title. The stored title is also readable by clients
+that accept the source and display its title directly. Earlier 0.3 development
+Inbox readers with the closed cause union skip either new notice even with a
+fixed title. Headless reads report incomplete coverage and retain supported
+notices. The two causes ship with matching Home and App readers.
+
 The current app-shell `inbox.get` read requires `serverId` beside `sessionId` on
 each closed `lead` root. The mounted model preserves that Home even for an
 unreadable lead; equal Session ids on different Homes cannot share a group or

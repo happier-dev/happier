@@ -12028,6 +12028,8 @@ const zhHant: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "此家庭無法確認自動重新啟動。",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name}已離線` : "有一部電腦已離線",
+        back_online: ({ name }: { name: string | null }) => name ? `${name}已恢復連線` : "有一部電腦已恢復連線",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name}重新啟動後未恢復` : "有一部電腦重新啟動後未恢復",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}重新啟動次數過多` : "有一部電腦重新啟動次數過多",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name}已在自動修復後恢復` : "有一部電腦已在自動修復後恢復",

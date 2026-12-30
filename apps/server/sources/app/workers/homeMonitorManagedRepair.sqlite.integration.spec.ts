@@ -1,4 +1,4 @@
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { decodePlainArtifactStoredContent, deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol';
 import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -27,7 +27,7 @@ import { parseStoredMaintenancePolicy } from '@/app/machines/machineMaintenanceP
 import { executeManagedRepairAction } from '@/app/machines/managed/managedRepairActions';
 import { beginManagedRepairSetup, finishManagedRepairSetup } from '@/app/machines/managed/managedRepairCustody';
 import { managedServerEnrollmentKey, setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
-import { createMachinePresenceDeadlineOwner, resolvePresenceTimeoutConfig, stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
+import { createMachinePresenceDeadlineOwner, recordMachineDisconnect, resolvePresenceTimeoutConfig, stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
@@ -130,13 +130,17 @@ function commands() {
     return ssh.remote.mock.calls.map(([input]) => input.remoteCommand[0]);
 }
 
-async function ready(source: { accountId: string; machineId: string; installationId: string }, bootedAt: number) {
+function repairSocket(source: { accountId: string; machineId: string; installationId: string }) {
     const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: source.machineId,
         [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: source.installationId } }), { disconnect: vi.fn() });
     machineUpdateHandler(source.accountId, socket as unknown as Socket, { operationSocketBatchLimits: {
         ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+    return socket;
+}
+
+async function ready(source: { accountId: string; machineId: string; installationId: string }, bootedAt: number) {
     const ack = vi.fn();
-    await getSocketHandler(socket, 'machine-automatic-restart')({ phase: 'ready', bootedAt }, ack);
+    await getSocketHandler(repairSocket(source), 'machine-automatic-restart')({ phase: 'ready', bootedAt }, ack);
     expect(ack).toHaveBeenLastCalledWith({ ok: true });
 }
 
@@ -209,6 +213,54 @@ it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-al
     await observe(startAt + 120_000);
     expect(commands()).toEqual(['status', 'restart']);
     expect(await db.artifact.count({ where: { accountId: source.accountId } })).toBe(1);
+});
+
+it.each(['ready', 'heartbeat'] as const)('reports a watched outage and automatic repair return once (%s first)', async first => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: startAt });
+    const source = await installRepair(await newAccount());
+    await db.machine.update({ where: { id: source.machineId }, data: { createdAt: new Date(startAt - 1) } });
+    const policy = deriveAccountRemoteAlertPolicyV1({ machineOfflineAlertsV1: { machineIds: [source.machineId] } });
+    const account = await db.account.findUniqueOrThrow({ where: { id: source.accountId }, select: { settingsVersion: true } });
+    await db.account.update({ where: { id: source.accountId }, data: {
+        remoteAlertPolicy: { settingsVersion: account.settingsVersion, policy },
+    } });
+    const countNotices = () => db.artifact.count({ where: { accountId: source.accountId } });
+    const socket = repairSocket(source);
+    const heartbeat = () => getSocketHandler(socket, 'machine-alive')({ machineId: source.machineId, time: Date.now() });
+    await heartbeat();
+    await recordMachineDisconnect(source, async () => true, async () => {});
+    const { machineTimeoutMs } = resolvePresenceTimeoutConfig();
+    await vi.advanceTimersByTimeAsync(machineTimeoutMs);
+    await stopLocalMachinePresenceTimeout();
+    expect(await countNotices()).toBe(1);
+
+    ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+    await observe(Date.now());
+    await observe(Date.now() + 60_000);
+    expect(commands()).toEqual(['status', 'restart']);
+    expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'service' } });
+
+    const reportStartLimit = async () => {
+        const ack = vi.fn();
+        await getSocketHandler(socket, 'machine-automatic-restart')({ phase: 'start-limit', occurredAt: Date.now() }, ack);
+        expect(ack).toHaveBeenLastCalledWith({ ok: true });
+    };
+    if (first === 'heartbeat') await heartbeat();
+    await reportStartLimit();
+    await ready(source, initialBoot);
+    expect(await readManagedRepairReturn(source)).toBeNull();
+    if (first === 'ready') expect(await countNotices()).toBe(1);
+    await heartbeat();
+    await ready(source, initialBoot);
+    await reportStartLimit();
+    const notices = await db.artifact.findMany({ where: { accountId: source.accountId } });
+    expect(notices).toHaveLength(1);
+    const notice = notices[0]!;
+    const header = openArtifactStoredContentBytes({ accountId: source.accountId, artifactId: notice.id,
+        field: 'header', mode: 'plain', content: notice.header, dataEncryptionKey: notice.dataEncryptionKey })!;
+    expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(header)).source).toEqual({
+        kind: 'host', topic: 'managed_computer', cause: 'back_online', target: { kind: 'machine', id: source.machineId },
+    });
 });
 
 it('tells the account once when the live automatic restart receipt settles', async () => {

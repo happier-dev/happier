@@ -12007,6 +12007,8 @@ const zhHans: typeof en = {
     },
     managedComputer: {
         restartNotConfirmed: "此家庭无法确认自动重启。",
+        went_offline: ({ name }: { name: string | null }) => name ? `${name}已离线` : "有一台电脑已离线",
+        back_online: ({ name }: { name: string | null }) => name ? `${name}已恢复在线` : "有一台电脑已恢复在线",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name}重启后未恢复` : "有一台电脑重启后未恢复",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}重启次数过多` : "有一台电脑重启次数过多",
         automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name}已在自动修复后恢复` : "有一台电脑已在自动修复后恢复",
