@@ -191,7 +191,7 @@ it('names a row by its further cells when rows start alike and refuses once they
   for (const carrier of ['managed', 'linked'] as const) {
     render(['Staging', 'Production']);
     const [staging] = await replicas();
-    expect.soft(staging?.context).toBe('Healthy Staging');
+    expect.soft(staging?.context).toBe('Healthy Staging Replicas');
     const set = async () => carrier === 'managed'
       ? await managed('setValue', { locator: staging!.selector, value: '7' }) : linked('setValue', { locator: staging!.selector, value: '7' });
     edited.length = 0;

@@ -6,7 +6,7 @@ import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
 import { browserCaptureElements } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 import { addBrowserSensitiveTextForms, collectBrowserSensitiveFieldValues } from '@happier-dev/protocol/browser/context/textMasking';
-import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -14,10 +14,9 @@ const ELEMENT_DESCRIPTION_RUNTIME = `
 
   function accessibleNameFor(node) {
     try {
-      var raw = node.getAttribute('aria-label')
+      var raw = readName(node)
         || node.getAttribute('alt')
         || node.getAttribute('title')
-        || node.textContent
         || '';
       return String(raw).replace(/\\s+/g, ' ').trim();
     } catch (_error) {
@@ -92,7 +91,7 @@ export function buildBrowserElementDescriptionFunction(): string {
 /** Same element description as the interactive picker, without installing an overlay or listeners. */
 export function buildBrowserElementAtPointExpression(point: Readonly<{ x: number; y: number }>, preview = false): string {
   return `(function () { ${ELEMENT_DESCRIPTION_RUNTIME}
-    ${preview ? '' : PICKED_ELEMENT_REFERENCE_RUNTIME}
+    ${preview ? BROWSER_LOCATOR_READERS_RUNTIME : PICKED_ELEMENT_REFERENCE_RUNTIME}
     var node = document.elementFromPoint(${JSON.stringify(point.x)}, ${JSON.stringify(point.y)});
     return node ? ${preview ? 'previewPickedElement' : 'describePickedElement'}(node) : null;
   })()`;
@@ -338,14 +337,12 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   var prepareBrowserFieldValue = ${prepareBrowserFieldValue.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
   var isBrowserElementDisabled = ${isBrowserElementDisabled.toString()};
-  var readBrowserElementContext = ${readBrowserElementContext.toString()};
-  var readBrowserElementName = ${readBrowserElementName.toString()};
-  var readBrowserElementRole = ${readBrowserElementRole.toString()};
+  ${BROWSER_LOCATOR_READERS_RUNTIME}
   var resolveBrowserLocatorElements = ${resolveBrowserLocatorElements.toString()};
   var resolveBrowserPointerTarget = ${resolveBrowserPointerTarget.toString()};
 
   function locatorElements(locator, allowReadOnly) {
-    return locator ? resolveBrowserLocatorElements(locator, document, readBrowserElementName, readBrowserElementRole, readBrowserElementContext, allowReadOnly) : [];
+    return locator ? resolveBrowserLocatorElements(locator, document, readName, readRole, newContextReader(), allowReadOnly) : [];
   }
 
   function queryAutomationElements(payload) {
@@ -391,19 +388,24 @@ export const INJECTED_ELEMENTS_RUNTIME = `
       return String(('value' in element ? element.value : element.textContent) || '');
     };
     var nextText = prepared ? prepared.value : (append ? readValue(node) : '') + value;
+    var matched = false;
     try {
       if (prepared) prepared.set.call(node, nextText);
       else if ('value' in node) node.value = nextText;
       else node.textContent = nextText;
+      matched = true;
       // The DOM may normalize the value. Verify what it accepted after the page handles the events.
       var expected = prepared ? prepared.value : readValue(node);
       var notified = dispatchAutomationEvent(node, 'input');
       notified = dispatchAutomationEvent(node, 'change') && notified;
-      if (!notified) return 'runtime_unavailable';
-      var current = node.isConnected ? node : locateReplacement();
-      return current && (!prepared || isNativeTextField(current)) && readValue(current) === expected ? null : 'field_value_rejected';
+      if (!notified) return { errorCode: 'runtime_unavailable', matched: matched };
+      var target = node.isConnected ? { element: node } : locateReplacement();
+      var current = target.element;
+      var errorCode = target.errorCode || (current && (!prepared || isNativeTextField(current)) && readValue(current) === expected
+        ? null : 'field_value_rejected');
+      return { errorCode: errorCode, matched: matched };
     } catch (_error) {
-      return 'runtime_unavailable';
+      return { errorCode: 'runtime_unavailable', matched: matched };
     }
   }
 
@@ -456,7 +458,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var directEdit = command.commandName === 'setValue';
     var append = !directEdit && payload.append !== false;
     try {
-      if (isBrowserElementDisabled(node) || node.readOnly || (directEdit && !isNativeTextField(node))) {
+      if (isBrowserElementDisabled(node) || node.readOnly || node.tagName.toLowerCase() === 'select' || (directEdit && !isNativeTextField(node))) {
         postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
         return;
       }
@@ -469,16 +471,15 @@ export const INJECTED_ELEMENTS_RUNTIME = `
           return;
         }
       }
-      var errorCode = null;
       if (!directEdit || node.value !== prepared.value) {
         if (typeof node.focus === 'function') node.focus();
-        errorCode = setAutomationValue(node, text, append, prepared, function () {
-          return automationEditTarget(payload, directEdit).element;
+        var result = setAutomationValue(node, text, append, prepared, function () {
+          return automationEditTarget(payload, directEdit);
         });
-      }
-      if (errorCode) {
-        postAutomationResult(command, startedAt, false, {}, errorCode);
-        return;
+        if (result.errorCode) {
+          postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
+          return;
+        }
       }
       postAutomationResult(command, startedAt, true, {
         matched: true,

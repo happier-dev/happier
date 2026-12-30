@@ -139,19 +139,19 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 const edits = elements.filter(element => element.name === 'Edit');
                 expect.soft(edits).toHaveLength(14);
                 expect.soft(edits.slice(0, 4)).toEqual([
-                    expect.objectContaining({ context: 'Production', disabled: false }),
-                    expect.objectContaining({ context: 'Staging', disabled: true }),
+                    expect.objectContaining({ context: 'Production Replicas EditRefresh', disabled: false }),
+                    expect.objectContaining({ context: 'ReplicasEdit Staging', disabled: true }),
                     expect.objectContaining({ selector: expect.stringMatching(/^read-only=/u) }),
                     expect.objectContaining({ context: longLabel }),
                 ]);
                 expect.soft(edits[2]).not.toHaveProperty('context');
                 expect.soft(edits.slice(4).map(element => element.context)).toEqual(
-                    Array.from({ length: 10 }, (_, index) => `Region ${index + 1}`),
+                    Array.from({ length: 10 }, (_, index) => `Region ${index + 1} Edit`),
                 );
                 const replicas = elements.filter(element => element.name === 'Replicas');
                 expect.soft(replicas).toEqual([
-                    expect.objectContaining({ context: 'Production', disabled: true }),
-                    expect.objectContaining({ context: 'Staging', disabled: false }),
+                    expect.objectContaining({ context: 'Production Replicas EditRefresh', disabled: true }),
+                    expect.objectContaining({ context: 'ReplicasEdit Staging', disabled: false }),
                 ]);
                 await evaluate(`(() => {
                     const [production, staging] = document.querySelector('[data-fixture="deployments"]').rows;
@@ -196,7 +196,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 const anchoredElements = anchored.elements as Element[];
                 expect.soft(anchoredElements.find(element => element.name === 'Private selector')?.selector).toMatch(/^read-only=/u);
                 const anchoredReplicas = anchoredElements.filter(element => element.name === 'Replicas');
-                expect.soft(anchoredReplicas[0]?.selector).toBe('role=textbox[name="Replicas"][context="Production"]');
+                expect.soft(anchoredReplicas[0]?.selector).toBe('role=textbox[name="Replicas"][context="Production Replicas EditRefresh"]');
                 const stagingSelector = anchoredReplicas[1]?.selector;
                 expect(stagingSelector).toBeTruthy();
                 await evaluate(`document.querySelector('#prod-count').disabled = false;
@@ -281,7 +281,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                             eval(${JSON.stringify(collectorScript)})`);
                     }
                     let sequence = 0;
-                    const runCommand = (actionKind: 'setValue' | 'click' | 'focus' | 'scroll', payload: Record<string, unknown>) => {
+                    const runCommand = (actionKind: 'setValue' | 'click' | 'focus' | 'scroll' | 'type' | 'select', payload: Record<string, unknown>) => {
                         if (!installed) return transport.dispatchInputCommand!({ ...target, actionKind, navigationGeneration, payload });
                         return evaluatePage(`(() => {
                             window.__happierBrowserRuntime.modules.automation.execute(${JSON.stringify({
@@ -290,7 +290,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                                 collectorId: 'fixture', nonce: 'row-identity', commandId: `row-${++sequence}`,
                                 capabilityVersion: '1.0.0', module: 'automation', commandName: actionKind, payload,
                             })});
-                            return { ok: lastReply?.ok, errorCode: lastReply?.errorCode };
+                            return { ok: lastReply?.ok, errorCode: lastReply?.errorCode, data: lastReply?.data };
                         })()`);
                     };
                     const run = (actionKind: 'setValue' | 'click' | 'focus', selector: string, value?: string) =>
@@ -339,7 +339,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                             markSlots();
                             window.sortDeployments = () => { staging.after(production); markSlots(); };
                         })()`);
-                        const context = sameStart ? 'Healthy Staging' : 'Staging';
+                        const context = sameStart ? 'Healthy Staging ReplicasEdit' : 'Staging';
                         const observed = (await readElements()).find(element => element.name === 'Replicas' && element.context === context)!;
                         const { selectorPath } = await pick("staging.querySelector('input')");
                         expect.soft(selectorPath, `${target.viewId} ${kind} ${context}`).toBe(`role=textbox[name="Replicas"][context="${context}"]`);
@@ -502,10 +502,10 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                         <div role="article" aria-label="Article Production"><input value="1"></div>
                         <div role="listitem"><header><h3>Listitem Preview</h3></header><input value="4"></div>
                         <article aria-labelledby="external-article-title"><input value="3"></article>
-                        <span id="external-article-title">Article Staging</span>
+                        <span id="external-article-title" hidden>Article Staging</span>
                         <textarea></textarea>
                         <form action="https://example.test/submit"><button>Submit fixture</button></form>
-                        <button hidden>Menu</button><button>Menu</button>
+                        <button hidden aria-label="Menu">Menu</button><button>Menu</button>
                     \`)`);
                     const controls = await readElements();
                     expect.soft(controls.find(element => element.role === 'textbox' && !element.name && element.context === 'List Staging')?.selector)
@@ -534,12 +534,144 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                         window.retried = false;
                         document.addEventListener('click', e => { if (e.target.textContent === 'Retry') window.retried = true; });`);
                     const retry = (await readElements()).find(element => element.name === 'Retry')!;
-                    expect.soft(retry.context).toBe('Completed');
+                    expect.soft(retry.context).toBe('Completed Retry');
                     await evaluatePage(`document.querySelector('tr:last-child td:last-child').append(document.querySelector('button'))`);
                     expect.soft(await run('click', retry.selector)).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
                     expect.soft(await evaluatePage('window.retried')).toBe(false);
                     expect.soft(await run('click', 'role=button[name=""]')).toMatchObject({ ok: true });
                     expect.soft(await evaluatePage('window.retried')).toBe(true);
+                    const freshField = async (label: string, context: string) => {
+                        const fields = (await readElements()).filter(el => el.name === label);
+                        expect.soft(fields).toContainEqual(expect.objectContaining({ context }));
+                        return fields.find(el => el.context === context)?.selector ?? fields[0]!.selector;
+                    };
+                    for (const inline of [null, '', 'style="display:none"', 'style="visibility:hidden"', 'aria-hidden="true"']) {
+                        const cell = inline === null ? '<td hidden>INTERNAL-MARKER</td>' : '';
+                        const span = inline ? `<span ${inline}>INTERNAL-MARKER</span>` : '';
+                        await evaluatePage(`document.body.innerHTML = ${JSON.stringify(`
+                            <button id="fixture-focus">Anchor</button><table>
+                            <tr id="stage"><td>Healthy${span}</td>${cell}<td>Staging</td>
+                                <td><label>Replicas<input value="3"></label></td><td><label>Notes<textarea>original</textarea></label></td></tr>
+                            <tr id="prod"><td>Failed</td><td>Production</td>
+                                <td><label>Replicas<input value="1"></label></td><td><label>Notes<textarea>production</textarea></label></td></tr>
+                            </table><input type="password" value="${secret}">`)};
+                            window.effects = [];
+                            document.querySelectorAll('tr').forEach(row => ['focusin', 'input', 'change'].forEach(event =>
+                                row.addEventListener(event, () => effects.push([row.id, event]))));
+                            document.querySelector('#fixture-focus').focus();`);
+                        const selector = await freshField('Replicas', 'Healthy Staging Replicas Notes');
+                        expect.soft(JSON.stringify(await readElements())).not.toContain('INTERNAL-MARKER');
+                        expect.soft(await run('click', 'text=INTERNAL-MARKER')).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                        await evaluatePage(`(() => { const stage = document.querySelector('#stage'), prod = document.querySelector('#prod');
+                            const status = stage.cells[0].innerHTML;
+                            stage.cells[0].textContent = 'Failed';
+                            prod.cells[0].innerHTML = status;
+                            if (stage.cells[1].hidden) prod.cells[0].after(stage.cells[1]);
+                            stage.before(prod); })()`);
+                        const rowEffects = () => evaluatePage(`[document.querySelector('#stage input').value,
+                            document.querySelector('#prod input').value, document.activeElement.id, effects]`);
+                        expect.soft(await run('setValue', selector, '7')).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                        expect.soft(await rowEffects()).toEqual(['3', '1', 'fixture-focus', []]);
+                        const refreshed = await freshField('Replicas', 'Failed Staging Replicas Notes');
+                        const notes = await freshField('Notes', 'Failed Staging Replicas Notes');
+                        expect.soft(await run('setValue', notes, 'updated')).toMatchObject({ ok: true });
+                        expect.soft(await run('setValue', refreshed, '7')).toMatchObject({ ok: true });
+                        expect.soft(await evaluatePage(`[document.querySelector('#stage textarea').value,
+                            document.querySelector('#stage input').value, document.querySelector('#prod input').value]`))
+                            .toEqual(['updated', '7', '1']);
+                    }
+                    await evaluatePage(`document.body.innerHTML = '<table><tr id="prod"><th scope="row">Production <label>Replicas<input value="1"></label></th>'
+                        + '<td>Failed</td></tr><tr id="stage"><th scope="row">Staging <label>Replicas<input value="3"></label></th><td>Healthy</td></tr></table><input type="password" value="${secret}">'`);
+                    const insideHeader = await freshField('Replicas', 'Staging Replicas');
+                    await evaluatePage(`document.querySelector('#stage').before(document.querySelector('#prod'))`);
+                    expect.soft(await run('setValue', insideHeader, '7')).toMatchObject({ ok: true });
+                    expect.soft(await evaluatePage(`[document.querySelector('#stage input').value, document.querySelector('#prod input').value]`))
+                        .toEqual(['7', '1']);
+
+                    for (const [kind, nameCell] of [
+                        ['cell button', (name: string) => `<td><button value="command"><span>${name}</span></button></td>`],
+                        ['header button', (name: string) => `<th scope="row"><button value="command"><span>${name}</span></button></th>`],
+                        ['cell link', (name: string) => `<td><a href="#details"><span>${name}</span></a></td>`],
+                        ['cell label', (name: string) => `<td><label><span>${name}</span><input value="auxiliary"></label></td>`],
+                    ] as const) {
+                        const caseName = `${target.viewId}: ${kind}`;
+                        const explicitHeader = kind === 'header button';
+                        await evaluatePage(`document.body.innerHTML = ${JSON.stringify(`
+                            <button id="fixture-focus">Anchor</button><table>
+                            <tr id="stage">${nameCell('Staging')}<td>Healthy</td>
+                                <td><input aria-label="Replicas" value="3"></td><td><textarea aria-label="Notes">original</textarea></td></tr>
+                            <tr id="prod">${nameCell('Production')}<td>Failed</td>
+                                <td><input aria-label="Replicas" value="1"></td><td><textarea aria-label="Notes">production</textarea></td></tr>
+                            </table><input type="password" value="${secret}">`)};
+                            window.effects = [];
+                            document.querySelectorAll('tr').forEach(row => ['focusin', 'input', 'change'].forEach(event =>
+                                row.addEventListener(event, () => effects.push([row.id, event]))));
+                            document.querySelector('#fixture-focus').focus();`);
+                        const readFields = async (label: string) => (await readElements()).filter(el => el.name === label);
+                        const initial = (await readFields('Replicas'))[0]!;
+                        expect.soft(initial.context, caseName).toBe(explicitHeader ? 'Staging' : 'Staging Healthy');
+                        await evaluatePage(`(() => {
+                            const stage = document.querySelector('#stage'), prod = document.querySelector('#prod');
+                            stage.cells[1].textContent = 'Failed';
+                            prod.cells[1].textContent = 'Healthy';
+                            stage.before(prod);
+                        })()`);
+                        const replicaState = () => evaluatePage(`[document.querySelector('#stage input[aria-label="Replicas"]').value,
+                            document.querySelector('#prod input[aria-label="Replicas"]').value, document.activeElement.id, effects]`);
+                        const moved = await run('setValue', initial.selector, '4');
+                        if (explicitHeader) {
+                            expect.soft(moved, caseName).toMatchObject({ ok: true });
+                            expect.soft(await replicaState(), caseName).toMatchObject(['4', '1', expect.any(String), expect.any(Array)]);
+                        } else {
+                            expect.soft(moved, caseName).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                            expect.soft(await replicaState(), caseName).toEqual(['3', '1', 'fixture-focus', []]);
+                        }
+
+                        const beforeRename = (await readFields('Replicas'))[1]!;
+                        await evaluatePage(`document.querySelector('#stage span').textContent = 'Preview';
+                            document.querySelector('#fixture-focus').focus(); effects.length = 0;`);
+                        expect.soft(await run('setValue', beforeRename.selector, '6'), caseName)
+                            .toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                        expect.soft(await replicaState(), caseName).toEqual([explicitHeader ? '4' : '3', '1', 'fixture-focus', []]);
+
+                        const refreshed = await readElements();
+                        const notes = refreshed.filter(el => el.name === 'Notes')[1]!;
+                        const replicas = refreshed.filter(el => el.name === 'Replicas')[1]!;
+                        expect.soft(replicas.context, caseName).toBe(explicitHeader ? 'Preview' : 'Preview Failed');
+                        expect.soft(await run('setValue', notes.selector, 'updated'), caseName).toMatchObject({ ok: true });
+                        expect.soft(await run('setValue', replicas.selector, '7'), caseName).toMatchObject({ ok: true });
+                        expect.soft(await evaluatePage(`[document.querySelector('#stage textarea').value,
+                            document.querySelector('#stage input[aria-label="Replicas"]').value,
+                            document.querySelector('#prod textarea').value,
+                            document.querySelector('#prod input[aria-label="Replicas"]').value]`), caseName)
+                            .toEqual(['updated', '7', 'production', '1']);
+                    }
+
+                    await evaluatePage(`document.body.innerHTML = '<button id="fixture-focus">Anchor</button>'
+                        + '<select aria-label="Quantity"><option value="old">Old</option><option value="new">New</option></select><input type="password" value="${secret}">';
+                        window.effects = [];
+                        for (const event of ['focusin', 'input', 'change']) document.querySelector('select')
+                            .addEventListener(event, () => effects.push(event));
+                        document.querySelector('#fixture-focus').focus();`);
+                    const quantity = (await readElements()).find(el => el.name === 'Quantity')!.selector;
+                    if (installed) {
+                        expect.soft(await runCommand('type', { selector: quantity, text: 'x' }))
+                            .toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+                        expect.soft(await evaluatePage("[document.querySelector('select').value, document.activeElement.id, effects]"))
+                            .toEqual(['old', 'fixture-focus', []]);
+                    }
+                    if (!installed) expect.soft(await runCommand('select', { selector: quantity, value: 'new' })).toMatchObject({ ok: true });
+                    if (!installed) expect.soft(await evaluatePage("document.querySelector('select').value")).toBe('new');
+
+                    await evaluatePage(`document.body.innerHTML = '<input aria-label="Replace" value="old"><input type="password" value="${secret}">';
+                        window.effects = [];
+                        document.querySelector('input').addEventListener('change', event => {
+                            effects.push(event.target.value);
+                            event.target.replaceWith(event.target.cloneNode(), event.target.cloneNode());
+                        });`);
+                    const replacement = (await readElements()).find(el => el.name === 'Replace')!.selector;
+                    expect.soft(await run('setValue', replacement, 'updated')).toMatchObject({ ok: false, errorCode: 'selector_ambiguous', data: { matched: true } });
+                    expect.soft(await evaluatePage('effects')).toEqual(['updated']);
                     if (installed) {
                         await evaluatePage(`document.body.innerHTML = '<div data-testid="pane" style="height:40px;overflow:auto"><div style="height:250px"></div></div><div style="height:250vh"></div>'`);
                         expect.soft(await runCommand('scroll', { kind: 'testId', testId: 'pane', deltaY: 28 })).toMatchObject({ ok: true });

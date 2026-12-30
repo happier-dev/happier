@@ -197,10 +197,11 @@ function fieldEditExpression(selector: string | ParsedLocator, value: string, ac
     ${protectedOperandExpression}
     const value = ${JSON.stringify(value)};
     const isDisabled = ${isBrowserElementDisabled.toString()};
+    let matched = false;
     const result = (() => {
       ${action === 'setValue' ? setValueBody : selectOptionBody}
     })();
-    return { result, activeTarget, protectedOperand };
+    return { result, activeTarget, protectedOperand, matched };
   })()`;
 }
 
@@ -213,9 +214,12 @@ const setValueBody = `
     const expected = prepared.value;
     if (el.value === expected) return true;
     prepared.set.call(el, expected);
+    matched = true;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    const current = el.isConnected ? el : locate().element;
+    const target = el.isConnected ? { element: el } : locate();
+    if ('errorCode' in target) return target.errorCode;
+    const current = target.element;
     return isField(current) && current.value === expected ? true : 'field_value_rejected';
 `;
 
@@ -228,9 +232,12 @@ const selectOptionBody = `
     if (index === -1) return 'field_value_rejected';
     // The single-value action selects just one option, including on a multiple select.
     el.selectedIndex = index;
+    matched = true;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    const current = el.isConnected ? el : locate().element;
+    const target = el.isConnected ? { element: el } : locate();
+    if ('errorCode' in target) return target.errorCode;
+    const current = target.element;
     return current instanceof HTMLSelectElement && current.selectedOptions.length === 1 && current.value === value
       ? true : 'field_value_rejected';
 `;
@@ -1107,13 +1114,13 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const { actionKind } = command;
           const outcome = record(await lookWhileLoading(
             async () => evaluateValue(await read(fieldEditExpression(selector, value, actionKind), true)),
-            edited => record(edited)?.result === 'selector_not_found'));
+            edited => record(edited)?.result === 'selector_not_found' && record(edited)?.matched !== true));
           publishActiveTarget(outcome);
           const result = outcome?.result;
           const protection = outcome?.protectedOperand === true ? { protectedOperand: true as const } : {};
           if (result === true) return { ok: true, ...protection };
           if (result === 'selector_ambiguous' || result === 'selector_not_found' || result === 'field_value_rejected') {
-            return { ok: false, errorCode: result, ...protection };
+            return { ok: false, errorCode: result, ...protection, ...(outcome?.matched === true ? { data: { matched: true } } : {}) };
           }
           return { ok: false, errorCode: 'runtime_unavailable' };
         }

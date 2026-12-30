@@ -1,8 +1,8 @@
-import { readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_LOCATOR_READERS_RUNTIME, resolveBrowserLocatorElements, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 /** Shared page-realm label extraction; response owners apply their wire projection afterwards. */
 export function synthesizeLocatorNameExpression(element: string): string {
-  return `(${readBrowserElementName.toString()})(${element})`;
+  return `(() => { ${BROWSER_LOCATOR_READERS_RUNTIME} return readName(${element}); })()`;
 }
 
 /** The wait read observes the first match, including read-only positions. */
@@ -11,7 +11,7 @@ export function synthesizeFirstLocatorReadExpression(locator: ParsedLocator): st
 }
 
 export function synthesizeLocatorElementsExpression(locator: ParsedLocator, allowReadOnly = false): string {
-  return `(${resolveBrowserLocatorElements.toString()})(${JSON.stringify(locator)}, document, ${readBrowserElementName.toString()}, ${readBrowserElementRole.toString()}, ${readBrowserElementContext.toString()}, ${allowReadOnly})`;
+  return `(() => { ${BROWSER_LOCATOR_READERS_RUNTIME} return (${resolveBrowserLocatorElements.toString()})(${JSON.stringify(locator)}, document, readName, readRole, newContextReader(), ${allowReadOnly}); })()`;
 }
 
 /** Shared page expression for command targets, including protected snapshot identities. */

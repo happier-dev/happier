@@ -73,7 +73,7 @@ describe('CDP interactive element extraction', () => {
     page.body.innerHTML = '<table><tr><td>Production</td><td><button>Retry</button></td></tr>'
       + '<tr><td>Staging</td><td><button>Retry</button></td></tr></table>';
     const entries = Function('document', 'window', `return ${expression}`)(page, window);
-    expect(entries.map((entry: { context: string }) => entry.context)).toEqual(['Production', 'Staging']);
+    expect(entries.map((entry: { context: string }) => entry.context)).toEqual(['Production Retry', 'Staging Retry']);
   });
 
   it('refuses the only control of a row once another row has taken its place in an identified table', () => {

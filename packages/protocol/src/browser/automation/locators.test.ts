@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, type ParsedLocator } from './locators.js';
+import { BROWSER_LOCATOR_READERS_RUNTIME, parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, type ParsedLocator } from './locators.js';
 
 describe('browser locator grammar', () => {
   it('parses semantic locators and preserves CSS fallbacks', () => {
@@ -32,7 +32,7 @@ describe('browser locator resolution', () => {
     for (const input of ['role=button[name="Continue"]', 'text=Continue', 'testid=continue', '#continue']) {
       const locator = parseLocator(input);
       expect(resolveBrowserLocatorElements(locator, page, readBrowserElementName, readBrowserElementRole)).toEqual([button]);
-      const serialized = Function('locator', 'page', `return (${resolveBrowserLocatorElements.toString()})(locator, page, ${readBrowserElementName.toString()}, ${readBrowserElementRole.toString()});`);
+      const serialized = Function('locator', 'page', `${BROWSER_LOCATOR_READERS_RUNTIME} return (${resolveBrowserLocatorElements.toString()})(locator, page, readName, readRole);`);
       expect(serialized(locator, page)).toEqual([button]);
     }
   });
@@ -44,7 +44,7 @@ describe('browser locator resolution', () => {
     const options = node('SELECT', 'MondayTuesday');
     const wrapped = { ...options, labels: [node('LABEL', 'Day MondayTuesday', [{ textContent: 'Day ' }, options])] };
     const page = { querySelectorAll: (_selector: string) => [outside, wrapped] };
-    const serialized = Function('locator', 'page', `return (${resolveBrowserLocatorElements.toString()})(locator, page, ${readBrowserElementName.toString()}, ${readBrowserElementRole.toString()});`);
+    const serialized = Function('locator', 'page', `${BROWSER_LOCATOR_READERS_RUNTIME} return (${resolveBrowserLocatorElements.toString()})(locator, page, readName, readRole);`);
     for (const find of [(locator: ParsedLocator) => resolveBrowserLocatorElements(locator, page, readBrowserElementName, readBrowserElementRole), (locator: ParsedLocator) => serialized(locator, page)]) {
       expect(find(parseLocator('role=textbox[name="Name"]'))).toEqual([outside]);
       expect(find(parseLocator('role=combobox[name="Day"]'))).toEqual([wrapped]);
@@ -54,7 +54,7 @@ describe('browser locator resolution', () => {
   it('never names a field by what somebody typed into it', () => {
     const field = (tagName: string, facts: object = {}, ariaLabel: string | null = null) => ({ tagName, textContent: 'typed text', children: [],
       getAttribute: (name: string) => name === 'aria-label' ? ariaLabel : null, ...facts });
-    const serialized = Function('element', `return (${readBrowserElementName.toString()})(element);`);
+    const serialized = Function('element', `${BROWSER_LOCATOR_READERS_RUNTIME} return readName(element);`);
     for (const read of [readBrowserElementName, serialized]) {
       expect(read(field('TEXTAREA'))).toBe('');
       expect(read(field('SELECT'))).toBe('');

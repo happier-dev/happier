@@ -621,8 +621,10 @@ than an unmasked text fallback. Confidential-input holds, owner authorization, s
 and private-mode admission still apply. This is an unreleased 0.3 development contract.
 
 Controls with the same accessible name can include a distinguishing row or section label and
-the control's disabled state. A row without an explicit label uses the first cell outside the
-control's own cell. List items and articles use an ARIA label or their first heading,
+the control's disabled state. A unique explicit row label can identify the row on its own.
+Other rows use the complete rendered cell text. Button, link and label text can identify a
+row. Control values stay out of the name. If the row name changes, read the page again before
+writing. List items and articles use an ARIA label or their first heading,
 otherwise the label of the row or section around them. The
 capture owner omits context containing a masked value and gives the control a read-only
 position when masking changes its name, context or selector. References prefer the element's
