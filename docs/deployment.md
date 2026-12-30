@@ -5009,9 +5009,12 @@ installation seams are not a complete Publish or Prepare journey.
 
 `deployments.health.read`, `deployments.drift.read` and `deployments.logs.read`
 are safe read Actions with configurable default no-approval policy and admitted
-Environment scope. Their exact receipt/link/Machine/installation selectors route
-to the selected native Machine, not a server-storage endpoint or first-Machine
-fallback. Health/drift/runtime logs carry the canonical stable service identity;
+Environment scope. Native reads use the exact receipt, link, Machine and
+installation selectors. For a Railway Environment without a controller, the
+App and CLI read build logs from the Home when it holds the saved credential
+for a plaintext Account. The Home uses the provider deployment ID retained on
+the receipt and masks the saved credential in the returned log. Runtime logs
+still require a Machine. Health/drift/runtime logs carry the canonical stable service identity;
 build logs select the build Machine without inventing a runtime service. Health
 and drift expose explicit unknown/stale evidence, not fresh probes or repairs.
 Build/runtime log front doors reuse the native source-bound cursor/result and

@@ -2,6 +2,7 @@ import { PluginError, validateHostedDeploymentRoleInput, type JsonValue } from '
 import type { HostedDeploymentRoleIo } from '@happier-dev/plugin-sdk/deployment-targets';
 
 import { railwayInspectAction, railwayLifecycleActions } from './coreActions.js';
+import { buildLogsAction } from './logs.js';
 import { variableActions } from './variables.js';
 
 export { readRailwayHostedTargetOptions } from './options.js';
@@ -17,6 +18,7 @@ const roles = {
   observe: railwayLifecycleActions.observe,
   rollback: railwayLifecycleActions.rollback,
   cancel: railwayLifecycleActions.cancel,
+  'logs.build': buildLogsAction,
   'variables.read': variableActions['variables-read'],
   'variables.sync': variableActions['variables-sync'],
 } as const;

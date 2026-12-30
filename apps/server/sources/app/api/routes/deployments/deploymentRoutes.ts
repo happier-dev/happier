@@ -5,6 +5,7 @@ import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSign
 import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
 import { DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { z } from 'zod/mini';
+import { readHostedDeploymentBuildLogs } from '@/app/deployments/hostedDeploymentBuildLogs';
 import { readHostedDeploymentVariables, setHostedDeploymentVariables } from '@/app/deployments/hostedDeploymentVariables';
 import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -23,7 +24,7 @@ import {
     DeploymentTelemetryAssignmentsInputV1Schema, DeploymentTelemetryAssignmentsV1Schema,
     DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema, DeploymentReceiptReadBatchResultV1Schema,
 } from '@happier-dev/protocol';
-import { DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1, DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
+import { DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1, DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1, DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
     DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBackupSetInputV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentHostedBrokerVariablesReadInputV1Schema, DeploymentHostedBindingsSetStorageInputV1Schema, DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -50,7 +51,8 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentHostedTargetRead
     DeploymentEnvironmentListWithArtifactsInputV1Schema, DeploymentEnvironmentListWithArtifactsResultV1Schema,
     DeploymentEnvironmentGetWithArtifactsInputV1Schema, DeploymentEnvironmentGetWithArtifactsResultV1Schema,
     selectDeploymentEnvironmentListPreviewHeadsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentStageLogsReadInputV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readArtifactHeadersForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { sealDeploymentPreviewArtifactRead } from '@/app/deployments/deploymentPreviewArtifactAdmission';
@@ -378,6 +380,17 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
         const result = await inTx(tx => setDeploymentHostedTelemetryInTx(tx, request.userId, request.body,
             readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post(DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1.path, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { params: receiptParams, body: DeploymentStageLogsReadInputV1Schema,
+            response: responses(z.union([outputs[DEPLOYMENT_LOGS_READ_ACTION_ID_V1], ActionExecuteFailureSchema])) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId
+            || request.params.deploymentId !== request.body.deploymentId) return reply.code(400).send(invalid);
+        const result = await readHostedDeploymentBuildLogs(request.userId, readTeamOperationAuthenticationFromRequest(request),
+            request.body, request.id, createRequestAbortSignal(reply));
         return reply.code(status(result)).send(result);
     });
     app.get(DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1.path, {

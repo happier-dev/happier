@@ -15,14 +15,14 @@ import {
   DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
   DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1,
-  DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1,
+  DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1,
   DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
   isDeploymentAccountMachineTransportActionIdV1, isDeploymentActionIdV1,
   isDeploymentBackupActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentNativeReadActionIdV1,
   isDeploymentPromoteActionIdV1, isDeploymentReadActionIdV1, type DeploymentActionIdV1,
 } from './deploymentActionIdsV1.js';
-import type { ActionExecutionPlacement } from '../actions/actionSpecs.js';
+import type { ActionExecutionPlacement, ActionServerTransport } from '../actions/actionSpecs.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { DeploymentDomainDnsInputV1Schema, DeploymentDomainDnsResultV1Schema } from './deploymentDomainDnsV1.js';
 import { DeploymentDomainIdInUseFailureV1Schema } from './deploymentDomainFailureV1.js';
@@ -920,6 +920,21 @@ export const DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1 = {
   method: 'GET', path: '/v1/deployments/environments/:environmentId/targets/:targetLinkId/variables',
 } as const;
 
+export const DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1 = {
+  method: 'POST', path: '/v1/deployments/environments/:environmentId/receipts/:deploymentId/logs', preservePathFieldsInBody: true,
+} as const;
+
+/** Selects the HTTP transport after placement has selected Home. */
+export function resolveDeploymentHomeHttpTransportV1(
+  actionId: string,
+  serverTransport: ActionServerTransport | undefined,
+): ActionServerTransport | undefined {
+  if (serverTransport) return serverTransport;
+  if (actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1) return DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1;
+  if (actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1) return DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1;
+  return undefined;
+}
+
 /** Native projection of private deployment observation facts; never an Artifact reader. */
 export const DeploymentObservationGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...deploymentEnvironmentReadAddress, targetLinkId: DeploymentIdentifierV1Schema,
@@ -1662,8 +1677,10 @@ export async function resolveDeploymentEnvironmentExecutionPlacementV1(
   if (authoredMachineId && isDeploymentNativeReadActionIdV1(actionId)) return { ok: true, machineId: authoredMachineId };
   if (controller.machineId === null) {
     const observation = actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 ? readRecord(input) : undefined;
+    const logs = actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? readRecord(input) : undefined;
     if (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
       || actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && isDeploymentVariableOnlyBindingPatchV1(input)
+      || logs?.kind === 'build' && !authoredMachineId && logs.installationId === undefined
       || observation?.variables === true && observation.deploymentId === undefined && observation.live === undefined) {
       return { ok: true, machineId: null, environmentId: input.environmentId };
     }

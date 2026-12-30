@@ -2168,6 +2168,146 @@ describe('hosted deployment admission', () => {
         }, 'plain');
     });
 
+    it('reopens the failed Railway receipt to read its build log through the Home', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+        await withHostedDeploymentFixture(async ({ account, app, other, source, createEnvironment, post }) => {
+            const target = apiTargets[1];
+            const saved = await post('/v1/account/saved-secrets/resources', {
+                resourceId: randomUUID(), displayName: 'Provider API token', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Provider API token', kind: 'token', value: 'provider-fixture-token',
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+            const hostedCredential = { resourceId, resourceRevision };
+            const provider = vi.fn<typeof fetch>(async (url, init) => {
+                const { origin, pathname } = new URL(String(url));
+                const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
+                expect(origin).toBe(target.origin);
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                if (body.includes('serviceInstanceDeployV2')) {
+                    return Response.json({ data: { serviceInstanceDeployV2: 'provider-op-2' } });
+                }
+                if (body.includes('ObserveDeployment')) {
+                    return Response.json({ data: {
+                        deployment: { id: 'provider-op-2', projectId: 'project', serviceId: 'service', environmentId: 'environment',
+                            status: 'FAILED', meta: {} },
+                        serviceInstance: { serviceId: 'service', environmentId: 'environment', service: { projectId: 'project' },
+                            activeDeployments: [], domains: { serviceDomains: [] } },
+                    } });
+                }
+                if (body.includes('buildLogs')) {
+                    expect(JSON.parse(body).variables).toMatchObject({ deploymentId: 'provider-op-2' });
+                    return Response.json({ data: { buildLogs: [{ message: 'Output of the failed deploy: provider-fixture-token' }] } });
+                }
+                expect(init?.method).toBe(target.method);
+                return Response.json(target.respond(pathname));
+            });
+            vi.stubGlobal('fetch', provider);
+            const env = await createEnvironment();
+            const path = `/v1/deployments/environments/${env.environmentId}`;
+            const checked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                serverId, projectSourceId: source.source.id, environmentId: env.environmentId, controllerMachineId: null,
+                target: target.target, fields: target.fields, hostedCredential,
+            });
+            expect(checked.statusCode, checked.body).toBe(200);
+            const inspection = DeploymentTargetCheckResultV1Schema.parse(checked.json());
+            if (inspection.kind !== 'ready') throw new Error('Expected ready target inspection');
+            const linked = await post(`${path}/targets`, {
+                serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                role: 'runtime', targetId: target.target.localId, targetKind: target.kind, machines: [],
+                source: { kind: 'plugin', contribution: target.target },
+                hostedProvider: { t: 'plain', v: inspection.provider },
+            });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const worker = startDeploymentWorker();
+            try {
+                const deployed = await post(`${path}/deploy`, {
+                    serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID(), commitSha: sha,
+                });
+                expect(deployed.statusCode, deployed.body).toBe(200);
+                const accepted = DeploymentReceiptResultV1Schema.parse(deployed.json());
+                if (!accepted.ok) throw new Error(accepted.error);
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                        .resolves.toMatchObject({ state: 'failed',
+                            acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-op-2' } } } });
+                }, { timeout: 15_000 });
+                const homes = createHomeGovernanceHarness();
+                installHomeGovernanceBoundaries(homes);
+                const serverUrl = 'https://railway-logs-home.invalid';
+                const credentials = { token: await createAccountTokenForTests(account.id,
+                    { kind: 'account', authority: 'present_user', signIn: 'new' }) };
+                await homes.addHome({ name: 'Deployment Home', serverUrl, serverIdentityId: serverId,
+                    accountId: account.id, credentials, accountEncryptionMode: 'plain' });
+                const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: serverId, accountId: account.id, credentials,
+                    configureSocket: configureConnectedServerSocketBoundary,
+                    request: async (url, init) => {
+                        const address = new URL(String(url));
+                        if (!address.pathname.startsWith('/v1/deployments/')) return homes.request(url, init);
+                        const reply = await app.inject({ method: (init?.method ?? 'GET') as 'GET' | 'POST',
+                            url: address.pathname + address.search, headers: Object.fromEntries(new Headers(init?.headers)),
+                            payload: init?.body == null ? undefined : String(init.body) });
+                        return new Response(reply.body, { status: reply.statusCode });
+                    },
+                });
+                onTestFinished(() => connection.dispose());
+                const [{ createDeploymentActions }, { captureLazyActionAccountContext }] = await Promise.all([
+                    import('../../../../ui/sources/components/projects/deployments/deploymentActions'),
+                    import('../../../../ui/sources/sync/ops/actions/actionAccountContext'),
+                ]);
+                const appAccount = await captureLazyActionAccountContext(connection.serverId);
+                onTestFinished(() => appAccount.dispose());
+                const actions = createDeploymentActions(appAccount.accountLifetime);
+                const readLogs = () => actions.readLogs({ environmentId: env.environmentId, deploymentId: accepted.deploymentId,
+                    targetLinkId, kind: 'build', tail: true });
+                await expect(readLogs()).resolves.toMatchObject({ ok: true, kind: 'build', targetLinkId,
+                    logs: { kind: 'page', page: { sourceRevision: 'provider-op-2', text: 'Output of the failed deploy: [REDACTED]\n' } } });
+                provider.mockClear();
+                const logPath = `${path}/receipts/${accepted.deploymentId}/logs`;
+                const logInput = { serverId, environmentId: env.environmentId, deploymentId: accepted.deploymentId,
+                    targetLinkId, kind: 'build', tail: true };
+                const foreign = await post(logPath, logInput, other);
+                expect(foreign.statusCode).toBe(404);
+                const mismatch = await post(logPath, { ...logInput, targetLinkId: 'unrelated-target' });
+                expect(mismatch.statusCode).toBe(409);
+                expect(mismatch.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+                vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+                await expect(readLogs()).resolves.toMatchObject({ ok: false, error: 'unsupported_action' });
+                expect(provider).not.toHaveBeenCalled();
+            } finally { await worker.stop(); }
+        });
+    });
+
+    it('keeps Home receipt logs closed for an end-to-end encrypted Account', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+        const recoverySecret = randomBytes(32);
+        await withHostedDeploymentFixture(async ({ account, source, post, environmentPayload, provider }) => {
+            const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { enrollE2eeFixtureAccount } = await import('@/testkit/accountEncryption');
+            await enrollE2eeFixtureAccount(account.id, recoverySecret);
+            const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id);
+            if (!recipient) throw new Error('Expected the enrolled Account recipient');
+            const response = await post('/v1/deployments/environments', {
+                ...await environmentPayload(source.source.id, { contentRoot: deriveAccountContentRootV2(recoverySecret),
+                    bindingFingerprint: recipient.recipient.bindingFingerprint }), controllerMachineId: null,
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const environment = DeploymentEnvironmentCreateResultV1Schema.parse(response.json());
+            if (!environment.ok) throw new Error(environment.error);
+            const { environmentId } = environment;
+            const deploymentId = randomUUID();
+            const denied = await post(`/v1/deployments/environments/${environmentId}/receipts/${deploymentId}/logs`,
+                { serverId, environmentId, deploymentId, kind: 'build', tail: true });
+            expect(denied.statusCode).toBe(400);
+            expect(denied.json()).toMatchObject({ ok: false, error: 'unsupported_action' });
+            expect(provider).not.toHaveBeenCalled();
+        }, 'e2ee', recoverySecret);
+    });
+
     it('settles a permanent HTTP 400 observation refusal terminally and recovers a transient HTTP 503 observation', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);

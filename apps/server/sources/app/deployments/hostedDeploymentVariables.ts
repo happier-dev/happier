@@ -24,13 +24,13 @@ import { admitHostedDeploymentCredentialPinInTx, readAdmittedHostedDeploymentCre
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX, decodeAccountScopedKvJson, encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { applyUserKvMutationsInTx } from '@/app/kv/kvMutate';
 import { createHostedDeploymentHttp } from '@/app/workers/hostedDeploymentTargetRead';
-import { platformTargetSupportsRole, readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
+import { readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
 import { inTx, type Tx } from '@/storage/inTx';
 import { canAdmitHostedDeployment, deploymentFailure, refuseDeploymentEnvironmentChange, type DeploymentAuthentication } from './deploymentAdmission';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { deploymentContentSavedBy, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader,
     setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
-import { readHostedDeploymentGitTargetInTx } from './deploymentHostedOperation';
+import { readHostedDeploymentRoleTargetInTx } from './deploymentHostedOperation';
 import { isPrivateDeploymentBrokerConfigured, submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
 import { createHostedDeploymentStoredContentInTx, readPlainDeploymentEnvironmentContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
 
@@ -45,7 +45,7 @@ async function writeReceipt(tx: Tx, uid: string, key: string, version: number, r
     return application.results[0]!.version;
 }
 
-type SelectedTarget = Extract<Awaited<ReturnType<typeof readVariableTargetInTx>>, { ok: true }>;
+type SelectedTarget = Extract<Awaited<ReturnType<typeof readHostedDeploymentRoleTargetInTx>>, { ok: true }>;
 type PriorContent = Extract<Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>, { ok: true }>;
 const brokerUnavailable = { ok: false as const, error: 'broker_operation_unavailable', errorCode: 'broker_operation_unavailable' };
 const brokerSyncResult = z.strictObject({ ok: z.literal(true), result: DeploymentTargetVariablesSyncResultV1Schema });
@@ -202,7 +202,7 @@ export async function setHostedDeploymentVariables(accountId: string, authentica
         if (row.revision !== expectedRevision) {
             return deploymentFailure('deployment_conflict');
         }
-        const selected = await readVariableTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.sync');
+        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.sync');
         if (!selected.ok) return selected;
         if (selected.link.revision !== expectedTargetLinkRevision) return deploymentFailure('deployment_conflict');
         const previous = await readPlainDeploymentEnvironmentContentInTx(tx, accountId, admission.owner, row);
@@ -257,21 +257,6 @@ export async function setHostedDeploymentVariables(accountId: string, authentica
 
 type AdmittedEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvironmentInTx>>, { ok: true }>;
 
-async function readVariableTargetInTx(tx: Tx, accountId: string, loaded: AdmittedEnvironment,
-    targetLinkId: string, role: 'variables.read' | 'variables.sync') {
-    const { row } = loaded;
-    if (row.controllerMachineId !== null || row.runtimeTargetLinkId !== targetLinkId) return deploymentFailure('deployment_conflict');
-    const link = await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: row.id,
-        deletedAt: null, detachedAt: null, sourceKind: 'plugin' }, include: { machines: { orderBy: { position: 'asc' } } } });
-    if (!link) return deploymentFailure('deployment_conflict');
-    const target = await readHostedDeploymentGitTargetInTx(tx, accountId, loaded, link);
-    if (!target.ok) return target;
-    if (target.principal.target.kind !== 'hosted' || !await platformTargetSupportsRole(target.target, role)) {
-        return deploymentFailure('unsupported_action');
-    }
-    return { ok: true as const, link, target, pin: target.principal.target.hostedCredential };
-}
-
 export async function readHostedDeploymentVariables(accountId: string, authentication: DeploymentAuthentication,
     address: Pick<Input, 'serverId' | 'environmentId' | 'targetLinkId'> & { brokerJob?: BrokerJobV1 }, signal: AbortSignal) {
     const { serverId, environmentId, targetLinkId, brokerJob } = address;
@@ -282,7 +267,7 @@ export async function readHostedDeploymentVariables(accountId: string, authentic
         const loaded = await loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId, authentication);
         if (!loaded.ok) return loaded;
         if (!canAdmitHostedDeployment(loaded.admission.owner, accountId, authentication)) return deploymentFailure('deployment_access_denied');
-        const selected = await readVariableTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.read');
+        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.read');
         if (!selected.ok) return selected;
         const operands = variableAddress(serverId, loaded, selected);
         if (brokerJob) {

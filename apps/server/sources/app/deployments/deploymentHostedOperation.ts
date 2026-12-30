@@ -7,6 +7,7 @@ import type { DeploymentDeployAdmissionInputV1, DeploymentRollbackAdmissionInput
 import {
     DeploymentTargetRoleResultV1Schema,
     type DeploymentTargetLinkProviderContentV1,
+    type DeploymentTargetRoleV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DeploymentHostedCredentialPinV1Schema,
     PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -24,7 +25,7 @@ import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/action
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import type { Tx } from '@/storage/inTx';
-import { readPlatformDeploymentTarget, readPlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
+import { platformTargetSupportsRole, readPlatformDeploymentTarget, readPlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
 import { deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { brokerFailure } from './privateBroker/runPrivateBrokerOperation';
 import type { AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
@@ -99,6 +100,21 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
     return { ok: true as const, target,
         claim: { ...claim, credentialPrincipal: principal, providerIdentity: claim.providerIdentity, providerEnvironment: claim.providerEnvironment },
         principal: { ...principal, target: principal.target } };
+}
+
+export async function readHostedDeploymentRoleTargetInTx(tx: Tx, accountId: string, loaded: AdmittedEnvironment,
+    targetLinkId: string, role: DeploymentTargetRoleV1) {
+    const { row } = loaded;
+    if (row.controllerMachineId !== null || row.runtimeTargetLinkId !== targetLinkId) return deploymentFailure('deployment_conflict');
+    const link = await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: row.id,
+        deletedAt: null, detachedAt: null, sourceKind: 'plugin' }, include: { machines: { orderBy: { position: 'asc' } } } });
+    if (!link) return deploymentFailure('deployment_conflict');
+    const target = await readHostedDeploymentGitTargetInTx(tx, accountId, loaded, link);
+    if (!target.ok) return target;
+    if (target.principal.target.kind !== 'hosted' || !await platformTargetSupportsRole(target.target, role)) {
+        return deploymentFailure('unsupported_action');
+    }
+    return { ok: true as const, link, target, pin: target.principal.target.hostedCredential };
 }
 
 export async function admitHostedDeploymentGrantMutationInTx(tx: Tx, requesterAccountId: string,

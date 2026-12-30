@@ -10,7 +10,7 @@ import { deploymentAuthorizationFailure, readDeploymentAuthorizationFailure } fr
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { deploymentOutputValidationFailure } from './outputValidation';
 import { projectDeploymentException, readHomeStorageRefusal, readHomeStorageWriteRefusal, refuseDeploymentArtifactRead } from './deploymentFailure';
-import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListHttpResultV1Schema,
+import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListHttpResultV1Schema, resolveDeploymentHomeHttpTransportV1,
   type DeploymentEnvironmentListInputV1, DeploymentPreviewArtifactReadAdmissionsV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
@@ -427,7 +427,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         if (changed) return changed;
       }
       const spec = getActionSpec(actionId);
-      if (!spec.serverTransport) throw new TypeError(`Missing deployment storage transport: ${actionId}`);
+      const serverTransport = resolveDeploymentHomeHttpTransportV1(actionId, spec.serverTransport);
+      if (!serverTransport) return failure('unsupported_action');
       const homeId = context.externalActionExecutionAuthorization?.binding.serverIdentityId
         ?? (input.serverId === context.serverIdentityId ? input.serverId
           : await resolveServerProfileHomeIdentityId(input.serverId));
@@ -443,7 +444,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           environmentId: copyFrom.environmentId, expectedRevision: copyFrom.expectedRevision,
         } } : {}) };
       })() : targetedInput;
-      const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
+      const bound = bindHomeDomainHttpRequestV1({ transport: serverTransport,
         inputSchema: actionId === 'deployments.environments.create'
           ? DeploymentEnvironmentCreateAdmissionInputV1Schema : actionId === 'deployments.targets.link'
           ? DeploymentTargetLinkStorageInputV1Schema : isDeploymentPromoteActionIdV1(actionId)
