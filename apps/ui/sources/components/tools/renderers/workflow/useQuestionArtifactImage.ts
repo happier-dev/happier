@@ -4,7 +4,7 @@ import type { InteractionTransientQuestionArtifactReferenceV1 } from '@happier-d
 
 import { useFilePreviewSource, type ResourceFilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { readArtifactViewThroughAction } from '@/sync/ops/actions/defaultActionExecutor';
+import { readArtifactViewThroughAction } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 
 const NO_IMAGE = { kind: 'uri', uri: '' } as const;
 

@@ -13,7 +13,7 @@ import {
     type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ArtifactHtmlPreview } from '@/sync/domains/artifacts/artifactTypes';
-import { readArtifactViewThroughAction } from '@/sync/ops/actions/defaultActionExecutor';
+import { readArtifactViewThroughAction } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 
 import { createQuestionPageRequestController } from './questionPageRequestController';
 

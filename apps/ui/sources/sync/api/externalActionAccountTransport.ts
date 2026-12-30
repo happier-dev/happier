@@ -48,7 +48,6 @@ import {
     readModelIntentUpdatedAtFromMetadata, resolveSessionModelSelectionFromMetadata,
 } from '@happier-dev/agents/session/state/metadataReaders';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
-import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readDynamicModelProbeCache, isDynamicModelProbeCacheFresh } from '@/sync/domains/models/dynamicModelProbeCache';
 import { buildDynamicModelProbeCacheKey } from '@/sync/domains/models/dynamicModelProbeCacheKey';
@@ -1239,7 +1238,10 @@ export async function readHomeCloudSendOptions(
     if (!discovery) return {};
     const currentSignal = signal ?? new AbortController().signal;
     const cached = readDynamicModelProbeCache(discovery.cacheKey);
-    const { discoverHomeCloudModels } = await import('@/sync/ops/modelDiscovery');
+    const [{ discoverHomeCloudModels }, { projectComposerOptionsInputV1 }] = await Promise.all([
+        import('@/sync/ops/modelDiscovery'),
+        import('@happier-dev/protocol/embed'),
+    ]);
     const catalog = isDynamicModelProbeCacheFresh(cached) && cached?.kind === 'success'
         ? cached : await discoverHomeCloudModels({ ...discovery, account, signal: currentSignal });
     account.assertCurrent();

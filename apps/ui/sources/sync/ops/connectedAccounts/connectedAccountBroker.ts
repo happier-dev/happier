@@ -1,4 +1,5 @@
-import { readConnectedAccountSettlementMetadata, type ConnectedAccountAttemptSettlementRequest, type ConnectedAccountAttemptSettlementResult } from '@happier-dev/cli-common/connectedAccounts';
+import type { ConnectedAccountAttemptSettlementRequest, ConnectedAccountAttemptSettlementResult } from '@happier-dev/cli-common/connectedAccounts';
+import { readConnectedAccountSettlementMetadata } from '@happier-dev/cli-common/connectedAccounts/credentialSettlement';
 import { ConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import {

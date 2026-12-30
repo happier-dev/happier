@@ -6,7 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
 import { scmComparisonSourceOf, scmReviewComparisonOfCaptured, type ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
@@ -38,7 +38,7 @@ function failure(result: unknown, fallback: string): Failure {
 }
 
 function executorFor(serverId: string | null) {
-    return createDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId });
+    return createLazyDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId });
 }
 
 type ReviewNarrationTarget = Readonly<{ sessionId: string; machineId?: never } | { sessionId: null; machineId: string }>;
