@@ -1790,6 +1790,38 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { await operations.disposeProviderSession(); }
   });
 
+  it('publishes the streamed main model window for a result that includes child usage', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, initialModelId: 'sonnet',
+    });
+    const observedModels: unknown[] = [];
+    operations.subscribeEffectiveModel(evidence => observedModels.push(evidence));
+    try {
+      await operations.sendProviderTurnPrompt('continue');
+      const sessionId = 'claude-streamed-model';
+      await exec.emit({ type: 'system', subtype: 'init', model: 'sonnet', session_id: sessionId });
+      await exec.emit({
+        type: 'stream_event', session_id: sessionId, parent_tool_use_id: null,
+        event: { type: 'message_start', message: { id: 'main', model: 'claude-opus-5-6', role: 'assistant', usage: { input_tokens: 0 } } },
+      });
+      await exec.emit({
+        type: 'stream_event', session_id: sessionId, parent_tool_use_id: 'toolu_child',
+        event: { type: 'message_start', message: { id: 'child', model: 'claude-haiku-4-5', role: 'assistant' } },
+      });
+      await exec.emit({
+        type: 'result', subtype: 'success', is_error: false, result: 'Done', session_id: sessionId,
+        modelUsage: {
+          'claude-opus-5-6': { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1_000_000 },
+          'claude-haiku-4-5': { inputTokens: 20, outputTokens: 8, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 200_000 },
+        },
+      });
+      await operations.waitForProviderTurnCompletion();
+      expect(observedModels.at(-1)).toMatchObject({ modelId: 'claude-opus-5-6', contextWindowTokens: 1_000_000 });
+    } finally { await operations.disposeProviderSession(); }
+  });
+
   it('maps native startup instructions on SDK resume with prompt snapshots disabled', async () => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {

@@ -97,6 +97,7 @@ import {
     buildClaudeSdkResultContextSnapshot,
     buildClaudeSdkResultUsageObservation,
     buildClaudeTurnContextSnapshot,
+    readExactClaudeSdkResultContextWindow,
     resolveClaudeSdkResultMainModelId,
 } from '../../../usage/buildSdkResultObservation.js';
 import { createClaudeCompletedContextUsage, type ClaudeResultContextEvidence } from '../../../usage/completedContextUsage.js';
@@ -2687,7 +2688,10 @@ export function createClaudeAgentSdkTurnOperations(
                 const isLiveMainMessage = isClaudePrimaryNativeActivity(message)
                     && (!messageSessionId || !providerSessionId || messageSessionId === providerSessionId);
                 const assistantModelId = isLiveMainMessage ? readSdkAssistantModelId(message) : null;
-                if (isLiveMainMessage && message.type === 'stream_event') contextUsage.observeStream(message.event);
+                const streamModelId = isLiveMainMessage && message.type === 'stream_event'
+                    ? contextUsage.observeStream(message.event)
+                    : null;
+                observedMainModelId = assistantModelId ?? streamModelId ?? observedMainModelId;
                 if (publishSdkToolEvents && assistantSidechainId && childModelId) {
                     const child = toolCallsById.get(assistantSidechainId);
                     if (child?.observedModelId !== childModelId) {
@@ -2737,7 +2741,6 @@ export function createClaudeAgentSdkTurnOperations(
                     }
                 }
                 if (assistantModelId) {
-                    observedMainModelId = assistantModelId;
                     if (activeQuery === turnQuery) {
                         publishEffectiveModel({ modelId: assistantModelId,
                             ...(unpublishedLaunchEffort ? { reasoningEffort: unpublishedLaunchEffort } : {}) });
@@ -3072,10 +3075,9 @@ export function createClaudeAgentSdkTurnOperations(
                 const resultModelId = resolveClaudeSdkResultMainModelId({ observedMainModelId, modelUsage });
                 if (modelUsage) {
                     if (activeQuery === turnQuery && resultModelId) {
-                        const usage = isRecord(modelUsage[resultModelId]) ? modelUsage[resultModelId] : null;
                         publishEffectiveModel({
                             modelId: resultModelId,
-                            contextWindowTokens: readNonnegativeInteger(usage?.contextWindow),
+                            contextWindowTokens: readExactClaudeSdkResultContextWindow(modelUsage, resultModelId),
                         });
                     }
                 }
