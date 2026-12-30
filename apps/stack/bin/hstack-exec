@@ -135,18 +135,12 @@ esac
 # Removes a folder. Tests leave read-only folders behind; files keep their mode, they are links to shared copies.
 discard() { find "$1" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null; rm -rf "$1"; }
 
-# A copy says by its time of which content it is, in seconds after 2001. JavaScript, for the two programs below.
-time_of_copy() { echo 'const timeOf = id => 1e9 + 1 + parseInt(id.slice(0, 7), 16);'; }
-
 # Leaves of a run's folder only what is, for the given list, the very file kept under its content's name and nobody wrote into:
-# that has the time of kept files. Or a copy of it that nothing touched since the folder was filled, which is the time of the
-# list in it. The rest goes, also what the run made. The list then lies in the folder for its end.
-# On 29 December 2026 looking at 82,000 files took about a second, and linking all of them anew 3 to 15. The copies of runs
-# that may write, 1.4 GB each, were a third of what the disks of the workers wrote.
+# that has the time of kept files. The rest goes, also what the run made. The list then lies in the folder for its end.
+# On 29 December 2026 looking at 82,000 files took about a second, and linking all of them anew 3 to 15.
 tidy() { # folder list
-  node -e "$(time_of_copy)"'
+  node -e '
     const fs = require("fs"), [run, list] = process.argv.slice(1), text = fs.readFileSync(list, "utf8");
-    const filled = fs.statSync(run + "/.git/kept", { throwIfNoEntry: false })?.mtime;
     const kept = process.env.HOME + "/.happier-stack/run/files/", folders = new Set();
     const now = new Map(text.split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line)).map(([, mode, id, name]) => [name, [mode === "100755", id]]));
     for (const name of now.keys()) {
@@ -161,14 +155,12 @@ tidy() { # folder list
         if (one.isFile() && is) {
           const [runs, id] = is, at = fs.lstatSync(path);
           const same = fs.lstatSync(kept + id.slice(0, 2) + "/" + id + (runs ? ".run" : ""), { throwIfNoEntry: false });
-          const untouched = same?.ino === at.ino ? at.mtimeMs === 1e12 : at.mtimeMs === timeOf(id) * 1000 && at.ctimeMs <= filled;
-          if (untouched && (at.mode & 0o777) === (runs ? 0o755 : 0o644)) continue;
+          if (same?.ino === at.ino && at.mtimeMs === 1e12 && (at.mode & 0o777) === (runs ? 0o755 : 0o644)) continue;
         }
         fs.rmSync(path, { recursive: true, force: true });
       }
     };
-    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(run + "/.git/kept", text);
-    if (filled) fs.utimesSync(run + "/.git/kept", filled, filled);' "$@" 2>/dev/null
+    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(run + "/.git/kept", text);' "$@" 2>/dev/null
 }
 
 # Ends the programs of this user that work in a folder. A test can start one in a systemd scope of its own, which
@@ -326,7 +318,7 @@ writes_sources() { # command
 # links, and files it may write in place as copies. A link that was written to anyway changed the time of the kept file, which
 # is then not used again. Called again for the same run, it goes on with what is not in the folder yet.
 kept_files() { # list run-folder copied-names [take]
-  node -e "$(time_of_copy)"'
+  node -e '
     const fs = require("fs"), { dirname } = require("path"), [list, run, copied, take] = process.argv.slice(1);
     const kept = process.env.HOME + "/.happier-stack/run/files/", time = 1e9, copy = new RegExp(copied, "i");
     const files = fs.readFileSync(list, "utf8").split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line).slice(1));
@@ -341,7 +333,6 @@ kept_files() { # list run-folder copied-names [take]
         else if (at.mtimeMs !== time * 1000 || (at.mode & 0o777) !== mode(kind)) return false;
         else if (process.platform === "darwin" || copy.test(name)) {
           await fs.promises.copyFile(from, to, fs.constants.COPYFILE_FICLONE);
-          fs.utimesSync(to, timeOf(id), timeOf(id));
           // Says that it was used, as a link does by itself.
           fs.utimesSync(from, time, time);
         } else fs.linkSync(from, to);
@@ -515,14 +506,15 @@ serve() { # checkout-id folder wait size places needs command...
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
   mkdir -p "$base/places" "$base/runs" "$base/files" "$base/cache" "$mirror" && cd "$base" || exit 1
   # Folders of runs that ended without cleaning up, and the installations of checkouts that nobody used for three days.
-  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || [ -e "$old/.git/kept" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
+  # "copy" are folders of 29 December 2026, which no run uses again.
+  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || { [ -e "$old/.git/kept" ] && [ "${old%.copy}" = "$old" ]; } || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
   touch "$mirror/used"
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
   # What a run uses it holds by links of its own, so a kept file can go at any time. Beside the run and every ten minutes:
   # on 28 December 2026 looking took 6 seconds on a full worker, and deleting the 16 GB that no run had used for 6 hours 90.
   if [ "$(free_disk_mb "$base")" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
     # Those with more links are in the folder of a place, and deleting them would free nothing.
-    touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null; find runs/*.copy/.git/kept -mmin +20 2>/dev/null)
+    touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null)
     nice find files -type f -links 1 -cmin +360 -delete </dev/null >/dev/null 2>&1 &
   fi
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
@@ -552,25 +544,20 @@ serve() { # checkout-id folder wait size places needs command...
   # A hard link takes no time and no disk, but a write into it reaches every run that shares the file. So only tests and type
   # checks, which don't write sources, get links; there too, what a build may write again in place is a real copy. Pictures,
   # archives and fonts are nobody's to edit: 0.4 of the 1.8 GB of sources.
-  copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$)' may_change='generated|(^|/)package\.json$'
+  copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$)'
   case " $*" in
-    *test*|*typecheck*|*runTypeScriptCli*) writes_sources "$*" || copied=$may_change ;;
+    *test*|*typecheck*|*runTypeScriptCli*) writes_sources "$*" || copied='generated|(^|/)package\.json$' ;;
   esac
   run=$base/runs/$place
-  [ "${copied:0:1}" != '^' ] || run=$run.copy
+  # Copies would take 1.8 GB in each place, so they get a folder of their own that goes with the run.
+  [ "${copied:0:1}" != '^' ] || run=$run.own
   [ -e "$run/.git/kept" ] || discard "$run"
-  # Copies take 1.4 GB, so a folder with them goes to the next run that needs one, in whichever place.
-  case "$run" in *.copy) for old in runs/*.copy; do
-    [ ! -e "$run" ] && [ -d "$old" ] || break
-    place=${old#runs/}; (lock -n 6 && [ -e "$old/.git/kept" ] && mv "$old" "$run") 6>"places/${place%.copy}"
-  done ;; esac
-  place=${run##*/}; place=${place%.copy}
   # Copying would otherwise go into the folder that is still there.
   if [ -e "$run" ] && [ ! -e "$run/.git/kept" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
   list=$base/places/$place.list; rm -rf "$list"; mkdir -p "$run" "$list" || exit 1
   # The caller names every file with its content, and sends the contents this worker does not have.
   read -r bytes; head -c "$bytes" | gzip -dc >"$list/files"
-  tidy "$run" "$list/files" || { discard "$run"; mkdir "$run"; tidy "$run" "$list/files"; } || exit 1
+  case "$run" in *.own) ;; *) tidy "$run" "$list/files" || { discard "$run"; mkdir "$run"; tidy "$run" "$list/files"; } || exit 1 ;; esac
   kept_files "$list/files" "$run" "$copied" </dev/null >"$list/missing" || { rm -rf "$list"; exit 1; }
   if [ -s "$list/missing" ]; then
     # One run at a time receives contents: those that come together to a worker without them would each write all.
@@ -580,9 +567,6 @@ serve() { # checkout-id folder wait size places needs command...
   wc -l <"$list/missing"; cat "$list/missing"; read -r bytes || { rm -rf "$list"; exit 1; }
   head -c "$bytes" | gzip -dc | kept_files "$list/files" "$run" "$copied" take >/dev/null || { rm -rf "$list"; exit 1; }
   exec 6>&-
-  touch "$run/.git/kept"
-  # On a short disk the copies go with the run.
-  case "$run" in *.copy) [ "$(free_disk_mb "$base")" -ge 30000 ] || rm "$run/.git/kept" ;; esac
   cut -d' ' -f3- "$list/files" | LC_ALL=C sort >"$list/names"
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
   # Of a package.json, the exports, the files to publish and the scripts that no installation runs do not count.
@@ -624,10 +608,7 @@ serve() { # checkout-id folder wait size places needs command...
     fi
     if [ ! -f "$installed.ok" ]; then
       say 'installing dependencies on the worker'
-      rm -rf "$installed"; mkdir -p "$installed/files"
-      # As for a test, links to the kept files. One that was deleted meanwhile comes from the run.
-      [ -z "$(kept_files "$list/files" "$installed/files" "$may_change" </dev/null)" ] || cp -Rp "$run/." "$installed/files/"
-      rm -rf "$installed/files/.git"
+      rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"; rm -rf "$installed/files/.git"
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       # The native helpers take minutes to compile. An installation with the same sources for them has them already.
       earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1) taken=''
@@ -740,7 +721,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_memory needed_disk; declare -f say discard tidy end_programs after_me end_run link_modules lock writes_sources time_of_copy kept_files free_disk_mb trim_cache memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_memory needed_disk; declare -f say discard tidy end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
