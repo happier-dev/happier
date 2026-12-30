@@ -1,7 +1,7 @@
 import {
     defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, DiscussionAddressV1ProtocolSchema,
     defineProtocolObject, defineProtocolString, defineProtocolUnion, TodoClaimMutationV1ProtocolSchema,
-    type ProtocolComposableSchema, type ProtocolSchemaOutput,
+    type ProtocolComposableSchema, type ProtocolJsonValue, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
     TriageEntryLocatorV1Schema, TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema,
@@ -104,9 +104,10 @@ export type TriageTaskEditInputV1 = ReturnType<typeof TriageTaskEditInputV1Schem
 export type TriageTaskTransitionInputV1 = ReturnType<typeof TriageTaskTransitionInputV1Schema.parse>;
 
 const observation = defineProtocolObject(TriageSourcePresentObservationV1Fields, { policy: 'closed' });
+const taskWriteRefusalDetails: ProtocolComposableSchema<ProtocolJsonValue, ProtocolJsonValue> = defineProtocolJsonValue();
 const taskWriteRefused = defineProtocolObject({
     kind: defineProtocolLiteral('refused'), reason: TriageIdentifierV1ProtocolSchema,
-    message: defineProtocolString().optional(), details: defineProtocolJsonValue().optional(),
+    message: defineProtocolString().optional(), details: taskWriteRefusalDetails.optional(),
     retryable: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
     requestId: defineProtocolString().optional(),
 }, { policy: 'closed' });
