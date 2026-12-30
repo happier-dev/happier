@@ -534,10 +534,12 @@ async function inspectAgentRealtimeSession(input: Readonly<{
 function createRealtimeClientToolParameters(
   schema: ReturnType<typeof projectVoiceToolParameters>,
 ): Readonly<Record<string, VoiceRealtimeJsonValue>> {
+  // The schema's own address says nothing to a voice service, and every call would carry it once per tool.
+  const { $schema: _dialect, ...parameters } = schema;
   // Action schemas are host-generated strict JSON metadata. The realtime
   // argument/result bounds apply to live provider values, not to the depth of
   // this canonical schema description.
-  const value = StrictJsonValueSchema.parse(schema);
+  const value = StrictJsonValueSchema.parse(parameters);
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('voice_client_tool_parameters_invalid');
   }

@@ -208,7 +208,7 @@ describe('bundled Conversation runtime host tool projection', () => {
         isVoicePromptHotPathSpec(spec) || spec.id === 'action.spec.search' || spec.id === 'action.spec.get',
       ).map((spec) => spec.bindings?.voiceClientToolName);
       expect(names.filter((name) => name !== 'action_execute').sort()).toEqual([
-        ...expectedHotPathNames, 'endVoiceCall', 'getVoiceWatches', 'media_annotation_apply', 'stopVoiceWatch',
+        ...expectedHotPathNames, 'endVoiceCall', 'getVoiceWatches', 'media_annotation_apply', 'reviewMyQuestions', 'stopVoiceWatch',
       ].sort());
     } finally {
       lease.revoke();

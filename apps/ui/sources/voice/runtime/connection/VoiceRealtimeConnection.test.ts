@@ -217,7 +217,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     const update = createOpenAiToolSessionUpdate([{
       name: String(spec.bindings?.voiceClientToolName),
       description: describeActionForVoiceTool(spec),
-      parameters: zodSchemaToJsonSchemaObject(spec.inputSchema),
+      parameters: zodSchemaToJsonSchemaObject(spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema),
     }]);
     const peer = new FakeWebRtcPeer();
     const connection = createWebRtcConnection({

@@ -2032,7 +2032,9 @@ describe('a call before the person speaks', () => {
             const result = await call.askFor(said, 'answerUserActionRequest', {
                 sessionId: session.id, requestId: 'report', answers,
             });
-            expect(delivery, JSON.stringify(result)).toEqual(received);
+            // The Session also keeps the finished answer in its own record.
+            const { answers: structuredAnswersV1, ...details } = received;
+            expect(delivery, JSON.stringify(result)).toEqual({ ...received, completion: { structuredAnswersV1, ...details } });
             expect(result).toMatchObject({ ok: true });
         });
     });

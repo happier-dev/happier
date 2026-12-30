@@ -85,6 +85,12 @@ export const VoiceQuestionReviewInputSchema = lazyZodSchema(() => z.discriminate
   z.strictObject({ operation: z.literal('check') }),
 ]));
 export type VoiceQuestionReviewInput = z.infer<typeof VoiceQuestionReviewInputSchema>;
+/** Voice services take one object, never a choice of objects. The Action checks which fields belong together. */
+const QuestionReviewVoiceToolInputSchema = lazyZodSchema(() => z.strictObject({
+  operation: z.enum(['start', 'propose', 'confirm', 'skip', 'later', 'check']),
+  answers: z.optional(z.array(SessionUserActionAnswerItemSchema)),
+  remindAt: z.optional(z.number()),
+}));
 const QuestionReviewOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('question'), question: z.string(), privateCount: z.number(), replaced: z.optional(z.literal(true)) }),
   z.strictObject({ status: z.literal('confirmation') }),
@@ -313,6 +319,7 @@ function createVoiceConversationActionSpecs() {
     surfaces: { voice: true, ui: false, agent: false, mcp: false, cli: false, rpc: false },
     bindings: { voiceClientToolName: 'reviewMyQuestions' },
     prompting: { voiceToolSchema: 'inline' },
+    surfaceBindings: { voice: { inputSchema: VoiceQuestionReviewInputSchema, toolInputSchema: QuestionReviewVoiceToolInputSchema } },
     inputSchema: VoiceQuestionReviewInputSchema,
     outputSchema: QuestionReviewOutputSchema,
   } : ({
