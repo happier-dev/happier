@@ -15402,11 +15402,15 @@ export async function startDaemonSessionControlRuntime(
   const switchScopedSessionConnectedAccount: NonNullable<MachineRpcHandlerDeps['switchScopedSessionConnectedAccount']>
     = async (input, context) => {
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
-    const requester = tracked ? tracked.scopedSessionRequester : await readKeptScopedSessionRequester(input.sessionId);
+    const guestCaller = context?.machineAdmission !== undefined
+      && context.machineAdmission.actorAccountId !== params.externalActionAccountId;
+    const guestRunner = tracked !== null && isAnotherAccountsSession(tracked, params.externalActionAccountId);
+    let requester = tracked?.scopedSessionRequester;
+    if (!tracked || (!requester?.start && (guestRunner || guestCaller))) {
+      requester = (await readKeptScopedSessionRequester(input.sessionId)) ?? requester;
+    }
     if (!requester) {
-      if (!tracked && context?.machineAdmission && context.machineAdmission.actorAccountId !== params.externalActionAccountId) {
-        return { ok: false, errorCode: 'session_not_found' };
-      }
+      if (guestCaller || guestRunner) return { ok: false, errorCode: tracked ? 'profile_action_required' : 'session_not_found' };
       return;
     }
     if (requester.attribution.accountId === params.externalActionAccountId) return;
@@ -15445,6 +15449,10 @@ export async function startDaemonSessionControlRuntime(
         return { ok: false, errorCode: 'metadata_update_failed' };
       }
       return { ok: true, action: 'metadata_updated', normalizedBindings: input.bindings, continuityByServiceId: {}, warnings: [] };
+    }
+    if (!tracked.scopedSessionRequester?.start) {
+      if (!isCurrentScopedRunner(tracked)) return { ok: false, errorCode: 'session_not_found' };
+      tracked.scopedSessionRequester = requester;
     }
     const unchanged = [...read.grants.connectedServices].every(([service, grant]) => {
       const active = tracked.lentConnectedAccounts?.get(service);

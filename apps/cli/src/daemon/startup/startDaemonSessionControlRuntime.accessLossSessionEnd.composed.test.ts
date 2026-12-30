@@ -13,15 +13,17 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { createSessionDataKeyCipher } from '@/api/encryption';
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
+import { createSessionDataKeyCipher, decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
+import { withConfiguredDaemonTestHome, writeDaemonStateFixture } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readProcessIdentityByPid } from '../processIdentity';
 import { readKeptScopedSession, hashProcessCommand, readSessionMarker, removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createRunnerIsolationIdentity } from '../agentRuntime/runnerIsolationIdentity';
@@ -144,7 +146,9 @@ it.each([
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'pressed' },
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'for_a_restart' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick' },
-  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, renewal: 'pick', pickThroughMachine: true },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', pickThroughMachine: true },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', pickThroughMachine: true },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', boundaryRefused: true },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', restartDuringPick: 'shutdown' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', restartDuringPick: 'handover' },
@@ -166,9 +170,10 @@ it.each([
     { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake', stallsOnStop: true },
   ] as const : []),
 ] as const)(
-  'ends a guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing runner admission $missingRunnerAdmission, missing work key $missingWorkKey, boundary refused $boundaryRefused, stalls on Stop $stallsOnStop, after end $afterEnd, restart during pick $restartDuringPick) without using their Account sign-in',
-  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingRunnerAdmission, missingWorkKey, boundaryRefused, afterEnd, restartDuringPick }: Readonly<{
+  'ends a guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing runner admission $missingRunnerAdmission, missing work key $missingWorkKey, boundary refused $boundaryRefused, stalls on Stop $stallsOnStop, after end $afterEnd, restart during pick $restartDuringPick, pick through RPC $pickThroughMachine) without using their Account sign-in',
+  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingRunnerAdmission, missingWorkKey, boundaryRefused, afterEnd, restartDuringPick, pickThroughMachine }: Readonly<{
     restartDuringPick?: 'shutdown' | 'handover';
+    pickThroughMachine?: boolean;
     missingRunnerAdmission?: boolean;
     boundaryRefused?: boolean;
     missingWorkKey?: boolean;
@@ -267,7 +272,7 @@ it.each([
               requestedAction: { v: 1, kind: renewal === 'auth_failure' ? 'send_now' : 'enqueue' } }] : []),
           ] } };
           // Beside the start the Home signed for the guest, it shows this Machine their Session.
-          if ((ownerPresses || guestStop || renewal) && restartedOn && request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] && path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
+          if ((ownerPresses || guestStop || renewal) && (restartedOn || pickThroughMachine) && request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] && path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
             session: createSessionRecordFixture({ id: sessionId, encryptionMode: renewal ? encryptionMode : 'plain',
               ...(sessionKey ? { metadataLayoutVersion: 0 } : { metadataLayoutVersion: 1,
                 share: null, ownerMetadata: { t: 'plain', v: { v: 1 } } }),
@@ -349,14 +354,15 @@ it.each([
           readLiveWorkInventory: managedActivity.read,
         });
         liveWork = runtime.sessionLiveWorkProducer;
+        const machineKey = new Uint8Array(32).fill(5);
         const rpc = new RpcHandlerManager({
           scopePrefix: 'machine',
           localMachineId: 'machine',
           ...(encryptionMode === 'e2ee'
-            ? { encryptionMode, encryptionKey: new Uint8Array(32).fill(5), encryptionVariant: 'dataKey' as const }
+            ? { encryptionMode, encryptionKey: machineKey, encryptionVariant: 'dataKey' as const }
             : { encryptionMode }),
           logger: () => {},
-          authorizeRequest: (request) =>
+          authorizeRequest: (request, source) =>
             authorizeMachineRpcRequest(request, {
               machineId: 'machine',
               resolveCustodianAccountId: async () => 'owner',
@@ -364,15 +370,27 @@ it.each([
               verifyMachineAdmission: async () => true,
               resolveHomeServerIdentityId: async () => 'home-identity',
               // The owner's signed share no longer names the guest.
-              ...(encryptionMode === 'e2ee' ? { readOwnerShareCustody: () => ({
+              ...(encryptionMode === 'e2ee' && !pickThroughMachine ? { readOwnerShareCustody: () => ({
                 installed: { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature` },
                 read: async () => ({ accountId: 'owner', contentRoot: new Uint8Array(32).fill(7),
                   readHistory: async () => null, statement: undefined }),
               }) } : {}),
-            }),
+            }, source),
         });
         if (!receiverOptions)
           throw new Error('Runtime did not publish its access-loss receiver');
+        const machineRpc = pickThroughMachine ? registerMachineRpcHandlers({
+          rpcHandlerManager: rpc,
+          handlers: {
+            spawnSession: async () => { throw new Error('Unexpected spawn outside the scoped Session reopen'); },
+            stopSession: runtime.stopSession,
+            requestShutdown: () => {},
+          },
+          deps: { switchScopedSessionConnectedAccount: runtime.switchScopedSessionConnectedAccount },
+        }) : undefined;
+        if (pickThroughMachine) await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+          pid: process.pid, httpPort: runtime.controlPort, controlToken: runtime.controlToken,
+        });
         registerMachineAccessLossReceiver(rpc, {
           ...receiverOptions,
           machineId: 'machine',
@@ -486,7 +504,7 @@ it.each([
               attribution: { ...requester, serverId: 'home-identity' } } } : { requesterWorkAttributionV1: requester }),
             spawnOptions: { directory: homeDir },
           };
-          if (restartedOn) {
+          if (restartedOn || pickThroughMachine) {
             // The start the guest's Home signed, and the marker the daemon that ran it left behind.
             const start: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'home-signed-spawn', binding: {
                 actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: renewal ? encryptionMode : 'plain',
@@ -513,7 +531,9 @@ it.each([
             });
             const marker = await readSessionMarker(tracked.trackingKey);
             if (!marker) throw new Error('Missing Session marker');
-            tracked = buildTrackedSessionFromMarker({ marker, startedByFallback: 'reattached', reattachedFromDiskMarker: true });
+            tracked = restartedOn
+              ? buildTrackedSessionFromMarker({ marker, startedByFallback: 'reattached', reattachedFromDiskMarker: true })
+              : { ...tracked, scopedSessionRequester };
             const origin = { serverIdentityId: 'home-identity', machineId: 'machine' };
             // Its next native launch still runs as the guest, with no Home to ask.
             expect(await createRunnerIsolationIdentity({ signal: new AbortController().signal, serverId: configuration.activeServerId,
@@ -530,7 +550,7 @@ it.each([
             tracked.lentConnectedAccounts = read.grants.connectedServices;
           }
           sessions.set(tracked.trackingKey, tracked);
-          if (!restartedOn) await writeSessionMarker({
+          if (!restartedOn && !pickThroughMachine) await writeSessionMarker({
             trackingKey: tracked.trackingKey,
             pid,
             happySessionId: sessionId,
@@ -547,7 +567,7 @@ it.each([
           if (renewal) {
             const tokens: (string | undefined)[] = [];
             const checkedWaitingInput = Promise.withResolvers<void>();
-            const replacesWaitingPick = servesRestartAdmission && encryptionMode === 'plain' && !restartDuringPick;
+            const replacesWaitingPick = servesRestartAdmission && encryptionMode === 'plain' && !restartDuringPick && !pickThroughMachine;
             const winningProfile = replacesWaitingPick ? 'third' : 'backup';
             recoverWaitingSessionStart = (session, startedFor) => reopenEndedScopedSession({ ...sessionHome,
               spawnSession: async options => {
@@ -576,6 +596,25 @@ it.each([
                 authorization: { kind: 'session.write' as const, sessionId, authority: 'sessionOwner' as const },
                 machineAdmission: { ...admittedTarget, actorAccountId: 'guest', custodianAccountId: 'owner',
                   role: 'use' as const, encryptionMode },
+              };
+              const pickAsPerson = async () => {
+                const method = `machine:${RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH}`;
+                const callId = '0123456789abcdef0123456789abcdef';
+                const content: SocketRpcContent = encryptionMode === 'e2ee' ? { mode: 'e2ee', cipher: {
+                  encryptRaw: async value => encodeBase64(encrypt(machineKey, 'dataKey', value)),
+                  decryptRaw: async value => decrypt(machineKey, 'dataKey', decodeBase64(value)),
+                } } : { mode: 'plain' };
+                const params = content.mode === 'e2ee' ? await socketRpcCodec.encodeParams(content, pick, { method, callId }) : pick;
+                const result = await rpc.handleRequest({
+                  method,
+                  params,
+                  authorization: admitted.authorization,
+                  machineAdmission: { machineId: 'machine', installationId: installation.installationId,
+                    actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use', encryptionMode },
+                  callerAuthority: admitted.callerAuthority,
+                }, undefined, 'authenticated_home_socket');
+                return content.mode === 'e2ee' && typeof result === 'string'
+                  ? await socketRpcCodec.decodeResult(content, { ok: true, result }, callId) : result;
               };
               if (afterEnd) {
                 if (afterEnd === 'stopped') {
@@ -680,7 +719,13 @@ it.each([
               const admissionObserved = once(child, 'message').then(([message]) => message);
               const caller = new AbortController();
               const firstReceipt = vi.fn();
-              const switched = runtime.switchScopedSessionConnectedAccount(pick, { ...admitted, signal: caller.signal });
+              // Plain requester tracking can carry the guest attribution while the launch proof lives in the Session marker.
+              if (pickThroughMachine && encryptionMode === 'plain') {
+                tracked.requesterWorkAttributionV1 = requester;
+                tracked.scopedSessionRequester = undefined;
+              }
+              const switched = pickThroughMachine ? pickAsPerson()
+                : runtime.switchScopedSessionConnectedAccount(pick, { ...admitted, signal: caller.signal });
               void switched.then(firstReceipt, firstReceipt);
               expect(await Promise.race([admissionObserved, switched, exited])).toBe('restart-admission');
               await vi.waitFor(() => expect(firstReceipt).toHaveBeenCalledWith(
@@ -807,7 +852,7 @@ it.each([
             if (stallsOnStop) expect({ gracefulStopSeen, exitSignal }).toEqual({ gracefulStopSeen: true, exitSignal: 'SIGKILL' });
             await checkedWaitingInput.promise;
             expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toBeUndefined();
-            expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: [renewal === 'pick' && encryptionMode === 'plain' ? 'vendor-3' : 'vendor-2'] });
+            expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: [replacesWaitingPick ? 'vendor-3' : 'vendor-2'] });
             if (renewal === 'pick') {
               const kept = await readKeptScopedSession(sessionId);
               expect(kept?.respawn.connectedServices).toMatchObject({ bindingsByServiceId: {
@@ -958,6 +1003,7 @@ it.each([
             child.kill('SIGKILL');
           await exited;
           sessions.clear();
+          await machineRpc?.dispose();
           await runtime.stopControlServer();
           await custody.close();
         }
