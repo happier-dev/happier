@@ -4029,6 +4029,22 @@ describe('voice tool handlers', () => {
     expect(daemonRpc).not.toHaveBeenCalled();
   });
 
+  it('leaves a marked question for the App and keeps pass-up authority with its owner', async () => {
+    state.sessions.s1.agentState.requests = {
+      marked: { id: 'marked', tool: 'AskUserQuestion', kind: 'user_action', createdAt: 17,
+        arguments: { questions: [{ id: 'phrase', question: 'Enter the access phrase?', isSecret: true }] } },
+    };
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
+    const answer = JSON.parse(await tools.answerUserActionRequest({ requestId: 'marked',
+      answers: [{ question: 'phrase', values: ['spoken fixture'] }] }));
+    expect(answer).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+    expect(JSON.stringify(answer)).not.toContain('spoken fixture');
+    expect(daemonRpc).not.toHaveBeenCalled();
+    const passUp = JSON.parse(await tools.answerUserActionRequest({ requestId: 'marked', disposition: 'pass_up' }));
+    expect(passUp, JSON.stringify(passUp)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(daemonRpc).not.toHaveBeenCalled();
+  });
+
   it('answers the pending question under the saved waiver without granting present-user authority', async () => {
     state.sessions.s1.agentState.requests = {
       req_question: { id: 'req_question', tool: 'AskUserQuestion', kind: 'user_action' },
@@ -4073,7 +4089,8 @@ describe('voice tool handlers', () => {
     }) }));
     state = storage.getState();
     state.sessions.s1.agentState.requests = {
-      req_question: { id: 'req_question', tool: 'AskUserQuestion', kind: 'user_action' },
+      req_question: { id: 'req_question', tool: 'AskUserQuestion', kind: 'user_action', createdAt: 17,
+        arguments: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] } },
     };
 
     const { createVoiceToolHandlers } = await import('./handlers');

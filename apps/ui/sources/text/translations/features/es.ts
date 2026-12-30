@@ -22628,6 +22628,7 @@ const voiceReadinessTranslations = { es: defineVoiceReadinessTranslation({
     permissionCommandStopped: "He detenido el comando. ¿Qué quieres hacer en su lugar?",
     userActionAnnouncement: ({ question }) => `La sesión de código necesita tu respuesta. ${question}`,
     userActionFallback: 'La sesión de código necesita tu respuesta. Responde la pregunta para que pueda continuar.',
+    userActionPrivate: 'Esta pregunta pide algo privado. Respóndela en Happier.',
     requestedTool: 'la herramienta solicitada',
     provider_unselected: 'Elige un proveedor de voz.',
     contribution_unavailable: 'Este proveedor de voz ya no está disponible.',

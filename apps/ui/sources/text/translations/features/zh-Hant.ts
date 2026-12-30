@@ -22590,6 +22590,7 @@ const voiceReadinessTranslations = { 'zh-Hant': defineVoiceReadinessTranslation(
     permissionCommandStopped: "我已停止該命令。你想改做什麼？",
     userActionAnnouncement: ({ question }) => `編碼工作階段需要你的回答。${question}`,
     userActionFallback: '編碼工作階段需要你的回答。請回答問題，以便我繼續。',
+    userActionPrivate: '這個問題需要私密資訊。請在 Happier 中回答。',
     requestedTool: '要求的工具',
     provider_unselected: '請選擇語音提供者。',
     contribution_unavailable: '此語音提供者已無法使用。',

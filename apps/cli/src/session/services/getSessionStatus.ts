@@ -2,7 +2,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import type { SessionAwarenessProjectionV1, SessionStatusResult } from '@happier-dev/protocol';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
-import { listPendingRequests, projectSessionStatusPendingRequestsV1, readSharedMetadataActionConfirmationState, type PendingRequestFacts } from '@happier-dev/session-core/pending';
+import { findSessionStatusPendingRequestIndex, listPendingRequests, projectSessionStatusPendingRequestsV1, readSharedMetadataActionConfirmationState, type PendingRequestFacts } from '@happier-dev/session-core/pending';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { projectCliSessionAwarenessFromPresentationV1 } from '@/cli/output/session/sessionAwareness';
@@ -20,7 +20,7 @@ import { resolveSessionTransportContext } from './resolveSessionTransportContext
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSessionReadiness, type SessionReadinessInventoryReader, type SessionReadinessCredentialReader,
   type SessionReadinessTeamProviderResourcesReader } from './readSessionReadiness';
-import type { SessionStatusPendingRequestSelectorV1 } from '@happier-dev/protocol/sessions/control/contract';
+import type { SessionStatusPendingRequestLookup } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -97,7 +97,7 @@ export async function getSessionStatus(params: Readonly<{
   /** Host-admitted routing tuple; fresh status reads cannot select a different Session. */
   expectedSessionAddress?: Parameters<typeof resolveSessionTransportContext>[0]['expectedSessionAddress'];
   workflowAutomationCause?: AutomationRunCause;
-  pendingRequest?: SessionStatusPendingRequestSelectorV1;
+  pendingRequest?: SessionStatusPendingRequestLookup;
   live: boolean;
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
@@ -237,10 +237,8 @@ export async function getSessionStatus(params: Readonly<{
         requestCreatedAt: cause.occurredAt, requestKind: cause.evidence.requestKind }
     : undefined;
   const selector = workflowRequest ?? params.pendingRequest;
-  const triggeringRequestIndex = selector ? openRequests?.findIndex(request => request.id === selector.requestId
-    && (request.turnId === selector.turnId || (selector.requestCreatedAt === undefined && request.turnId == null))
-    && (selector.requestCreatedAt === undefined || request.createdAt === selector.requestCreatedAt)
-    && (!workflowRequest || request.kind === workflowRequest.requestKind)) ?? -1 : -1;
+  const triggeringRequestIndex = selector && openRequests
+    ? findSessionStatusPendingRequestIndex(openRequests, selector, workflowRequest?.requestKind) : -1;
   const triggeringPendingRequest = pendingRequests?.[triggeringRequestIndex];
 
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);

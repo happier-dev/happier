@@ -106,9 +106,10 @@ export function QuestionFields(props: QuestionFieldsProps) {
                     value={form.freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
                     onChangeText={(text) => onChange?.(current => editFreeformAnswer(current, question, qIndex, text))}
                     onTouchStart={(event) => event.stopPropagation()}
-                    placeholder={question.freeform?.placeholder ?? t('tools.askUserQuestion.otherPlaceholder')}
+                    placeholder={question.freeform?.placeholder ?? t(question.isSecret ? 'tools.askUserQuestion.secretPlaceholder' : 'tools.askUserQuestion.otherPlaceholder')}
                     placeholderTextColor={theme.colors.text.secondary}
-                    multiline={question.freeform?.inputMode === 'multiLine'}
+                    secureTextEntry={question.isSecret}
+                    multiline={!question.isSecret && question.freeform?.inputMode === 'multiLine'}
                     onSubmitEditing={question.freeform?.inputMode === 'multiLine' ? undefined : () => { onSubmitKey(); }}
                     editable={canInteract}
                     accessibilityLabel={questionLabel}
@@ -133,7 +134,8 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 onTouchStart={(event) => event.stopPropagation()}
                 placeholder={t('tools.askUserQuestion.notePlaceholder')}
                 placeholderTextColor={theme.colors.text.secondary}
-                multiline
+                secureTextEntry={question.isSecret}
+                multiline={!question.isSecret}
                 editable={canInteract}
                 accessibilityLabel={t('tools.askUserQuestion.notePlaceholder')}
                 accessibilityState={{ disabled: !canInteract }}

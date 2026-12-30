@@ -4096,19 +4096,23 @@ export abstract class BasePermissionHandler {
             return { status: 'invalid' };
         }
 
+        let questionCompletion: NonNullable<ReturnType<typeof normalizeStructuredQuestionPermissionAnswers>>['completion'] | undefined;
         if (response.approved && isAgentStructuredQuestionRequest(context)) {
             const answered = normalizeStructuredQuestionPermissionAnswers({
                 toolName: context.toolName, toolInput: context.toolInput, questionV1: context.questionV1, answers: response.answers ?? {},
                 ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
             });
             if (!answered) return { status: 'invalid', cause: QUESTION_ANSWER_MISMATCH };
-            response = { ...response, ...answered, answerDetails: answered.answerDetails };
+            const { completion, ...liveAnswer } = answered;
+            questionCompletion = completion;
+            response = { ...response, ...liveAnswer, answerDetails: liveAnswer.answerDetails };
         }
 
         const completed = await this.handlePermissionResponseWithContext({
             response,
             context,
             legacyPending,
+            questionCompletion,
             ...(options?.permissionDecisionActorV1 ? {
                 permissionDecisionActorV1: options.permissionDecisionActorV1,
             } : {}),
@@ -4126,6 +4130,7 @@ export abstract class BasePermissionHandler {
         response: PermissionResponse;
         context: PermissionRequestCoordinatorContext;
         legacyPending: PendingRequest | undefined;
+        questionCompletion?: NonNullable<ReturnType<typeof normalizeStructuredQuestionPermissionAnswers>>['completion'];
         permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
         answeredBy?: SessionQuestionHandlerV1;
         answeredByWorkflow?: SessionMessageProvenanceV2;
@@ -4136,6 +4141,7 @@ export abstract class BasePermissionHandler {
             response,
             context,
             legacyPending,
+            questionCompletion,
             permissionDecisionActorV1,
             answeredBy,
             answeredByWorkflow,
@@ -4193,14 +4199,33 @@ export abstract class BasePermissionHandler {
             const metadata = this.session.getMetadataSnapshot?.();
             nativeSessionGrantModeVersion = (metadata && readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt) ?? null;
         }
+        const markedAnswer = effectiveResponse.approved && questionCompletion?.secretAnsweredQuestionIds !== undefined;
+        const liveRunTarget = context.responseTarget?.kind === 'execution_run_host_bridge';
         const orphanedQuestionAnswer = effectiveResponse.approved && isAgentStructuredQuestionRequest(context)
             && context.status !== 'live' && !context.responseTarget;
+        if (markedAnswer && context.status !== 'live' && !liveRunTarget) {
+            await this.completePendingPermissionRequest(effectiveResponse.id, context, { decision: 'abort' }, {
+                status: 'canceled',
+                decision: 'abort',
+                extraCompletedFields: { responseTarget: undefined },
+                ...(isCurrent ? { isCurrent } : {}),
+                ...(expectedQuestionOccurrence ? { expectedQuestionOccurrence } : {}),
+                ...(directResponse ? { directResponse } : {}),
+            });
+            return false;
+        }
         const askedFor = orphanedQuestionAnswer
             ? this.session.getAgentStateSnapshot?.()?.requests?.[context.requestId]?.actionRequestAttributionV1 : undefined;
         const completedRequest = {
             ...responseCompletion,
-            ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
-            ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }),
+            ...(effectiveResponse.approved && questionCompletion ? questionCompletion : {
+                ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
+                ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }),
+            }),
+            ...(markedAnswer && liveRunTarget && result.answers ? {
+                liveQuestionAnswer: { answers: result.answers,
+                    ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }) },
+            } : {}),
             ...(answeredBy ? { answeredBy } : {}),
             ...(orphanedQuestionAnswer || nativeSessionGrantModeVersion !== undefined || answeredByWorkflow ? { extraCompletedFields: {
                 ...responseCompletion.extraCompletedFields,
@@ -4529,16 +4554,24 @@ export abstract class BasePermissionHandler {
             )) return false;
         const answers = params.answers === undefined ? undefined : StructuredQuestionAnswersV1Schema.parse(params.answers);
         const answerDetails = params.answerDetails;
-        const result: PermissionResult = { decision: params.decision, ...(answers ? { answers } : {}),
-            ...(answerDetails === undefined ? {} : { answerDetails }) };
+        const normalized = occurrenceQuestion && answers ? normalizeStructuredQuestionPermissionAnswers({
+            toolName: context.toolName, toolInput: context.toolInput, questionV1: context.questionV1, answers, answerDetails,
+        }) : null;
+        if (occurrenceQuestion && answers && !normalized) return false;
+        const result: PermissionResult = { decision: params.decision, ...(answers ? { answers: normalized?.answers ?? answers } : {}),
+            ...((normalized ? normalized.answerDetails : answerDetails) === undefined ? {} : {
+                answerDetails: normalized ? normalized.answerDetails : answerDetails,
+            }) };
         return await this.requestCoordinator.completeObservedResponse({ context, completion: {
             result,
             completedRequest: {
                 status: params.decision === 'abort' ? 'canceled' : params.decision,
                 decision: params.decision,
                 answeredBy: { kind: 'person' },
-                ...(answers ? { structuredAnswersV1: answers } : {}),
-                ...(answerDetails === undefined ? {} : { answerDetails }),
+                ...(normalized?.completion ?? {
+                    ...(answers ? { structuredAnswersV1: answers } : {}),
+                    ...(answerDetails === undefined ? {} : { answerDetails }),
+                }),
             },
         } });
     }

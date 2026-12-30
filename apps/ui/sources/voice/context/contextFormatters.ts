@@ -1,5 +1,5 @@
 import { readHappierTextHead } from '@happier-dev/plugin-ui/presentation';
-import { buildAgentRequestSemanticSummary } from "@happier-dev/protocol/activity/agentRequestSummary";
+import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion, type AgentRequestQuestionSummary } from "@happier-dev/protocol/activity/agentRequestSummary";
 import { resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { Session } from "@/sync/domains/state/storageTypes";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
@@ -52,16 +52,12 @@ function maybeRedactVoiceString(value: string, shareFilePaths: boolean): string 
     return shareFilePaths ? value : redactVoicePathLikeString(value);
 }
 
+export const ANSWER_USER_ACTION_IN_APP = 'Please answer that question in the App.';
+
 function collectUserActionSummary(
-    toolName: string,
-    toolArgs: unknown,
+    questions: readonly AgentRequestQuestionSummary[],
     prefs: Readonly<{ voiceShareFilePaths: boolean }>,
 ): string | null {
-    const questions = buildAgentRequestSemanticSummary({
-        kind: 'user_action',
-        toolName,
-        toolInput: toolArgs,
-    }).questions;
     if (questions.length === 0) return null;
 
     const lines: string[] = [];
@@ -223,6 +219,7 @@ export function summarizeAgentRequestForVoiceHuman(
     }
 
     const questions = buildAgentRequestSemanticSummary({ kind: requestKind, toolName, toolInput: toolArgs }).questions;
+    if (hasSecretAgentRequestQuestion(questions)) return t('voice.readiness.userActionPrivate');
     if (questions.length > 0) {
         const spokenSentence = (text: string) => {
             const shared = maybeRedactVoiceString(text, resolved.voiceShareFilePaths);
@@ -349,7 +346,12 @@ export function formatUserActionRequest(
     presentation: 'ask' | 'answer_current_turn' = 'ask',
 ): string {
     const resolved = resolvePrefs(prefs);
-    const summary = collectUserActionSummary(toolName, toolArgs, resolved);
+    const questions = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName, toolInput: toolArgs }).questions;
+    const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
+    if (hasSecretAgentRequestQuestion(questions)) {
+        return `A question is waiting in ${sessionReference}. Tell the person: "${ANSWER_USER_ACTION_IN_APP}"`;
+    }
+    const summary = collectUserActionSummary(questions, resolved);
     const argsObj = resolved.voiceShareToolArgs
         ? (resolved.voiceShareFilePaths ? (toolArgs ?? null) : redactVoicePathLikeData(toolArgs ?? null))
         : null;
@@ -358,7 +360,6 @@ export function formatUserActionRequest(
     const redactedActionGuidance = !summary && !args
         ? 'Review the request and approve, reject, or request changes based on the user intent.'
         : '';
-    const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
     const instructions = presentation === 'answer_current_turn'
         ? 'An explicit instruction to tell or ask a named Session takes priority over this pending question. '
             + 'A standalone question for Voice gets a spoken answer. '

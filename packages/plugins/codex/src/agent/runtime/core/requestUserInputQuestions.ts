@@ -322,6 +322,11 @@ export function buildCodexRequestUserInputAnswers(params: Readonly<{
     const questionId = normalizeString(question.id);
     if (!questionId) continue;
 
+    if (question.isSecret === true) {
+      const answer = params.answersByKey[questionId];
+      if (typeof answer === 'string') answers[questionId] = { answers: [answer] };
+      continue;
+    }
     const answerText = resolveAnswerText({ question, answersByKey: params.answersByKey });
     if (!answerText) continue;
 

@@ -1,6 +1,7 @@
 import {
   AgentStateRequestStore,
   type AgentStateResponseTargetDispatch,
+  type AgentStateResponseTargetHandler,
 } from '@/agent/permissions/agentStateRequestStore';
 import type { AgentState } from '@/api/types';
 import {
@@ -86,7 +87,7 @@ export function observeExecutionRunPermissionStore(
 export function bindExecutionRunInputPermissionStore(
   controller: Pick<ExecutionRunBackendController, 'currentInputPermissionRequestStore'>,
   input: Readonly<{ localInputId: string; turnId?: string; store: ExecutionRunPermissionRequestStore }>,
-  handleResponse: (dispatch: AgentStateResponseTargetDispatch) => Promise<boolean>,
+  handleResponse: AgentStateResponseTargetHandler,
 ): void {
   controller.currentInputPermissionRequestStore = {
     ...input,
@@ -126,7 +127,9 @@ export function readExecutionRunPermissionResponseApprovedFromDispatch(
 /** Read the incumbent completion's native offer or structured answer without reducing it to a boolean. */
 export function readExecutionRunPermissionResponseFromDispatch(
   dispatch: AgentStateResponseTargetDispatch,
+  liveQuestionAnswer?: import('@/agent/permissions/structuredQuestionAnswers').LiveQuestionAnswer,
 ): PermissionResult | boolean | null {
+  if (liveQuestionAnswer) return { decision: 'approved', ...liveQuestionAnswer };
   const completed = dispatch.completedRequest;
   const actor = completed.permissionDecisionActorV1 === undefined ? undefined
     : SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1).data;

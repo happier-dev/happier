@@ -52,7 +52,7 @@ type AgentStateRequestEntry = NonNullable<AgentState['requests']>[string];
 type AgentStateCompletedEntry = NonNullable<AgentState['completedRequests']>[string];
 
 function readStoredQuestionClassification(entry: Readonly<Record<string, unknown>>) {
-    return { toolName: typeof entry.tool === 'string' ? entry.tool : '', lifetime: entry.lifetime, questionV1: entry.questionV1,
+    return { toolName: typeof entry.tool === 'string' ? entry.tool : '', lifetime: entry.lifetime, questionV1: entry.questionV1, toolInput: entry.arguments,
         ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),
         ...(typeof entry.source === 'string' ? { source: entry.source } : {}) };
 }
@@ -144,6 +144,7 @@ export type AgentStateRequestCancellation = Pick<AgentStateResponseTargetDispatc
  */
 export type AgentStateResponseTargetHandler = (
     dispatch: AgentStateResponseTargetDispatch,
+    liveQuestionAnswer?: LiveQuestionAnswer,
 ) => boolean | void | PromiseLike<boolean | void>;
 export type AgentStateRequestStoreUnsubscribe = () => void;
 type RunPermissionRequestIdentity = NonNullable<ReturnType<typeof readRunScopedExecutionPermissionRequestIdentity>>;
@@ -347,12 +348,17 @@ export type AgentStateQuestionHandlerChange = Readonly<{
     currentHandler: SessionQuestionHandlerV1;
 }>;
 
+type LiveQuestionAnswer = import('./structuredQuestionAnswers').LiveQuestionAnswer;
+
 export type AgentStateRequestCompletion = Readonly<{
     requestId: string;
     status: string;
     answeredBy?: SessionQuestionHandlerV1;
     structuredAnswersV1?: StructuredQuestionAnswersV1;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
+    secretAnsweredQuestionIds?: readonly string[];
+    /** Only the bound before-completion runner can receive this reply. */
+    liveQuestionAnswer?: LiveQuestionAnswer;
     decision?: string;
     reason?: string;
     mode?: string;
@@ -408,8 +414,23 @@ type RetainedAppliedCompletion = Readonly<{
 
 function completionIdentity(params: AgentStateRequestCompletion): Readonly<Record<string, unknown>> {
     const { fallback: _fallback, isCurrent: _isCurrent, updateState: _updateState,
-        applicationAcknowledged: _applicationAcknowledged, ...completion } = params;
+        applicationAcknowledged: _applicationAcknowledged, liveQuestionAnswer: _liveQuestionAnswer, ...completion } = params;
     return completion;
+}
+
+function notDeliveredQuestionCompletion(
+    params: AgentStateRequestCompletion,
+    applicationAcknowledged?: AgentStateRequestApplication,
+): AgentStateRequestCompletion {
+    return {
+        requestId: params.requestId,
+        expectedQuestionOccurrence: params.expectedQuestionOccurrence,
+        isCurrent: params.isCurrent,
+        status: 'canceled',
+        decision: 'abort',
+        extraCompletedFields: { responseTarget: undefined },
+        ...(applicationAcknowledged ? { applicationAcknowledged } : {}),
+    };
 }
 
 let storedApprovalReviewerClaimSchema: typeof SessionPermissionApprovalReviewerClaimV1Schema | undefined;
@@ -1356,7 +1377,7 @@ export class AgentStateRequestStore {
         publication.notify();
     }
 
-    async completeRequest(params: AgentStateRequestCompletion): Promise<boolean> {
+    async completeRequest({ liveQuestionAnswer, ...params }: AgentStateRequestCompletion): Promise<boolean> {
         // The completed (or fallback) entry takes its stored form with the caller's own secrets (its hosted
         // Session's or detached Run's), wherever the write runs.
         const toStoredCompletedEntry = bindToTranscriptSecretScope(redactAgentStateRequestContent);
@@ -1378,15 +1399,26 @@ export class AgentStateRequestStore {
                 if (!application || !preview.didCompleteRequest) return false;
                 const dispatch = preview.responseDispatch;
                 if (dispatch) {
-                    // This target owns the native application. Refusal leaves the same
-                    // outstanding occurrence answerable; only a positive ACK completes it.
-                    return await this.withRequestApplication(params.requestId, application, async () =>
-                        await apply(dispatch) === true
-                        && await this.completeRequest({ ...acknowledged, applicationAcknowledged: application }));
+                    let delivered = false;
+                    const completed = await this.withRequestApplication(params.requestId, application, async () => {
+                        delivered = await apply(dispatch, liveQuestionAnswer) === true;
+                        if (delivered) {
+                            return await this.completeRequest({ ...acknowledged, applicationAcknowledged: application });
+                        }
+                        return liveQuestionAnswer
+                            ? await this.completeRequest(notDeliveredQuestionCompletion(params, application))
+                            : false;
+                    });
+                    return completed && delivered;
                 }
                 // An explicit withdrawal cleared its answer target; there is no
                 // native answer to apply before the ordinary terminal write.
             }
+        }
+        if (liveQuestionAnswer) {
+            // The request no longer has a receiver. Do not retain an answer or a target.
+            await this.completeRequest(notDeliveredQuestionCompletion(params));
+            return false;
         }
         const publication = this.pendingPublications.get(params.requestId);
         if (params.applicationAcknowledged && !pendingIdentityEquals(
@@ -1527,6 +1559,7 @@ export class AgentStateRequestStore {
         if (params.answeredBy) completedEntry.answeredBy = SessionQuestionHandlerV1Schema.parse(params.answeredBy);
         if (params.structuredAnswersV1) completedEntry.structuredAnswersV1 = params.structuredAnswersV1;
         if (params.answerDetails !== undefined) completedEntry.answerDetails = params.answerDetails;
+        if (params.secretAnsweredQuestionIds) completedEntry.secretAnsweredQuestionIds = [...params.secretAnsweredQuestionIds];
         if (typeof params.decision === 'string') completedEntry.decision = params.decision;
         if (typeof params.reason === 'string' && params.reason.length > 0) completedEntry.reason = params.reason;
         if (typeof params.mode === 'string') completedEntry.mode = params.mode;

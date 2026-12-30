@@ -8,6 +8,7 @@ import {
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { redactVoiceActionExecutionResultForProvider } from '@/voice/context/redactVoiceToolResult';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
@@ -220,6 +221,66 @@ it.each(['scalar', 'addressed'] as const)('projects the %s status Action for Voi
   const withoutSummary = redactVoiceActionExecutionResultForProvider(actionId, result,
     { ...prefs, sharePermissionRequests: false, shareSessionSummary: false });
   expect(JSON.stringify(withoutSummary)).not.toContain('Maple Session');
+});
+
+it('projects only the exact pending occurrence and honors Voice permission sharing', async () => {
+  const serverUrl = 'https://pending-occurrence.test';
+  const serverId = await homes.addHome({ name: 'Pending', serverUrl, accountId: 'alice', currentAccount: true });
+  const request = { requestId: 'request-1', turnId: 'turn-1' };
+  const session = createSessionFixture({ id: 'pending-occurrence', active: true, encryptionMode: 'plain',
+    access: createSessionAccessFixture('owner'),
+    agentState: { requests: { [request.requestId]: { tool: 'AskUserQuestion', kind: 'user_action',
+      turnId: request.turnId, createdAt: 200, arguments: { questions: [{ id: 'answer', question: 'Which colour?' }] } } } } });
+  homes.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+  const actionId = 'session.status.get';
+  const executor = createDefaultActionExecutor();
+  const context = { surface: 'ui', serverId, expectedAccountId: 'alice' } as const;
+  const read = (requestCreatedAt: number) => executor.execute(actionId,
+    { sessionId: session.id, pendingRequest: { ...request, requestCreatedAt } }, context);
+  const older = await read(100);
+  expect(older).toMatchObject({ ok: true, result: { pendingRequests: [expect.objectContaining(request)] } });
+  expect(older).not.toHaveProperty('result.triggeringPendingRequest');
+  const current = await read(200);
+  expect(current).toMatchObject({ ok: true, result: { triggeringPendingRequest: request } });
+  const voice = redactVoiceActionExecutionResultForProvider(actionId, current,
+    { shareFilePaths: true, shareSessionSummary: true, sharePermissionRequests: false });
+  expect(voice).toMatchObject({ ok: true });
+  expect(voice).not.toHaveProperty('result.triggeringPendingRequest');
+  expect(JSON.stringify(voice)).not.toContain('Which colour?');
+});
+
+it.each([true, false])('uses the pending mark to select live or retained delivery (%s)', async (isSecret) => {
+  const serverId = await homes.addHome({ name: 'Question delivery', serverUrl: `https://question-delivery-${isSecret}.test`,
+    accountId: 'alice', currentAccount: true });
+  const sessionId = 'question-delivery';
+  const requestId = 'ask';
+  const turnId = 'turn-1';
+  const requestCreatedAt = 200;
+  const session = createSessionFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+    access: createSessionAccessFixture('owner'), agentState: { requests: {
+      [requestId]: { kind: 'user_action', tool: 'AskUserQuestion', turnId, createdAt: requestCreatedAt,
+        arguments: { questions: [{ id: 'phrase', question: 'Enter the access phrase?', isSecret }] } },
+    } } });
+  homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+  getStorage().setState({ sessions: { [sessionId]: session } });
+  const features = createRootLayoutFeaturesResponse();
+  features.capabilities.session.pendingInput = { protocolVersion: 6 };
+  homes.answer(serverId, '/v1/features', { body: features });
+  homes.answer(serverId, '/v1/features/authenticated', { body: features });
+  network.respond(RPC_METHODS.SESSION_USER_ACTION_ANSWER, { ok: true });
+  const outcome = await createDefaultActionExecutor().execute('session.user_action.answer', {
+    sessionId, requestId, turnId, requestCreatedAt, answers: [{ question: 'phrase', values: ['fixture phrase'] }],
+  }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'alice' });
+  expect(outcome).toMatchObject({ ok: true });
+  const rpc = await network.waitForRpcRequest(request => request.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER);
+  expect(rpc.payload).toMatchObject({ id: requestId, answers: { phrase: ['fixture phrase'] } });
+  const calls = network.socketBoundaries.flatMap(({ socket }) => socket.emitWithAck.mock.calls);
+  const envelope = calls.find(([event, payload]) => event === SOCKET_RPC_EVENTS.CALL
+    && typeof payload === 'object' && payload !== null && 'method' in payload
+    && payload.method === `${sessionId}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`)?.[1];
+  expect(envelope).toBeDefined();
+  if (isSecret) expect(envelope).not.toHaveProperty('pendingAnswerLocalId');
+  else expect(envelope).toHaveProperty('pendingAnswerLocalId', expect.any(String));
 });
 
 it('projects only admitted native selections through the exact-Home status Action', async () => {

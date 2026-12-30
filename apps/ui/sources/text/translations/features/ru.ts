@@ -22732,6 +22732,7 @@ const voiceReadinessTranslations = { ru: defineVoiceReadinessTranslation({
     permissionCommandStopped: "Команда остановлена. Что вы хотите сделать вместо этого?",
     userActionAnnouncement: ({ question }) => `Сеансу разработки нужен ваш ответ. ${question}`,
     userActionFallback: 'Сеансу разработки нужен ваш ответ. Ответьте на вопрос, чтобы я мог продолжить.',
+    userActionPrivate: 'В этом вопросе просят указать что-то личное. Ответьте на него в Happier.',
     requestedTool: 'запрошенный инструмент',
     provider_unselected: 'Выберите голосового провайдера.',
     contribution_unavailable: 'Этот голосовой провайдер больше недоступен.',

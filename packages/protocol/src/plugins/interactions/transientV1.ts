@@ -252,6 +252,7 @@ const TextQuestionV1Schema = lazyZodSchema(() => z.strictObject({
   description: z.optional(boundedPrompt('Interaction question descriptions')),
   initialValue: z.optional(boundedPrompt('Interaction question initial values')),
   type: z.literal('text'),
+  isSecret: z.optional(z.boolean()),
   required: z.boolean(),
   allowNote: z.optional(z.boolean()),
 }));
@@ -260,6 +261,7 @@ const ChoiceQuestionV1Schema = lazyZodSchema(() => z.strictObject({
   prompt: boundedPrompt('Interaction question prompts'),
   description: z.optional(boundedPrompt('Interaction question descriptions')),
   type: z.union([z.literal('singleChoice'), z.literal('multipleChoice')]),
+  isSecret: z.optional(z.boolean()),
   required: z.boolean(),
   allowCustom: z.boolean(),
   allowNote: z.optional(z.boolean()),
@@ -288,6 +290,7 @@ export function toStructuredQuestionPermissionInput(request: Readonly<{
       question: question.prompt,
       ...(question.description === undefined ? {} : { description: question.description }),
       required: question.required,
+      ...(question.isSecret === true ? { isSecret: true } : {}),
       ...(question.allowNote === undefined ? {} : { allowNote: question.allowNote }),
       ...(question.type === 'text'
         ? { selection: 'text' as const,
@@ -311,6 +314,7 @@ const AuthorTextQuestionV1Schema = lazyZodSchema(() => z.strictObject({
   description: z.optional(boundedPrompt('Interaction question descriptions')),
   initialValue: z.optional(boundedPrompt('Interaction question initial values')),
   type: z.literal('text'),
+  isSecret: z.optional(z.boolean()),
   required: z.optional(z.boolean()),
   allowNote: z.optional(z.boolean()),
 }));
@@ -321,6 +325,7 @@ const authorChoiceQuestionFields = () => ({
   required: z.optional(z.boolean()),
   allowCustom: z.optional(z.boolean()),
   allowNote: z.optional(z.boolean()),
+  isSecret: z.optional(z.boolean()),
   choices: z.array(InteractionTransientAuthorChoiceV1Schema).check(z.minLength(1), z.maxLength(MAX_INTERACTION_TRANSIENT_CHOICES_V1)),
 });
 const AuthorChoiceQuestionV1Schema = lazyZodSchema(() => z.strictObject({

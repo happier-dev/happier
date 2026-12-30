@@ -1,4 +1,4 @@
-import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
@@ -87,7 +87,7 @@ import type { AskVoiceApproval } from '@/voice/visual/voiceWaitingRequest';
 import { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getVoiceContextFormatterPrefs, selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
-import { formatUserActionRequest } from '@/voice/context/contextFormatters';
+import { ANSWER_USER_ACTION_IN_APP, formatUserActionRequest } from '@/voice/context/contextFormatters';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { t } from '@/text';
 
@@ -1155,6 +1155,14 @@ export function createVoiceToolHandlers(
         details: { nextStep: `${notAnswered} Wait for the person to give their answer.` } });
     }
     const requestRecord = resolvePendingRequestRecord(sessionId, readSession(), 'user_action', requestId, address);
+    const disposition = data.disposition === 'pass_up' ? data.disposition : undefined;
+    const questions = requestRecord ? buildAgentRequestSemanticSummary({
+      kind: 'user_action', toolName: requestRecord.tool, toolInput: requestRecord.arguments,
+    }).questions : [];
+    if (!disposition && hasSecretAgentRequestQuestion(questions)) {
+      return jsonError('action_interactive_review_required', 'action_interactive_review_required', { sessionId, requestId,
+        details: { nextStep: ANSWER_USER_ACTION_IN_APP } });
+    }
     const requestKey = requestRecord ? questionKey(sessionId, requestRecord) : null;
     const answers = Array.isArray(data.answers)
       ? data.answers
@@ -1175,13 +1183,9 @@ export function createVoiceToolHandlers(
           .filter((entry) => entry.values.length > 0 || entry.freeText !== undefined || entry.note !== undefined)
       : [];
     const decision = typeof data.decision === 'string' ? data.decision : null;
-    const disposition = data.disposition === 'pass_up' ? data.disposition : undefined;
     const reason = typeof data.reason === 'string' ? data.reason.trim() : '';
     const hasUpdatedPermissions = Object.prototype.hasOwnProperty.call(data, 'updatedPermissions');
     if (answers.length === 1 && !answers[0]!.question) {
-      const questions = requestRecord ? buildAgentRequestSemanticSummary({
-        kind: 'user_action', toolName: requestRecord.tool, toolInput: requestRecord.arguments,
-      }).questions : [];
       const soleQuestion = questions.length === 1 ? questions[0]?.question : undefined;
       if (!soleQuestion) return jsonError('invalid_parameters', 'invalid_parameters', { sessionId, requestId,
         details: { nextStep: `${notAnswered} Specify which question the person answered.` } });
@@ -1217,8 +1221,7 @@ export function createVoiceToolHandlers(
       {
         sessionId,
         requestId,
-        ...pendingRequestOccurrenceFacts(requestRecord),
-        ...(disposition ? { disposition } : {}),
+        ...(disposition ? { disposition } : pendingRequestOccurrenceFacts(requestRecord)),
         ...(answersPayload ? { answers: answersPayload } : {}),
         ...(decisionPayload ? { decision: decisionPayload } : {}),
         ...(reason ? { reason } : {}),

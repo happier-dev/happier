@@ -45,7 +45,7 @@ import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/syn
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { readControllerConnectedAccountReadiness } from '@/sync/ops/connectedAccounts/readControllerConnectedAccountReadiness';
 import { readAgentSessionCompactionAvailability, readAgentSessionRollbackModes } from '@/agents/backendCatalog/currentAgentCapabilities';
-import { listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
+import { findSessionStatusPendingRequestIndex, listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
 import { readPendingRequestFactsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
 type SessionStatusGet = NonNullable<ActionExecutorDeps['sessionStatusGet']>;
@@ -53,7 +53,7 @@ type SessionStatusGet = NonNullable<ActionExecutorDeps['sessionStatusGet']>;
 /** Shared Session Status operation for the Action and an already scoped picker read. */
 export async function readUiSessionStatus(
   account: LazyActionAccountContext | null | undefined,
-  { sessionId, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal }: Parameters<SessionStatusGet>[0],
+  { sessionId, pendingRequest, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal }: Parameters<SessionStatusGet>[0],
   options?: Readonly<{
     refreshReadiness?: boolean;
     readAdmittedInventory?: boolean;
@@ -96,6 +96,8 @@ export async function readUiSessionStatus(
     const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata);
     const pending = listPendingRequests(readPendingRequestFactsFromSession(session), []);
     const pendingRequests = projectSessionStatusPendingRequestsV1(pending);
+    const triggeringPendingRequest = pendingRequest
+      ? pendingRequests[findSessionStatusPendingRequestIndex(pending, pendingRequest)] : undefined;
     const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, Date.now());
     const capabilityQuery = { agentId: resolveAgentIdFromSessionMetadata(metadata), metadata };
     const rollbackModes = readAgentSessionRollbackModes(capabilityQuery);
@@ -104,6 +106,7 @@ export async function readUiSessionStatus(
       ...(rollbackModes ? { rollbackModes } : {}),
       ...(observedControls ? { observedControls } : {}),
       pendingRequests,
+      ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}),
       agentState: session.agentState ? { controlledByUser: session.agentState.controlledByUser === true, pendingRequestsCount: pending.length } : null,
       ...(agentTarget ? { agentTarget } : {}),
       ...workspaceContext };

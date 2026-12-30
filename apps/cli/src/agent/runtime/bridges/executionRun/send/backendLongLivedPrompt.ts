@@ -27,7 +27,7 @@ import {
   createStandaloneExecutionRunPermissionStore,
   type ExecutionRunPermissionRequestStore,
 } from '../executionRunPermissionResponseTarget';
-import type { AgentStateResponseTargetDispatch } from '@/agent/permissions/agentStateRequestStore';
+import type { AgentStateResponseTargetHandler } from '@/agent/permissions/agentStateRequestStore';
 import { resolveExecutionRunIntentProfile, resolveExecutionRunIntentProfileFromCatalog, type ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
@@ -81,7 +81,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   sendAcp: ExecutionRunTranscriptPublisher;
   parentProvider: ACPProvider;
   permissionRequestStore?: ExecutionRunPermissionRequestStore;
-  handlePermissionResponseTarget?: (dispatch: AgentStateResponseTargetDispatch) => Promise<boolean>;
+  handlePermissionResponseTarget?: AgentStateResponseTargetHandler;
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean; resumed?: boolean }>) => Promise<void>;
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   profileCatalog?: ExecutionRunProfileContributionCatalog;

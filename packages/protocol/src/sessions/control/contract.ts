@@ -712,6 +712,10 @@ export const SessionStatusPendingRequestSelectorV1Schema = lazyZodSchema(() => z
 }));
 export type SessionStatusPendingRequestSelectorV1 = z.infer<typeof SessionStatusPendingRequestSelectorV1Schema>;
 
+/** A host can also look up a question from a card that predates Turn identity. */
+export type SessionStatusPendingRequestLookup = Readonly<Omit<SessionStatusPendingRequestSelectorV1, 'turnId'>
+  & Partial<Pick<SessionStatusPendingRequestSelectorV1, 'turnId'>>>;
+
 export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,
   observedControls: z.optional(SessionObservedControlsV1Schema),

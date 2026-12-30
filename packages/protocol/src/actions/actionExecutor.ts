@@ -6028,7 +6028,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (refusal) return refusal;
     }
     // The one approval builder: an approval request, the native confirmation, and a review this host carries back.
-    const prepareCurrentApproval = (forCarriedReview = false) => prepareApprovalRequest({
+    const prepareCurrentApproval = (forCarriedReview = false, forLiveConfirmation = false) => prepareApprovalRequest({
       deps,
       actionId,
       input: admittedInput,
@@ -6037,6 +6037,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       context: ctx,
       ...(childrenApprovalPreview === undefined ? {} : { hostReviewedContent: childrenApprovalPreview }),
       forCarriedReview,
+      forLiveConfirmation,
       ...(forCarriedReview && actionId === ACTION_INVOKE_ACTION_ID_V1 ? { carriedContributedSecretInputPaths: secretInputPaths } : {}),
       ...(deploymentReview === undefined ? {} : { deploymentReview }),
       ...(preparedPluginInstallReview ? { preparedPluginInstallReview } : {}),
@@ -6285,7 +6286,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(legacyMetadataLabel ? { legacyMetadataLabel } : {}),
           }, async () => {
             if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-            const initialReview = await prepareCurrentApproval();
+            const forLiveConfirmation = ctx.surface === 'ui' && resolveHostStampedAuthority(ctx) === 'present_user';
+            const initialReview = await prepareCurrentApproval(false, forLiveConfirmation);
             if (!initialReview) {
               const errorCode = ctx.signal?.aborted ? 'cancelled' : 'approval_context_unavailable';
               return classifyExecutionRunStartPreDispatchFailure(actionId, { ok: false, errorCode, error: errorCode });
@@ -6321,7 +6323,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
             // Review projections omit live-only operands. Keep execution on
             // the admitted invocation, just as blocking approvals do.
-            const executionInput = spec.approvalInputCustody === 'live_only' ? admittedInput
+            const executionInput = spec.approvalInputCustody === 'live_only' || policyReview.liveQuestionAnswer ? admittedInput
               : policyReview.confirmedSetupInput ?? confirmationInput;
             const erasureConsent = actionId === ACCOUNT_DELETE_ACTION_ID_V1
               ? readConfirmedAccountErasureConsentV1(policyReview.preview) : undefined;

@@ -116,6 +116,7 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
     structuredAnswersV1?: unknown;
     answerDetails?: unknown;
     answers?: unknown;
+    secretAnsweredQuestionIds?: readonly string[];
     mcpTool?: unknown;
     nativeChoices?: ReducerStoredPermission['nativeChoices'];
     nativeChoiceAvailability?: ReducerStoredPermission['nativeChoiceAvailability'];
@@ -158,7 +159,11 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
         ...(decisionActor ? { decisionActor } : {}),
         ...(answeredBy?.success ? { answeredBy: answeredBy.data } : {}),
         ...(completed.status === 'approved' && answers != null ? {
-            questionAnswer: { answers, ...(completed.answerDetails === undefined ? {} : { answerDetails: completed.answerDetails }) },
+            questionAnswer: {
+                answers,
+                ...(completed.answerDetails === undefined ? {} : { answerDetails: completed.answerDetails }),
+                ...(completed.secretAnsweredQuestionIds?.length ? { secretAnsweredQuestionIds: completed.secretAnsweredQuestionIds } : {}),
+            },
         } : {}),
     };
 }

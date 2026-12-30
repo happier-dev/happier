@@ -22721,6 +22721,7 @@ const voiceReadinessTranslations = { pl: defineVoiceReadinessTranslation({
     permissionCommandStopped: "Polecenie zostało zatrzymane. Co chcesz zrobić zamiast tego?",
     userActionAnnouncement: ({ question }) => `Sesja kodowania potrzebuje Twojej odpowiedzi. ${question}`,
     userActionFallback: 'Sesja kodowania potrzebuje Twojej odpowiedzi. Odpowiedz na pytanie, abym mógł kontynuować.',
+    userActionPrivate: 'To pytanie dotyczy czegoś prywatnego. Odpowiedz na nie w Happier.',
     requestedTool: 'żądane narzędzie',
     provider_unselected: 'Wybierz dostawcę obsługi głosowej.',
     contribution_unavailable: 'Ten dostawca obsługi głosowej nie jest już dostępny.',

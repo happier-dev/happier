@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 
-import { formatPermissionRequest, summarizeAgentRequestForVoiceHuman } from './contextFormatters';
+import { formatPermissionRequest, formatUserActionRequest, summarizeAgentRequestForVoiceHuman } from './contextFormatters';
 import { getVoiceContextFormatterPrefs } from './voiceContextPrefs';
 
 const SHARE_ALL = {
@@ -30,6 +30,20 @@ describe('formatPermissionRequest privacy', () => {
     expect(permission).toContain('La sesión de código necesita permiso');
     expect(question).toContain('La sesión de código necesita tu respuesta');
     expect(question).toContain('Keep this exact authored question?');
+  });
+  it('directs marked questions to the App in both Voice context and the spoken announcement', async () => {
+    const input = { questions: [{ id: 'marked', question: 'Enter the access phrase?', isSecret: true }] };
+    for (const presentation of ['ask', 'answer_current_turn'] as const) {
+      const context = formatUserActionRequest('session', 'ask', 'AskUserQuestion', input, SHARE_ALL, presentation);
+      expect(context).toMatch(/answer.*in the app/i);
+      expect(context).not.toContain('answerUserActionRequest');
+    }
+    const spoken = summarizeAgentRequestForVoiceHuman('user_action', 'ask', 'AskUserQuestion', input, SHARE_ALL);
+    expect(spoken).toMatch(/answer it in Happier/i);
+    expect(spoken).not.toContain('Enter the access phrase?');
+    await preloadTranslationsForSettings('es');
+    setPreferredLanguageFromSettings('es');
+    expect(summarizeAgentRequestForVoiceHuman('user_action', 'ask', 'AskUserQuestion', input, SHARE_ALL)).toMatch(/Respóndela en Happier/);
   });
   it('reads an Agent\'s words as its words, never as the operation', () => {
     const spoken = (tool: string, args: unknown) => summarizeAgentRequestForVoiceHuman('permission', 'req_words', tool, args, SHARE_ALL);

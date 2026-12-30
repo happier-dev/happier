@@ -19,6 +19,7 @@ export type VoiceReadinessCopy = {
   permissionAccessFile: (params: { path: string }) => string;
   userActionAnnouncement: (params: { question: string }) => string;
   userActionFallback: string;
+  userActionPrivate: string;
   requestedTool: string;
   provider_unselected: string;
   contribution_unavailable: string;
@@ -126,6 +127,7 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
     permissionCommandStopped: "I stopped the command. What would you like to do instead?",
     userActionAnnouncement: ({ question }) => `The coding session needs your input. ${question}`,
     userActionFallback: 'The coding session needs your input. Answer the question so I can continue.',
+    userActionPrivate: 'This question asks for something private. Please answer it in Happier.',
     requestedTool: 'the requested tool',
     provider_unselected: 'Choose a Voice provider.',
     contribution_unavailable: 'This Voice provider is no longer available.',

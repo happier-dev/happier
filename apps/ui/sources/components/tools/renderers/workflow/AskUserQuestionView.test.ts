@@ -2404,6 +2404,61 @@ describe('AskUserQuestionView', () => {
         expect(screen.getTextContent()).toContain('unsent original');
     });
 
+    it('keeps only ordinary draft text on a replacement while confirmation is open', async () => {
+        const tool = makeTool({ input: toStructuredQuestionPermissionInput({ questions: [
+            { id: 'public', prompt: 'Public answer?', type: 'text', required: true },
+            { id: 'private', prompt: 'Private answer?', type: 'text', required: true, isSecret: true },
+        ] }) });
+        const form = makeToolViewProps(tool, { sessionId: 's1' });
+        activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'old-turn' };
+        let replace: React.Dispatch<React.SetStateAction<boolean>> = () => {};
+        function ReplaceableQuestion() {
+            const [replaced, setReplaced] = React.useState(false);
+            replace = setReplaced;
+            return React.createElement(AskUserQuestionView, replaced ? { ...form, tool: { ...form.tool } } : form);
+        }
+        const approval = createDeferred<void>();
+        sessionAllowWithAnswers.mockImplementationOnce(() => approval.promise);
+        const screen = await renderScreen(React.createElement(ReplaceableQuestion));
+        await act(async () => {
+            changeTextTestInstance(screen.findByTestId('ask-user-question.freeform:0'), 'ordinary draft', 'ordinary field');
+            changeTextTestInstance(screen.findByTestId('ask-user-question.freeform:1'), 'private draft', 'marked field');
+        });
+        expect(screen.findByTestId('ask-user-question.freeform:1').props.secureTextEntry).toBe(true);
+        await act(async () => { screen.findByTestId('ask-user-question.submit').props.onPress(); });
+        try {
+            expect(sessionAllowWithAnswers).toHaveBeenCalledWith(expect.objectContaining({
+                answers: { public: ['ordinary draft'], private: ['private draft'] },
+            }));
+            activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'new-turn' };
+            await act(async () => { replace(true); });
+            expect(screen.getTextContent()).toContain('ordinary draft');
+            expect(screen.getTextContent()).not.toContain('private draft');
+        } finally {
+            await act(async () => { approval.resolve(); });
+        }
+    });
+
+    it('says that a private answer was given on this device and after reopening, and only then', async () => {
+        const input = toStructuredQuestionPermissionInput({ questions: [
+            { id: 'private', prompt: 'Private answer?', type: 'text', required: true, isSecret: true },
+        ] });
+        activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action' };
+        const asked = await renderScreen(React.createElement(AskUserQuestionView, makeToolViewProps(makeTool({ input }), { sessionId: 's1' })));
+        const field = asked.findByTestId('ask-user-question.freeform:0');
+        expect(field.props.placeholder).toBe('tools.askUserQuestion.secretPlaceholder');
+        await act(async () => { changeTextTestInstance(field, 'private words', 'marked field'); });
+        await act(async () => { asked.findByTestId('ask-user-question.submit').props.onPress(); });
+        expect(asked.getTextContent()).toContain('tools.askUserQuestion.secretGiven');
+        expect(asked.getTextContent()).not.toContain('private words');
+
+        const reopened = async (questionAnswer: object) => (await renderScreen(React.createElement(AskUserQuestionView, makeToolViewProps(makeTool({
+            input, state: 'completed', permission: { id: 'toolu_1', status: 'approved', questionAnswer },
+        } as Parameters<typeof makeTool>[0]), { sessionId: 's1' })))).getTextContent();
+        expect(await reopened({ answers: {}, secretAnsweredQuestionIds: ['private'] })).toContain('tools.askUserQuestion.secretGiven');
+        expect(await reopened({ answers: {} })).not.toContain('tools.askUserQuestion.secretGiven');
+    });
+
     it('withdraws a mounted prompt card if the question is replaced in the same turn before the card refreshes', async () => {
         const { UserActionPromptCard } = await import('@/components/tools/shell/userActions/UserActionPromptCard');
         const request = { id: 'toolu_1', tool: 'AskUserQuestion', kind: 'user_action' as const,

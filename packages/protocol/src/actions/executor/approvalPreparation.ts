@@ -1,3 +1,5 @@
+import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
+import { toStructuredQuestionPermissionInput } from '../../plugins/interactions/transientV1.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
 import type { TeamArtifactCustodyReviewV1 } from '../../artifacts/artifactOwnerV1.js';
@@ -6,12 +8,12 @@ import { PetImportInputV1Schema } from '../../pets/importActionV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPreparedOperation, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from './types.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
-import { SessionStatusResultSchema } from '../../sessions/control/contract.js';
+import { SessionStatusActionResultV1Schema } from '../../sessions/control/contract.js';
 import { readSessionRollbackModeRefusal, SessionRollbackModeSchema, SessionRollbackModesSchema } from '../../sessions/rollback.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from './sessionScope.js';
 import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { type ApprovalRequestV1 } from '../../approvals/approvalRequestV1.js';
-import { getActionSpec, type ActionSpec } from '../actionSpecs.js';
+import { ExecutionRunPermissionRespondInputSchema, getActionSpec, type ActionSpec } from '../actionSpecs.js';
 import { readTriggeredSessionAttentionCreatedAt } from '../actionApprovalPolicy.js';
 import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
   type PluginSessionHookInstallProposalInputV1 } from '../../sessions/external/hookManagementV1.js';
@@ -34,7 +36,7 @@ import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
 import { ComputerSelectedTargetResponseV1Schema, type ComputerApprovalDisplayV1 } from '../../computer/v1.js';
-import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
   DeploymentEnvironmentCreationReviewV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentPromoteInputV1Schema,
@@ -81,7 +83,7 @@ import { prepareScmApproval, type ScmApprovalRepository } from '../specs/scmAppr
 import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
 import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
 import { CREW_GET_ACTION_ID_V1, CREW_UPDATE_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
-import { buildAgentRequestSemanticSummary } from '../../activity/agentRequestSummary.js';
+import { buildAgentRequestSemanticSummary, resolveAgentQuestionAnswerId } from '../../activity/agentRequestSummary.js';
 import { CrewActionInputSchemasV1, CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
 import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js';
 import { readCrewRowChangesV1 } from '../../sessions/crews/prepareCrewUpdateV1.js';
@@ -444,13 +446,14 @@ export async function prepareApprovalRequest(params: Readonly<{
   hostReviewedChildren?: HostReviewedChildrenPlanV1;
   hostReviewedContent?: JsonValue;
   forCarriedReview?: boolean;
+  forLiveConfirmation?: boolean;
   carriedContributedSecretInputPaths?: readonly string[];
   handoffTargetReplacementApproval?: NonNullable<ActionExecutorContext['handoffTargetReplacementApproval']>;
   sessionCreationDirectoryApproval?: NonNullable<ActionExecutorContext['sessionCreationDirectoryApproval']>;
   /** Already read by the caller; null when the step strands nothing. */
   teamArtifactCustody?: TeamArtifactCustodyReviewV1 | null;
   executeCanonicalAction?: ExecutePreparationAction;
-}>): Promise<Readonly<{ actionArgs: unknown; preview: unknown; confirmedSetupInput?: ProjectPrepareInputV1 }> | ActionExecuteResult | null> {
+}>): Promise<Readonly<{ actionArgs: unknown; preview: unknown; confirmedSetupInput?: ProjectPrepareInputV1; liveQuestionAnswer?: true }> | ActionExecuteResult | null> {
   const spec = getActionSpec(params.actionId);
   const scm = await prepareScmApproval({ deps: params.deps, spec, input: params.input, context: params.context });
   if (scm && 'ok' in scm) return scm;
@@ -758,23 +761,34 @@ export async function prepareApprovalRequest(params: Readonly<{
   const summaryInput = libraryItem ? { ...readRecord(params.input), fragment: { name: libraryItem.name } } : params.input;
   const nativePermissionAnswer = params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1
     && readRecord(params.input).nativeChoice !== undefined;
-  const questionAnswer = params.actionId === 'session.user_action.answer' && readRecord(params.input).answers !== undefined;
+  const answerInput = readRecord(params.input);
+  const questionAnswers = params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && Array.isArray(answerInput.answers)
+    ? answerInput.answers as readonly unknown[] : undefined;
+  const runResponse = params.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
+    ? ExecutionRunPermissionRespondInputSchema.safeParse(params.input) : undefined;
+  const runAnswer = runResponse?.success && 'answers' in runResponse.data ? runResponse.data : undefined;
+  const pendingRequest = questionAnswers && typeof answerInput.requestId === 'string' && typeof answerInput.requestCreatedAt === 'number'
+    ? { requestId: answerInput.requestId, requestCreatedAt: answerInput.requestCreatedAt,
+        ...(typeof answerInput.turnId === 'string' ? { turnId: answerInput.turnId } : {}) }
+    : undefined;
   let sessionPermissionRequest: Record<string, unknown> | null = null;
-  let sessionQuestions: Record<string, unknown> | null = null;
-  if ((nativePermissionAnswer || questionAnswer) && params.deps.sessionStatusGet) {
+  let questions: ReturnType<typeof buildAgentRequestSemanticSummary>['questions'] = [];
+  if ((nativePermissionAnswer || questionAnswers) && params.deps.sessionStatusGet) {
     const sessionId = resolveSessionIdFromInput(params.input, params.context);
     if (sessionId) {
       try {
         const serverId = resolveServerIdForSession(params.deps, params.context, sessionId);
-        const status = SessionStatusResultSchema.safeParse(await params.deps.sessionStatusGet({ sessionId,
+        const status = SessionStatusActionResultV1Schema.safeParse(await params.deps.sessionStatusGet({ sessionId,
+          ...(pendingRequest ? { pendingRequest } : {}),
           context: params.context, ...(serverId ? { serverId } : {}), ...(params.context.signal ? { signal: params.context.signal } : {}) }));
-        const request = status.success && status.data.session.id === sessionId
-          ? status.data.pendingRequests?.find(request => request.kind === (questionAnswer ? 'user_action' : 'permission')
-            && request.requestId === readRecord(params.input).requestId) : undefined;
-        if (request && questionAnswer) sessionQuestions = { questions: buildAgentRequestSemanticSummary({
-          kind: 'user_action', toolName: request.tool, toolInput: request.arguments }).questions
-          .map(({ answerKey, question, choices }) => ({ answerKey, question,
-            choices: choices.map(({ value, label }) => ({ value, label })) })) };
+        const candidates = status.success && status.data.ok !== false && status.data.session.id === sessionId
+          ? pendingRequest ? [status.data.triggeringPendingRequest] : status.data.pendingRequests : undefined;
+        const request = candidates?.find(request => request?.kind === (questionAnswers ? 'user_action' : 'permission')
+          && request.requestId === answerInput.requestId
+          && (!questionAnswers || answerInput.turnId === undefined || request.turnId === undefined || request.turnId === answerInput.turnId));
+        if (request && questionAnswers) {
+          questions = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: request.tool, toolInput: request.arguments }).questions;
+        }
         if (request?.nativeChoices) sessionPermissionRequest = { sessionId, requestId: request.requestId,
           ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
           nativeChoices: { ...request.nativeChoices,
@@ -782,6 +796,69 @@ export async function prepareApprovalRequest(params: Readonly<{
       } catch {
         // Unavailable display context uses the presenter's existing unavailable result.
         params.context.signal?.throwIfAborted();
+      }
+    }
+  }
+  if (runAnswer && params.executeCanonicalAction) {
+    const current = await params.executeCanonicalAction(EXECUTION_RUN_GET_ACTION_ID_V1, {
+      sessionId: null, runId: runAnswer.runId, includeStructured: true, includeLatestToolResult: false,
+    });
+    params.context.signal?.throwIfAborted();
+    const status = current.ok ? ExecutionRunGetResponseSchema.safeParse(current.result) : undefined;
+    if (status?.success && status.data.run.runId === runAnswer.runId
+      && status.data.run.attention?.requests?.some(request => request.requestId === runAnswer.requestId)) {
+      const offer = status.data.questionOffers?.find(request => request.requestId === runAnswer.requestId);
+      if (offer) {
+        questions = buildAgentRequestSemanticSummary({
+          kind: 'user_action', toolName: 'AskUserQuestion', toolInput: toStructuredQuestionPermissionInput(offer),
+        }).questions;
+      }
+    }
+  }
+  const sessionQuestions = questions.length ? { questions: questions.map(({ answerKey, question, choices, isSecret }) => ({
+    answerKey, question, choices: isSecret ? [] : choices.map(({ value, label }) => ({ value, label })), ...(isSecret ? { isSecret } : {}),
+  })) } : null;
+  if (questionAnswers || runAnswer) {
+    const marked = new Set(questions.filter(question => question.isSecret).map(question => question.answerKey));
+    if (!sessionQuestions || (marked.size === 0 && params.context.liveQuestionAnswer)) {
+      return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+    }
+    if (marked.size > 0) {
+      const identities = questions.map(({ answerKey, question }) => ({ id: answerKey, prompt: question }));
+      const knownIds = new Set(identities.map(({ id }) => id));
+      const resolveMarkedId = (name: string) => {
+        const id = resolveAgentQuestionAnswerId(identities, name);
+        return marked.has(id) || !knownIds.has(id) ? id : undefined;
+      };
+      let actionArgs: Record<string, unknown> | undefined;
+      if (questionAnswers) {
+        const presentedAnswers = questionAnswers.map(answer => {
+          const { question } = readRecord(answer);
+          const id = typeof question === 'string' ? resolveMarkedId(question) : undefined;
+          return id === undefined ? answer : { question: id, values: ['—'] };
+        });
+        if (presentedAnswers.some((answer, index) => answer !== questionAnswers[index])) {
+          actionArgs = { ...answerInput, answers: presentedAnswers };
+        }
+      } else if (runAnswer) {
+        const details = Object.entries(runAnswer.answerDetails ?? {});
+        const names = new Set([...Object.keys(runAnswer.answers), ...details.map(([name]) => name)]);
+        const masked = new Set([...names].filter(name => resolveMarkedId(name) !== undefined));
+        if (masked.size > 0) {
+          actionArgs = { ...runAnswer,
+            answers: Object.fromEntries([...names].map(name => [name, masked.has(name) ? ['—'] : runAnswer.answers[name] ?? []])),
+            ...(runAnswer.answerDetails === undefined ? {} : {
+              answerDetails: Object.fromEntries(details.filter(([name]) => !masked.has(name))),
+            }),
+          };
+        }
+      }
+      if (actionArgs) {
+        if (!params.forLiveConfirmation) {
+          return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' };
+        }
+        return { actionArgs, liveQuestionAnswer: true, preview: { actionId: params.actionId, actionArgs,
+          summary: buildApprovalPreviewSummary(spec, actionArgs), sessionQuestions } };
       }
     }
   }
@@ -941,7 +1018,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...(teamCredentialSources.length ? { teamCredentialSources } : {}),
     // The host's scoped read owns these labels; custom previews cannot replace them.
     ...(nativePermissionAnswer ? { sessionPermissionRequest } : {}),
-    ...(questionAnswer ? { sessionQuestions } : {}),
+    ...(questionAnswers ? { sessionQuestions } : {}),
     ...(widgetLibraryName ? { widgetLibraryName } : {}),
     ...(computerApprovalDisplay ? { computerApprovalDisplay } : {}),
     ...(widgetPresentation ? { widgetPresentation } : {}),

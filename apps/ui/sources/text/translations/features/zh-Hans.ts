@@ -22569,6 +22569,7 @@ const voiceReadinessTranslations = { 'zh-Hans': defineVoiceReadinessTranslation(
     permissionCommandStopped: "我已停止该命令。你想改做什么？",
     userActionAnnouncement: ({ question }) => `编码会话需要你的回答。${question}`,
     userActionFallback: '编码会话需要你的回答。请回答问题，以便我继续。',
+    userActionPrivate: '这个问题需要私密信息。请在 Happier 中回答。',
     requestedTool: '请求的工具',
     provider_unselected: '请选择语音提供商。',
     contribution_unavailable: '此语音提供商已不可用。',

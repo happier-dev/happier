@@ -50,6 +50,7 @@ export async function sendQuestionAnswer(input: Readonly<{
     request: QuestionFormRequest;
     payload: ReturnType<typeof buildQuestionFormAnswers>;
     requestKey: string;
+    liveQuestionAnswer?: true;
     onAccepted: () => void;
     reportFailure?: (error: unknown) => void;
 }>): Promise<GroupedQuestionResult> {
@@ -59,6 +60,7 @@ export async function sendQuestionAnswer(input: Readonly<{
         outcome = await input.answer({
             id: request.id,
             answers: payload.answers,
+            ...(input.liveQuestionAnswer ? { liveQuestionAnswer: true } : {}),
             ...(request.turnId ? { turnId: request.turnId } : {}),
             ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
             ...(Object.keys(payload.answerDetails).length > 0 ? { answerDetails: payload.answerDetails } : {}),

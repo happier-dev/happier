@@ -48,7 +48,7 @@ import { writeSessionApprovalReviewerOverrideV1 } from '@happier-dev/protocol/se
 import { recordReviewCommentReads } from '@/sync/domains/reviews/comments/reviewRunComments';
 import type { ReviewCommentListResponseV1, ReviewCommentGetResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { SessionArchiveActionInputV1Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionArchiveActionInputV1Schema, SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { isSessionArchiveOperationCurrent, resolveSessionArchiveAddress, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import { isTransientConnectivityError, readServerUnreachableFetchCode, readServerUnreachableModuleLoadCode, SERVER_UNREACHABLE_ERROR_CODE, ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
@@ -82,6 +82,7 @@ import { isPluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/
 import { readFoundSkillBundle } from '@/sync/domains/transfers/runtime/transferRuntime/families/foundSkillTransfers';
 import { SKILL_MACHINE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { createUiProjectContextAction } from './projectContextAction';
+import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readUiSessionStatus } from './sessionStatusAction';
 import { createUiSessionHandoffRecoveryActionDeps } from './sessionHandoffRecoveryActionDeps';
 import { createUiPetChooseAction } from './petChooseAction';
@@ -2597,6 +2598,31 @@ function deferActionPort<T>(create: () => T): () => T {
           && isRetainableNativeAnswer(request.actionId, request.input)
           && await readHomeSupportsRetainedSessionAnswers(account.serverId, request.context.signal)) {
           account.assertCurrent();
+          if (request.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && isRecord(request.input)) {
+            const { requestId, requestCreatedAt, turnId } = request.input;
+            const sessionId = targetSessionId ?? resolveSessionIdFromInput(request.input, request.context);
+            if (!sessionId || typeof requestId !== 'string' || typeof turnId !== 'string') return null;
+            const occurrence = typeof requestCreatedAt === 'number' ? { requestId, requestCreatedAt, turnId } : undefined;
+            let pending;
+            try {
+              const status = SessionStatusActionResultV1Schema.safeParse(await readUiSessionStatus(account, {
+                sessionId, serverId: account.serverId, signal: request.context.signal, context: request.context,
+                ...(occurrence ? { pendingRequest: occurrence } : {}),
+              }, { includeTurns: false }));
+              pending = status.success && status.data.ok !== false
+                ? occurrence ? status.data.triggeringPendingRequest : status.data.pendingRequests?.find(item =>
+                  item.requestId === requestId && (item.turnId === undefined || item.turnId === turnId))
+                : undefined;
+            } catch {
+              request.context.signal?.throwIfAborted();
+              account.assertCurrent();
+            }
+            if (pending?.kind !== 'user_action') return null;
+            const { questions } = buildAgentRequestSemanticSummary({
+              kind: 'user_action', toolName: pending.tool, toolInput: pending.arguments,
+            });
+            if (questions.length === 0 || hasSecretAgentRequestQuestion(questions)) return null;
+          }
           return { children: [], prepareExecutionContext: async (context) => {
             const deliveryContext: NativeAnswerDeliveryContext = { [nativeAnswerDelivery]: 'retained' };
             return { ...context, ...deliveryContext };

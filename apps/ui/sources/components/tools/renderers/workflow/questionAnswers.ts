@@ -13,7 +13,7 @@ export function resolveFreeformAnswer(
         ? (freeformAnswers.get(questionIndex) ?? '')
         : (question.freeform?.initialValue ?? '');
     return {
-        value: question.freeform?.whitespace === 'preserve' ? rawValue : rawValue.trim(),
+        value: question.isSecret || question.freeform?.whitespace === 'preserve' ? rawValue : rawValue.trim(),
         present: hasEditedValue || question.freeform?.initialValue !== undefined,
     };
 }

@@ -746,7 +746,7 @@ export function redactVoiceToolResultForProvider(
   }
   if (prefs?.shareRecentMessages !== true) value = withholdSessionText(actionId, value);
   if (actionId === SESSION_STATUS_GET_ACTION_ID_V1 && prefs?.sharePermissionRequests !== true && resultRecord.ok !== false) {
-    const { pendingRequests: _pendingRequests, ...status } = readResultRecord(value);
+    const { pendingRequests: _pendingRequests, triggeringPendingRequest: _triggeringPendingRequest, ...status } = readResultRecord(value);
     value = status;
     if (status.agentState != null) {
       const { pendingRequestsCount: _pendingRequestsCount, ...agentState } = readResultRecord(status.agentState);

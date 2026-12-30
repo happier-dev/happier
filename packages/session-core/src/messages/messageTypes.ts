@@ -64,7 +64,11 @@ export type ToolCall = {
         /** Answer disposition stamped by the question owner, not the worker's requester. */
         answeredBy?: SessionQuestionHandlerV1;
         /** Answer content from the completed request, independent of the provider's tool result. */
-        questionAnswer?: Readonly<{ answers: unknown; answerDetails?: unknown }>;
+        questionAnswer?: Readonly<{
+            answers: unknown;
+            answerDetails?: unknown;
+            secretAnsweredQuestionIds?: readonly string[];
+        }>;
         date?: number;
         /**
          * Provider-suggested permission updates that can be applied by the user when approving.

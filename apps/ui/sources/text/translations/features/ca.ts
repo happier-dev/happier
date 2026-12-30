@@ -22706,6 +22706,7 @@ const voiceReadinessTranslations = { ca: defineVoiceReadinessTranslation({
     permissionCommandStopped: "He aturat l’ordre. Què vols fer en lloc d’això?",
     userActionAnnouncement: ({ question }) => `La sessió de codi necessita la teva resposta. ${question}`,
     userActionFallback: 'La sessió de codi necessita la teva resposta. Respon la pregunta perquè pugui continuar.',
+    userActionPrivate: 'Aquesta pregunta demana una cosa privada. Respon-la a Happier.',
     requestedTool: 'l’eina sol·licitada',
     provider_unselected: 'Tria un proveïdor de veu.',
     contribution_unavailable: 'Aquest proveïdor de veu ja no està disponible.',

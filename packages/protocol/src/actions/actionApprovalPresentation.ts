@@ -1,5 +1,5 @@
 import { ManagedSessionPlacementV1Schema } from '../teams/managedSessionDefaultsV1.js';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1 } from './actionIds.js';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from './actionIds.js';
 import { MachineReachabilityConfigureResultV1Schema, readMachineReachabilityResultWarnings } from '../machines/reachability/actionsV1.js';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '../machines/reachability/actionIdsV1.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
@@ -227,6 +227,8 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
 export type ApprovalStructuredAnswer = Readonly<{
   question: string;
   values: readonly string[];
+  /** The values stand in for an answer the reviewer isn't shown. */
+  hidden?: true;
 }>;
 
 export type ApprovalUnrepresentableReason =
@@ -757,7 +759,8 @@ function describePluginInstallApprovalDisclosure(
 }
 
 const STRUCTURED_ANSWER_FIELD_PATH_BY_ACTION_ID: Readonly<Record<string, string>> = {
-  'session.user_action.answer': 'answers',
+  [SESSION_USER_ACTION_ANSWER_ACTION_ID_V1]: 'answers',
+  [EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1]: 'answers',
 };
 
 function visitSegments(
@@ -1250,7 +1253,7 @@ function readTeamSetupApprovalReference(path: string, value: unknown, input: unk
 }
 
 const ApprovalSessionQuestionsSchema = lazyZodSchema(() => z.object({ questions: z.array(z.object({
-  answerKey: z.string(), question: z.string(), choices: z.array(z.object({ value: z.string(), label: z.string() })) })) }));
+  answerKey: z.string(), question: z.string(), isSecret: z.optional(z.boolean()), choices: z.array(z.object({ value: z.string(), label: z.string() })) })) }));
 
 /** An assistant answers with the question's own ids; the person deciding reads the words the Session asked with. */
 function wordApprovalAnswers(answers: readonly ApprovalStructuredAnswer[], captured: unknown): readonly ApprovalStructuredAnswer[] {
@@ -1258,7 +1261,7 @@ function wordApprovalAnswers(answers: readonly ApprovalStructuredAnswer[], captu
   if (!parsed.success) return answers;
   return answers.map(answer => {
     const asked = parsed.data.questions.find(({ answerKey }) => answerKey === answer.question);
-    return asked ? { question: asked.question,
+    return asked ? { question: asked.question, ...(asked.isSecret ? { hidden: true as const } : {}),
       values: answer.values.map(value => asked.choices.find(choice => choice.value === value)?.label ?? value) } : answer;
   });
 }
@@ -1815,7 +1818,18 @@ export function describeApprovalActionFields(input: Readonly<{
     if (clearedHomePolicyFields.includes(field.path) || shouldHideApprovalField(field.path, paths)) continue;
     const values = getApprovalFieldValues(presentationInput, field.path);
     if (structuredAnswerPath !== undefined && field.path === structuredAnswerPath) {
-      const projection = projectApprovalStructuredAnswers(values);
+      let entries = values;
+      if (input.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && isRecord(presentationInput)
+        && isRecord(presentationInput.answers)) {
+        const { answers } = presentationInput;
+        const details = isRecord(presentationInput.answerDetails) ? presentationInput.answerDetails : {};
+        const names = new Set([...Object.keys(answers), ...Object.keys(details)]);
+        entries = [...names].map(question => {
+          const detail = details[question];
+          return { ...(isRecord(detail) ? detail : {}), question, values: answers[question] };
+        });
+      }
+      const projection = projectApprovalStructuredAnswers(entries);
       if (projection.kind === 'unrepresentable') {
         unrepresentable ??= { path: field.path, reason: projection.reason };
         rows.push({ kind: 'unrepresentable', path: field.path, title: field.title, reason: projection.reason });

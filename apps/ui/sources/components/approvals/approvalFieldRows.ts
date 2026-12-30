@@ -212,7 +212,8 @@ export function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null,
             body: t('approvals.unsafeDetailsBody'), testID: 'approvals.unrepresentable-details' };
     }
     if (row.kind === 'structuredAnswers') {
-        return { kind: 'answers', key: row.path, label: row.title, answers: row.answers.map(answer => ({ question: answer.question, values: answer.values })) };
+        return { kind: 'answers', key: row.path, label: row.title, answers: row.answers.map(answer => ({ question: answer.question,
+            values: answer.hidden ? [t('tools.askUserQuestion.answerHidden')] : answer.values })) };
     }
     const governance = actionId !== undefined && (actionId.startsWith('teams.') || actionId.startsWith('home.')
         || actionId.startsWith('machines.presets.') || actionId.startsWith('machines.pools.')

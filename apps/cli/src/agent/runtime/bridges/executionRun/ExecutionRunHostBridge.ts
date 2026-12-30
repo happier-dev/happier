@@ -234,7 +234,7 @@ import { readExecutionRunParentSessionPermissionResponseTarget } from '@/agent/e
 import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
-import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
+import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions, type LiveQuestionAnswer } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, markExecutionRunStartPreparationFailure } from './errors';
 import { readUnfinishedExecutionRunTurnResult } from './turnResult';
@@ -2250,8 +2250,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     const unregisterResponse = store.registerResponseTargetHandler('execution_run_host_bridge', (
       dispatch: AgentStateResponseTargetDispatch,
+      liveQuestionAnswer?: LiveQuestionAnswer,
     ) => {
-      return this.handleExecutionRunPermissionResponseTargetDispatch(dispatch);
+      return this.handleExecutionRunPermissionResponseTargetDispatch(dispatch, liveQuestionAnswer);
     }, { application: 'beforeCompletion' });
     const unregisterChanges = store.subscribeToRunRequestChanges?.(({ runId, controllerOccurrenceId }) => {
       const controller = this.controllers.get(runId);
@@ -2269,12 +2270,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async handleExecutionRunPermissionResponseTargetDispatch(
     dispatch: AgentStateResponseTargetDispatch,
+    liveQuestionAnswer?: LiveQuestionAnswer,
   ): Promise<boolean> {
     const responseTarget = readExecutionRunPermissionResponseTargetFromDispatch(dispatch);
     if (!responseTarget) return false;
     if (!this.isExactExecutionRunPermissionRequestIdentity(dispatch.requestId, responseTarget)) return false;
 
-    const response = readExecutionRunPermissionResponseFromDispatch(dispatch);
+    const response = readExecutionRunPermissionResponseFromDispatch(dispatch, liveQuestionAnswer);
     if (response === null) return false;
     const approved = typeof response === 'boolean' ? response
       : response.decision !== 'denied' && response.decision !== 'abort';
@@ -2307,7 +2309,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     turnId?: string,
   ): void {
     bindExecutionRunInputPermissionStore(controller, { localInputId, store, ...(turnId ? { turnId } : {}) },
-      dispatch => this.handleExecutionRunPermissionResponseTargetDispatch(dispatch));
+      (dispatch, liveQuestionAnswer) => this.handleExecutionRunPermissionResponseTargetDispatch(dispatch, liveQuestionAnswer));
   }
 
   private resolvePermissionRequestStore(): ExecutionRunPermissionRequestStore | null {
@@ -5062,8 +5064,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const turnInteraction = run.sessionId === null
       ? {
           permissionRequestStore: params.permissionRequestStore,
-          handlePermissionResponseTarget: (dispatch: AgentStateResponseTargetDispatch) => (
-            this.handleExecutionRunPermissionResponseTargetDispatch(dispatch)
+          handlePermissionResponseTarget: (dispatch: AgentStateResponseTargetDispatch, liveQuestionAnswer?: LiveQuestionAnswer) => (
+            this.handleExecutionRunPermissionResponseTargetDispatch(dispatch, liveQuestionAnswer)
           ),
         }
       : {};
@@ -6226,16 +6228,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return { ok: false, errorCode: 'permission_request_not_found', error: 'Permission request not found' };
     }
     const question = outstanding && isAgentStructuredQuestionRequest(outstanding) ? outstanding : null;
+    const normalized = 'answers' in params && question && !question.nativeChoices
+      ? normalizeStructuredQuestionPermissionAnswers({
+          toolName: question.toolName, toolInput: question.toolInput, questionV1: question.questionV1,
+          answers: params.answers, answerDetails: params.answerDetails,
+        })
+      : null;
     const answered = 'answers' in params
-      ? question && !question.nativeChoices
-        ? normalizeStructuredQuestionPermissionAnswers({
-            toolName: question.toolName, toolInput: question.toolInput, questionV1: question.questionV1,
-            answers: params.answers, answerDetails: params.answerDetails,
-          })
-        : params
+      ? question && !question.nativeChoices ? normalized : params
       : null;
     const answers = answered?.answers ?? null;
     const answerDetails = answered?.answerDetails;
+    const questionCompletion = normalized?.completion;
     if (question && !question.nativeChoices
       && ('answers' in params || ('approved' in params && params.approved)) && !answers) {
       return { ok: false, errorCode: 'execution_run_invalid_question_answer', error: 'Invalid structured question answer' };
@@ -6254,10 +6258,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       requestId: params.requestId,
       status: response.decision === 'abort' ? 'canceled' : response.decision === 'denied' ? 'denied' : 'approved',
       decision: response.decision,
-      extraCompletedFields: { ...response, ...(actor ? { permissionDecisionActorV1: actor } : {}) },
+      extraCompletedFields: { ...(questionCompletion?.secretAnsweredQuestionIds ? {} : response), ...(actor ? { permissionDecisionActorV1: actor } : {}) },
       ...(question ? { expectedQuestionOccurrence: question } : {}),
-      ...(answers ? { structuredAnswersV1: answers,
-        ...(answerDetails === undefined ? {} : { answerDetails }) } : {}),
+      ...(questionCompletion ?? (answers ? { structuredAnswersV1: answers,
+        ...(answerDetails === undefined ? {} : { answerDetails }) } : {})),
+      ...(questionCompletion?.secretAnsweredQuestionIds && answers ? {
+        liveQuestionAnswer: { answers, ...(answerDetails === undefined ? {} : { answerDetails }) },
+      } : {}),
     });
     this.emitPublicStateUpdated(runId);
     return completed

@@ -14,6 +14,7 @@ import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } 
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { SessionTurnLifecycleStatusV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnLifecycleStatusV1';
+import type { SessionStatusPendingRequestLookup } from '@happier-dev/protocol/sessions/control/contract';
 
 export type PendingRequestFacts = Readonly<{
     sessionId: string;
@@ -54,6 +55,18 @@ export type SessionPendingRequest = Readonly<{
     permissionSuggestions?: unknown;
     mcpTool?: ResolvedMcpToolIdentityV1;
 }>;
+
+export function findSessionStatusPendingRequestIndex(
+    requests: readonly SessionPendingRequest[],
+    selector: SessionStatusPendingRequestLookup,
+    kind?: AgentRequestKind,
+): number {
+    return requests.findIndex(request => request.id === selector.requestId
+        && (selector.turnId === undefined || request.turnId === selector.turnId
+            || (selector.requestCreatedAt === undefined && request.turnId == null))
+        && (selector.requestCreatedAt === undefined || request.createdAt === selector.requestCreatedAt)
+        && (kind === undefined || request.kind === kind));
+}
 
 /** Status projects opened pending content, including native operands before transcript publication. */
 export function projectSessionStatusPendingRequestsV1(

@@ -95,7 +95,7 @@ export type PermissionRequestCoordinatorCompletedRequest = Readonly<{
     extraCompletedFields?: Readonly<Record<string, unknown>> | null;
     /** Evaluated by the incumbent AgentState writer immediately before terminal persistence. */
     isCurrent?: () => boolean;
-}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse'>;
+}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse' | 'secretAnsweredQuestionIds' | 'liveQuestionAnswer'>;
 
 export type PermissionRequestCoordinatorCompletion<TResult> = Readonly<{
     result: TResult;
@@ -749,6 +749,7 @@ export class PermissionRequestCoordinator<TResult> {
                     return await retained.acknowledgement;
                 }
                 if (entry.cancelReason || (completion.completedRequest.isCurrent && !completion.completedRequest.isCurrent())) return false;
+                if (completion.completedRequest.secretAnsweredQuestionIds && entry.waiters.size === 0) return false;
                 const application = writeCompletion && params.acknowledgeDecisionApplication
                     ? entry.withAdmittingSession(() => this.store.captureRequestApplication?.(entry.requestId,
                         completion.completedRequest.expectedQuestionOccurrence)) : null;
@@ -843,7 +844,7 @@ export class PermissionRequestCoordinator<TResult> {
             if (!didComplete || entry.cancelReason) return false;
 
             if (this.pendingRequests.get(entry.requestId) === entry) {
-                this.settleCompletedEntry(entry, completion.result);
+                this.settleCompletedEntry(entry, completion.result, completion.completedRequest.secretAnsweredQuestionIds === undefined);
             }
 
             return true;
@@ -886,7 +887,7 @@ export class PermissionRequestCoordinator<TResult> {
         if (!applied) return undefined;
         void applied.acknowledgement.then((saved) => {
             if (this.pendingRequests.get(entry.requestId) !== entry) return;
-            if (saved && !entry.cancelReason) this.settleCompletedEntry(entry, completion.result);
+            if (saved && !entry.cancelReason) this.settleCompletedEntry(entry, completion.result, completion.completedRequest.secretAnsweredQuestionIds === undefined);
             else this.retireAppliedEntry(entry);
         });
         return applied.acknowledgement;
@@ -901,12 +902,12 @@ export class PermissionRequestCoordinator<TResult> {
         entry.waiters.clear();
     }
 
-    private settleCompletedEntry(entry: PendingPermissionRequest<TResult>, result: TResult): void {
+    private settleCompletedEntry(entry: PendingPermissionRequest<TResult>, result: TResult, cacheIfUnclaimed = true): void {
         const waiters = [...entry.waiters.values()];
         const hasLiveWaiters = waiters.some((waiter) => !waiter.aborted);
         entry.waiters.clear();
         this.pendingRequests.delete(entry.requestId);
-        if (!hasLiveWaiters && !entry.owner) {
+        if (cacheIfUnclaimed && !hasLiveWaiters && !entry.owner) {
             this.cachedDecisions.set(entry.requestId, {
                 result: result,
                 toolName: entry.toolName,

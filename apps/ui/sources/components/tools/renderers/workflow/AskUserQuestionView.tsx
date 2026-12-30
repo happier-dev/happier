@@ -651,9 +651,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const grouped = sendFooter !== null && executionRun === undefined;
     const settleGroupedQuestion = sendFooter?.group.settle;
     // Kept by the Home until the computer is back; the row says so on every device and after a reload.
-    const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && toolCallId
+    const containsSecret = questions.some(question => question.isSecret);
+    const waitingAnswer = source.useWaitingAnswer?.(!containsSecret && isRunning && executionRun === undefined && toolCallId
         ? { id: toolCallId, turnId: request?.turnId ?? transcriptTurnId } : null) ?? null;
-    const sleepingComputer = source.useSleepingComputer?.(eligible && executionRun === undefined && !waitingAnswer) ?? null;
+    const sleepingComputer = source.useSleepingComputer?.(!containsSecret && eligible && executionRun === undefined && !waitingAnswer) ?? null;
     const canInteract = eligible && !waitingAnswer && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId, pendingRequestOccurrenceFacts(request));
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
@@ -708,6 +709,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
         const { answers, answerDetails } = buildQuestionFormAnswers(questions, answerForm);
 
+        const ordinaryDraft = containsSecret ? {
+            selections: new Map([...selections].filter(([index]) => !questions[index]?.isSecret)),
+            freeformAnswers: new Map([...freeformAnswers].filter(([index]) => !questions[index]?.isSecret)),
+            notes: new Map([...notes].filter(([index]) => !questions[index]?.isSecret)),
+        } : undefined;
+
         try {
             if (!toolCallId) {
                 Modal.alert(t('common.error'), t('errors.missingPermissionId'));
@@ -717,7 +724,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             if (executionRun !== undefined) {
                 const respond = executionRun.respond;
                 if (respond === undefined || executionRun.pendingRequestIds.has(toolCallId)) return 'replaced';
-                updateForm(current => ({ ...current, busy: true }));
+                updateForm(current => ({ ...current, ...ordinaryDraft, busy: true }));
                 await respond({ requestId: toolCallId, answers,
                     ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}) });
                 updateForm(current => ({ ...current, outcome: 'answered' }));
@@ -754,12 +761,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     candidate: selectedSettingMutationCandidates[0],
                 })
                 : null;
-            updateForm(current => ({ ...current, busy: true }));
+            updateForm(current => ({ ...current, ...ordinaryDraft, busy: true }));
 
             const outcome = await sendQuestionAnswer({
                 answer: actions.answerUserAction,
                 request,
                 payload: { answers, answerDetails },
+                ...(containsSecret ? { liveQuestionAnswer: true } : {}),
                 requestKey: answerRequestKey,
                 reportFailure: grouped ? undefined : error => reportQuestionResponseFailure(error, answerRequestKey),
                 onAccepted: () => markTranscriptPromptAnswered(source, toolCallId, {
@@ -772,7 +780,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             // failed preference write must be reported as such and must never
             // re-offer submit for a request that has already been answered.
             // An answer the Home still keeps isn't terminal: the Agent may refuse it, and then the form is open again.
-            if (outcome !== 'waiting') updateForm(current => ({ ...current, selections, freeformAnswers, notes, outcome: 'answered' }));
+            if (outcome !== 'waiting') updateForm(current => ({
+                ...current,
+                ...(ordinaryDraft ?? { selections, freeformAnswers, notes }),
+                outcome: 'answered',
+            }));
             const currentOwnerMetadata = currentFacts.current.ownerMetadata;
             const currentServerId = source.serverId ?? '';
             const currentAgentId = resolveAgentIdFromSessionMetadata(currentOwnerMetadata);
@@ -838,6 +850,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         request,
         isEditor,
         updateForm,
+        containsSecret,
         grouped,
     ]);
 
@@ -972,7 +985,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const recordedAnswer = waitingAnswer ?? tool.permission?.questionAnswer ?? readAskUserQuestionResult(tool.result);
         const answersFromResult = describeRecordedAnswers(questions, recordedAnswer);
         const recordedDetails = readRecordedAnswerDetails(recordedAnswer);
+        const secretAnswers = tool.permission?.questionAnswer?.secretAnsweredQuestionIds;
         const answerRows = questions.map((q, qIndex) => {
+            // Only that it was given; the form can't be sent without it, so this device knows before the receipt arrives.
+            if (q.isSecret) return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, question: q.question,
+                value: submissionOutcome === 'answered' || secretAnswers?.includes(q.answerKey) ? t('tools.askUserQuestion.secretGiven') : '-', meaning: undefined, choiceValue: undefined };
             // A recorded answer comes from the Home, where another device may have answered.
             const selected = recordedAnswer ? undefined : selections.get(qIndex);
             const options = Array.isArray(q.options) ? q.options : [];
@@ -1009,7 +1026,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const thisClient = readAnsweringClientCategory();
         const answeredElsewhere = submissionOutcome !== 'answered' && completedRequest?.answeringClientCategory !== undefined
             && thisClient !== undefined && completedRequest.answeringClientCategory !== thisClient;
-        const canRemember = questionV1?.lasting === true && !waitingAnswer && Boolean(messageId && sessionId && source.serverId);
+        const canRemember = !containsSecret && questionV1?.lasting === true && !waitingAnswer && Boolean(messageId && sessionId && source.serverId);
         const rememberSeed: SaveMemoryDecisionSeed | null = canRemember && messageId && sessionId && source.serverId ? {
             sourceMessageRef: { kind: 'session', session: { serverId: source.serverId, sessionId }, messageId },
             text: answerRows.map((row) => answerRows.length > 1 ? `${row.label}: ${row.value}` : row.value).join('; '),

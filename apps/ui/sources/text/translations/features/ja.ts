@@ -22629,6 +22629,7 @@ const voiceReadinessTranslations = { ja: defineVoiceReadinessTranslation({
     permissionCommandStopped: "コマンドを停止しました。代わりに何をしますか？",
     userActionAnnouncement: ({ question }) => `コーディングセッションにはあなたの回答が必要です。${question}`,
     userActionFallback: 'コーディングセッションにはあなたの回答が必要です。続行できるよう質問に回答してください。',
+    userActionPrivate: 'この質問では非公開の情報が求められています。Happierで回答してください。',
     requestedTool: '要求されたツール',
     provider_unselected: '音声プロバイダーを選択してください。',
     contribution_unavailable: 'この音声プロバイダーは利用できなくなりました。',

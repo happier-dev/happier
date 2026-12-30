@@ -38,6 +38,16 @@ export function resolveAgentRequestKind(params: Readonly<{ toolName: string; req
 export type AgentPermissionRisk = 'low' | 'high';
 export type AgentRequestQuestionSelection = 'text' | 'single' | 'multiple';
 
+/** An answer can name the exact question id or the words of one unambiguous question. */
+export function resolveAgentQuestionAnswerId(
+  questions: readonly Readonly<{ id: string; prompt: string }>[],
+  name: string,
+): string {
+  if (questions.some(question => question.id === name)) return name;
+  const byPrompt = questions.filter(question => question.prompt === name);
+  return byPrompt.length === 1 ? byPrompt[0]!.id : name;
+}
+
 export type AgentRequestQuestionChoiceSummary = Readonly<{
   /** User-visible label rendered by a mediator. */
   label: string;
@@ -65,6 +75,7 @@ export type AgentRequestQuestionSummary = Readonly<{
   minSelections?: number;
   maxSelections?: number;
   allowNote?: boolean;
+  isSecret?: true;
   choices: readonly AgentRequestQuestionChoiceSummary[];
   freeformDescription?: string;
   freeformPlaceholder?: string;
@@ -271,6 +282,7 @@ function extractQuestionSummaries(
       allowCustom: selection === 'text' || choices.length === 0 || hasExplicitFreeform,
       choices: Object.freeze(choices),
       ...constraints.data,
+      ...(record?.isSecret === true ? { isSecret: true } : {}),
       ...(record?.allowNote === true ? { allowNote: true } : {}),
       ...(firstString(freeform?.description) ? { freeformDescription: firstString(freeform?.description)! } : {}),
       ...(firstString(freeform?.placeholder) ? { freeformPlaceholder: firstString(freeform?.placeholder)! } : {}),
@@ -484,9 +496,14 @@ const defaultLabels: RequestNotificationLabels = {
   answerAll: count => `Answer all ${count} in Happier`,
 };
 
+export function hasSecretAgentRequestQuestion(questions: readonly AgentRequestQuestionSummary[]): boolean {
+  return questions.some(question => question.isSecret === true);
+}
+
 export function requiresFullFormForRemoteUserAction(questions: readonly AgentRequestQuestionSummary[]): boolean {
   return questions.length > SESSION_PERMISSION_REMOTE_SUMMARY_MAX_QUESTIONS
-    || questions.some((question) => question.choices.length > SESSION_PERMISSION_REMOTE_SUMMARY_MAX_CHOICES_PER_QUESTION);
+    || hasSecretAgentRequestQuestion(questions)
+    || questions.some(question => question.choices.length > SESSION_PERMISSION_REMOTE_SUMMARY_MAX_CHOICES_PER_QUESTION);
 }
 
 export function summarizeToolInputForNotification(toolName: string, toolInput: unknown, labels?: Partial<RequestNotificationLabels>): string | null {
