@@ -1,3 +1,4 @@
+import type { PrepareRequesterNativeOperationInput } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -249,7 +250,7 @@ main();
         const owner = createExecutionRunNativeOperationOwner({ ingress: { signal }, agentIsolation: isolation,
           resolveRequesterIdentity: async () => identity, machine: {
             async readMemberFolderOwner() { return identity; },
-            async prepareNativeOperation(input) {
+            async prepareNativeOperation(input: PrepareRequesterNativeOperationInput) {
               const materialTarget = { runtimeHome: scratch, memberIdentity };
               return { memberIdentity, materialTarget, homeServerIdentityId: 'home', workingDirectory: repository,
                 requesterIdentity: identity, signal: input.signal, async dispose() {}, agentIsolation: {

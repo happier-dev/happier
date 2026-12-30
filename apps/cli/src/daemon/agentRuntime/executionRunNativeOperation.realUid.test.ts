@@ -1,4 +1,5 @@
 // CLI release QA runs this file on a Linux worker with an alternate UID and HAPPIER_RUN_REAL_UID_INTEGRATION=1.
+import type { PrepareRequesterNativeOperationInput } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -85,7 +86,7 @@ if ('action' in payload && payload.action === 'resolve_cwd') {
         // The same person's own member folder; another person's folder is refused before preparation.
         resolveRequesterIdentity: async () => ({ kind: 'owner_person', requester: requesterIdentity.requester }),
         machine: { readMemberFolderOwner: async () => requesterIdentity,
-          prepareNativeOperation: async input => {
+          prepareNativeOperation: async (input: PrepareRequesterNativeOperationInput) => {
             expect(input.requesterIdentity).toEqual(requesterIdentity);
             readMaterial = () => input.readMaterial(memberIdentity)!;
             return nativeOperation;
