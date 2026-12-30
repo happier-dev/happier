@@ -242,6 +242,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.read]: createOrdinaryReadAction(queryReadAction),
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: accountActions[ANALYTICS_VIEW_ACTION_IDS.readSeries],
         [ANALYTICS_VIEW_ACTION_IDS.readAnalyticsSelection]: accountActions[ANALYTICS_VIEW_ACTION_IDS.readAnalyticsSelection],
+        [ANALYTICS_VIEW_ACTION_IDS.sourcePlacement]: accountActions[ANALYTICS_VIEW_ACTION_IDS.sourcePlacement],
         [ANALYTICS_VIEW_ACTION_IDS.update]: {
             ...write, title: { key: 'plugins.analytics-views.actions.update', fallback: 'Update Data View' },
             confirmation: { title: { key: 'plugins.analyticsViews.text.updateThisDataViewQuestion', fallback: 'Update this Data View?' } }, confirmationWhen: { presentUserUi: false },

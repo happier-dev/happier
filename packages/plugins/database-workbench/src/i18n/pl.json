@@ -161,6 +161,8 @@
   "plugins.database.failure.target_mismatch": "Żądanie nie odpowiada wybranemu celowi, więc otwórz go ponownie i sprawdź wybór.",
   "plugins.database.failure.database_connection_refused": "Baza danych odrzuciła połączenie, więc przed ponowną próbą sprawdź dane logowania i nazwę bazy w tym połączeniu.",
   "plugins.database.failure.database_connection_unavailable": "Połączenie z bazą danych jest niedostępne, więc przed ponowną próbą sprawdź, czy baza działa i jest osiągalna.",
+  "plugins.database.failure.database_connection_wrong_machine": "To połączenie jest zapisane na innym komputerze. Wybierz komputer, na którym zapisano połączenie.",
+  "plugins.database.failure.database_connection_wrong_installation": "To połączenie jest zapisane w innej instalacji Happier CLI na tym komputerze. Użyj pierwotnej instalacji lub zapisz połączenie ponownie.",
   "plugins.database.failure.database_read_role_binding_failed": "Konto tylko do odczytu zostało utworzone, ale Workbench nie mógł dokończyć konfiguracji.",
   "plugins.database.failure.database_read_role_database_unavailable": "Nie znaleziono wybranej bazy danych, więc przed ponowną próbą sprawdź jej nazwę i połączenie.",
   "plugins.database.failure.database_read_role_mandatory_roles": "MySQL przydziela wszystkim kontom obowiązkowe role, więc poproś administratora o ich sprawdzenie przed konfiguracją odczytu.",

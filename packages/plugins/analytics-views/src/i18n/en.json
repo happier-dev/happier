@@ -43,6 +43,8 @@
   "plugins.analyticsViews.page.choose": "Choose a Data View from a Board",
   "plugins.analyticsViews.page.opening": "Opening Data View",
   "plugins.analyticsViews.page.databaseUnavailable": "This database isn’t available. Check its connection and its Machine, then try again.",
+  "plugins.analytics-views.failure.database_connection_wrong_machine": "This connection is saved on another computer. Choose the computer you used to save it.",
+  "plugins.analytics-views.failure.database_connection_wrong_installation": "This connection is saved in a different Happier CLI installation on this computer. Use the original installation or save the connection again.",
   "plugins.analyticsViews.page.openFailed": "Couldn’t open this Data View",
   "plugins.analyticsViews.page.sideChatFailed": "Couldn’t open Side Chat",
   "plugins.analyticsViews.page.success": "Success",

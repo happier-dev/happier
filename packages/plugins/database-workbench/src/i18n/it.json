@@ -161,6 +161,8 @@
   "plugins.database.failure.target_mismatch": "La richiesta non corrisponde alla destinazione selezionata, quindi riaprila e controlla la selezione.",
   "plugins.database.failure.database_connection_refused": "Il database ha rifiutato la connessione, quindi verifica le credenziali e il nome del database di questa connessione prima di riprovare.",
   "plugins.database.failure.database_connection_unavailable": "La connessione al database non è disponibile, quindi verifica che il database sia attivo e raggiungibile prima di riprovare.",
+  "plugins.database.failure.database_connection_wrong_machine": "Questa connessione è salvata su un altro computer. Scegli il computer su cui l’hai salvata.",
+  "plugins.database.failure.database_connection_wrong_installation": "Questa connessione è salvata in un’altra installazione della CLI di Happier su questo computer. Usa l’installazione originale o salva di nuovo la connessione.",
   "plugins.database.failure.database_read_role_binding_failed": "L’accesso di sola lettura è stato creato, ma Workbench non ha potuto completarne la configurazione.",
   "plugins.database.failure.database_read_role_database_unavailable": "Il database selezionato non è stato trovato, quindi controlla il nome e la connessione prima di riprovare.",
   "plugins.database.failure.database_read_role_mandatory_roles": "MySQL assegna ruoli obbligatori a tutti gli account, quindi chiedi all’amministratore di verificarli prima di configurare la sola lettura.",

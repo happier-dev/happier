@@ -1,7 +1,11 @@
-import { ProductAnalyticsReadingInputV1Schema, type ProductAnalyticsReadingInputV1 } from '@happier-dev/database-protocol/v1';
+import {
+    AnalyticsViewSourcePlacementInputV1Schema, DatabaseSourcePlacementResultV1Schema, ProductAnalyticsReadingInputV1Schema,
+    SAVED_DATABASE_QUERY_CONNECTION_PLACEMENT_ACTION_V1, type ProductAnalyticsReadingInputV1,
+} from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
-import { databaseActionLocalIdV1, type PluginAccountActionContext, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, type PluginAccountActionContext, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolUnion,
     projectNativeJsonValueForTransport,
@@ -17,7 +21,7 @@ import { AnalyticsViewDefinitionInputV1Schema, AnalyticsViewSeriesInputV1Schema,
 import { observePinnedAnalyticsViewSource } from './viewObservation.js';
 import { readAnalyticsViewSeries } from './viewSeriesAction.js';
 import { readProductAnalyticsSelection } from './viewProductAnalytics.js';
-import { readPinnedAnalyticsView } from './viewStorage.js';
+import { readAnalyticsView, readPinnedAnalyticsView } from './viewStorage.js';
 
 const accountAction = {
     execution: { target: 'account', invokingUi: true, account: { artifactId: 'view-authoring', exportName: 'activateAccount' } },
@@ -55,6 +59,24 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
             resultSchema: WorkflowReadingV1ProtocolSchema,
             run(input: ProductAnalyticsReadingInputV1, context: PluginAccountActionContext) {
                 return readProductAnalyticsSelection(input, context);
+            },
+        },
+        [ANALYTICS_VIEW_ACTION_IDS.sourcePlacement]: {
+            ...accountAction,
+            title: { key: 'plugins.analytics-views.actions.source-placement', fallback: 'Read Data View source placement' },
+            dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+            inputSchema: AnalyticsViewSourcePlacementInputV1Schema,
+            resultSchema: DatabaseSourcePlacementResultV1Schema,
+            async run({ artifactId, revision }: ReturnType<typeof AnalyticsViewSourcePlacementInputV1Schema.parse>, context: PluginAccountActionContext) {
+                const view = revision ? await readPinnedAnalyticsView(context, { artifactId, revision })
+                    : await readAnalyticsView(context, artifactId);
+                if (view.source.kind !== 'database-query') return null;
+                const result = await context.services.actions.execute(
+                    SAVED_DATABASE_QUERY_CONNECTION_PLACEMENT_ACTION_V1, view.source.savedQuery, { signal: context.signal });
+                if (isPluginActionApprovalRequestCreated(result)) {
+                    throw new PluginError({ code: 'analytics_view_source_approval_required', details: result });
+                }
+                return DatabaseSourcePlacementResultV1Schema.parse(result);
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: {

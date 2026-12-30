@@ -161,6 +161,8 @@
   "plugins.database.failure.target_mismatch": "Запрос не соответствует выбранной цели, поэтому откройте её снова и проверьте выбор.",
   "plugins.database.failure.database_connection_refused": "База данных отклонила подключение, поэтому проверьте учётные данные и имя базы в этом подключении и повторите попытку.",
   "plugins.database.failure.database_connection_unavailable": "Подключение к базе данных недоступно, поэтому проверьте, что база запущена и доступна, и повторите попытку.",
+  "plugins.database.failure.database_connection_wrong_machine": "Это подключение сохранено на другом компьютере. Выберите компьютер, на котором вы его сохранили.",
+  "plugins.database.failure.database_connection_wrong_installation": "Это подключение сохранено в другой установке Happier CLI на этом компьютере. Используйте исходную установку или сохраните подключение заново.",
   "plugins.database.failure.database_read_role_binding_failed": "Учётная запись для чтения создана, но Workbench не смог завершить настройку.",
   "plugins.database.failure.database_read_role_database_unavailable": "Выбранная база данных не найдена, поэтому проверьте её имя и подключение перед повторной попыткой.",
   "plugins.database.failure.database_read_role_mandatory_roles": "MySQL назначает обязательные роли всем учётным записям, поэтому попросите администратора проверить роли перед настройкой чтения.",

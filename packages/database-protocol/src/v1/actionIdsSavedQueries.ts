@@ -7,3 +7,8 @@ export const SAVED_DATABASE_QUERY_READ_ACTION_V1 = {
     pluginId: DATABASE_PLUGIN_ID_V1,
     localId: 'queries/read',
 } as const;
+
+export const SAVED_DATABASE_QUERY_CONNECTION_PLACEMENT_ACTION_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'queries/connection-placement',
+} as const;

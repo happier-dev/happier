@@ -43,6 +43,8 @@
   "plugins.analyticsViews.page.choose": "Choisissez une vue de données sur un tableau",
   "plugins.analyticsViews.page.opening": "Ouverture de la vue de données",
   "plugins.analyticsViews.page.databaseUnavailable": "Cette base de données n’est pas disponible. Vérifie sa connexion et sa machine, puis réessaie.",
+  "plugins.analytics-views.failure.database_connection_wrong_machine": "Cette connexion est enregistrée sur un autre ordinateur. Choisis l’ordinateur sur lequel tu l’as enregistrée.",
+  "plugins.analytics-views.failure.database_connection_wrong_installation": "Cette connexion est enregistrée dans une autre installation de la CLI Happier sur cet ordinateur. Utilise l’installation d’origine ou enregistre à nouveau la connexion.",
   "plugins.analyticsViews.page.openFailed": "Impossible d’ouvrir cette vue de données",
   "plugins.analyticsViews.page.sideChatFailed": "Impossible d’ouvrir la discussion latérale",
   "plugins.analyticsViews.page.success": "Réussite",

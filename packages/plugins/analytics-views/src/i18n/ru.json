@@ -43,6 +43,8 @@
   "plugins.analyticsViews.page.choose": "Выберите представление данных на доске",
   "plugins.analyticsViews.page.opening": "Открываем представление данных",
   "plugins.analyticsViews.page.databaseUnavailable": "Эта база данных недоступна. Проверьте её подключение и машину, затем повторите попытку.",
+  "plugins.analytics-views.failure.database_connection_wrong_machine": "Это подключение сохранено на другом компьютере. Выберите компьютер, на котором вы его сохранили.",
+  "plugins.analytics-views.failure.database_connection_wrong_installation": "Это подключение сохранено в другой установке Happier CLI на этом компьютере. Используйте исходную установку или сохраните подключение заново.",
   "plugins.analyticsViews.page.openFailed": "Не удалось открыть это представление данных",
   "plugins.analyticsViews.page.sideChatFailed": "Не удалось открыть боковой чат",
   "plugins.analyticsViews.page.success": "Успешно",

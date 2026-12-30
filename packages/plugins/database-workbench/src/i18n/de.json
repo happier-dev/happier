@@ -161,6 +161,8 @@
   "plugins.database.failure.target_mismatch": "Die Anfrage passt nicht zum gewählten Ziel, also öffne es erneut und prüfe deine Auswahl.",
   "plugins.database.failure.database_connection_refused": "Die Datenbank hat die Verbindung abgelehnt, also prüfe vor einem neuen Versuch die Anmeldedaten und den Datenbanknamen der Verbindung.",
   "plugins.database.failure.database_connection_unavailable": "Die Datenbankverbindung ist nicht verfügbar, also prüfe vor einem neuen Versuch, ob die Datenbank läuft und erreichbar ist.",
+  "plugins.database.failure.database_connection_wrong_machine": "Diese Verbindung ist auf einem anderen Computer gespeichert. Wähle den Computer, auf dem du sie gespeichert hast.",
+  "plugins.database.failure.database_connection_wrong_installation": "Diese Verbindung ist in einer anderen Happier-CLI-Installation auf diesem Computer gespeichert. Verwende die ursprüngliche Installation oder speichere die Verbindung erneut.",
   "plugins.database.failure.database_read_role_binding_failed": "Die Leseanmeldung wurde erstellt, aber Workbench konnte die Einrichtung nicht abschließen.",
   "plugins.database.failure.database_read_role_database_unavailable": "Die gewählte Datenbank wurde nicht gefunden, also prüfe vor einem neuen Versuch ihren Namen und ihre Verbindung.",
   "plugins.database.failure.database_read_role_mandatory_roles": "MySQL weist jeder Anmeldung Pflichtrollen zu, also lass diese Rollen vor der Einrichtung vom Datenbankadministrator prüfen.",

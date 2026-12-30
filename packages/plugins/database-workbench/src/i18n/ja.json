@@ -161,6 +161,8 @@
   "plugins.database.failure.target_mismatch": "リクエストが選択した対象と一致しないため、対象を開き直して選択を確認してください。",
   "plugins.database.failure.database_connection_refused": "データベースが接続を拒否したため、この接続のログイン情報とデータベース名を確認してから再試行してください。",
   "plugins.database.failure.database_connection_unavailable": "データベースに接続できないため、データベースが稼働していてアクセスできることを確認してから再試行してください。",
+  "plugins.database.failure.database_connection_wrong_machine": "この接続は別のコンピューターに保存されています。接続を保存したコンピューターを選んでください。",
+  "plugins.database.failure.database_connection_wrong_installation": "この接続は、このコンピューター上の別の Happier CLI インストールに保存されています。元のインストールを使うか、接続を保存し直してください。",
   "plugins.database.failure.database_read_role_binding_failed": "読み取り専用ログインは作成されましたが、Workbench で設定を完了できませんでした。",
   "plugins.database.failure.database_read_role_database_unavailable": "選択したデータベースが見つからないため、名前と接続を確認してから再試行してください。",
   "plugins.database.failure.database_read_role_mandatory_roles": "MySQL はすべてのログインに必須ロールを付与するため、読み取り専用アクセスを設定する前にデータベース管理者に確認を依頼してください。",

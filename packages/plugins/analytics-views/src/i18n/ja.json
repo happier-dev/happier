@@ -43,6 +43,8 @@
   "plugins.analyticsViews.page.choose": "ボードからデータビューを選んでください",
   "plugins.analyticsViews.page.opening": "データビューを開いています",
   "plugins.analyticsViews.page.databaseUnavailable": "このデータベースを利用できません。接続とマシンを確認してから、もう一度お試しください。",
+  "plugins.analytics-views.failure.database_connection_wrong_machine": "この接続は別のコンピューターに保存されています。接続を保存したコンピューターを選んでください。",
+  "plugins.analytics-views.failure.database_connection_wrong_installation": "この接続は、このコンピューター上の別の Happier CLI インストールに保存されています。元のインストールを使うか、接続を保存し直してください。",
   "plugins.analyticsViews.page.openFailed": "このデータビューを開けませんでした",
   "plugins.analyticsViews.page.sideChatFailed": "サイドチャットを開けませんでした",
   "plugins.analyticsViews.page.success": "成功",

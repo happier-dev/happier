@@ -43,6 +43,8 @@
   "plugins.analyticsViews.page.choose": "Wähle eine Datenansicht auf einem Board",
   "plugins.analyticsViews.page.opening": "Datenansicht wird geöffnet",
   "plugins.analyticsViews.page.databaseUnavailable": "Diese Datenbank ist nicht verfügbar. Prüfe ihre Verbindung und ihren Rechner und versuche es erneut.",
+  "plugins.analytics-views.failure.database_connection_wrong_machine": "Diese Verbindung ist auf einem anderen Computer gespeichert. Wähle den Computer, auf dem du sie gespeichert hast.",
+  "plugins.analytics-views.failure.database_connection_wrong_installation": "Diese Verbindung ist in einer anderen Happier-CLI-Installation auf diesem Computer gespeichert. Verwende die ursprüngliche Installation oder speichere die Verbindung erneut.",
   "plugins.analyticsViews.page.openFailed": "Diese Datenansicht konnte nicht geöffnet werden",
   "plugins.analyticsViews.page.sideChatFailed": "Nebenchat konnte nicht geöffnet werden",
   "plugins.analyticsViews.page.success": "Erfolg",

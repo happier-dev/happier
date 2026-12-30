@@ -349,13 +349,21 @@ export async function resolveConnection(target: DatabaseTargetV1, access: Databa
     const descriptor = projectConnectionDescriptor(value, context, facts.person.mayWrite);
     const { chosenMachine } = context;
     const { machineId, installationId } = descriptor.placement;
-    if (!chosenMachine || chosenMachine.machineId !== machineId || chosenMachine.installationId !== installationId) {
+    if (!chosenMachine) throw new PluginError({ code: 'database_target_unavailable' });
+    if (chosenMachine.machineId !== machineId) {
         throw new PluginError({
-            code: 'database_target_unavailable',
-            ...(context.agentCaller && chosenMachine && chosenMachine.machineId !== machineId ? {
-                message: 'This database is saved on another computer. The Session must run there.',
-                details: { machineId },
-            } : {}),
+            code: 'database_connection_wrong_machine',
+            effectAttempted: false,
+            message: context.agentCaller ? 'This database is saved on another computer. The Session must run there.'
+                : 'This database is saved on another computer. Choose that computer to open it.',
+            ...(context.agentCaller ? { details: { machineId } } : {}),
+        });
+    }
+    if (chosenMachine.installationId !== installationId) {
+        throw new PluginError({
+            code: 'database_connection_wrong_installation',
+            effectAttempted: false,
+            message: 'This database is saved under a different installation on this computer.',
         });
     }
     const connectionString = await context.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });

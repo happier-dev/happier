@@ -161,6 +161,8 @@
   "plugins.database.failure.target_mismatch": "A solicitação não corresponde ao destino selecionado, então reabra o destino e confira sua seleção.",
   "plugins.database.failure.database_connection_refused": "O banco de dados recusou a conexão, então confira o login e o nome do banco desta conexão antes de tentar novamente.",
   "plugins.database.failure.database_connection_unavailable": "A conexão com o banco de dados está indisponível, então confira se ele está em execução e acessível antes de tentar novamente.",
+  "plugins.database.failure.database_connection_wrong_machine": "Esta conexão está salva em outro computador. Escolha o computador em que você a salvou.",
+  "plugins.database.failure.database_connection_wrong_installation": "Esta conexão está salva em outra instalação da CLI do Happier neste computador. Use a instalação original ou salve a conexão novamente.",
   "plugins.database.failure.database_read_role_binding_failed": "O acesso de leitura foi criado, mas o Workbench não conseguiu concluir a configuração.",
   "plugins.database.failure.database_read_role_database_unavailable": "O banco de dados selecionado não foi encontrado, então confira o nome e a conexão antes de tentar novamente.",
   "plugins.database.failure.database_read_role_mandatory_roles": "O MySQL atribui funções obrigatórias a todas as contas, então peça ao administrador que as confira antes de configurar o acesso de leitura.",

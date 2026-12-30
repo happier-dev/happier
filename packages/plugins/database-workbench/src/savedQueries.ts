@@ -195,6 +195,11 @@ async function appendEvent(
     return { ...revision, status: kind, statusEvent: event };
 }
 
+export async function readSavedDatabaseQueryConnectionRef(ref: SavedDatabaseQueryRefV1, context: AccountDataContext) {
+    const { revision: { value } } = await readRevisionForRequester(ref, context);
+    return value.connectionRef;
+}
+
 export async function resolveSavedDatabaseQueryStatementForRequester(input: DatabaseStatementReadSavedQueryInputV1, context: AccountDataContext) {
     const { range } = input;
     if (range && (range.from >= range.to || !Number.isFinite(new Date(range.to).getTime()))) {

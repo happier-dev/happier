@@ -551,7 +551,7 @@ describe('action operation detail presentation', () => {
         await preloadTranslations('fr');
         const language = getPreferredLanguage();
         const machineDisplayById = storage.getState().machineDisplayById;
-        const code = 'database_target_unavailable';
+        const code = 'database_connection_wrong_machine';
         const message = 'This database is saved on another computer. The Session must run there.';
         const persisted = JSON.stringify(operation({
             actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, state: 'failed', settledAt: 2_000,

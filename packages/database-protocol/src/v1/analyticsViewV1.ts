@@ -292,6 +292,11 @@ export const AnalyticsViewArtifactIdV1Schema = id;
 
 export const DATABASE_WORKBENCH_CHART_EDITOR_V1 = { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'saved-query-chart-editor' } as const;
 export const ANALYTICS_VIEW_DETAIL_SURFACE_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view-detail' } as const;
+export const ANALYTICS_VIEW_SOURCE_PLACEMENT_ACTION_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'source-placement' } as const;
+export const AnalyticsViewSourcePlacementInputV1Schema = defineProtocolObject({
+    artifactId: AnalyticsViewArtifactIdV1Schema,
+    revision: artifactRevision.optional(),
+}, closed);
 export const DatabaseWorkbenchChartEditLaunchV1Schema = defineProtocolObject({
     editChartArtifactId: AnalyticsViewArtifactIdV1Schema,
 }, closed);

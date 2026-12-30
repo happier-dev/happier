@@ -314,7 +314,7 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     if (archiveShareFailure) return archiveShareFailure;
     const databaseRefusal = DatabaseAccessRefusalV1Schema.safeParse(code);
     if (databaseRefusal.success) return t(databaseAccessRefusalKeys[databaseRefusal.data]);
-    if (code === 'database_target_unavailable' && !options?.closedCodesOnly && options?.detailsAudience !== 'recipient') {
+    if (code === 'database_connection_wrong_machine' && !options?.closedCodesOnly && options?.detailsAudience !== 'recipient') {
         const machineId = asRecord(record.details)?.machineId;
         if (typeof machineId === 'string') {
             const displays = readRegisteredStorageState()?.machineDisplayById;

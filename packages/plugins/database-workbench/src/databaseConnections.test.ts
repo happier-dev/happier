@@ -267,14 +267,23 @@ it('connects a database on the chosen Machine without a checkout, named after it
         expect(reopened.descriptor.placement.machineId).toBe('laptop');
         await expect(reopen('laptop', { ...computerOwnerEngines, mayUseComputerFiles: async () => false }))
             .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
-        const agent = { ...invocation, agentCaller: true, sessionId: 'database-session' };
-        const run = (machineId: string, installationId: string) => kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), {
-            operation: 'statement.run', target: connected.target, mode: 'read', statement: { sql: 'SELECT 1', parameters: [] },
-        }, { ...agent, chosenMachine: { machineId, installationId } });
-        await expect(run('laptop', 'installation')).resolves.toMatchObject({ ok: true });
+        const run = (machineId: string, installationId: string, agentCaller: boolean) => kit.invokeAction(
+            databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), {
+                operation: 'statement.run', target: connected.target, mode: 'read', statement: { sql: 'SELECT 1', parameters: [] },
+            }, { ...invocation, agentCaller, ...(agentCaller ? { sessionId: 'database-session' } : {}),
+                chosenMachine: { machineId, installationId } });
+        await expect(run('laptop', 'installation', false)).resolves.toMatchObject({ ok: true });
         readSavedSecret.mockClear();
-        await expect(run('desktop', 'desktop-installation')).rejects.toMatchObject({
-            code: 'database_target_unavailable',
+        await expect(run('desktop', 'desktop-installation', false)).rejects.toMatchObject({
+            code: 'database_connection_wrong_machine',
+            data: { effectAttempted: false },
+        });
+        await expect(run('laptop', 'old-installation', false)).rejects.toMatchObject({
+            code: 'database_connection_wrong_installation',
+            data: { effectAttempted: false },
+        });
+        await expect(run('desktop', 'desktop-installation', true)).rejects.toMatchObject({
+            code: 'database_connection_wrong_machine',
             message: 'This database is saved on another computer. The Session must run there.',
             details: { machineId: 'laptop' },
         });

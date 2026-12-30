@@ -43,6 +43,8 @@
   "plugins.analyticsViews.page.choose": "Tria una vista de dades en un tauler",
   "plugins.analyticsViews.page.opening": "S’està obrint la vista de dades",
   "plugins.analyticsViews.page.databaseUnavailable": "Aquesta base de dades no està disponible. Comprova’n la connexió i la màquina i torna-ho a provar.",
+  "plugins.analytics-views.failure.database_connection_wrong_machine": "Aquesta connexió està desada en un altre ordinador. Tria l’ordinador on la vas desar.",
+  "plugins.analytics-views.failure.database_connection_wrong_installation": "Aquesta connexió està desada en una altra instal·lació de la CLI de Happier en aquest ordinador. Fes servir la instal·lació original o torna a desar la connexió.",
   "plugins.analyticsViews.page.openFailed": "No s’ha pogut obrir aquesta vista de dades",
   "plugins.analyticsViews.page.sideChatFailed": "No s’ha pogut obrir el xat lateral",
   "plugins.analyticsViews.page.success": "Correcte",

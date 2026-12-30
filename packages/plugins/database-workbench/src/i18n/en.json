@@ -162,6 +162,8 @@
   "plugins.database.failure.target_mismatch": "The request did not match the selected target, so reopen the target and check your selection before trying again.",
   "plugins.database.failure.database_connection_refused": "The database refused the connection, so check the connection’s login and database name before trying again.",
   "plugins.database.failure.database_connection_unavailable": "The database connection is unavailable, so check that the database is running and reachable before trying again.",
+  "plugins.database.failure.database_connection_wrong_machine": "This connection is saved on another computer. Choose the computer you used to save it.",
+  "plugins.database.failure.database_connection_wrong_installation": "This connection is saved in a different Happier CLI installation on this computer. Use the original installation or save the connection again.",
   "plugins.database.failure.database_read_role_binding_failed": "The read-only login was created, but Workbench could not finish setting it up.",
   "plugins.database.failure.database_read_role_database_unavailable": "The selected database could not be found, so check its name and connection before trying again.",
   "plugins.database.failure.database_read_role_mandatory_roles": "MySQL gives every login mandatory roles, so ask the database administrator to check those roles before setting up read-only access.",

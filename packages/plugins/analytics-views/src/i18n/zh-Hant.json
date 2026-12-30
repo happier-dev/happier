@@ -43,6 +43,8 @@
   "plugins.analyticsViews.page.choose": "從看板選擇資料檢視",
   "plugins.analyticsViews.page.opening": "正在開啟資料檢視",
   "plugins.analyticsViews.page.databaseUnavailable": "此資料庫無法使用。請檢查其連線和所在機器，然後重試。",
+  "plugins.analytics-views.failure.database_connection_wrong_machine": "此連線儲存在另一台電腦上。請選擇儲存此連線時使用的電腦。",
+  "plugins.analytics-views.failure.database_connection_wrong_installation": "此連線儲存在這台電腦上的另一個 Happier CLI 安裝中。請使用原來的安裝，或重新儲存此連線。",
   "plugins.analyticsViews.page.openFailed": "無法開啟此資料檢視",
   "plugins.analyticsViews.page.sideChatFailed": "無法開啟側邊聊天",
   "plugins.analyticsViews.page.success": "成功",

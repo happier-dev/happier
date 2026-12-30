@@ -91,6 +91,29 @@ describe('the page of a saved Data View', () => {
         await vi.waitFor(() => expect(cells()).toContain('Dec 28'));
     });
 
+    it('asks the person to choose the original computer for a saved connection', async () => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        await openPage(content, { waitForRows: false, beforeRead: () => {
+            throw new PluginError({ code: 'database_connection_wrong_machine' });
+        } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Choose the computer you used to save it'));
+    });
+
+    it('explains how to reopen a saved connection after switching CLI installations', async () => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        let wrongInstallation = false;
+        const page = await openPage(content, { beforeRead: () => {
+            if (wrongInstallation) throw new PluginError({ code: 'database_target_unavailable',
+                failureCause: { phase: 'database.connection.open', errorClass: 'Error',
+                    errorCode: 'database_connection_wrong_installation', httpStatus: null } });
+        } });
+        wrongInstallation = true;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Use the original installation or save the connection again'));
+        expect(document.body.textContent).toContain('CLI installation on this computer');
+        expect(cells()).toContain('7');
+    });
+
     it('shows the saved query refusal when refreshing a View with previously loaded rows', async () => {
         let selectAllowed = true;
         const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays), {

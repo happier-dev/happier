@@ -161,6 +161,8 @@
   "plugins.database.failure.target_mismatch": "请求与选定目标不符，请重新打开目标并核对选择后再试。",
   "plugins.database.failure.database_connection_refused": "数据库拒绝了连接，请检查此连接的登录信息和数据库名称后再试。",
   "plugins.database.failure.database_connection_unavailable": "数据库连接不可用，请确认数据库正在运行且可以访问后再试。",
+  "plugins.database.failure.database_connection_wrong_machine": "此连接保存在另一台电脑上。请选择保存此连接时使用的电脑。",
+  "plugins.database.failure.database_connection_wrong_installation": "此连接保存在这台电脑上的另一个 Happier CLI 安装中。请使用原来的安装，或重新保存此连接。",
   "plugins.database.failure.database_read_role_binding_failed": "只读登录已创建，但 Workbench 未能完成设置。",
   "plugins.database.failure.database_read_role_database_unavailable": "找不到选定的数据库，请检查名称和连接后再试。",
   "plugins.database.failure.database_read_role_mandatory_roles": "MySQL 会为所有登录分配强制角色，请先让数据库管理员检查这些角色，再设置只读访问。",

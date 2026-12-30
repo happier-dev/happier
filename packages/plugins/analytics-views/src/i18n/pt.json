@@ -43,6 +43,8 @@
   "plugins.analyticsViews.page.choose": "Escolha uma vista de dados em um quadro",
   "plugins.analyticsViews.page.opening": "Abrindo a vista de dados",
   "plugins.analyticsViews.page.databaseUnavailable": "Este banco de dados não está disponível. Confira a conexão e a máquina dele e tente novamente.",
+  "plugins.analytics-views.failure.database_connection_wrong_machine": "Esta conexão está salva em outro computador. Escolha o computador em que você a salvou.",
+  "plugins.analytics-views.failure.database_connection_wrong_installation": "Esta conexão está salva em outra instalação da CLI do Happier neste computador. Use a instalação original ou salve a conexão novamente.",
   "plugins.analyticsViews.page.openFailed": "Não foi possível abrir esta vista de dados",
   "plugins.analyticsViews.page.sideChatFailed": "Não foi possível abrir o chat lateral",
   "plugins.analyticsViews.page.success": "Sucesso",
