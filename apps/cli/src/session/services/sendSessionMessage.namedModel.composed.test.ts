@@ -189,6 +189,27 @@ it('still delivers a message that names a model to a stopped Session from 0.2', 
   expect(JSON.stringify(bodies)).toContain('works');
 });
 
+it('delivers a remotely admitted named model on a stopped Session using the message grant', async () => {
+  const saved = native('saved');
+  const named = own('works');
+  stopOn(saved);
+  patchSessionMetadataEnvelopeTuple.mockImplementation(async () => {
+    throw Object.assign(new Error('Action scope does not cover metadata writes'), {
+      response: { status: 403, data: { error: 'action_forbidden', code: 'verification_purpose' } },
+    });
+  });
+  const start = vi.fn<Parameters<typeof send>[1]>().mockResolvedValue({ type: 'success', sessionId });
+
+  expect(await sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, message: 'continue',
+    localId: 'remote-named-model', wait: false, timeoutMs: 1000, modelSelectionInput: named, spawnSession: start,
+    resolveAuthorizationHeaders: () => ({ authorization: 'Bearer admitted-action' }),
+  })).toMatchObject({ ok: true });
+  expect(readSaved()).toEqual(saved);
+  const pendingWrite = post.mock.calls.find(([url]) => url.endsWith('/pending'));
+  expect(JSON.stringify(pendingWrite?.[1])).toContain('works');
+});
+
 it('leaves the saved model alone when the start on the named one is refused', async () => {
   stopOn(team('works'));
   binding = { resourceId: 'shared' };

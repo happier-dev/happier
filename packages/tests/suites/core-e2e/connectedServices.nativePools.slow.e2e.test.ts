@@ -376,6 +376,30 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
     expect((await fetchQualifiedConnectedAccountGroup(claude.group)).activeConnectedAccountId).toBe(claude.second);
   });
 
+  it('sends a named model through Home to a stopped Session', { timeout: 300_000 }, async () => {
+    const { owner, setupPool, answer, getSession, sawTurn, expectSessionReply } = box;
+    const native = await setupPool('codex', 'stopped-named-model');
+    const sessionId = await native.spawn('profile');
+    onTestFinished(async () => { await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId }); });
+    await answer(sessionId, 'Start with the saved model.', native.first);
+    const stopped = await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
+    expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
+    await waitForApi(async () => !(await getSession(sessionId)).active, { context: 'Session stopped' });
+    const before = await getSession(sessionId);
+    const message = 'Continue from another client with a named model.';
+    const result = await owner.withPersonActionClient(execute => execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+      sessionId, message, reply: 'none',
+      modelSelection: { v: 1, updatedAt: Date.now(), ref: {
+        agentTargetKey: `agent:${buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex)}`,
+        providerConnectionId: null, modelId: 'gpt-5.4',
+      } },
+    }), { confirmation: 'direct', surface: 'coreAction' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+    await waitForApi(async () => sawTurn(native.first, message, 200) && (await getSession(sessionId)).pendingCount === 0,
+      { timeoutMs: 75_000, context: 'the named message reaches the reopened Session' });
+    await expectSessionReply(sessionId, before.seq, native.first);
+  });
+
   it.for([
     { backend: 'codex', scenario: 'sends on the gateway chosen from the account catalog' },
     { backend: 'codex', scenario: 'returns from the catalog gateway to OAuth and reopens' },
@@ -499,11 +523,15 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
           const binding = row.gatewaySlots?.[0];
           if (!binding) throw new Error('The gateway row has no account binding');
 
-          async function sendFromComposer(message: string, account: string, choice?: unknown) {
+          async function sendAndExpectReply(message: string, account: string, choice?: unknown,
+            replacementModel?: SessionModelSelection) {
             const before = await getSession(sessionId);
-            const sent = await compose(sessionId, message, undefined, undefined,
-              choice ? { modelSelectionV1: null } : undefined);
-            expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
+            if (replacementModel) expect(before.active, 'Home still sees the replacement window').toBe(false);
+            const sent = replacementModel
+              ? await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message, reply: 'none', modelSelection: replacementModel })
+              : await compose(sessionId, message, undefined, undefined, choice ? { modelSelectionV1: null } : undefined);
+            expect(sent, JSON.stringify(sent)).toMatchObject(replacementModel
+              ? { ok: true, result: { status: 'accepted' } } : { type: 'success' });
             await waitForApi(async () => sawTurn(account, message, 200)
               && (await getSession(sessionId)).latestTurnStatus === 'completed'
               && (await readPending(sessionId)).length === 0, {
@@ -523,7 +551,7 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
             sessionId, modelSelection: row.ref, connectedAccountBinding: binding, applyTiming: 'next_prompt',
           });
           expect(picked, JSON.stringify(picked)).toMatchObject({ ok: true, result: { status: 'armed' } });
-          await sendFromComposer(`Answer on the OpenRouter account: ${scenario}.`, accountId, picked);
+          await sendAndExpectReply(`Answer on the OpenRouter account: ${scenario}.`, accountId, picked);
           if (!returnsToNative) return;
 
           const returned = await execute(SESSION_MODEL_SET_ACTION_ID_V1, {
@@ -532,7 +560,16 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
           expect(returned, JSON.stringify(returned)).toMatchObject({ ok: true, result: { status: 'armed' } });
           const returnMessage = `Answer back on the native account: ${scenario}.`;
           try {
-            await sendFromComposer(returnMessage, native.first, returned);
+            if (sameModel) {
+              await sendAndExpectReply(returnMessage, native.first, returned);
+            } else {
+              // Home can see the retired runner go inactive before the new one reports ready.
+              await waitForApi(async () => !(await getSession(sessionId)).active,
+                { timeoutMs: 30_000, context: 'gateway runner retired during the planned OAuth replacement' });
+              await sendAndExpectReply(returnMessage, native.first, returned, {
+                v: 1, updatedAt: Date.now(), ref: { agentTargetKey, providerConnectionId: null, modelId: nativeModel },
+              });
+            }
           } catch (error) {
             const stopped = await execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
             const pending = (await readPending(sessionId))[0];
@@ -544,7 +581,7 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
           await execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
           conversation.close();
           conversation = await openSession(sessionId);
-          await sendFromComposer(`Use the native account after reopening this Session: ${scenario}.`, native.first);
+          await sendAndExpectReply(`Use the native account after reopening this Session: ${scenario}.`, native.first);
         } finally {
           conversation.close();
         }

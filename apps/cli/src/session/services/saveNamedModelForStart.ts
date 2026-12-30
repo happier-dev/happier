@@ -15,9 +15,9 @@ import { logger } from '@/ui/logger';
 type WriteTarget = Omit<Parameters<typeof updateSessionMetadataWithRetry>[0], 'updater' | 'sessionExpectation'>;
 
 /**
- * A stopped Session starts on its saved model, whoever wakes it. A message that names another model
- * therefore saves it first, as picking it in the stopped Session does. Null when nothing had to change, and for
- * a Session still in the 0.2 layout: that can't be saved while stopped, so the started Session switches with the message.
+ * A stopped Session starts on its saved model. A send with owner metadata authority can save its named
+ * model first. Scoped Send Actions and Sessions in the 0.2 layout keep the selection on the message,
+ * which the runner consumes when it starts.
  */
 export async function saveNamedModelForStart(input: Readonly<{
   target: WriteTarget;
@@ -31,7 +31,7 @@ export async function saveNamedModelForStart(input: Readonly<{
 }> | null> {
   const { metadata, named } = input;
   const { currentness, ...target } = input.target;
-  if (readSessionMetadataLayoutVersion(target.rawSession.metadataLayoutVersion) === 0) return null;
+  if (target.resolveAuthorizationHeaders || readSessionMetadataLayoutVersion(target.rawSession.metadataLayoutVersion) === 0) return null;
   const before = readSessionModelSelectionV2FromMetadata(metadata)?.ref
     ?? resolveModelSelectionIntentFromSessionMetadata(metadata, named.agentTargetKey)?.selection ?? null;
   if (isDeepStrictEqual(before, named)) return null;
