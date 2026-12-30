@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -134,6 +135,10 @@ describe('readCaptureSessionChooserTarget', () => {
             [homeA]: { same: createSessionListRenderableSessionFixture({ id: 'same' }) },
             [homeB]: { same: createSessionListRenderableSessionFixture({ id: 'same' }) },
         }, ordinarySessionListMembershipByServerId: { [homeA]: ['same'], [homeB]: ['same'] } });
+        // Capture inspects the device draft even when this Home disables draft sync.
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: false } } } });
+        homes.answer(homeA, '/v1/features', { body: features });
+        homes.answer(homeA, '/v1/features/authenticated', { body: features });
         const ownerA = createExistingSessionComposerDocumentOwner({ scope: { serverId: homeA, accountId: 'alice' }, ref: { kind: 'session', sessionId: 'same' } });
         const ownerB = createExistingSessionComposerDocumentOwner({ scope: { serverId: homeB, accountId: 'bob' }, ref: { kind: 'session', sessionId: 'same' } });
         const chip = '@Image#1';
@@ -151,7 +156,7 @@ describe('readCaptureSessionChooserTarget', () => {
         ownerA.replaceDocument({ ...chipOnly, text: `${chipOnly.text}\nEarlier capture note` });
         expect((await read(homeA)).hasDraftText).toBe(true);
         ownerA.clear('discarded');
-        expect((await read(homeA)).hasDraftText).toBe(false);
+        await vi.waitFor(async () => expect((await read(homeA)).hasDraftText).toBe(false));
         ownerA.replaceDocument({ text: chip, structuredInputMentions: [], composerAttachments: [] });
         expect((await read(homeA)).hasDraftText).toBe(true);
     });
