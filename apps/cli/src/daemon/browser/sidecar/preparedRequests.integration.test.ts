@@ -307,17 +307,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared requests in managed Chro
                 }
                 const resumed = await (scenario === 'pause and restart' ? createCoordinator() : coordinator).run({ ...run, observesRunFromStart: false });
                 expect.soft(leaked).toEqual([]);
-                if (!resumed.reason || !isWorkflowNotSetUpCodeV1(resumed.reason)) {
-                    expect.soft(resumed.state).toBe('succeeded');
-                    expect(finalObserved).toMatchObject({ result: { value: ['loaded from guarded workspace', 'missing'] } });
-                } else {
-                    expect(resumed.state).toBe('failed');
-                    if (resumed.reason === 'browser_request_unanswered') {
-                        expect(finalObserved).toMatchObject({ result: { value: ['loaded from guarded workspace', 'missing'] } });
-                    } else {
-                        expect(store.list().find(row => row.blockId === 'open')).toBeUndefined();
-                    }
-                }
+                expect(resumed.state).toBe('failed');
+                expect(store.list().find(row => row.blockId === 'open')).toMatchObject({
+                    lifecycle: 'failed', reason: 'browser_request_rules_unsupported',
+                });
                 return;
             }
             const result = await coordinator.run(run);
