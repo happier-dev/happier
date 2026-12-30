@@ -1,4 +1,5 @@
 import { allResultsTranslations } from '../allResultsTranslations';
+import { overviewTranslations } from '../overviewTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
@@ -18328,7 +18329,7 @@ const sessionCompanionTranslations = { es: {
             onTheBoard: ({ source }) => `${source} · en el tablero`,
         },
         drop: { keepBesideChat: 'Tener junto al chat' },
-        overview: { didntWork: 'No funcionó', cameBack: 'Ha vuelto' },
+        overview: overviewTranslations.es,
         sections: { environment: 'Entorno', running: 'En marcha', usage: 'Uso', links: 'Enlaces', noLinks: 'Aún no hay enlaces', noEnvironment: 'Aún no hay carpeta ni rama', commit: 'Confirmar',
             pullRequest: "Pull request", pullRequestOpen: ({ number }) => `#${number} · Abierta`, agentsCount: ({ count }) => (count === 1 ? "1 agente" : `${count} agentes`), servicesCount: ({ count }) => (count === 1 ? "1 servicio en esta máquina" : `${count} servicios en esta máquina`), filesCount: ({ count }) => (count === 1 ? '1 archivo' : `${count} archivos`), more: ({ count }) => `${count} más`, context: 'Contexto', machineFolderA11y: ({ machine, folder }) => `${machine}, ${folder}` },
         freshness: { machineOffline: ({ machine }) => `${machine} está sin conexión`, sessionDisconnected: "La sesión no está conectada", waitingForUpdates: "Esperando noticias de la sesión" },

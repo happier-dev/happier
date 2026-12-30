@@ -1,15 +1,17 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { readSessionPresentationStateWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { HAPPIER_WIDGET_FRAME_METRICS, HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { decisionHistoryRoute } from '@/components/inbox/history/decisionHistoryRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
-import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
+import { ResultSheet, WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
 import { KeptPagesGroup } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useSessionWorkSources, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
@@ -19,10 +21,8 @@ import { readWorkerQuestionTarget } from '@/components/sessions/work/workerQuest
 import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
 import { WorkNeedsYouCard } from '@/components/sessions/work/WorkNeedsYouCard';
 import { resolveWorkTitleTailStarts, type WorkItem } from '@/components/sessions/work/workProjection';
-import { WorkSection } from '@/components/sessions/work/WorkSection';
 import { WorkflowRunItemBody } from '@/components/sessions/shell/row/WorkflowRunItemBody';
 import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
@@ -33,6 +33,7 @@ import { t } from '@/text';
 
 import { SessionSummaryApprovals, SessionSummaryAsk, type SessionSummaryDestinationHandlers } from '../summary/SessionSummaryCard';
 import type { SessionSummaryCardModel } from '../summary/sessionSummaryProjection';
+import { OverviewGroup } from './OverviewGroup';
 import { useSessionOverviewGroups } from './sessionOverviewGroups';
 
 /** The newest results stand here; "All results" beside the heading has the rest. */
@@ -56,6 +57,7 @@ type SessionOverviewGroupsProps = Readonly<{
  */
 export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(props: SessionOverviewGroupsProps) {
     const { address, testID } = props;
+    const router = useRouter();
     const { needsYou, didntWork, ongoing } = useSessionOverviewGroups(address);
     const sources = useSessionWorkSources();
     const work = sources?.sessionId === address.sessionId && sources.serverId === address.serverId ? sources : null;
@@ -67,8 +69,8 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
         const starts = resolveWorkTitleTailStarts(items.map(item => item.title));
         return new Map(items.map((item, index) => [item.key, starts[index] ?? undefined] as const));
     }, [didntWork, needsYou, ongoing]);
-    const rowOf = (item: WorkItem) => (
-        <WorkItemRow key={item.key} item={item} flat titleTailStart={tailStarts.get(item.key)} onOpen={openItem} />
+    const cardOf = (item: WorkItem, underDidntWork?: boolean) => (
+        <ResultSheet key={item.key}><View style={styles.row}><WorkItemRow item={item} flat underDidntWork={underDidntWork} titleTailStart={tailStarts.get(item.key)} onOpen={openItem} /></View></ResultSheet>
     );
 
     const { summary } = props;
@@ -76,44 +78,48 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
     const ownAsks = summary.needsYou ? 1 + summary.needsYou.moreCount : 0;
     const waiting = needsYou.length + approvals + ownAsks;
     const runsUnavailable = work?.managedRuns.refreshFailed;
+    // Said only once the runs answered ("idle": this Home has none to ask for): an unread one may hold a question. The
+    // Session's own status can know of a question before its words are read.
+    const sessionWaits = summary.status !== null && readSessionPresentationStateWorkStatusV1(summary.status.state).bucket === 'needs_you';
+    const nothingWaits = waiting === 0 && !sessionWaits && !runsUnavailable && (work?.managedRuns.phase === 'loaded' || work?.managedRuns.phase === 'idle');
+    // Earlier answers stay one press away, also when nothing waits.
+    const history = { testID: `${testID}-history`, label: t('inbox.work.history.open'), onPress: () => router.push(decisionHistoryRoute(address) as never) };
 
     return (
         <View testID={testID} style={styles.groups}>
             {waiting > 0 ? (
-                <View style={styles.group}><WorkSection testID={`${testID}-needs-you`} title={describeWorkStatusBucket('needs_you')} count={waiting} countMode="attention">
-                    <View style={styles.cards}>
-                        {summary.needsYou ? (
-                            <SessionSummaryAsk ask={summary.needsYou} session={props.session} serverId={address.serverId} readOnly={false} testID={testID} />
-                        ) : null}
-                        <SessionSummaryApprovals model={summary} destinations={props.summaryDestinations} testID={testID} />
-                        {needsYou.map((item, index) => {
-                            const target = readWorkerQuestionTarget(item, address);
-                            // Blocked work has no question to answer here: its row opens where it can go on.
-                            return target
-                                ? <QuestionSendGroup key={item.key}><WorkNeedsYouCard item={item} {...target} onOpen={openItem} onPage
-                                    // One question at a time stands open, so what else happened stays in sight.
-                                    startsFolded={index > 0 || ownAsks > 0} /></QuestionSendGroup>
-                                : rowOf(item);
-                        })}
-                    </View>
-                </WorkSection></View>
-            ) : null}
+                <OverviewGroup testID={`${testID}-needs-you`} title={describeWorkStatusBucket('needs_you')} all={history}>
+                    {summary.needsYou ? (
+                        <SessionSummaryAsk ask={summary.needsYou} session={props.session} serverId={address.serverId} readOnly={false} testID={testID} />
+                    ) : null}
+                    <SessionSummaryApprovals model={summary} destinations={props.summaryDestinations} testID={testID} />
+                    {needsYou.map((item, index) => {
+                        const target = readWorkerQuestionTarget(item, address);
+                        // Blocked work has no question to answer here: its row opens where it can go on.
+                        return target
+                            ? <QuestionSendGroup key={item.key}><WorkNeedsYouCard item={item} {...target} onOpen={openItem} onPage
+                                // One question at a time stands open, so what else happened stays in sight.
+                                startsFolded={index > 0 || ownAsks > 0} /></QuestionSendGroup>
+                            : cardOf(item);
+                    })}
+                </OverviewGroup>
+            ) : nothingWaits ? <OverviewGroup testID={`${testID}-nothing-waits`} title={t('sessionCompanion.overview.nothingNeedsYou')} all={history} /> : null}
             <WaitingDatesGroup address={address} demanded={props.demanded} testID={`${testID}-waiting`} />
             {didntWork.length > 0 ? (
-                <View style={styles.group}><WorkSection testID={`${testID}-didnt-work`} title={t('sessionCompanion.overview.didntWork')} count={didntWork.length} countMode="quiet">
-                    {didntWork.map(rowOf)}
-                </WorkSection></View>
+                <OverviewGroup testID={`${testID}-didnt-work`} title={t('sessionCompanion.overview.didntWork')}>
+                    {didntWork.map(item => cardOf(item, true))}
+                </OverviewGroup>
             ) : null}
             <KeptPagesGroup serverId={address.serverId} sessionId={address.sessionId} enabled={props.demanded} pictures="small" testID={`${testID}-kept`} />
             <CameBackGroup address={address} demanded={props.demanded} testID={`${testID}-came-back`} />
             {ongoing.length > 0 || runsUnavailable ? (
-                <View style={styles.group}><WorkSection testID={`${testID}-in-progress`} title={t('inbox.actionOperations.sections.inProgress')} count={ongoing.length} countMode="quiet">
-                    {ongoing.map(rowOf)}
+                <OverviewGroup testID={`${testID}-in-progress`} title={t('inbox.actionOperations.sections.inProgress')}>
+                    {ongoing.map(item => cardOf(item))}
                     {runsUnavailable && work ? (
                         <SurfaceStateCard testID={`${testID}-runs-unavailable`} size="line" kind="error" title={t('common.unavailable')}
                             action={{ label: t('common.retry'), onPress: work.managedRuns.retry }} />
                     ) : null}
-                </WorkSection></View>
+                </OverviewGroup>
             ) : null}
         </View>
     );
@@ -124,12 +130,12 @@ function WaitingDatesGroup({ address, demanded, testID }: Readonly<{ address: Se
     const { dates, serverId, accountLifetime } = useWaitingDates({ demanded, sessionId: address.sessionId });
     if (dates.length === 0 || serverId !== address.serverId) return null;
     return (
-        <View style={styles.group}><WorkSection testID={testID} title={t('workflows.waiting.sectionTitle')} count={dates.length} countMode="quiet">
+        <OverviewGroup testID={testID} title={t('workflows.waiting.sectionTitle')}>
             <ListPresentationProvider value="page">
-                {dates.map(({ row }) => <WorkflowRunItemBody key={row.id} kind="workflow_run" runId={row.id} serverId={serverId}
-                    accountLifetime={accountLifetime} density="compact" offersWaitingChoices />)}
+                {dates.map(({ row }) => <ResultSheet key={row.id}><WorkflowRunItemBody kind="workflow_run" runId={row.id} serverId={serverId}
+                    accountLifetime={accountLifetime} density="compact" offersWaitingChoices /></ResultSheet>)}
             </ListPresentationProvider>
-        </WorkSection></View>
+        </OverviewGroup>
     );
 }
 
@@ -158,24 +164,21 @@ function CameBackGroup({ address, demanded, testID }: Readonly<{ address: Sessio
     })), [router, rows, testID]);
     if (items.length === 0 && !failed) return null;
     return (
-        <View style={styles.group}><WorkSection testID={testID} title={t('sessionCompanion.overview.cameBack')} count={rows.length} countMode="quiet"
-            action={items.length > 0 ? (
-                <TextLinkButton testID={`${testID}-all`} label={t('sessionWork.allResults.title')} size="meta"
-                    onPress={() => router.push(allResultsRoute(address) as never)} />
-            ) : undefined}>
+        <OverviewGroup testID={testID} title={t('sessionCompanion.overview.cameBack')} all={items.length > 0 ? {
+            testID: `${testID}-all`, label: t('sessionWork.allResults.title'), onPress: () => router.push(allResultsRoute(address) as never),
+        } : undefined}>
             {items.length > 0 ? <WhatCameBack items={items} serverId={address.serverId} layout="cards" pictures="small" /> : null}
             {failed ? (
                 <SurfaceStateCard testID={`${testID}-failed`} size="line" kind="error" title={t('sessionWork.allResults.failedTitle')}
                     action={{ label: t('common.retry'), onPress: retry }} />
             ) : null}
-        </WorkSection></View>
+        </OverviewGroup>
     );
 }
 
 const styles = StyleSheet.create(theme => ({
     // Headings and rows start where the page's own text starts; a sheet reaches past it, as on every page.
     groups: { marginHorizontal: HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx - HAPPIER_WORK_PANE_METRICS.rowInsetPx },
-    // Every group brings its own room below, so a page without groups has none.
-    group: { paddingBottom: theme.space.s8 },
-    cards: { gap: theme.space.s8 },
+    // A pane's row on its own card keeps the card's edge from its words.
+    row: { padding: theme.space.s4 },
 }));

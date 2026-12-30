@@ -62,7 +62,7 @@ const recorded = {
 };
 
 async function withRenderedHistory(
-    params: (key: (id: string) => string) => Record<string, string>,
+    params: (key: (id: string) => string, serverId: string) => Record<string, string>,
     check: (screen: Awaited<ReturnType<typeof renderScreen>>, key: (id: string) => string) => Promise<void>,
     isAway: () => boolean = () => false,
 ) {
@@ -85,7 +85,7 @@ async function withRenderedHistory(
         const target = home.homes.main!;
         const scope = { serverId: target.id, accountId: homeAccount };
         const key = (id: string) => pendingRequestOccurrenceKey({ ...scope, sessionId: id, requestId: id, requestCreatedAt: requestedAt });
-        route.params = params(key);
+        route.params = params(key, target.id);
         publishAppliedActiveServerSnapshot({ serverId: target.id, serverUrl: target.serverUrl, generation: 0 });
         const ids = [...Object.keys(recorded), 'inaccessible'];
         storage.setState({
@@ -137,6 +137,13 @@ it('lists only answers given for the person when ?show=forYou is set', async () 
         await expect.poll(() => screen.findByTestId(`decision-history.row:${key('lead')}`) !== null).toBe(true);
         expect(screen.findByTestId(`decision-history.row:${key('own')}`)).toBeNull();
         expect(screen.findByTestId(`decision-history.row:${key('approval')}`)).toBeNull();
+    });
+});
+
+it('shows only the decisions of the Session it was opened for', async () => {
+    await withRenderedHistory((_key, serverId) => ({ sessionId: 'approval', serverId }), async (screen, key) => {
+        await expect.poll(() => screen.findByTestId(`decision-history.row:${key('approval')}`) !== null).toBe(true);
+        expect(screen.findByTestId(`decision-history.row:${key('own')}`)).toBeNull();
     });
 });
 

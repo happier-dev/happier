@@ -1,4 +1,5 @@
 import { allResultsTranslations } from '../allResultsTranslations';
+import { overviewTranslations } from '../overviewTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
@@ -18378,7 +18379,7 @@ const sessionCompanionTranslations = { ja: {
             onTheBoard: ({ source }) => `${source} · ボード上`,
         },
         drop: { keepBesideChat: 'チャットの横に置く' },
-        overview: { didntWork: 'うまくいかなかったもの', cameBack: '戻ってきたもの' },
+        overview: overviewTranslations.ja,
         sections: { environment: '環境', running: '実行中', usage: '使用量', links: 'リンク', noLinks: 'リンクはまだありません', noEnvironment: 'フォルダもブランチもまだありません', commit: 'コミット',
             pullRequest: "プルリクエスト", pullRequestOpen: ({ number }) => `#${number} · オープン`, agentsCount: ({ count }) => (count === 1 ? "1 エージェント" : `${count} エージェント`), servicesCount: ({ count }) => (count === 1 ? "このマシンで 1 サービス" : `このマシンで ${count} サービス`), filesCount: ({ count }) => `${count} ファイル`, more: ({ count }) => `他 ${count} 件`, context: 'コンテキスト', machineFolderA11y: ({ machine, folder }) => `${machine}、${folder}` },
         freshness: { machineOffline: ({ machine }) => `${machine} はオフラインです`, sessionDisconnected: "セッションは接続されていません", waitingForUpdates: "セッションからの応答を待っています" },

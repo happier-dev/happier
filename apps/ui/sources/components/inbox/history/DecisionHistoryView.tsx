@@ -40,6 +40,8 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
     renderDetail: (row: Decision, asPage: boolean) => React.ReactNode;
     /** Only the answers somebody gave for the person; `onShow` is absent until there can be any. */
     show: DecisionHistoryShow;
+    /** The one Project or Session it is about. */
+    subject?: string;
     onShow?: (show: DecisionHistoryShow) => void;
     /** Let my lead answer: the offer, or the rule in force. */
     lead?: React.ReactNode;
@@ -65,7 +67,7 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
     const loading = history.rows.length === 0 && (looking || history.status === 'loading' || history.status === 'idle');
     const header = (
         <>
-            <PageHeader title={t('inbox.work.history.title')} description={t('inbox.work.history.description')} />
+            <PageHeader title={t('inbox.work.history.title')} description={props.subject ?? t('inbox.work.history.description')} />
             {props.lead}
             {onShow ? (
                 <ItemGroup surface="none" header="none" style={styles.show}><SegmentedTabBar<DecisionHistoryShow> testIDPrefix="decision-history.show" accessibilityLabel={t('inbox.work.history.title')} segmentSizing="content"

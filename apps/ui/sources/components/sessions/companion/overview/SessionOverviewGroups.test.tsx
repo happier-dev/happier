@@ -140,8 +140,8 @@ const overviewId = 'session-companion-content-overview';
 const runningId = 'session-companion-content-glance-builtin:running.agent';
 let controller: SessionCompanionController;
 
-function Groups({ demanded = false, foreign = false, sessionId = leadId, onSources }: {
-    demanded?: boolean; foreign?: boolean; sessionId?: string; onSources?: (sources: SessionWorkSources) => void;
+function Groups({ demanded = false, foreign = false, sessionId = leadId, status = null, onSources }: {
+    demanded?: boolean; foreign?: boolean; sessionId?: string; status?: SessionSummaryCardModel['status']; onSources?: (sources: SessionWorkSources) => void;
 }) {
     const lead = useSession(sessionId, runtime.serverId)!;
     const activity = useSessionAgentActivity({ sessionId: lead.id, serverId: runtime.serverId, session: lead });
@@ -151,7 +151,7 @@ function Groups({ demanded = false, foreign = false, sessionId = leadId, onSourc
     React.useEffect(() => { onSources?.(sources); }, [onSources, sources]);
     const address = { sessionId: lead.id, serverId: foreign ? 'another-home' : runtime.serverId };
     return <SessionWorkSourcesProvider value={sources}>
-        <SessionOverviewGroups address={address} session={lead} summary={summary} demanded={demanded} testID="overview" />
+        <SessionOverviewGroups address={address} session={lead} summary={{ ...summary, status }} demanded={demanded} testID="overview" />
     </SessionWorkSourcesProvider>;
 }
 
@@ -456,6 +456,8 @@ describe('Session Overview groups', () => {
             }
             await vi.waitFor(() => expect(observed?.managedRuns.refreshFailed).toBe(true));
             await vi.waitFor(() => expect(screen.findByTestId('overview-runs-unavailable-action')).not.toBeNull());
+            // An unread source may still hold a question, so nothing here says that none waits.
+            expect(screen.getTextContent()).not.toContain(t('sessionCompanion.overview.nothingNeedsYou'));
             expect(screen.getTextContent()).toContain(t('common.unavailable'));
             expect(runListReads).toBeGreaterThan(0);
             expect(screen.findByTestId('overview-came-back')).not.toBeNull();
@@ -471,16 +473,32 @@ describe('Session Overview groups', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('leaves an empty Overview visually empty and displays the person’s Summary item', async () => {
+    it('says that nothing needs the person and keeps earlier answers one press away, above the person’s Summary item', async () => {
         storage.getState().applySessions([session(leadId)]);
         const screen = await renderScreen(<runtime.Wrapper><Content presentation="full" /></runtime.Wrapper>);
         try {
             await act(async () => { controller.show(SESSION_SUMMARY_COMPANION_ITEM); });
             await vi.waitFor(() => expect(screen.findByTestId(overviewId)
                 ?.findAll(node => node.type === 'Text')
-                .flatMap(node => node.children.filter(child => typeof child === 'string'))).toEqual([]));
+                .flatMap(node => node.children.filter(child => typeof child === 'string')))
+                .toEqual([t('sessionCompanion.overview.nothingNeedsYou'), t('inbox.work.history.open')]));
+            expect(screen.findByTestId(`${overviewId}-history`)).not.toBeNull();
             expect(testIdsInOrder(screen, [overviewId, 'session-companion-content-summary']))
                 .toEqual([overviewId, 'session-companion-content-summary']);
+        } finally { await screen.unmount(); }
+    });
+
+    it('says nothing about what waits while the Session itself waits for an answer that is not read yet', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        let observed: SessionWorkSources | undefined;
+        const withStatus = (state: 'action_required' | 'ready') => <runtime.Wrapper><Groups status={{ state, statusText: '', quiet: false }}
+            onSources={value => { observed = value; }} /></runtime.Wrapper>;
+        const screen = await renderScreen(withStatus('action_required'));
+        try {
+            await vi.waitFor(() => expect(observed?.managedRuns.phase).toBe('loaded'));
+            expect(screen.findByTestId('overview-nothing-waits')).toBeNull();
+            await screen.update(withStatus('ready'));
+            expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull();
         } finally { await screen.unmount(); }
     });
 

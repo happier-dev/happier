@@ -1,14 +1,18 @@
 import * as React from 'react';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import type { DecisionHistoryRow, DecisionOutcomeItem } from '@/activity/history/decisionHistoryTypes';
 import { useDecisionHistory } from '@/activity/history/useDecisionHistory';
 import { useDecisionOutcomes } from '@/activity/history/useDecisionOutcomes';
-import { usePersonalDecisionHistoryPage } from '@/activity/history/usePersonalDecisionHistoryPage';
+import { usePersonalDecisionHistoryPage, type DecisionHistorySubject } from '@/activity/history/usePersonalDecisionHistoryPage';
 import { LeadAnswerRead } from '@/components/inbox/lead/LeadAnswerRead';
 import { describeLeadAnswerRule } from '@/components/inbox/lead/leadAnswerPresentation';
 import { LeadAnswerSection } from '@/components/inbox/lead/LeadAnswerSection';
 import { useIsFocused, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/detail/useWorkspaceRefById';
+import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
+import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { send as sendQuestionCorrection, useQuestionCorrections } from '@/sync/ops/questionCorrection/questionCorrection';
@@ -21,27 +25,28 @@ import { DecisionHistoryView, type DecisionHistoryShow } from './DecisionHistory
 /** `/inbox/history`: the open decision is the route's `decision`, so a link, Back and a reload land on the same one. */
 export const DecisionHistoryPage = React.memo(function DecisionHistoryPage() {
     const router = useRouter();
-    const params = useLocalSearchParams<{ decision?: string | string[]; show?: string | string[] }>();
+    const params = useLocalSearchParams<{ decision?: string | string[]; show?: string | string[] } & Record<keyof ScopeParams, string | string[] | undefined>>();
+    const { params: scopeParams, subject, name } = useHistoryScope(params);
     const show = params.show === 'forYou' ? 'forYou' : 'all';
     const selectedKey = (Array.isArray(params.decision) ? params.decision[0] : params.decision) ?? null;
     const shown = useIsFocused();
-    const page = usePersonalDecisionHistoryPage(shown);
+    const page = usePersonalDecisionHistoryPage(shown && subject !== null, subject ?? undefined);
     const history = useDecisionHistory({ enabled: shown, page });
     const openedHere = React.useRef(false);
     React.useEffect(() => { if (!selectedKey) openedHere.current = false; }, [selectedKey]);
     const select = React.useCallback((key: string) => {
-        const route = { pathname: '/inbox/history', params: { decision: key, ...(show === 'forYou' ? { show } : {}) } } as never;
+        const route = { pathname: '/inbox/history', params: { ...scopeParams, decision: key, ...(show === 'forYou' ? { show } : {}) } } as never;
         if (selectedKey) return router.replace(route);
         openedHere.current = true;
         router.push(route);
-    }, [router, selectedKey, show]);
+    }, [router, scopeParams, selectedKey, show]);
     const close = React.useCallback(() => {
         if (openedHere.current) router.back();
-        else router.replace({ pathname: '/inbox/history', params: show === 'forYou' ? { show } : {} } as never);
-    }, [router, show]);
+        else router.replace({ pathname: '/inbox/history', params: { ...scopeParams, ...(show === 'forYou' ? { show } : {}) } } as never);
+    }, [router, scopeParams, show]);
     const setShow = React.useCallback((next: DecisionHistoryShow) => {
-        router.replace({ pathname: '/inbox/history', params: next === 'forYou' ? { show: next } : {} } as never);
-    }, [router]);
+        router.replace({ pathname: '/inbox/history', params: { ...scopeParams, ...(next === 'forYou' ? { show: next } : {}) } } as never);
+    }, [router, scopeParams]);
     const canFilter = show === 'forYou' || history.rows.some(wasAnsweredForPerson);
     const activeScope = useStorage(state => state.profileScope);
     const questionsLoading = history.status === 'loading' || history.status === 'idle';
@@ -49,15 +54,37 @@ export const DecisionHistoryPage = React.memo(function DecisionHistoryPage() {
         <OpenDecision key={row.key} row={row} asPage={asPage} onClose={close} decisions={history.rows} questionsLoading={questionsLoading} />
     ), [close, history.rows, questionsLoading]);
     if (!activeScope) return <DecisionHistoryView history={history} selectedKey={selectedKey} onSelect={select} renderDetail={renderDetail}
-        show={show} onShow={canFilter ? setShow : undefined} leadTrigger={null} />;
+        subject={name} show={show} onShow={canFilter ? setShow : undefined} leadTrigger={null} />;
     return (
         <LeadAnswerRead scope={activeScope} decisions={history.rows} questionsLoading={questionsLoading}>
             {read => <DecisionHistoryView history={history} selectedKey={selectedKey} onSelect={select} renderDetail={renderDetail}
-                show={show} onShow={canFilter ? setShow : undefined} leadTrigger={read.lead ? read.lead.triggerId ?? null : undefined}
-                lead={<LeadAnswerSection lead={read.lead} reading={read.reading} onOpen={read.open} onReadAgain={read.readAgain} />} />}
+                subject={name} show={show} onShow={canFilter ? setShow : undefined} leadTrigger={read.lead ? read.lead.triggerId ?? null : undefined}
+                lead={subject === undefined ? <LeadAnswerSection lead={read.lead} reading={read.reading} onOpen={read.open} onReadAgain={read.readAgain} /> : undefined} />}
         </LeadAnswerRead>
     );
 });
+
+type ScopeParams = Readonly<{ workspaceRefId?: string; sessionId?: string; serverId?: string }>;
+
+const readParam = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) || undefined;
+
+/** Whose decisions the address asks for (`decisionHistoryRoute`). `subject`: undefined for everything, null while its Project isn't known. */
+function useHistoryScope(params: Readonly<Record<keyof ScopeParams, string | string[] | undefined>>) {
+    const serverId = readParam(params.serverId);
+    const sessionId = readParam(params.sessionId);
+    const workspaceRefId = sessionId ? undefined : readParam(params.workspaceRefId);
+    const project = useAddressedWorkspaceRefResolutionById(workspaceRefId ?? null, serverId ?? null);
+    const ref = project.kind === 'resolved' ? project.ref : null;
+    const sessionName = useConversationName(serverId ?? '', serverId ? sessionId : null);
+    const projectKey = ref ? projectWorkspaceRefV1(ref).projectKey : null;
+    const subject = React.useMemo((): DecisionHistorySubject | null | undefined => {
+        if (!serverId || !(sessionId || workspaceRefId)) return undefined;
+        return sessionId ? { serverId, sessionId } : projectKey ? { serverId, projectKey } : null;
+    }, [projectKey, serverId, sessionId, workspaceRefId]);
+    const kept = React.useMemo((): ScopeParams => subject === undefined ? {}
+        : { serverId, ...(sessionId ? { sessionId } : { workspaceRefId }) }, [serverId, sessionId, subject, workspaceRefId]);
+    return { params: kept, subject, name: subject === undefined ? undefined : ref ? resolveWorkspaceRefDisplayName(ref) : sessionName ?? undefined };
+}
 
 type OpenDecisionProps = Readonly<{
     row: DecisionHistoryRow;

@@ -1,4 +1,5 @@
 import { allResultsTranslations } from '../allResultsTranslations';
+import { overviewTranslations } from '../overviewTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
@@ -18339,7 +18340,7 @@ const sessionCompanionTranslations = { 'zh-Hant': {
             onTheBoard: ({ source }) => `${source} · 在看板上`,
         },
         drop: { keepBesideChat: '放在聊天旁邊' },
-        overview: { didntWork: '沒有成功', cameBack: '已交回' },
+        overview: overviewTranslations['zh-Hant'],
         sections: { environment: '環境', running: '執行中', usage: '用量', links: '連結', noLinks: '還沒有連結', noEnvironment: '還沒有資料夾或分支', commit: '提交',
             pullRequest: "拉取請求", pullRequestOpen: ({ number }) => `#${number} · 開放`, agentsCount: ({ count }) => (count === 1 ? "1 個代理" : `${count} 個代理`), servicesCount: ({ count }) => (count === 1 ? "這台機器上有 1 個服務" : `這台機器上有 ${count} 個服務`), filesCount: ({ count }) => `${count} 個檔案`, more: ({ count }) => `另外 ${count} 項`, context: '上下文', machineFolderA11y: ({ machine, folder }) => `${machine}，${folder}` },
         freshness: { machineOffline: ({ machine }) => `${machine} 已離線`, sessionDisconnected: "工作階段未連線", waitingForUpdates: "正在等待工作階段的消息" },

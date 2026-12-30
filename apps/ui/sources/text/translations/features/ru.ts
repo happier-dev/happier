@@ -1,4 +1,5 @@
 import { allResultsTranslations } from '../allResultsTranslations';
+import { overviewTranslations } from '../overviewTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
@@ -18470,7 +18471,7 @@ const sessionCompanionTranslations = { ru: {
             onTheBoard: ({ source }) => `${source} · на доске`,
         },
         drop: { keepBesideChat: 'Держать рядом с чатом' },
-        overview: { didntWork: 'Не получилось', cameBack: 'Вернулось' },
+        overview: overviewTranslations.ru,
         sections: { environment: 'Окружение', running: 'Выполняется', usage: 'Использование', links: 'Ссылки', noLinks: 'Ссылок пока нет', noEnvironment: 'Папки и ветки пока нет', commit: 'Коммит',
             pullRequest: "Pull request", pullRequestOpen: ({ number }) => `#${number} · Открыт`, agentsCount: ({ count }) => (count === 1 ? "Агентов: 1" : `Агентов: ${count}`), servicesCount: ({ count }) => (count === 1 ? "Сервисов на этой машине: 1" : `Сервисов на этой машине: ${count}`), filesCount: ({ count }) => `Файлов: ${count}`, more: ({ count }) => `Ещё ${count}`, context: 'Контекст', machineFolderA11y: ({ machine, folder }) => `${machine}, ${folder}` },
         freshness: { machineOffline: ({ machine }) => `${machine} не в сети`, sessionDisconnected: "Сессия не подключена", waitingForUpdates: "Ждём сигнала от сессии" },

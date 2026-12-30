@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { DidntWorkMark } from '@/components/work/status/DidntWorkMark';
 import { HAPPIER_PAGE_METRICS, HAPPIER_WORK_PANE_METRICS, HappierWorkRowShell, useHappierPageSection, type HappierWorkRowShellProps } from '@happier-dev/plugin-ui/presentation';
 import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
 
@@ -256,6 +257,8 @@ export const WorkRowShell = React.memo((props: Readonly<{
 type WorkItemRowProps = Readonly<{
     /** In a list by outcome a child stands without its parent, so its place in the tree isn't drawn. */
     flat?: boolean;
+    /** It stands under "Didn’t work": its mark says so, and its line starts with the state. */
+    underDidntWork?: boolean;
     item: WorkItem;
     /**
      * Where the title's distinguishing end starts when sibling rows share its first words
@@ -365,10 +368,11 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
         // A row with its own operation beside it (an archived Session's Unarchive) is named by its
         // section, so its state word is not written a second time at the row's edge.
         // A working Session's ring stands at the row's edge, as in its list, and never over the Agent's mark.
-        const own = hasOperation || quietTime ? { ...base, statusLabel: '' }
+        const own = hasOperation || quietTime || props.underDidntWork ? { ...base, statusLabel: '' }
             : base.statusShownByActivity ? { ...base, phase: 'finished' as const, statusLabel: '' } : base;
-        return facts ? { ...own, facts } : own;
-    }, [facts, hasOperation, item, quietTime]);
+        const line = facts ?? own.facts;
+        return { ...own, facts: props.underDidntWork ? [item.status.word, ...line.filter(fact => fact !== item.status.word)] : line };
+    }, [facts, hasOperation, item, props.underDidntWork, quietTime]);
     const selection = useOptionalWorkSelection();
     const selecting = selection?.selecting === true;
     const toggle = selection?.toggle;
@@ -378,7 +382,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
     const helperPause = useWorkHelperPause(item, { name: item.title, onOpen: () => onOpen(item) });
     const draft = useWorkRowDraft(item);
     // What it waits for stands in its line, in the attention ink; a word beside it would say it twice.
-    const saidInLine = presentation.statusShownByActivity === true || item.asks !== undefined;
+    const saidInLine = props.underDidntWork === true || presentation.statusShownByActivity === true || item.asks !== undefined;
     const state = stopView ? describeWorkStopState(stopView) : workflowPause.state ?? (helperPause.paused ? { word: t('stayInCharge.newPaused'), tone: 'neutral' as const } : undefined) ?? (saidInLine ? undefined : { word: item.status.word, tone: item.status.tone });
     // An operation's row keeps the menu its own control owns.
     const menu = item.open.kind === 'action_operation' ? undefined : <WorkRowEnd item={item} onOpen={() => onOpen(item)} actions={[...workflowPause.actions, ...helperPause.actions]} />;
@@ -405,6 +409,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     presentation={presentation}
                     titleTailStart={props.titleTailStart}
                     showTime={quietTime}
+                    mark={props.underDidntWork ? <DidntWorkMark /> : undefined}
                     trailingState={hasOperation || quietTime ? undefined : state}
                     trailingMark={!hasOperation && state === undefined && presentation.statusShownByActivity
                         ? <WorkingMark item={item} /> : undefined}

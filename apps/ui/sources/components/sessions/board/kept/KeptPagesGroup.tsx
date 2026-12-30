@@ -1,6 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ResultPictureSize } from '@/components/results/ResultPicture';
@@ -8,7 +6,7 @@ import { ResultRow, ResultSheet } from '@/components/results/WhatCameBack';
 import { useSessionCompanionRevealPort } from '@/components/sessions/companion/presentation/SessionCompanionRevealPort';
 import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { WorkSection } from '@/components/sessions/work/WorkSection';
+import { OverviewGroup } from '@/components/sessions/companion/overview/OverviewGroup';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { t } from '@/text';
@@ -32,19 +30,17 @@ export const KeptPagesGroup = React.memo(function KeptPagesGroup(props: Readonly
     const { serverId, sessionId, enabled } = props;
     const belongs = React.useCallback((id: string) => id === sessionId, [sessionId]);
     const { entries } = useKeptPages({ serverId, belongs, enabled });
-    return entries.length === 0 ? null : <View style={styles.group}><KeptPagesSection pages={entries} pictures={props.pictures} testID={props.testID} /></View>;
+    return entries.length === 0 ? null : <KeptPagesSection pages={entries} pictures={props.pictures} testID={props.testID} />;
 });
 
 /** The kept pages under their heading, for a place that reads them itself. */
 export function KeptPagesSection(props: Readonly<{ pages: readonly KeptPage[]; pictures?: ResultPictureSize; testID: string }>) {
     return (
-        <WorkSection testID={props.testID} title={t('keptPages.title')} count={props.pages.length} countMode="quiet">
-            <View style={styles.cards}>
-                {props.pages.map(page => (
-                    <ResultSheet key={page.id}><KeptPageRow page={page} pictures={props.pictures} testID={`${props.testID}:${page.itemId}`} /></ResultSheet>
-                ))}
-            </View>
-        </WorkSection>
+        <OverviewGroup testID={props.testID} title={t('keptPages.title')}>
+            {props.pages.map(page => (
+                <ResultSheet key={page.id}><KeptPageRow page={page} pictures={props.pictures} testID={`${props.testID}:${page.itemId}`} /></ResultSheet>
+            ))}
+        </OverviewGroup>
     );
 }
 
@@ -77,8 +73,3 @@ function TakeOutUnopenablePage({ page, testID }: Readonly<{ page: KeptPage; test
         });
     }} />;
 }
-
-const styles = StyleSheet.create(theme => ({
-    group: { paddingBottom: theme.space.s8 },
-    cards: { gap: theme.space.s8 },
-}));

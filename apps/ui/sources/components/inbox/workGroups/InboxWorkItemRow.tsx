@@ -17,8 +17,10 @@ import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/r
 import { formatSessionAttentionReminderDateTime } from '@/components/reminders/laterMenu/sessionAttentionReminderAction';
 import { describeWorkflowRunState, isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { DidntWorkMark } from '@/components/work/status/DidntWorkMark';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
@@ -132,11 +134,17 @@ function InboxWorkflowRunRow(props: Readonly<{
 }
 
 function InboxRunUpdateRow(props: Pick<React.ComponentProps<typeof InboxWorkRow>,
-    'testID' | 'selected' | 'showDivider' | 'title' | 'facts' | 'onPress'> & Readonly<{ timestamp: number }>) {
-    const { timestamp, ...row } = props;
-    return <InboxWorkRow {...row} time={<InboxRelativeTime timestamp={timestamp} />}
-        mark={<Icon name="timer" size={16} />} />;
+    'testID' | 'selected' | 'showDivider' | 'title' | 'facts' | 'onPress'> & Readonly<{ timestamp: number; failed?: boolean; repeat?: InboxFailureRepeat }>) {
+    const { timestamp, failed, repeat, ...row } = props;
+    if (repeat?.running) return <InboxWorkRow {...row} facts={[t('sessionCompanion.overview.runningNow')]} mark={<ActivitySpinner size="small" />} />;
+    return <InboxWorkRow {...row} narrow={failed} time={<InboxRelativeTime timestamp={timestamp} />}
+        trailingAccessory={repeat?.onPress ? <RoundButton testID={`${row.testID}.repeat`} size="small" display="secondary"
+            title={t('sessionCompanion.overview.doItNow')} loading={repeat.pending} onPress={repeat.onPress} /> : undefined}
+        mark={failed ? <DidntWorkMark /> : <Icon name="timer" size={16} />} />;
 }
+
+/** Doing a failed thing once more from its row: the way to do it, and how the new try stands. */
+export type InboxFailureRepeat = Readonly<{ running?: boolean; pending?: boolean; onPress?: () => void }>;
 
 function InboxAutomationRunRow(props: Readonly<{
     item: Extract<InboxWorkItem, { kind: 'automation_run' }>;
@@ -147,6 +155,8 @@ function InboxAutomationRunRow(props: Readonly<{
     showDivider?: boolean;
     serverId?: string | null;
     onSelectItem?: (focus: InboxItemFocus) => void;
+    failed?: boolean;
+    repeat?: InboxFailureRepeat;
 }>) {
     const run = props.item.row.automation!;
     const state = formatAutomationRunStateLabel(run);
@@ -162,6 +172,7 @@ function InboxAutomationRunRow(props: Readonly<{
     };
     return <InboxRunUpdateRow testID={`inbox.automation_run.${run.id}`} selected={props.focused === true} showDivider={props.showDivider}
         title={title ?? state} facts={[title ? state : null, presentation?.context]}
+        failed={props.failed && run.state === 'failed'} repeat={props.repeat}
         timestamp={run.finishedAt ?? run.startedAt ?? run.createdAt} onPress={open} />;
 }
 
@@ -188,6 +199,8 @@ type RowProps = Readonly<{
     kindInHeader?: boolean;
     /** The surface is this Session's own place (a Project's Overview): the line says why, not where. */
     placeInHeader?: boolean;
+    /** The row stands under "Didn’t work": its failed Run can be done once more from here. */
+    repeat?: InboxFailureRepeat;
     /** What plugins say about this Session (a watched PR) and their declared controls, under its line. */
     pluginSessionRows?: readonly InboxPluginSessionRow[];
     invokePluginSessionControl?: InboxPluginSessionControlInvoker;
@@ -298,8 +311,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     time={time}
                     status={status}
                     narrow={!statusColumn}
-                    // Under "Didn’t work" the heading says it failed and the line says why; the row keeps its Agent's mark.
-                    mark={failed && !props.placeInHeader
+                    mark={failed && props.placeInHeader ? <DidntWorkMark /> : failed
                         ? <WorkStatusRowMark status={status} testIDSuffix={`inbox.session.${candidate.sessionId}`} />
                         : props.identityDisplay !== 'none' ? (
                             <SessionListIdentity
@@ -336,7 +348,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     title={readInboxWorkflowRunTitle(item.row, sourceTitle)}
                     facts={[readInboxWorkflowFailureReason(summary)
                         ?? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }).word]}
-                    timestamp={item.row.updatedAt}
+                    timestamp={item.row.updatedAt} failed={props.placeInHeader} repeat={props.repeat}
                     onPress={() => openItem(focus, createWorkflowRunRoute({ kind: 'managed', runId: item.runId }, serverId))} />;
                 return isWorkflowRunNamedBySource(item.row) ? <WorkflowRunSourceName run={item.row}>{draw}</WorkflowRunSourceName> : draw();
             }
@@ -349,7 +361,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
         case 'automation_run':
             return <InboxAutomationRunRow item={item} navigate={props.navigate} focused={props.focused} showDivider={props.showDivider}
                 serverId={props.automationServerId} presentation={props.runPresentation} markItemOpened={props.markItemOpened}
-                onSelectItem={props.onSelectItem} />;
+                onSelectItem={props.onSelectItem} failed={props.placeInHeader} repeat={props.repeat} />;
         case 'approval': {
             const serverId = resolveApprovalHomeServerId(item.artifact.header, item.artifact.sourceServerId);
             const open = () => props.onSelectItem

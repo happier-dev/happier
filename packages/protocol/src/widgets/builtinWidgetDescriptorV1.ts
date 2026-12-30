@@ -128,7 +128,7 @@ export function projectOverviewDefaultPlacementsV1(): WidgetLayoutWidgetV1[] {
 
 const localServicesMetadata = { title: 'Local services', titleKey: 'widgetGlances.localServicesTitle', icon: 'hard-drives' } as const;
 const nativeMetadata = {
-    project_since_you_were_here: { title: 'Since you were here', titleKey: 'projects.widgets.sinceYouWereHere', icon: 'list-checks' },
+    project_since_you_were_here: { title: 'Since you were here', titleKey: 'projects.widgets.sinceYouWereHere', icon: 'tray' },
     project_readiness: { title: 'Readiness', titleKey: 'projects.readiness.title', icon: 'list-checks' },
     session_summary: { title: 'Session summary', titleKey: 'sessionBoard.companion.summary.title', icon: 'stack' },
     agent_plan: { title: 'Agent plan', titleKey: 'sessionCompanion.plan.title', icon: 'list-checks' },

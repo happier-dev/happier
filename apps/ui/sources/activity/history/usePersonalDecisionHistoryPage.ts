@@ -5,6 +5,7 @@ import { useSessionListMountedHomeIds, useSessionListSelectionState } from '@/ho
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getSessionListQueryHomeAvailability, loadNextOrdinarySessionListPage, readOrdinarySessionListHomeState } from '@/sync/domains/session/listing/sessionListQueryRuntime';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { subscribeConcurrentSessionListQueryAvailability } from '@/sync/runtime/orchestration/concurrentSessionCache';
@@ -17,10 +18,18 @@ const PAGE_SIZE = 50;
 const NO_HOMES: readonly string[] = [];
 const sameValues = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
-export function usePersonalDecisionHistoryPage(enabled = true): DecisionHistoryPage {
+/** The one Project or Session whose decisions are asked for; without it, every Session of the shown Homes. */
+export type DecisionHistorySubject = Readonly<{ serverId: string } & ({ projectKey: string } | { sessionId: string })>;
+
+export function usePersonalDecisionHistoryPage(enabled = true, subject?: DecisionHistorySubject): DecisionHistoryPage {
     const selection = useSessionListSelectionState();
     const shownHomes = useSessionListMountedHomeIds(selection);
-    const homes = enabled ? shownHomes : NO_HOMES;
+    const subjectHome = subject?.serverId;
+    const homes = useMemo(() => !enabled ? NO_HOMES
+        : subjectHome === undefined ? shownHomes : shownHomes.filter(home => areServerProfileIdentifiersEquivalent(home, subjectHome)),
+    [enabled, shownHomes, subjectHome]);
+    const onlySession = subject && 'sessionId' in subject ? subject.sessionId : undefined;
+    const onlyProject = subject && 'projectKey' in subject ? subject.projectKey : undefined;
     const bindings = useServerCredentialAccountScopeStates(homes);
     const [availabilityRevision, availabilityChanged] = useReducer(value => value + 1, 0);
     useEffect(() => homes.length ? subscribeConcurrentSessionListQueryAvailability(serverId => {
@@ -76,10 +85,12 @@ export function usePersonalDecisionHistoryPage(enabled = true): DecisionHistoryP
             const resolveProject = projectRows && (projectRows.sessionProjectKeyResolver
                 ?? createSessionProjectKeyResolverV1(projectRows.workspaceRefs, workspaceRefResolutionContextV1()));
             for (const { sessionId } of state.addresses) {
+                if (onlySession !== undefined && sessionId !== onlySession) continue;
                 const row = rowsByHome[index]?.[sessionId];
                 if (!row || !isSessionAccessOwner(row.access, row.accessLevel)) continue;
                 const project = resolveProject && resolveProject(row.metadata, serverId, row.projectKey);
                 const projectId = project ? (project.kind === 'resolved' ? project.projectKey.projectKey : undefined) : row.projectKey;
+                if (onlyProject !== undefined && projectId !== onlyProject) continue;
                 const projectName = projectId && labels ? labels.get(projectId) : undefined;
                 sources.push({
                     source: { scope: binding.scope, sessionId, ...(projectId ? { projectId } : {}), ...(projectName ? { projectName } : {}) },
@@ -91,7 +102,7 @@ export function usePersonalDecisionHistoryPage(enabled = true): DecisionHistoryP
             || a.source.scope.serverId.localeCompare(b.source.scope.serverId)
             || a.source.sessionId.localeCompare(b.source.sessionId));
         return { sources, unavailable, continuations, onlineHomes, pending };
-    }, [availabilityRevision, bindings, homes, markers, projects, rowsByHome]);
+    }, [availabilityRevision, bindings, homes, markers, onlyProject, onlySession, projects, rowsByHome]);
     const [limit, setLimit] = useState(PAGE_SIZE);
     const loadMore = useCallback(async () => {
         if (limit < page.sources.length) {

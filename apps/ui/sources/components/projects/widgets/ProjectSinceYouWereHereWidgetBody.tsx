@@ -2,39 +2,49 @@ import * as React from 'react';
 import { useSessionListIdentityDisplay } from '@/components/sessions/shell/SessionListIdentity';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_WIDGET_FRAME_METRICS, HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
+import { decisionHistoryRoute } from '@/components/inbox/history/decisionHistoryRoute';
 import { InboxRelativeTime } from '@/components/inbox/InboxRelativeTime';
 import { InboxWorkRow } from '@/components/inbox/InboxWorkRow';
-import { InboxWorkItemRow } from '@/components/inbox/workGroups/InboxWorkItemRow';
+import { InboxWorkItemRow, type InboxFailureRepeat } from '@/components/inbox/workGroups/InboxWorkItemRow';
+import { describeVisit, useLastProjectVisit } from '@/components/projects/overview/sinceYouWereHere/projectVisits';
+import { useFailureRepeats } from '@/components/projects/overview/sinceYouWereHere/useFailureRepeats';
 import { useProjectSinceYouWereHere, type ProjectSinceYouWereHereRow } from '@/components/projects/overview/sinceYouWereHere/useProjectSinceYouWereHere';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
-import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
+import { ResultSheet, WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
+import { KeptPagesSection } from '@/components/sessions/board/kept/KeptPagesGroup';
+import { useKeptPages } from '@/components/sessions/board/kept/useKeptPages';
+import { OverviewGroup, OverviewRowCard } from '@/components/sessions/companion/overview/OverviewGroup';
 import { resolveExecutionRunStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
-import { WorkSection } from '@/components/sessions/work/WorkSection';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
+import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
 import { InboxWorkProjectionBoundary } from '@/hooks/inbox/useInboxWorkProjection';
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
-/** The newest results stand here; "All results" beside the heading has the rest. */
-const CAME_BACK_ROWS = 3;
+type ProjectResultsScope = Extract<ReturnedResultsScope, { kind: 'project' }>;
+
+/** What one group shows here; the way beside its heading has the rest. */
+const GROUP_ROWS = 3;
 /** The Agent mark's tile, as in the Work rows. */
 const RUN_MARK_SIZE = 28;
 
@@ -49,7 +59,7 @@ export function ProjectSinceYouWereHereWidgetBody({ target, serverId, testID }: 
 }>) {
     const presented = useLayoutPresentationActive();
     const { checkout, projectKey } = target;
-    const scope = React.useMemo((): ReturnedResultsScope => ({ kind: 'project', serverId, projectKey }), [projectKey, serverId]);
+    const scope = React.useMemo((): ProjectResultsScope => ({ kind: 'project', serverId, projectKey }), [projectKey, serverId]);
     if (!checkout) return <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />;
     return (
         <InboxWorkProjectionBoundary enabled={presented}>
@@ -60,16 +70,19 @@ export function ProjectSinceYouWereHereWidgetBody({ target, serverId, testID }: 
 
 function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     workspaceRef: WorkspaceRefV1;
-    scope: ReturnedResultsScope;
+    scope: ProjectResultsScope;
     presented: boolean;
     testID: string;
 }>) {
     const router = useRouter();
+    const { theme } = useUnistyles();
+    const phone = useDeviceType() === 'phone';
+    const pictures = phone ? 'small' : 'regular';
     const { serverId } = scope;
-    const { needsYou, didntWork, loading, failedSources, retry } = useProjectSinceYouWereHere({ workspaceRef, enabled: presented });
+    const { needsYou, didntWork, belongsToProject, loading, failedSources, retry } = useProjectSinceYouWereHere({ workspaceRef, enabled: presented });
     const results = useReturnedResults(scope, { enabled: presented, reuseCurrent: true });
     const navigate = React.useCallback((route: string) => { router.push(route as never); }, [router]);
-    const items = React.useMemo(() => results.rows.slice(0, CAME_BACK_ROWS).map((row): WhatCameBackItem => ({
+    const items = React.useMemo(() => results.rows.slice(0, GROUP_ROWS).map((row): WhatCameBackItem => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
         reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
@@ -79,34 +92,58 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             return true;
         },
     })), [navigate, results.rows, testID]);
-    const waiting = loading || !results.loaded;
+    const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
+    const kept = useKeptPages({ serverId, belongs: keptHere, enabled: presented });
+    const waiting = loading || !results.loaded || kept.loading;
     useWidgetFrameResourceActivity(waiting);
     const failed = failedSources.length > 0 || results.failed;
-    const empty = needsYou.length + didntWork.length + items.length === 0;
-    const rowOf = (row: ProjectSinceYouWereHereRow) => <WaitingRow key={rowKey(row)} row={row} serverId={serverId} navigate={navigate} />;
+    const repeats = useFailureRepeats(didntWork, navigate);
+    const empty = needsYou.length + repeats.rows.length + kept.entries.length + items.length === 0;
+    const lastVisit = useLastProjectVisit(scope, presented);
+    useWidgetFrameBodyCaption(lastVisit === null ? false : describeVisit(lastVisit, Date.now()));
+    const [allFailures, showAllFailures] = React.useState(false);
 
-    if (empty && !failed) {
-        return <SurfaceStateCard testID={`${testID}.empty`} size="line" kind={waiting ? 'loading' : 'empty'}
-            title={waiting ? t('common.loading') : t('projects.widgets.nothingSinceYouWereHere')} />;
-    }
+    if (empty && waiting && !failed) return <SurfaceStateCard testID={`${testID}.empty`} size="line" kind="loading" title={t('common.loading')} />;
+    const history = {
+        testID: `${testID}.history`, label: t('inbox.work.history.open'),
+        onPress: () => navigate(decisionHistoryRoute({ serverId, workspaceRefId: workspaceRef.id })),
+    };
+    const failures = allFailures ? repeats.rows : repeats.rows.slice(0, GROUP_ROWS);
     return (
-        <View testID={testID} style={styles.groups}>
+        <View testID={testID} style={[styles.groups, phone && styles.groupsOnPhone]}>
             {needsYou.length > 0 ? (
-                <WorkSection testID={`${testID}.needsYou`} title={describeWorkStatusBucket('needs_you')} count={needsYou.length} countMode="attention">
-                    {needsYou.map(rowOf)}
-                </WorkSection>
+                <OverviewGroup testID={`${testID}.needsYou`} title={describeWorkStatusBucket('needs_you')} all={history}>
+                    {needsYou.length > GROUP_ROWS ? (
+                        // Many questions are answered in the Inbox: one card keeps what else happened in sight.
+                        <OverviewRowCard><InboxWorkRow testID={`${testID}.needsYou.inbox`} mark={<Icon name="tray" size={18} />}
+                            title={t('sessionCompanion.overview.waitInInbox', { count: needsYou.length })} onPress={() => navigate('/inbox')}
+                            trailingAccessory={<Icon name="caret-right" size={15} color={theme.colors.text.primary} />} /></OverviewRowCard>
+                    ) : needsYou.map(row => <ResultSheet key={rowKey(row)}><WaitingRow row={row} serverId={serverId} navigate={navigate} /></ResultSheet>)}
+                </OverviewGroup>
+            ) : waiting || failedSources.length > 0 ? null : (
+                // Said only once every source answered. Earlier answers stay one press away.
+                <OverviewGroup testID={`${testID}.empty`} title={t('sessionCompanion.overview.nothingNeedsYou')} all={history}>
+                    {empty && !failed ? <Text variant="body" style={styles.quiet}>{lastVisit === null ? t('sessionCompanion.overview.nothingHappened')
+                        : t('sessionCompanion.overview.nothingHappenedSince', { when: describeVisit(lastVisit, Date.now()) })}</Text> : null}
+                </OverviewGroup>
+            )}
+            {failures.length > 0 ? (
+                <OverviewGroup testID={`${testID}.didntWork`} title={t('sessionCompanion.overview.didntWork')}
+                    all={failures.length < repeats.rows.length ? {
+                        testID: `${testID}.didntWork.all`, label: t('sessionCompanion.overview.showAll', { count: repeats.rows.length }),
+                        onPress: () => showAllFailures(true),
+                    } : undefined}>
+                    {failures.map(row => <OverviewRowCard key={rowKey(row)}><WaitingRow row={row} repeat={repeats.repeatOf(row)} serverId={serverId} navigate={navigate} /></OverviewRowCard>)}
+                </OverviewGroup>
             ) : null}
-            {didntWork.length > 0 ? (
-                <WorkSection testID={`${testID}.didntWork`} title={t('sessionCompanion.overview.didntWork')} count={didntWork.length} countMode="quiet">
-                    {didntWork.map(rowOf)}
-                </WorkSection>
-            ) : null}
+            {kept.entries.length > 0 ? <KeptPagesSection pages={kept.entries} pictures={pictures} testID={`${testID}.kept`} /> : null}
             {items.length > 0 ? (
-                <WorkSection testID={`${testID}.cameBack`} title={t('sessionCompanion.overview.cameBack')} count={results.rows.length} countMode="quiet"
-                    action={<TextLinkButton testID={`${testID}.allResults`} label={t('sessionWork.allResults.title')} size="meta"
-                        onPress={() => navigate(allResultsRoute({ serverId, workspaceRefId: workspaceRef.id }))} />}>
-                    <WhatCameBack items={items} serverId={serverId} />
-                </WorkSection>
+                <OverviewGroup testID={`${testID}.cameBack`} title={t('sessionCompanion.overview.cameBack')} all={{
+                    testID: `${testID}.allResults`, label: t('sessionWork.allResults.title'),
+                    onPress: () => navigate(allResultsRoute({ serverId, workspaceRefId: workspaceRef.id })),
+                }}>
+                    <WhatCameBack items={items} serverId={serverId} layout="cards" pictures={pictures} />
+                </OverviewGroup>
             ) : null}
             {failed ? (
                 // What could be read stays usable; only the rest is missing.
@@ -124,7 +161,7 @@ function rowKey(row: ProjectSinceYouWereHereRow): string {
 }
 
 /** The Inbox's own rows: a question is answered here with its card, everything else opens its place. */
-function WaitingRow({ row, serverId, navigate }: Readonly<{ row: ProjectSinceYouWereHereRow; serverId: string; navigate: (route: string) => void }>) {
+function WaitingRow({ row, repeat, serverId, navigate }: Readonly<{ row: ProjectSinceYouWereHereRow; repeat?: InboxFailureRepeat; serverId: string; navigate: (route: string) => void }>) {
     const identityDisplay = useSessionListIdentityDisplay();
     const { theme } = useUnistyles();
     // Several conversations hand out the same work: the row names the one it belongs to.
@@ -133,7 +170,7 @@ function WaitingRow({ row, serverId, navigate }: Readonly<{ row: ProjectSinceYou
         candidate && readSessionManagerSessionIdV1(candidate.presentationSource?.relations ?? candidate.session));
     if ('kind' in row) {
         return <InboxWorkItemRow item={row} reportsToTitle={leadName} spansHomes={false} workflowServerId={serverId} automationServerId={serverId}
-            identityDisplay={identityDisplay} presentation="popover" placeInHeader navigate={navigate} settle={NOT_OFFERED} setReminder={NOT_OFFERED} />;
+            identityDisplay={identityDisplay} presentation="popover" placeInHeader repeat={repeat} navigate={navigate} settle={NOT_OFFERED} setReminder={NOT_OFFERED} />;
     }
     const { run, address } = row;
     const { workStatus } = resolveExecutionRunStatusPresentation(run);
@@ -148,7 +185,10 @@ function WaitingRow({ row, serverId, navigate }: Readonly<{ row: ProjectSinceYou
 const NOT_OFFERED = async () => {};
 
 const styles = StyleSheet.create(theme => ({
-    // Headings and rows start where the widget's own title starts; a sheet reaches past it.
-    groups: { gap: theme.space.s8, marginHorizontal: HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx - HAPPIER_WORK_PANE_METRICS.rowInsetPx },
+    // Headings and cards start where the widget's own title starts, the first one close under it.
+    groups: { marginTop: theme.space.s2 - HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx, marginHorizontal: -HAPPIER_WORK_PANE_METRICS.rowInsetPx },
+    // The widget stands open there: its title has no card's room under it.
+    groupsOnPhone: { marginTop: theme.space.s10 - HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx },
+    quiet: { color: theme.colors.text.secondary },
     failed: { paddingHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx },
 }));

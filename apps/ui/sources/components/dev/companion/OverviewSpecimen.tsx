@@ -5,10 +5,13 @@ import { HAPPIER_PAGE_METRICS, HAPPIER_WIDGET_FRAME_METRICS } from '@happier-dev
 
 import { workReport, workerSession, useSpecimenServerId } from '@/components/dev/workNeedsYou/WorkNeedsYouSpecimen';
 import { useSeededClientSessions } from '@/components/dev/workNeedsYou/useSeededClientSessions';
+import { InboxWorkItemRow, type InboxFailureRepeat } from '@/components/inbox/workGroups/InboxWorkItemRow';
+import { OverviewGroup, OverviewRowCard } from '@/components/sessions/companion/overview/OverviewGroup';
 import { SessionOverviewGroups } from '@/components/sessions/companion/overview/SessionOverviewGroups';
 import type { SessionSummaryCardModel } from '@/components/sessions/companion/summary/sessionSummaryProjection';
 import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { projectWork } from '@/components/sessions/work/workProjection';
+import { t } from '@/text';
 
 const WORK = projectWork({
     sessionId: 'bot-rc',
@@ -23,6 +26,18 @@ const WORK = projectWork({
     describeAgentStatus: () => 'Running',
     describeProgress: ({ completed, total }) => `${completed} of ${total}`,
 });
+
+/** A failed Run as a Project's Overview draws it, with what can be done about it. */
+const failedRun = (id: string, title: string) => ({
+    kind: 'workflow_run', key: id, runId: id,
+    row: { id, updatedAt: Date.now() - 14 * 60 * 60 * 1000, metadata: { kind: 'available', value: { title } }, summary: { id, state: 'failed', availability: { inspectExecution: true }, origin: { kind: 'automation', automationId: 'a' } } },
+}) as unknown as React.ComponentProps<typeof InboxWorkItemRow>['item'];
+const REPEATS: readonly (readonly [ReturnType<typeof failedRun>, InboxFailureRepeat])[] = [
+    [failedRun('stock', 'Stock list'), { onPress: () => {} }],
+    [failedRun('prices', 'Delivery prices'), { pending: true, onPress: () => {} }],
+    [failedRun('letters', 'Thank-you letters'), { running: true }],
+];
+const NOTHING = async () => {};
 
 /** Overview's groups (Agents at work, plan 03 U2) over two client-local helpers that wait; nothing here is sent. */
 export function OverviewSpecimen({ summary, phone }: Readonly<{ summary: SessionSummaryCardModel; phone: boolean }>) {
@@ -40,6 +55,10 @@ export function OverviewSpecimen({ summary, phone }: Readonly<{ summary: Session
             <View style={[styles.page, { width: phone ? 390 : 720 }]}>
                 <ScrollView contentContainerStyle={styles.content}>
                     <SessionOverviewGroups address={address} session={sessions[0]!} summary={summary} demanded={false} testID="specimen-overview" />
+                    <OverviewGroup testID="specimen-repeats" title={t('sessionCompanion.overview.didntWork')}>
+                        {REPEATS.map(([item, repeat]) => <OverviewRowCard key={item.key}><InboxWorkItemRow item={item} repeat={repeat} placeInHeader presentation="popover"
+                            spansHomes={false} identityDisplay="none" navigate={() => {}} settle={NOTHING} setReminder={NOTHING} /></OverviewRowCard>)}
+                    </OverviewGroup>
                 </ScrollView>
             </View>
         </SessionWorkSourcesProvider>
