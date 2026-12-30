@@ -9247,6 +9247,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `reviewers` (json, required): Reviewers
 - `retry` (json, required): Retained retry identities
 - `confirmedPreview` (json): Confirmed access preview
+- `selectedQuote` (text): Selected quote
 - `participants` (json): Participants
 - `publisherSessionId` (text): Publisher session id
 - `project` (json): Project
@@ -10765,6 +10766,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `v` (number): V
 - `connectionId` (text, required): Connection id
 - `expectedRevision` (integer, required): Expected revision
+- `brokerJob` (json): Broker job
 
 ## `home.identity.connections.remove.preview`
 
@@ -10846,6 +10848,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `v` (number): V
 - `connectionId` (text, required): Connection id
 - `intent` (text): Intent
+- `brokerJob` (json): Broker job
 
 ## `home.identity.workos.connection.create`
 
@@ -10877,6 +10880,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `v` (number): V
 - `connectionId` (text, required): Connection id
 - `expectedRevision` (integer, required): Expected revision
+- `brokerJob` (json): Broker job
 - `workosConnectionId` (text, required): Workos connection id
 
 ## `home.identity.workos.reconcile`
@@ -28831,6 +28835,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `kind` (json, required): Kind
 - `teamIdentityConnectionId` (json): Team identity connection id
 - `workosDirectoryId` (json): Workos directory id
+- `brokerJob` (json): Broker job
 - `githubAppInstallationId` (json): Github app installation id
 
 ## `teams.directory.sources.get`
@@ -29255,6 +29260,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team id
 - `connectionId` (text, required): Connection id
 - `expectedRevision` (integer, required): Expected revision
+- `brokerJob` (json): Broker job
 
 ## `teams.identity.connections.remove.preview`
 
@@ -29342,6 +29348,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectionId` (text, required): Connection id
 - `directorySourceId` (text): Directory source id
 - `intent` (select, required): Intent
+- `brokerJob` (json): Broker job
 
 ## `teams.identity.workos.connection.create`
 
@@ -29375,6 +29382,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team id
 - `connectionId` (text, required): Connection id
 - `expectedRevision` (integer, required): Expected revision
+- `brokerJob` (json): Broker job
 - `workosConnectionId` (text, required): Workos connection id
 
 ## `teams.identity.workos.reconcile`

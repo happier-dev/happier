@@ -22,6 +22,7 @@ export type DiscussionActionInputById = {
             quoteLocalId: string;
             questionLocalId: string;
         };
+        selectedQuote?: string | undefined;
         participants?: undefined | ActionDtoShape_c43e38b87c0001dd[];
         publisherSessionId?: string | undefined;
         confirmedPreview?: undefined | {

@@ -10980,6 +10980,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.form.update'
     | 'plugins.triage.surface.actions.investigateRun'
     | 'plugins.triage.surface.actions.linkOnly'
+    | 'plugins.triage.surface.actions.linkTask'
     | 'plugins.triage.surface.actions.loading'
     | 'plugins.triage.surface.actions.moveDown'
     | 'plugins.triage.surface.actions.moveUp'
@@ -11128,6 +11129,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.fixPr.unlink'
     | 'plugins.triage.surface.detail.lastKnown'
     | 'plugins.triage.surface.detail.lastRead'
+    | 'plugins.triage.surface.detail.linkedTasks.choose'
+    | 'plugins.triage.surface.detail.linkedTasks.linkFailed'
+    | 'plugins.triage.surface.detail.linkedTasks.linking'
+    | 'plugins.triage.surface.detail.linkedTasks.many'
+    | 'plugins.triage.surface.detail.linkedTasks.none'
+    | 'plugins.triage.surface.detail.linkedTasks.readFailed'
+    | 'plugins.triage.surface.detail.linkedTasks.unlinkFailed'
     | 'plugins.triage.surface.detail.moreActions'
     | 'plugins.triage.surface.detail.mountError.description'
     | 'plugins.triage.surface.detail.mountError.title'
@@ -11675,6 +11683,73 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.hideDone'
     | 'plugins.triage.tasks.initialStatus.default'
     | 'plugins.triage.tasks.invalidField'
+    | 'plugins.triage.tasks.job.add'
+    | 'plugins.triage.tasks.job.addPhase'
+    | 'plugins.triage.tasks.job.addTask'
+    | 'plugins.triage.tasks.job.canStart'
+    | 'plugins.triage.tasks.job.cancel'
+    | 'plugins.triage.tasks.job.canceled'
+    | 'plugins.triage.tasks.job.countCanStart.one'
+    | 'plugins.triage.tasks.job.countCanStart.other'
+    | 'plugins.triage.tasks.job.countNeedYou.one'
+    | 'plugins.triage.tasks.job.countNeedYou.other'
+    | 'plugins.triage.tasks.job.countReview.one'
+    | 'plugins.triage.tasks.job.countReview.other'
+    | 'plugins.triage.tasks.job.countStopped.one'
+    | 'plugins.triage.tasks.job.countStopped.other'
+    | 'plugins.triage.tasks.job.countWorking.one'
+    | 'plugins.triage.tasks.job.countWorking.other'
+    | 'plugins.triage.tasks.job.daySet'
+    | 'plugins.triage.tasks.job.deletePhase'
+    | 'plugins.triage.tasks.job.deleteTask'
+    | 'plugins.triage.tasks.job.done'
+    | 'plugins.triage.tasks.job.doneOf'
+    | 'plugins.triage.tasks.job.doneSeen.one'
+    | 'plugins.triage.tasks.job.doneSeen.other'
+    | 'plugins.triage.tasks.job.empty'
+    | 'plugins.triage.tasks.job.filterAgents'
+    | 'plugins.triage.tasks.job.filterAll'
+    | 'plugins.triage.tasks.job.filterMine'
+    | 'plugins.triage.tasks.job.find'
+    | 'plugins.triage.tasks.job.heldBy.one'
+    | 'plugins.triage.tasks.job.heldBy.other'
+    | 'plugins.triage.tasks.job.moreFor'
+    | 'plugins.triage.tasks.job.moveTo'
+    | 'plugins.triage.tasks.job.needsYou'
+    | 'plugins.triage.tasks.job.newName'
+    | 'plugins.triage.tasks.job.noPhase'
+    | 'plugins.triage.tasks.job.noneFound'
+    | 'plugins.triage.tasks.job.notStarted'
+    | 'plugins.triage.tasks.job.partSeen'
+    | 'plugins.triage.tasks.job.path'
+    | 'plugins.triage.tasks.job.phase'
+    | 'plugins.triage.tasks.job.phaseEmpty'
+    | 'plugins.triage.tasks.job.phaseName'
+    | 'plugins.triage.tasks.job.phases'
+    | 'plugins.triage.tasks.job.removeLine'
+    | 'plugins.triage.tasks.job.rename'
+    | 'plugins.triage.tasks.job.save'
+    | 'plugins.triage.tasks.job.seeAll'
+    | 'plugins.triage.tasks.job.show'
+    | 'plugins.triage.tasks.job.startTasks.one'
+    | 'plugins.triage.tasks.job.startTasks.other'
+    | 'plugins.triage.tasks.job.stopped'
+    | 'plugins.triage.tasks.job.tally'
+    | 'plugins.triage.tasks.job.task'
+    | 'plugins.triage.tasks.job.taskName'
+    | 'plugins.triage.tasks.job.then'
+    | 'plugins.triage.tasks.job.unsure'
+    | 'plugins.triage.tasks.job.view'
+    | 'plugins.triage.tasks.job.viewBoard'
+    | 'plugins.triage.tasks.job.viewFlow'
+    | 'plugins.triage.tasks.job.viewList'
+    | 'plugins.triage.tasks.job.waiting'
+    | 'plugins.triage.tasks.job.waitsFor'
+    | 'plugins.triage.tasks.job.waitsForMore.one'
+    | 'plugins.triage.tasks.job.waitsForMore.other'
+    | 'plugins.triage.tasks.job.waitsUnseen'
+    | 'plugins.triage.tasks.job.working'
+    | 'plugins.triage.tasks.job.writeFailed'
     | 'plugins.triage.tasks.labelColour.amber'
     | 'plugins.triage.tasks.labelColour.blue'
     | 'plugins.triage.tasks.labelColour.green'
@@ -11766,10 +11841,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.widget.empty.description'
     | 'plugins.triage.tasks.widget.inProgress'
     | 'plugins.triage.tasks.write.applied'
+    | 'plugins.triage.tasks.write.blockerAfterStart'
     | 'plugins.triage.tasks.write.checkAgain'
     | 'plugins.triage.tasks.write.createdLinkUnknown'
     | 'plugins.triage.tasks.write.createdNotLinked'
     | 'plugins.triage.tasks.write.currentField'
+    | 'plugins.triage.tasks.write.dependencyCycle'
     | 'plugins.triage.tasks.write.emptyField'
     | 'plugins.triage.tasks.write.failed'
     | 'plugins.triage.tasks.write.jiraRichNotes'
@@ -23037,6 +23114,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.form.update",
   "plugins.triage.surface.actions.investigateRun",
   "plugins.triage.surface.actions.linkOnly",
+  "plugins.triage.surface.actions.linkTask",
   "plugins.triage.surface.actions.loading",
   "plugins.triage.surface.actions.moveDown",
   "plugins.triage.surface.actions.moveUp",
@@ -23185,6 +23263,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.fixPr.unlink",
   "plugins.triage.surface.detail.lastKnown",
   "plugins.triage.surface.detail.lastRead",
+  "plugins.triage.surface.detail.linkedTasks.choose",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed",
+  "plugins.triage.surface.detail.linkedTasks.linking",
+  "plugins.triage.surface.detail.linkedTasks.many",
+  "plugins.triage.surface.detail.linkedTasks.none",
+  "plugins.triage.surface.detail.linkedTasks.readFailed",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed",
   "plugins.triage.surface.detail.moreActions",
   "plugins.triage.surface.detail.mountError.description",
   "plugins.triage.surface.detail.mountError.title",
@@ -23732,6 +23817,73 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.hideDone",
   "plugins.triage.tasks.initialStatus.default",
   "plugins.triage.tasks.invalidField",
+  "plugins.triage.tasks.job.add",
+  "plugins.triage.tasks.job.addPhase",
+  "plugins.triage.tasks.job.addTask",
+  "plugins.triage.tasks.job.canStart",
+  "plugins.triage.tasks.job.cancel",
+  "plugins.triage.tasks.job.canceled",
+  "plugins.triage.tasks.job.countCanStart.one",
+  "plugins.triage.tasks.job.countCanStart.other",
+  "plugins.triage.tasks.job.countNeedYou.one",
+  "plugins.triage.tasks.job.countNeedYou.other",
+  "plugins.triage.tasks.job.countReview.one",
+  "plugins.triage.tasks.job.countReview.other",
+  "plugins.triage.tasks.job.countStopped.one",
+  "plugins.triage.tasks.job.countStopped.other",
+  "plugins.triage.tasks.job.countWorking.one",
+  "plugins.triage.tasks.job.countWorking.other",
+  "plugins.triage.tasks.job.daySet",
+  "plugins.triage.tasks.job.deletePhase",
+  "plugins.triage.tasks.job.deleteTask",
+  "plugins.triage.tasks.job.done",
+  "plugins.triage.tasks.job.doneOf",
+  "plugins.triage.tasks.job.doneSeen.one",
+  "plugins.triage.tasks.job.doneSeen.other",
+  "plugins.triage.tasks.job.empty",
+  "plugins.triage.tasks.job.filterAgents",
+  "plugins.triage.tasks.job.filterAll",
+  "plugins.triage.tasks.job.filterMine",
+  "plugins.triage.tasks.job.find",
+  "plugins.triage.tasks.job.heldBy.one",
+  "plugins.triage.tasks.job.heldBy.other",
+  "plugins.triage.tasks.job.moreFor",
+  "plugins.triage.tasks.job.moveTo",
+  "plugins.triage.tasks.job.needsYou",
+  "plugins.triage.tasks.job.newName",
+  "plugins.triage.tasks.job.noPhase",
+  "plugins.triage.tasks.job.noneFound",
+  "plugins.triage.tasks.job.notStarted",
+  "plugins.triage.tasks.job.partSeen",
+  "plugins.triage.tasks.job.path",
+  "plugins.triage.tasks.job.phase",
+  "plugins.triage.tasks.job.phaseEmpty",
+  "plugins.triage.tasks.job.phaseName",
+  "plugins.triage.tasks.job.phases",
+  "plugins.triage.tasks.job.removeLine",
+  "plugins.triage.tasks.job.rename",
+  "plugins.triage.tasks.job.save",
+  "plugins.triage.tasks.job.seeAll",
+  "plugins.triage.tasks.job.show",
+  "plugins.triage.tasks.job.startTasks.one",
+  "plugins.triage.tasks.job.startTasks.other",
+  "plugins.triage.tasks.job.stopped",
+  "plugins.triage.tasks.job.tally",
+  "plugins.triage.tasks.job.task",
+  "plugins.triage.tasks.job.taskName",
+  "plugins.triage.tasks.job.then",
+  "plugins.triage.tasks.job.unsure",
+  "plugins.triage.tasks.job.view",
+  "plugins.triage.tasks.job.viewBoard",
+  "plugins.triage.tasks.job.viewFlow",
+  "plugins.triage.tasks.job.viewList",
+  "plugins.triage.tasks.job.waiting",
+  "plugins.triage.tasks.job.waitsFor",
+  "plugins.triage.tasks.job.waitsForMore.one",
+  "plugins.triage.tasks.job.waitsForMore.other",
+  "plugins.triage.tasks.job.waitsUnseen",
+  "plugins.triage.tasks.job.working",
+  "plugins.triage.tasks.job.writeFailed",
   "plugins.triage.tasks.labelColour.amber",
   "plugins.triage.tasks.labelColour.blue",
   "plugins.triage.tasks.labelColour.green",
@@ -23823,10 +23975,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.widget.empty.description",
   "plugins.triage.tasks.widget.inProgress",
   "plugins.triage.tasks.write.applied",
+  "plugins.triage.tasks.write.blockerAfterStart",
   "plugins.triage.tasks.write.checkAgain",
   "plugins.triage.tasks.write.createdLinkUnknown",
   "plugins.triage.tasks.write.createdNotLinked",
   "plugins.triage.tasks.write.currentField",
+  "plugins.triage.tasks.write.dependencyCycle",
   "plugins.triage.tasks.write.emptyField",
   "plugins.triage.tasks.write.failed",
   "plugins.triage.tasks.write.jiraRichNotes",
