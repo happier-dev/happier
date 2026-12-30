@@ -1498,7 +1498,7 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
                     pictureSubmission.uploadIds = undefined;
                 };
                 await pictureSubmission.onUploadIdsChanged?.(uploadIds);
-                plannedStart = { ...params.input, homePictureUploadIds: uploadIds };
+                plannedStart = { ...params.input, homePictureUploadIds: [...uploadIds] };
                 input = projectNativeJsonValueForTransport(plannedStart);
             }
             if (signer.kind === 'broker') {
