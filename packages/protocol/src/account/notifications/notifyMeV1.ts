@@ -10,10 +10,13 @@ const notifyMeDataViewFields = {
 };
 export const NotificationsNotifyMeDataViewV1Schema = lazyZodSchema(() => z.strictObject(notifyMeDataViewFields));
 
+export const NotificationsDataViewOpenV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.literal('data_view'), ...notifyMeDataViewFields }));
+
 export const NotificationsNotifyMeOpenV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session'), sessionId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('workflow_run'), runId: z.string().check(z.minLength(1)) }),
-  z.strictObject({ kind: z.literal('data_view'), ...notifyMeDataViewFields }),
+  NotificationsDataViewOpenV1Schema,
 ]));
 export type NotificationsNotifyMeOpenV1 = z.infer<typeof NotificationsNotifyMeOpenV1Schema>;
 

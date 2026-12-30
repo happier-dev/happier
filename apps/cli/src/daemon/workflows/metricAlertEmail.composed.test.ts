@@ -1,22 +1,30 @@
+import { randomBytes } from 'node:crypto';
 import fastify from 'fastify';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { AUTH_TOKEN_KIND_AUTHORITIES, AutomationRunCauseSchema, PluginManifestV2Schema } from '@happier-dev/protocol';
+import { admitAgentStartV1, AUTH_TOKEN_KIND_AUTHORITIES, AutomationRunCauseSchema,
+  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, resolveGenericPushTextV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
 import type { ExpoPushMessage } from 'expo-server-sdk';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecutor, createWorkflowAccountRunActionOwner, createWorkflowActionExecutor,
+  createWorkflowDefinitionActions } from '@happier-dev/protocol/actions';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowDefinitionV1, WorkflowStep } from '@happier-dev/protocol/workflows';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { openWorkflowProgressStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -40,7 +48,10 @@ import { plugin as analyticsViews } from '../../../../../packages/plugins/analyt
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
+import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
+import { readPriorWorkflowAlertHistory } from './production';
+import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
 vi.mock('@/persistence', async importOriginal => ({
@@ -76,6 +87,7 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
   const currentRecipient = mode === 'e2ee'
     ? await createArtifactOwnerRecipientFixture({ homeId: serverIdentityId, accountId, accountSecret }) : undefined;
   const rows = new Map<string, { id: string } & Record<string, unknown>>();
+  let inboxFull = false;
   const app = fastify();
   app.addHook('preHandler', async (request, reply) => {
     if ([credentials.token, reader.token].every(token => request.headers.authorization !== `Bearer ${token}`)) {
@@ -87,7 +99,7 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
     tokens: phone ? [{ id: 'check-test-phone', token: 'ExponentPushToken[a]' }] : [],
   }));
   let refuseNotice = false;
-  let noticeWrites = 0;
+  const noticeWriteIds: string[] = [];
   app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => ({
     ...createAccountEncryptionCurrentnessFixture({ mode, pqEnrollmentAvailable: true, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }),
@@ -96,14 +108,27 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
   app.get('/v1/artifacts', async request => artifactListResponse(request.url, [...rows.values()]));
   app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) =>
     rows.get(request.params.id) ?? reply.code(404).send({ error: 'artifact_not_found' }));
+  app.get<{ Params: { id: string } }>('/v1/artifacts/:id/access/recipients', async (request, reply) => {
+    const row = rows.get(request.params.id);
+    if (!row) return reply.code(404).send({ error: 'artifact_not_found' });
+    const dataEncryptionKey = mode === 'e2ee' ? row.dataEncryptionKey : null;
+    const provenanceDataEncryptionKey = mode === 'e2ee' ? row.provenanceDataEncryptionKey ?? null : null;
+    return ArtifactAccessRecipientCensusResponseV1Schema.parse({
+      artifactId: row.id, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
+      dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey,
+      provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: provenanceDataEncryptionKey,
+      recipients: [],
+    });
+  });
   app.post('/v1/artifacts/read', async (request, reply) => {
     const response = artifactReadResponse(request.body, id => rows.get(id) ?? null);
     return reply.code(response.status).send(response.data);
   });
   app.post<{ Body: { id: string } & Record<string, unknown> }>('/v1/artifacts', async (request, reply) => {
-    noticeWrites++;
-    if (refuseNotice) return reply.code(503).send({ error: 'unavailable' });
     const { id } = request.body;
+    noticeWriteIds.push(id);
+    if (refuseNotice) return reply.code(503).send({ error: 'unavailable' });
+    if (inboxFull) return reply.code(413).send({ error: 'quota_exceeded', budget: 'account', limitBytes: 10, usedBytes: 10 });
     if (rows.has(id)) return reply.code(409).send({ error: 'conflict' });
     const kind = decodeArtifactKindV1(request.body.kind);
     const row = { ...request.body, ...kind, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
@@ -128,7 +153,8 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
     return JSON.parse(artifact.body);
   };
   return { credentials, serverHttpBaseUrl, readInbox, openNotice, rows,
-    setNoticeUnavailable: (value: boolean) => { refuseNotice = value; }, noticeWrites: () => noticeWrites };
+    setNoticeUnavailable: (value: boolean) => { refuseNotice = value; }, setInboxFull: (value: boolean) => { inboxFull = value; },
+    noticeWrites: () => noticeWriteIds.length, lastNoticeWrite: () => noticeWriteIds.at(-1) };
 }
 
 /**
@@ -166,7 +192,16 @@ const inboxScenario = {
   checks: [[0], [1, 40], [1], [2, 10], [2], [3, 45], [4, 10], [4]],
 } as const;
 
+const investigationScenario = {
+  name: 'ordered crossing and full Inbox',
+  kind: 'investigation',
+  observed: [[-1, 25], [0, 40], [1, 50], [2, 52], [3, 25], [4, 45], [5, 25], [6, 55], [7, 25], [8, 25], [9, 57], [10, 60]],
+  checks: [],
+} as const;
+
 const deliveries = [
+  { scenario: investigationScenario, mode: 'plain', destination: 'inbox' },
+  { scenario: investigationScenario, mode: 'e2ee', destination: 'inbox' },
   ...alertScenarios.map(scenario => ({ scenario, mode: 'plain', destination: 'email' } as const)),
   { scenario: inboxScenario, mode: 'plain', destination: 'email' },
   { scenario: inboxScenario, mode: 'e2ee', destination: 'phone' },
@@ -185,7 +220,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     ? { kind: 'threshold' as const, direction: 'below' as const, threshold: 50, consecutiveReadings: 1, severeThreshold: 30 }
     : scenario.kind === 'streak'
     ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 2, minimumSampleCount: 7 }
-    : scenario.kind === 'catch-up' || scenario.kind === 'details' || scenario.kind === 'retry'
+    : scenario.kind === 'catch-up' || scenario.kind === 'details' || scenario.kind === 'retry' || scenario.kind === 'investigation'
       ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 35, consecutiveReadings: 1, severeThreshold: 70 }
       : scenario.kind === 'ordered'
       ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 1, severeThreshold: 30 }
@@ -196,7 +231,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
   const serverIdentityId = 'srv_metric_home';
   const checksInbox = scenario === inboxScenario || destination === 'inbox';
   const hasPhone = scenario === inboxScenario;
-  const home = await startNoticeHome(accountId, serverIdentityId, mode, true);
+  const home = await startNoticeHome(accountId, serverIdentityId, mode, scenario.kind !== 'investigation');
   const { credentials, serverHttpBaseUrl } = home;
   let smtpUnavailable = false;
   const email = createConnectedEmailChannelFixture({ credentials, serverHttpBaseUrl, serverIdentityId, machineId,
@@ -256,27 +291,50 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         references: [{ kind: MENTION_KIND_V1.workflowInput, ref: numberRef, label: numberLabel, token: numberToken }] },
       input: [{ kind: 'result', producer, path: ['periods', 'last', 'value'] }],
     };
+    const investigation = scenario.kind === 'investigation';
+    const link = { kind: 'data_view', artifactId: viewRef.artifactId, revision: viewRef.revision.bodyVersion } as const;
+    const investigate: WorkflowStep = { kind: 'step', id: 'investigate', runWhen: 'always',
+      metricReaction: { name: 'Daily orders', notifyBlockId: 'notice' },
+      document: { text: 'Investigate the order count.', references: [], attachments: [] },
+      input: [], result: { kind: 'text' } };
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [
         { kind: 'action', id: 'series', actionId: readSeries.id, input: { viewRef: { kind: 'literal', value: viewRef },
           range: { kind: 'metric_series_range', granularity, seasonality: 'none', previewDays: 30 } } },
         { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
           input: { title: { kind: 'literal', value: 'Orders alert' }, message: granularity === 'hour' ? checkMessage : { kind: 'literal', value: authoredMessage },
+            ...(investigation ? { open: { kind: 'literal' as const, value: link } } : {}),
             ...(destination === 'email' ? { channelDestinations: { kind: 'literal' as const, value: [{
               channelId: email.channelId, destination: { ...email.destination,
                 newThread: { recipients: ['person@example.com'], subject: 'Happier health alert' } } }] } } : {}),
             ...(destination === 'phone' ? { channels: { kind: 'literal' as const, value: [BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] } } : {}) },
           onlyWhen: { series: { kind: 'result', producer, path: [] },
             seasonality: 'none', cooldownMs: 7 * 86_400_000, ...policy } },
+        ...(investigation ? [investigate] : []),
       ] };
-    const authorization = { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } };
+    const authorization = { admittedPermissionCeiling: 'default' as const, principal: investigation
+      ? { kind: 'api' as const, accountId, principalId: 'saved-check-requester', credentialId: 'approval-credential' }
+      : { kind: 'host' as const } };
     const executionTarget = { kind: 'session' as const };
-    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: { source: { kind: 'inline' }, inputs: {}, machineId,
-      executionTarget, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
-      origin: { kind: 'direct' }, authorization }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
-      readActionContract: async id => freezeWorkflowActionContractV1(id === readSeries.id ? readSeries
-        : actionSpecToActionDefinitionV1(getActionSpec(NOTIFICATION_NOTIFY_ME_ACTION_ID))) } });
-    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const automationId = 'orders-check';
+    const triggerId = 'daily';
+    const accept = async (definition: WorkflowDefinitionV1, runId: string) => {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+        source: { kind: 'automation', automationId }, inputs: {}, machineId, executionTarget,
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }, authorization,
+      }, admission: { kind: 'trigger', workDepth: 0,
+        admitLeaf: async (leaf, facts) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, {
+          caller: { kind: 'originless', runId, runDepth: 0 }, baseline: { machineId, directory: '/repo' },
+          ledSubtreeSessionIds: [], roles: facts.role ? { [facts.role.roleId]: facts.role } : {},
+          workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling,
+        }),
+      }, effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(id === readSeries.id ? readSeries
+          : actionSpecToActionDefinitionV1(getActionSpec(NOTIFICATION_NOTIFY_ME_ACTION_ID))) } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      return accepted.snapshot;
+    };
+    const snapshot = await accept(definition, automationId);
 
     const notificationDeps = createCliNotificationActionDeps({
       credentials, serverHttpBaseUrl, resolvePluginNotifications: () => runtime.registry.pluginNotifications,
@@ -290,15 +348,20 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
       invokeContributedAction: async request => ({ ok: true, result: await invokeView(ANALYTICS_VIEW_ACTION_IDS.readSeries, request.input as JsonValue) }) });
     let alertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
+    const starts: { runId: string; input: unknown }[] = [];
+    const sealedRoots = new Map<string, { recordId: string; contentEnvelope: string; key: Uint8Array }>();
     const runAt = async (runId: string, scheduledFor: number, beforeResume?: () => void) => {
       const storage = createInMemoryWorkflowCoordinatorStore();
       let interrupted = false;
+      const stopsAfterDelivery = runId === 'crossing-delivered-before-stop';
       const store = {
         ...storage,
         async commitFact(fact: Parameters<typeof storage.commitFact>[0]) {
           const result = await storage.commitFact(fact);
-          if (beforeResume && !interrupted && result.blockId === 'notice'
-            && result.lifecycle === 'completed' && result.execution?.kind === 'action') {
+          const pendingCrossing = runId === 'crossing-refused' && result.blockId === '$root'
+            && fact.alertConditionStates?.notice?.reaction?.evidence;
+          if (!interrupted && (pendingCrossing || ((beforeResume || stopsAfterDelivery) && result.blockId === 'notice'
+            && result.lifecycle === 'completed' && result.execution?.kind === 'action'))) {
             interrupted = true;
             throw new WorkflowRuntimeInterruption();
           }
@@ -310,13 +373,19 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         memberOrdinal: '0', attempt: 0, acceptedAtMs: scheduledFor, lifecycle: 'running', ...(alertConditionStates ? { alertConditionStates } : {}) });
       const coordinator = createTestWorkflowCoordinator({ store,
         resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
-        executeStep: async () => { throw new Error('No Session step expected'); },
+        executeStep: async ({ authorization: admitted, input, step }) => {
+          expect(step.id).toBe('investigate');
+          expect(admitted).toEqual(snapshot.authorization);
+          expect(input.text).toContain('orders-view');
+          starts.push({ runId, input: input.values });
+          return { kind: 'completed', result: 'Investigated' };
+        },
         action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
           serverId: serverIdentityId, serverIdentityId, actionCaller: { kind: 'workflowRun', runId, authorization }, bypassApprovals: true }),
           observeRun: async () => { throw new Error('No detached Run expected'); } } });
-      const run = () => coordinator.run({ runId, definition, inputs: {}, executionTarget, authorization,
-        materializedLeaves: accepted.snapshot.materializedLeaves,
-        automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'daily', triggerRevision: 1,
+      const run = () => coordinator.run({ runId, definition: snapshot.definition, inputs: {}, executionTarget, authorization: snapshot.authorization,
+        materializedLeaves: snapshot.materializedLeaves,
+        automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
           occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: 'A'.repeat(43) }) });
       const savedMessage = () => {
         const notice = [...store.records.values()].find(record => record.blockId === 'notice');
@@ -333,9 +402,41 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         alertConditionStates = store.records.get(rootKey)?.alertConditionStates;
         return admittedMessage;
       }
-      const result = await run();
-      expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
-      alertConditionStates = store.records.get(rootKey)?.alertConditionStates;
+      if (runId === 'crossing-refused') {
+        await expect(run()).rejects.toThrow(WorkflowRuntimeInterruption);
+        expect(starts).toHaveLength(0);
+        expect((await home.readInbox()).items).toHaveLength(0);
+      }
+      if (stopsAfterDelivery) await expect(run()).rejects.toThrow(WorkflowRuntimeInterruption);
+      else {
+        const result = await run();
+        if (runId === 'crossing-refused') {
+          expect(result).toMatchObject({ state: 'failed', reason: 'notification_delivery_unavailable' });
+        } else {
+          expect(result).toMatchObject({ state: 'succeeded' });
+        }
+      }
+      const root = store.records.get(rootKey);
+      alertConditionStates = root?.alertConditionStates;
+      if (investigation && root) {
+        const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId, recordId: root.recordId,
+          sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' };
+        const key = randomBytes(32);
+        const envelope = sealWorkflowProgressStoredEnvelopeV1({
+          ...(mode === 'e2ee' ? { mode, runDataKey: key, randomBytes } : { mode }), binding,
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: root.path,
+            attempt: '0', logicalInvocationRecordId: root.recordId, alertConditionStates, checkReading: root.checkReading },
+        });
+        expect(envelope.t).toBe(mode === 'e2ee' ? 'encrypted' : 'plain');
+        if (mode === 'e2ee') {
+          expect(JSON.stringify(envelope)).not.toContain('orders-view');
+          expect(openWorkflowProgressStoredEnvelopeV1({ mode, binding, envelope })).toEqual({ kind: 'materialUnavailable' });
+          sealedRoots.set(runId, { recordId: root.recordId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(envelope), key });
+        }
+        const opened = openWorkflowProgressStoredEnvelopeV1({ mode, binding, envelope, ...(mode === 'e2ee' ? { runDataKey: key } : {}) });
+        if (opened.kind !== 'available') throw new Error(opened.kind);
+        alertConditionStates = opened.content.alertConditionStates;
+      }
       return savedMessage();
     };
 
@@ -354,6 +455,140 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       }));
     };
 
+    if (investigation) {
+      const look = (label: string, offset: number) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(label, jump + offset * unit));
+      const createHistory = (secret: Uint8Array) => {
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          material: { type: 'legacy', secret, contentRoot } });
+        const witness = { mode: 'e2ee' as const, version: 2, contentKeyFingerprint:
+          convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) };
+        const retained = new Map<string, ReturnType<typeof createWorkflowRunStorageTestkit>>();
+        const retainRoot = async (runId: string, key: 'available' | 'waiting' | 'lost') => {
+          const root = sealedRoots.get(runId);
+          if (!root) throw new Error(`Missing sealed root for ${runId}`);
+          const dataEncryptionKey = key !== 'lost' ? createWorkflowRunBirthKeysV1({ contentRoot, dataKey: root.key,
+            homeId: serverIdentityId, runId, randomBytes }).dataEncryptionKey : null;
+          const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId, origin: { kind: 'automation', automationId },
+            keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId }), encryptionMode: 'e2ee',
+              ownerAccountCurrentness: witness, dataEncryptionKey, callerDataEncryptionKey: key === 'available' ? dataEncryptionKey : null } });
+          await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'opaque-checkpoint',
+            rootInvocation: { id: root.recordId, contentEnvelope: root.contentEnvelope } });
+          await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision, state: 'succeeded' });
+          retained.set(runId, storage);
+        };
+        const historyReads: string[] = [];
+        const definitions = createWorkflowDefinitionActions({
+          artifactStore: { list: unused, read: unused, create: unused, update: unused, delete: unused },
+          encodeListCursor: row => row.artifactId, assertDefinitionWriteAllowed: unused,
+        });
+        const historyExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions,
+            runs: createWorkflowAccountRunActionOwner({ definitions, resolveAccountId: async () => accountId,
+              resolveEncryption: async () => ({ kind: 'available', witness, material }), normalizeAbsolutePath: path => path, randomBytes,
+              storage: { execute: async operation => {
+                if (operation.operation === 'list') {
+                  return { projection: 'membership', runs: [...retained.values()].reverse().map(storage => storage.run()) };
+                }
+                const prior = typeof operation.runId === 'string' ? retained.get(operation.runId) : undefined;
+                if (!prior) throw new Error(`Unexpected history operation ${operation.operation}`);
+                if (operation.operation === 'invocations.list') historyReads.push(prior.run().id);
+                return prior.execute(operation);
+              } },
+            }),
+          }),
+        });
+        const historyContext = { surface: 'cli' as const, authority: 'account_automation' as const,
+          runtimeAccountId: accountId, serverId: serverIdentityId, actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+        const lookThroughHistory = async (label: string, offset: number) => {
+          const prior = await readPriorWorkflowAlertHistory({ automationId, triggerId, actionExecutor: historyExecutor, context: historyContext });
+          if (prior.kind === 'unavailable') throw Object.assign(new Error(prior.reason), { code: prior.reason });
+          alertConditionStates = prior.kind === 'found' ? prior.states : undefined;
+          await look(label, offset);
+        };
+        return { retainRoot, historyReads, lookThroughHistory };
+      };
+      const history = mode === 'e2ee' && credentials.encryption ? createHistory(credentials.encryption.secret) : null;
+      await look('baseline', 0);
+      expect(starts).toEqual([]);
+      home.setInboxFull(true);
+      const writesBeforeCrossing = home.noticeWrites();
+      await look('crossing-refused', 1);
+      expect(home.noticeWrites()).toBe(writesBeforeCrossing + 1);
+      const refusedNoticeId = home.lastNoticeWrite();
+      expect((await home.readInbox()).items).toHaveLength(0);
+      expect(starts).toEqual([{ runId: 'crossing-refused', input: [expect.objectContaining({
+        name: 'Daily orders', link, value: 40, limit: 35, period: { from: jump, to: jump + unit },
+        readings: expect.arrayContaining([{ period: { from: jump - unit, to: jump }, value: 25 }]),
+      })] }]);
+      home.setInboxFull(false);
+      if (history) {
+        // Home still retains the sealed Run and its key, but has yet to supply
+        // the caller's envelope. The previous crossing remains owed while it waits.
+        await history.retainRoot('crossing-refused', 'waiting');
+        await expect(history.lookThroughHistory('waiting-for-history-key', 2)).rejects.toMatchObject({ code: 'waiting_for_keys' });
+        expect(home.noticeWrites()).toBe(writesBeforeCrossing + 1);
+        expect((await home.readInbox()).items).toHaveLength(0);
+        expect(starts).toHaveLength(1);
+        await history.retainRoot('crossing-refused', 'available');
+        await history.lookThroughHistory('retry-on-continued-breach', 3);
+      } else {
+        await look('retry-on-continued-breach', 2);
+      }
+      const [retried] = (await home.readInbox()).items;
+      expect(retried?.artifactId).toBe(refusedNoticeId);
+      const { metricCurve } = await home.openNotice(retried!.artifactId);
+      expect(metricCurve.points[metricCurve.pointIndex].value).toBe(40);
+      await look('still-breaching', 3);
+      expect(home.noticeWrites()).toBe(writesBeforeCrossing + 2);
+      expect((await home.readInbox()).items).toHaveLength(1);
+      expect(starts).toHaveLength(1);
+      await look('recovered', 4);
+      await look('crossed-again', 5);
+      expect(starts.map(start => start.runId)).toEqual(['crossing-refused', 'crossed-again']);
+      const beforeCatchUp = (await home.readInbox()).items.length;
+      await look('caught-crossing-and-recovery-together', 8);
+      expect((await home.readInbox()).items).toHaveLength(beforeCatchUp + 1);
+      expect(starts.at(-1)).toMatchObject({ runId: 'caught-crossing-and-recovery-together', input: [{
+        value: 55, period: { from: jump + 6 * unit, to: jump + 7 * unit },
+      }] });
+      await look('healthy-before-another-crossing', 9);
+      const beforeDelivery = (await home.readInbox()).items.length;
+      await look('crossing-delivered-before-stop', 10);
+      const afterDelivery = (await home.readInbox()).items;
+      expect(afterDelivery).toHaveLength(beforeDelivery + 1);
+      await look('next-look-after-interruption', 11);
+      expect((await home.readInbox()).items.map(item => item.artifactId).sort())
+        .toEqual(afterDelivery.map(item => item.artifactId).sort());
+      expect(starts.map(start => start.runId)).toEqual(['crossing-refused', 'crossed-again', 'caught-crossing-and-recovery-together']);
+      if (history) {
+        const { retainRoot, historyReads, lookThroughHistory } = history;
+        historyReads.length = 0;
+        await retainRoot('healthy-before-another-crossing', 'available');
+        await retainRoot('crossing-delivered-before-stop', 'lost');
+        const beforeFreshLook = home.noticeWrites();
+        const beforeFreshStart = starts.length;
+        workbench.recordPeriod(period(11), 24, 8);
+        await lookThroughHistory('first-look-after-key-loss', 12);
+        expect(historyReads).toEqual(['crossing-delivered-before-stop']);
+        expect(home.noticeWrites()).toBe(beforeFreshLook);
+        expect(starts).toHaveLength(beforeFreshStart);
+        await retainRoot('first-look-after-key-loss', 'available');
+
+        workbench.recordPeriod(period(12), 64, 8);
+        await lookThroughHistory('crossing-after-fresh-look', 13);
+        expect(historyReads).toEqual(['crossing-delivered-before-stop', 'first-look-after-key-loss']);
+        expect(home.noticeWrites()).toBe(beforeFreshLook + 1);
+        const noticeId = home.lastNoticeWrite()!;
+        expect((await home.readInbox()).items.find(item => item.artifactId === noticeId)?.header.type).toBe('blocked');
+        const { metricCurve: freshCurve } = await home.openNotice(noticeId);
+        expect(freshCurve.points[freshCurve.pointIndex].value).toBe(64);
+        expect(starts.slice(beforeFreshStart)).toEqual([{ runId: 'crossing-after-fresh-look', input: [expect.objectContaining({
+          value: 64, limit: 35, period: { from: jump + 12 * unit, to: jump + 13 * unit },
+        })] }]);
+      }
+      return;
+    }
     let lastDue = -Infinity;
     let backfilled = false;
     let inboxCount = 0;

@@ -70,6 +70,10 @@ import { listWorkflowActionTextInputIndexesV1 } from './workflowActionTextV1.js'
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { projectActionWorkflowSelectionInputV1, readActionWorkflowTargetInputFieldV1 } from '../actions/executor/agentStartAdmission.js';
+import { NotificationsDataViewOpenV1Schema } from '../account/notifications/notifyMeV1.js';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '../actions/actionIds.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/invocation.js';
+import { usesOrderedWorkflowMetricAlert } from './workflowMetricAnomalyV1.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigurationActionIds.js';
 
 /**
@@ -889,6 +893,28 @@ function validateStep(
   options?: Readonly<{ requireDecisionResult?: boolean }>,
 ): void {
   validateStepExecution(state, step, path);
+  if (step.metricReaction) {
+    const position = state.positions.at(-1)!;
+    const blocks = state.definition.blocks;
+    const notify = blocks[position - 1];
+    const condition = notify?.kind === 'action' ? notify.onlyWhen : undefined;
+    const series = isWorkflowSeriesCondition(condition) ? condition.series : undefined;
+    const producer = series?.kind === 'result' && series.producer.scope.kind === 'current' && series.path.length === 0
+      ? blocks.slice(0, position - 1).find(block => block.id === series.producer.blockId) : undefined;
+    const source = producer?.kind === 'action' && producer.actionId === formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1)
+      && producer.input.viewRef?.kind === 'literal' && isRecord(producer.input.viewRef.value) ? producer.input.viewRef.value : null;
+    const revision = isRecord(source?.revision) ? source.revision : null;
+    const open = notify?.kind === 'action' && notify.input.open?.kind === 'literal'
+      ? NotificationsDataViewOpenV1Schema.safeParse(notify.input.open.value).data : undefined;
+    if (state.levels.length !== 1 || blocks[position] !== step || step.onlyWhen || step.runWhen !== 'always'
+      || step.inputMode === 'none' || notify?.kind !== 'action' || notify.id !== step.metricReaction.notifyBlockId
+      || notify.actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID || !isWorkflowSeriesCondition(condition)
+      || !usesOrderedWorkflowMetricAlert(condition) || !open || open.artifactId !== source?.artifactId
+      || open.revision !== revision?.bodyVersion) {
+      state.issues.push(issue('invalid_condition', joinPath(path, 'metricReaction'),
+        'A metric investigation must follow the ordered notification for the same saved Data View.', step.id));
+    }
+  }
   if (step.discussionReplyTo) {
     validateValueReference(state, { kind: 'result', producer: step.discussionReplyTo, path: [] },
       joinPath(path, 'discussionReplyTo'), step.id);

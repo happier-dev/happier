@@ -12,6 +12,7 @@ import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@h
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import type { WorkflowStep } from '@happier-dev/protocol/workflows';
 import type { WorkflowActionFieldBindingV1, WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
@@ -72,6 +73,10 @@ export type DiscussionListCheckSource = Readonly<{
 /** How sure the check is before it tells: readings in a row, the least count behind a reading, and a further limit that tells right away. */
 export type CheckCare = Readonly<{ readings: number; atLeast: number | null; secondLimit: number | null }>;
 export const AT_ONCE: CheckCare = { readings: 1, atLeast: null, secondLimit: null };
+export type ViewCheckInvestigation = Readonly<{
+    name: string;
+    step: Omit<WorkflowStep, 'metricReaction' | 'onlyWhen' | 'runWhen' | 'inputMode'>;
+}>;
 export type CheckDraftValue = Readonly<{
     title: string;
     message: WorkflowActionTextBindingV1;
@@ -84,6 +89,7 @@ export type ViewCheckValue = CheckDraftValue & Readonly<{
     limit: number | null;
     care: CheckCare;
     notifyOnMissingUpdates?: boolean;
+    investigation?: ViewCheckInvestigation;
 }>;
 type SetTriggerId = WorkflowTriggerSetV1['triggers'][number]['id'];
 /** What a check of the Home is made of. It writes the message itself, to the Inbox and the phone. */
@@ -246,6 +252,8 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
             viewRef: { kind: 'literal', value: source.viewRef }, range,
         } },
         buildNoticeStep(value, condition, buildCheckOpenBinding(source)),
+        ...(value.investigation ? [{ ...value.investigation.step, runWhen: 'always',
+            metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID } }] : []),
     ]);
 }
 
@@ -307,9 +315,14 @@ export function readCheckedViewId(set: WorkflowTriggerSetV1): string | null {
     return null;
 }
 
+function readViewCheckInvestigation(agent: WorkflowStep): ViewCheckInvestigation | undefined {
+    const { metricReaction, runWhen: _runWhen, onlyWhen: _onlyWhen, inputMode: _inputMode, ...step } = agent;
+    return metricReaction && { name: metricReaction.name, step };
+}
+
 function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
-    const notice = set.target?.kind === 'inline' ? set.target.definition.blocks[1] : undefined;
+    const [, notice, agent] = set.target?.kind === 'inline' ? set.target.definition.blocks : [];
     const machineId = set.project?.machineId;
     if (!trigger || !machineId || notice?.kind !== 'action' || notice.onlyWhen?.kind !== 'threshold') return null;
     const when = readTriggerWhen(trigger);
@@ -318,7 +331,10 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource)
     const condition = notice.onlyWhen;
     const { direction, threshold, cooldownMs, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
+    const investigation = agent?.kind === 'step' && agent.metricReaction?.notifyBlockId === notice.id
+        ? readViewCheckInvestigation(agent) : undefined;
     const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care, notifyOnMissingUpdates,
+        ...(investigation ? { investigation } : {}),
         sendTo: readNotificationSendTo(Object.fromEntries(Object.entries(notice.input)
             .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []))) };
     // Anything this window can't show would be lost by its Save, so only an exact round trip opens here.

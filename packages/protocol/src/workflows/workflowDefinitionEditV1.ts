@@ -564,6 +564,9 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
       input: block.input.map(reference),
       ...(block.imageInputs ? { imageInputs: block.imageInputs.map(image => reference(image) as typeof image) } : {}),
       ...(block.discussionReplyTo ? { discussionReplyTo: producer(block.discussionReplyTo) } : {}),
+      ...(block.metricReaction ? { metricReaction: { ...block.metricReaction,
+        notifyBlockId: producer({ blockId: block.metricReaction.notifyBlockId, scope: { kind: 'current' } }).blockId,
+      } } : {}),
     };
     case 'action': return {
       ...block, ...guarded, ...failure, ...execution,

@@ -16,6 +16,9 @@ import { ConnectedAccountServiceIdentityV1Schema } from '../connect/qualifiedCon
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { BrowserHttpOriginV1Schema } from '../browser/url.js';
+import { NotificationsDataViewOpenV1Schema } from '../account/notifications/notifyMeV1.js';
+import { WorkflowMetricPeriodV1Schema } from './workflowMetricSeriesV1.js';
+import { WorkflowMetricNoticeCopyV1Schema, WorkflowMetricNoticeCurveV1Schema } from './workflowMetricAnomalyV1.js';
 import { WorkflowAddressedListReadingV1Schema, WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
@@ -753,7 +756,40 @@ export const WorkflowAlertConditionStateV1Schema = lazyZodSchema(() => z.strictO
   reachedDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
 }));
 export type WorkflowAlertConditionStateV1 = z.infer<typeof WorkflowAlertConditionStateV1Schema>;
-export const WorkflowAlertConditionStatesV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), WorkflowAlertConditionStateV1Schema));
+const WorkflowMetricInvestigationReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  period: WorkflowMetricPeriodV1Schema, value: z.number(),
+}));
+export const WorkflowMetricInvestigationEvidenceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowMetricInvestigationReadingV1Schema.shape,
+  name: z.string().check(z.minLength(1)),
+  link: NotificationsDataViewOpenV1Schema,
+  limit: z.nullable(z.number()),
+  readings: z.array(WorkflowMetricInvestigationReadingV1Schema),
+}));
+export type WorkflowMetricInvestigationEvidenceV1 = z.infer<typeof WorkflowMetricInvestigationEvidenceV1Schema>;
+
+const WorkflowMetricRunReactionV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: z.string().check(z.minLength(1)),
+  comparable: z.boolean(),
+  evidence: z.optional(WorkflowMetricInvestigationEvidenceV1Schema),
+  /** A failed send still owes this specific crossing to the person. */
+  untold: z.optional(z.strictObject({
+    curve: WorkflowMetricNoticeCurveV1Schema,
+    copy: z.optional(WorkflowMetricNoticeCopyV1Schema),
+    request: z.optional(z.strictObject({ id: z.string().check(z.minLength(1)), message: z.string() })),
+  })),
+  notifyMissingUpdates: z.optional(z.literal(true)),
+}));
+
+/** Machine Run progress only. The Broker state deliberately uses the narrower schema above. */
+const WorkflowRunAlertConditionStateV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowAlertConditionStateV1Schema.shape,
+  reaction: z.optional(WorkflowMetricRunReactionV1Schema),
+}));
+export type WorkflowRunAlertConditionStateV1 = z.infer<typeof WorkflowRunAlertConditionStateV1Schema>;
+export const WorkflowAlertConditionStatesV1Schema = lazyZodSchema(() => z.record(
+  z.string().check(z.minLength(1)), WorkflowRunAlertConditionStateV1Schema,
+));
 
 export function mergeWorkflowNotificationConditionV1(
   current: WorkflowNotificationConditionV1 | undefined, incoming: WorkflowNotificationConditionV1 | undefined,

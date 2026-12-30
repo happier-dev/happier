@@ -298,10 +298,11 @@ function createCliNotificationActionDepsForHost(
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: context.serverIdentityId });
         const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-        const metricCurve = notice?.kind !== 'list' ? notice?.curve : undefined;
+        const metricNotice = notice?.kind === 'list' ? undefined : notice;
+        const metricCurve = metricNotice?.curve;
         return runWithServerHttpBaseUrl(home, () => store.writeNotice({
           accountId,
-          source: { kind: 'host', topic: 'notify_me', actionRequestId: context.actionRequestId ?? randomUUID(),
+          source: { kind: 'host', topic: 'notify_me', actionRequestId: metricNotice?.occurrenceRequestId ?? context.actionRequestId ?? randomUUID(),
             ...(open ? { open } : {}) },
           title: input.title || 'Workflow update',
           ...(input.allowTaskWork ? { recoveryChoices: [{

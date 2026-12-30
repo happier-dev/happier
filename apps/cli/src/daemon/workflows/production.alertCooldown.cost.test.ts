@@ -537,6 +537,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
       ...template,
       id: makeRunUuid(index + 1),
       state: 'cancelled' as const,
+      availability: { ...template.availability, inspectExecution: false },
     }));
 
     let pageFailureListCalls = 0;
@@ -545,7 +546,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
       executeAction: async (actionId, input) => {
         if (actionId === 'workflow.run.list') {
           pageFailureListCalls += 1;
-          if (input.cursor) return { ok: false as const, errorCode: 'run_access_denied' };
+          if (input.cursor) return { ok: false as const, errorCode: 'run_access_denied', error: 'run_access_denied' };
           const limit = typeof input.limit === 'number' ? input.limit : 1;
           return {
             ok: true as const,
@@ -572,12 +573,14 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
 
   it.each([
     { newerRoot: 'run_not_found', outcome: 'inherits' },
-    { newerRoot: 'history_not_readable', outcome: 'inherits' },
+    { newerRoot: 'history_not_readable', outcome: 'fresh' },
+    { newerRoot: 'missing inspectable root', outcome: 'fresh' },
     { newerRoot: 'missing alert state', outcome: 'inherits' },
     { newerRoot: 'empty alert state', outcome: 'inherits' },
     { newerRoot: 'storage_unavailable', outcome: 'fails' },
-    { newerRoot: 'content_unavailable', outcome: 'fails' },
+    { newerRoot: 'content_unavailable', outcome: 'fresh' },
     { newerRoot: 'waiting_for_keys', outcome: 'fails' },
+    { newerRoot: 'encryption_setup_required', outcome: 'fails' },
     { newerRoot: 'unrecognized_read_failure', outcome: 'fails' },
   ] as const)(
     '$outcome when the newest prior Run returns $newerRoot',
@@ -614,8 +617,11 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
             const prior = [newer, older].find(candidate => candidate.run.id === input.runId);
             if (!prior) throw new Error('unexpected_prior_run');
             openedRunIds.push(prior.run.id);
+            if (prior === newer && newerRoot === 'missing inspectable root') {
+              return { ok: true as const, result: { invocations: [], invocationDetails: [], parentRevision: prior.revision } };
+            }
             if (prior === newer && newerRoot !== 'missing alert state' && newerRoot !== 'empty alert state') {
-              return { ok: false as const, errorCode: newerRoot };
+              return { ok: false as const, errorCode: newerRoot, error: newerRoot };
             }
             return {
               ok: true as const,
@@ -639,11 +645,11 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
         expect(openedRunIds).toEqual([newer.run.id]);
       } else {
         await expect(harness.runClaim()).rejects.toBe(harness.stopAfterInitialize);
-        expect(harness.readInitializedRootProgress()).toMatchObject({
-          kind: 'available',
-          content: { alertConditionStates: priorState },
-        });
-        expect(openedRunIds).toEqual([newer.run.id, older.run.id]);
+        const root = harness.readInitializedRootProgress();
+        expect(root?.kind).toBe('available');
+        if (root?.kind !== 'available') throw new Error('root_progress_not_opened');
+        expect(root.content.alertConditionStates).toEqual(outcome === 'fresh' ? undefined : priorState);
+        expect(openedRunIds).toEqual(outcome === 'fresh' ? [newer.run.id] : [newer.run.id, older.run.id]);
       }
     },
   );

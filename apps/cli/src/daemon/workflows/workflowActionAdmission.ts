@@ -33,6 +33,7 @@ const workflowMetricNotice = Symbol('workflowMetricNotice');
 export type WorkflowMetricNotice = Readonly<{
   kind: 'crossing' | 'recovery';
   curve?: WorkflowMetricNoticeCurveV1;
+  occurrenceRequestId?: string;
 }>;
 export type WorkflowPrivateNotice = WorkflowMetricNotice
   | Readonly<{ kind: 'list'; items: readonly AccountNoticeListItemV1[] }>;

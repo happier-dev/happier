@@ -61,6 +61,8 @@ export function useCheckEdit(props: Readonly<{
 }>) {
     const { artifactId, name, record, lifetime, accountLifetime, read, periods, canApprove } = props;
     const stored = record?.value ?? null;
+    const notifyOnMissingUpdates = stored?.notifyOnMissingUpdates;
+    const investigation = record?.looker === 'computer' ? record.value.investigation : undefined;
     const [chosenSide, setSide] = React.useState<CheckSide | undefined>(stored?.side);
     const side = React.useMemo(() => chosenSide ?? suggestCheckSide(periods ?? []), [chosenSide, periods]);
     // undefined: nobody chose a limit yet, so the window suggests one from the numbers.
@@ -88,9 +90,12 @@ export function useCheckEdit(props: Readonly<{
     const [pending, setPending] = React.useState<'save' | 'stop' | 'undo' | null>(null);
 
     const value = React.useMemo<ViewCheckValue>(() => ({ side, limit, title: own.title?.trim() ? own.title : texts.title,
-        message: own.kept ?? checkMessageWith(own.words?.trim() ? own.words : texts.words), sendTo, when, care }), [side, limit, own, texts, sendTo, when, care]);
+        message: own.kept ?? checkMessageWith(own.words?.trim() ? own.words : texts.words), sendTo, when, care,
+        notifyOnMissingUpdates, investigation }), [side, limit, own, texts, sendTo, when, care, notifyOnMissingUpdates, investigation]);
     const byComputer = React.useMemo(() => source ? buildViewCheckWrite(source, value, machineId) : null, [source, value, machineId]);
-    const byHome = React.useMemo(() => home && (source || record) ? buildHomeCheckWrite({ side, limit, when, care }) : null, [home, source, record, side, limit, when, care]);
+    const byHome = React.useMemo(() => home && (source || record)
+        ? buildHomeCheckWrite({ side, limit, when, care, notifyOnMissingUpdates }) : null,
+    [home, source, record, side, limit, when, care, notifyOnMissingUpdates]);
     const built = home ? byHome : byComputer;
     const { add: addHome, change: changeHome } = useHomeCheckSave(artifactId, lifetime);
     const homeRecord = record?.looker === 'home' ? record : null;

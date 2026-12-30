@@ -100,6 +100,17 @@ describe('a check of a saved Data View', () => {
         expect(readViewChecks([saved(value)], 'view-2')).toEqual([]);
     });
 
+    it('reopens the explicitly saved Agent step with its target and inputs', () => {
+        const check = { ...value, notifyOnMissingUpdates: true, investigation: { name: 'Basket count', step: {
+            kind: 'step', id: 'investigate', execution: { agentTarget: {
+                kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            } }, document: { text: 'Explain what changed', references: [], attachments: [] },
+            input: [{ kind: 'literal', value: 'Compare this with the store opening hours.' }], result: { kind: 'text' },
+        } } } satisfies ViewCheckValue;
+        const [record] = readViewChecks([saved(check)], 'view-1');
+        expect(record).toMatchObject({ kind: 'window', looker: 'computer', value: check });
+    });
+
     it('leaves a check somebody added a step to for the trigger window', () => {
         const set = saved(value);
         if (set.target?.kind !== 'inline') throw new Error('Expected steps');

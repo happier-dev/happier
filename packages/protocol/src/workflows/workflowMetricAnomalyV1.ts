@@ -713,18 +713,25 @@ export function formatWorkflowThresholdNoticeBody(
   return `It's ${value}. You wanted to know ${side} ${limit}.`;
 }
 
-type WorkflowNoticeReading = Readonly<{ value: string; periodEnd: number; periodStart?: number }>;
+const WorkflowNoticeReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  value: z.string(), periodEnd: z.number(), periodStart: z.optional(z.number()),
+}));
+const WorkflowThresholdNoticeLimitV1Schema = lazyZodSchema(() => z.strictObject({
+  side: z.enum(['above', 'below']), limit: z.string(),
+}));
+
+export const WorkflowMetricNoticeCopyV1Schema = lazyZodSchema(() => z.strictObject({
+  name: z.optional(z.string()), kind: z.enum(['threshold', 'recovery', 'alert']),
+  latest: WorkflowNoticeReadingV1Schema, earlier: z.optional(z.array(WorkflowNoticeReadingV1Schema)),
+  threshold: z.optional(WorkflowThresholdNoticeLimitV1Schema), secondThreshold: z.optional(WorkflowThresholdNoticeLimitV1Schema),
+  clock: z.enum(['local', 'utc']),
+}));
+export type WorkflowMetricNoticeCopyV1 = z.infer<typeof WorkflowMetricNoticeCopyV1Schema>;
 
 export function formatWorkflowMetricNotice({
   name, kind, latest, earlier = [], threshold, secondThreshold, clock, saved,
-}: Readonly<{
-  name?: string;
-  kind: 'threshold' | 'recovery' | 'alert';
-  latest: WorkflowNoticeReading;
-  earlier?: readonly WorkflowNoticeReading[];
-  threshold?: WorkflowThresholdNoticeLimit;
-  secondThreshold?: WorkflowThresholdNoticeLimit;
-  clock: 'local' | 'utc';
+}: Readonly<Omit<WorkflowMetricNoticeCopyV1, 'earlier'> & {
+  earlier?: readonly WorkflowMetricNoticeCopyV1['latest'][];
   saved?: { title?: string; body?: string };
 }>): { title: string; body: string } {
   const recovered = kind === 'recovery';

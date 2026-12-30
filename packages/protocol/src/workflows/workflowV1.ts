@@ -517,6 +517,11 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   document: zMini.extend(WorkflowStepComposerDocumentSchema, { text: z.string() }),
   /** Create or acquire the Session without admitting a turn. */
   inputMode: z.optional(z.literal('none')),
+  /** Use the preceding Notify action's admitted metric crossing as structured prompt input. */
+  metricReaction: z.optional(z.strictObject({
+    name: z.string().check(z.minLength(1)),
+    notifyBlockId: WorkflowBlockIdSchema,
+  })),
   /** Optional typed tool-free decision mode (`yesno` | `choice` | `score`). */
   decisionMode: z.optional(WorkflowDecisionModeV1Schema),
   /** Prepared round producer for a compiled Review verification leaf. */
