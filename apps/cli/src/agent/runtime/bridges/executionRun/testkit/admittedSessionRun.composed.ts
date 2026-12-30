@@ -3,7 +3,7 @@ import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRes
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { afterEach, beforeEach, expect, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -344,6 +344,7 @@ let home: FastifyInstance | undefined;
 let socketHome: SocketIoServer | undefined;
 let daemon: FastifyInstance | undefined;
 let restoreHttp: (() => void) | undefined;
+let reportRunFailure: (() => Promise<void>) | undefined;
 let pluginChanges: ReturnType<typeof createDaemonPluginChangeService> | undefined;
 let skillStore: ReturnType<typeof createSkillStore> | undefined;
 let runnerSnapshots: ReturnType<typeof createRunnerExecutionRunSnapshots> | undefined;
@@ -354,6 +355,9 @@ beforeEach(() => {
   reloadConfiguration();
 });
 afterEach(async () => {
+  const reportFailure = reportRunFailure;
+  reportRunFailure = undefined;
+  await reportFailure?.().catch(error => console.error('Unable to read Run fixture failure state', error));
   vi.restoreAllMocks();
   nativeOpen.mockReset();
   nativeConversationOpen.mockReset();
@@ -1284,7 +1288,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
     machineAdmissionTransport: async request => {
       if (request.v !== 2) return { status: 'rejected', code: 'session_input_target_unavailable' };
-      pendingHome.admit(request.recipient.runId, request);
+      const startedWork = request.startedWorkReturn;
+      const receipt = SessionInputAdmissionReceiptV1Schema.parse({
+        v: 1, issuer: 'authenticatedMachine',
+        admittedTarget: pendingHome.inputAdmissionReceipt.admittedTarget,
+        ...(startedWork ? { startedWorkReturn: startedWork } : {}),
+      });
+      pendingHome.admit(request.recipient.runId, request, receipt);
       return { status: 'accepted', localId: request.localId };
     },
     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
@@ -1396,7 +1406,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       readParentToolNormalizationSource: () => null,
     }),
   }) : undefined;
-  onTestFinished(async () => {
+  reportRunFailure = async () => {
     if (completed) return;
     let nativeRun: unknown = null;
     try {
@@ -1417,7 +1427,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     console.error('Actual requester Run fixture failure phase', JSON.stringify({ source, phase, nativeRun,
       ...(options?.parentRuntime ? { homeBoundary: [...homeBoundary], unansweredHomeEvents: [...unansweredHomeEvents], parentStartup } : {}),
       nativeOpenCount: nativeOpen.mock.calls.length }));
-  });
+  };
   const startParentRuntime = async () => {
     if (!options?.parentRuntime) throw new Error('Missing fixture parent runtime options');
     expect(configuration.apiServerUrl).toBe(origin);
