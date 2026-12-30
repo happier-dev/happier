@@ -210,27 +210,15 @@ const ACTIVITY_CURSOR_PREFIX = 'ompa1';
 /** Prefix of the retired index-scan cursor; a continuation of it is stale, not malformed. */
 const RETIRED_INDEX_CURSOR_PREFIX = 'omp2.';
 
-const OH_MY_PI_CANDIDATE_TITLE_MAX_CHARS = 120;
-
-function normalizeOhMyPiCandidateTitle(value: string | null): string | null {
-  if (typeof value !== 'string') return null;
-  const normalized = value.replace(/\s+/g, ' ').trim();
-  if (!normalized) return null;
-  if (normalized.length <= OH_MY_PI_CANDIDATE_TITLE_MAX_CHARS) return normalized;
-  const prefixLimit = OH_MY_PI_CANDIDATE_TITLE_MAX_CHARS - 3;
-  const prefix = normalized.slice(0, prefixLimit);
-  const safePrefix = /[\uD800-\uDBFF]$/u.test(prefix) ? prefix.slice(0, -1) : prefix;
-  return `${safePrefix.trimEnd()}...`;
-}
-
 /**
  * Oh My Pi never persists an agent-authored title, so a candidate's only title
  * evidence is the first user message the bounded session scan already returned.
  */
 export function formatOhMyPiCandidateTitle(value: string | null): string | null {
-  return normalizeOhMyPiCandidateTitle(typeof value === 'string'
-    ? projectExternalSessionCandidateTitle(readSessionInputPromptUserTextV1(value), { source: 'prompt' })
-    : null);
+  if (typeof value !== 'string') return null;
+  return projectExternalSessionCandidateTitle(
+    readSessionInputPromptUserTextV1(value), { source: 'prompt', compact: true },
+  ) || null;
 }
 
 export class OhMyPiCandidateInvalidCursorError extends Error {
@@ -390,7 +378,7 @@ export async function inspectCandidateFile(params: Readonly<{
     : scanned.title;
   const title = persistedTitle === null
     ? formatOhMyPiCandidateTitle(scanned.firstUserMessage)
-    : normalizeOhMyPiCandidateTitle(persistedTitle);
+    : projectExternalSessionCandidateTitle(persistedTitle.replace(/\s+/gu, ' ').trim(), { compact: true });
   if (params.matchesMetadata && !params.matchesMetadata(
     scanned.sessionId, persistedTitle ?? title ?? '', scanned.cwd ?? '', basename(params.sessionRoot),
   )) return null;

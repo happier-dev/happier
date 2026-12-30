@@ -317,19 +317,25 @@ export const ExternalSessionActivityV1Schema = lazyZodSchema(() => z.enum(['runn
 export type ExternalSessionActivityV1 = z.infer<typeof ExternalSessionActivityV1Schema>;
 
 export const MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS = 10_000;
+const COMPACT_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS = 120;
 
-/** Preserve a usable candidate when native title text exceeds its existing wire field. */
-export function projectExternalSessionCandidateTitle(title: string, options?: Readonly<{ source: 'prompt' }>): string {
+/** Project native titles into the wire field, optionally using the compact Browse title format. */
+export function projectExternalSessionCandidateTitle(
+  title: string,
+  options?: Readonly<{ source?: 'prompt'; compact?: boolean }>,
+): string {
   if (options?.source === 'prompt') {
     title = readSessionInputPromptTitleTextV1(title);
     if (isHappierSessionTitleInstructionEchoV1(title)) return '';
     // Happier's own instructions can stand behind a framed plugin contribution too.
     title = readSessionInputPromptUserTextV1(title);
   }
-  if (title.length <= MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS) return title;
-  const prefix = title.slice(0, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS - 3)
-    .replace(/[\uD800-\uDBFF]$/, '');
-  return `${prefix}...`;
+  const limit = options?.compact
+    ? COMPACT_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS
+    : MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS;
+  if (title.length <= limit) return title;
+  const prefix = title.slice(0, limit - 3).replace(/[\uD800-\uDBFF]$/, '');
+  return `${options?.compact ? prefix.trimEnd() : prefix}...`;
 }
 
 /**
