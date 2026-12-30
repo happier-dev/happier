@@ -1139,6 +1139,7 @@ async function mountShell(
     const resource = { kind: 'pullRequest' as const, url: 'https://example.test/pull/17' };
     const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
     const { targetedContributions: _targetedContributions, ...accountSurface } = admittedSurface;
+    const dataClient = options.accountData === true ? harnessDataClient(harness, options.watchAccountData) : undefined;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-186', mountNonce: 'fixture-mount-186' },
@@ -1153,10 +1154,8 @@ async function mountShell(
                         ...(options.deliveredLaunch === undefined ? {} : { launchInput: options.deliveredLaunch.current }),
                         ...(pageLaunch === undefined ? {} : { launch: pageLaunch }),
                         activity: { active: options.activeSurface ?? true } });
-                const shown = options.accountData === true
-                    ? React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
-                        { dataClient: harnessDataClient(harness, options.watchAccountData) })
-                    : entry;
+                const shown = dataClient === undefined ? entry
+                    : React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
                 return options.taskOwnWork === undefined ? shown
                     : <TaskOwnWorkHost taskOwnWork={options.taskOwnWork}>{shown as React.ReactNode}</TaskOwnWorkHost>;
             },
@@ -5138,13 +5137,19 @@ describe('opening a row into the source detail', () => {
 
 
 async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
+    query?: string;
+    watchAccountData?: PluginUiDataClient['watchAccountData'];
     onOpenTaskGraphDestination?: (subPath: string) => void;
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
 } = {}) {
     return await mountShell({ taskGraph, sharedTask: true, accountData: true, noScannedEntries: true,
+        automaticDemandOnly: options.query === undefined,
+        watchAccountData: options.watchAccountData,
         subPath: buildTriageRouteSubPathV1({
             ...(taskGraph.viewer.accountId === 'guest' ? TRIAGE_ROUTE_DEFAULT_LENS_V1 : TRIAGE_MY_TASKS_ROUTE_LENS_V1),
-            selection: taskGraph.ref(id),
+            ...(options.query === undefined ? {} : { filters: { ...TRIAGE_MY_TASKS_ROUTE_LENS_V1.filters, tasks: 'everyone' } }),
+            query: options.query ?? '',
+            selection: options.query === undefined ? taskGraph.ref(id) : null,
         }),
         onNotification: options.onNotification,
         ...(options.onOpenTaskGraphDestination === undefined ? {} : { detailHost: { openSurface: ({ subPath }) => {
@@ -5200,24 +5205,99 @@ it('pauses a job on the Tasks page, reopens its child, clears the pause and revi
     } finally { await graph.kit.dispose(); }
 });
 
-it('moves a task from the Tasks page, reports the move and opens the destination job', async () => {
+it('moves a task found by search to a job outside the window with one detail inventory read', async () => {
     const graph = await graphFixture();
     try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), title: 'Add Apple Pay' };
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), state: 'completed', done: true };
+        graph.rows.set('todo.child', { version: 1, value: { ...graph.readStored('old'), id: 'child', title: 'Checkout child', parentId: 'old' } });
+        graph.rows.set('todo.grandchild', { version: 1, value: { ...graph.readStored('old'), id: 'grandchild', title: 'Checkout grandchild', parentId: 'child' } });
+        graph.rows.set('todo.complete', { version: 1, value: { ...graph.readStored('destination'), id: 'complete', title: 'Finished task', state: 'completed', done: true } });
+        graph.rows.set('todo.canceled', { version: 1, value: { ...graph.readStored('destination'), id: 'canceled', title: 'Canceled task', state: 'canceled', done: true } });
         const notices: string[] = [];
         const destinations: string[] = [];
+        const executeAction = vi.spyOn(graph.host, 'executeAction');
         const page = await openGraphPage(graph, 'old', {
+            query: 'apple',
             onOpenTaskGraphDestination: subPath => destinations.push(subPath),
             onNotification: notice => notices.push(notice.message),
         });
+        await measureFillRegion(1200);
+        await vi.waitFor(() => {
+            const window = readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope);
+            expect(window.window?.rows.map(row => row.entryRef)).toEqual([graph.ref('old')]);
+        });
+        await pressGraphButton(page, 'Add Apple Pay');
         await pressGraphButton(page, 'Parent, Existing job');
+        expect(executeAction.mock.calls.filter(([action]) => action === 'tasks.internal.list')).toHaveLength(1);
+        const parentChoices = [...document.querySelectorAll('[role="menuitemradio"]')].map(choice => choice.textContent?.trim());
+        expect(parentChoices).toContain('Existing job');
+        for (const ineligible of ['Add Apple Pay', 'Checkout child', 'Checkout grandchild', 'Finished task', 'Canceled task']) {
+            expect(parentChoices).not.toContain(ineligible);
+        }
         await pressGraphChoice('Destination job');
         await vi.waitFor(() => expect(graph.readStored('old').parentId).toBe('destination'));
-        await vi.waitFor(() => expect(notices).toEqual(['Moved to Destination job']));
+        await vi.waitFor(() => expect(notices).toEqual(['Moved to Destination job\nIts 2 sub-tasks go along.']));
         expect(destinations).toEqual([buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1,
             selection: graph.ref('destination'),
         })]);
         await act(async () => { await page.updatePageLocation(destinations[0]!); });
         await expect(page.getByRole('heading', { name: 'Destination job' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('refreshes a linked Task from its one inventory watch when its own version or inherited readiness changes', async () => {
+    const graph = await graphFixture();
+    try {
+        const executeAction = vi.spyOn(graph.host, 'executeAction');
+        const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        const page = await openGraphPage(graph, 'old', {
+            async watchAccountData(selection, listener) {
+                if (selection.kind === 'internalTasks') listeners.add(listener);
+                return { dispose() { listeners.delete(listener); } };
+            },
+        });
+        const exactReads = () => currentHarness?.exactReads.filter(read => read.entryRef.entryId === 'old').length;
+        const inventoryReads = () => executeAction.mock.calls.filter(([action]) => action === 'tasks.internal.list').length;
+        const update = async (id: string, values: Partial<ReturnType<typeof graph.readStored>>) => {
+            const row = graph.rows.get(`todo.${id}`)!;
+            row.value = { ...graph.readStored(id), ...values };
+            row.version++;
+            await act(async () => {
+                for (const listener of listeners) listener({ kind: 'internalTasks', accountId: graph.viewer.accountId,
+                    tasks: [{ taskId: id, ownerAccountId: graph.viewer.accountId }] });
+            });
+        };
+        await expect(page.getByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+        const openingReads = inventoryReads();
+        expect(readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope).window?.rows ?? []).toEqual([]);
+        expect(exactReads()).toBe(1);
+
+        await update('old', { title: 'Renamed task' });
+        await vi.waitFor(() => expect(inventoryReads()).toBe(openingReads + 1));
+        await vi.waitFor(() => expect(exactReads()).toBe(2));
+        expect(openingReads).toBe(1);
+        await expect(page.getByRole('heading', { name: 'Renamed task' })).resolves.toBeDefined();
+
+        await update('other', { hold: { at: 2, by: { kind: 'person', accountId: graph.viewer.accountId } } });
+        await vi.waitFor(() => expect(exactReads()).toBe(3));
+        await expect(page.getByText('Paused with Existing job')).resolves.toBeDefined();
+        expect(inventoryReads()).toBe(3);
+
+        await update('destination', { title: 'Other destination' });
+        expect(inventoryReads()).toBe(4);
+        expect(exactReads()).toBe(3);
+
+        await pressGraphButton(page, 'Allow new work');
+        await vi.waitFor(() => expect(exactReads()).toBe(4));
+        await vi.waitFor(() => expect(graph.readStored('other').hold).toBeUndefined());
+        await act(async () => {
+            for (const listener of listeners) listener({ kind: 'internalTasks', accountId: graph.viewer.accountId,
+                tasks: [{ taskId: 'other', ownerAccountId: graph.viewer.accountId }] });
+        });
+        expect(inventoryReads()).toBe(5);
+        expect(exactReads()).toBe(4);
     } finally { await graph.kit.dispose(); }
 });
 

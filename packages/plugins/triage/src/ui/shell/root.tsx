@@ -1434,12 +1434,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   }, [effectiveConfiguredSources, surface.selection]);
   // Explicit opens and restored locations share configured-source admission
   // and the same exact read when their entry is outside the list window.
-  const { row: selectedRow, completePostMutation, readFailed, failure: selectedReadFailure, exactRead } = useTriagePostMutationRow(
+  const { row: selectedRow, completePostMutation, readFailed, failure: selectedReadFailure, exactRead, taskInventory } = useTriagePostMutationRow(
     selectedWindowRow,
     state.kind === 'window' ? state.window.lanes : [],
     surface.selection,
     window.readOwner,
     selectedSourceSummary?.configurationRowId,
+    { observeTaskInventory: true },
   );
   // On direct detail open (before get-entry settles into selectedRow), overlap
   // entries/read-detail-v1 (session links) with get-entry so they do not serialize.
@@ -2879,6 +2880,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         publication={entryPublication}
         takeCreatedTaskStart={takeCreatedTaskStart}
         exactRead={exactRead}
+        taskInventory={taskInventory}
         manageSources={manageSourcesFromDetail}
         sourceBinding={selectedSourceSummary ?? undefined}
         admittedInstance={selectedConfiguredInstance}

@@ -61,7 +61,12 @@ export type TriageJobContext = Readonly<{
   /** The whole job this Task is a piece of, for what waits for it; `null` for a job, a phase or a Task of its own. */
   job: TriageJobModel | null;
   path: readonly TriageJobTask[];
+  descendantKeys: ReadonlySet<string>;
 }>;
+
+export const EMPTY_TRIAGE_JOB_CONTEXT: TriageJobContext = {
+  key: null, model: null, parent: null, job: null, path: [], descendantKeys: new Set(),
+};
 
 /** So few Tasks, and no phase between them, that the list below already says everything at a glance. */
 export function isShortTriageJob(model: TriageJobModel): boolean {
@@ -162,7 +167,15 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
   const viewer = list.scope.accountId;
   const rows = indexTasks(list);
   const root = isInternalTaskReferenceV1(opened) ? rows.get(localRefKey(opened, viewer)) : undefined;
-  if (root === undefined) return { key: null, model: null, parent: null, job: null, path: [] };
+  if (root === undefined) return EMPTY_TRIAGE_JOB_CONTEXT;
+  const descendantKeys = new Set<string>();
+  const descendants = [...root.children];
+  for (let cursor = 0; cursor < descendants.length; cursor += 1) {
+    const child = descendants[cursor]!;
+    if (child === root || descendantKeys.has(child.key)) continue;
+    descendantKeys.add(child.key);
+    for (const nested of child.children) descendants.push(nested);
+  }
   const path: TriageJobTask[] = [];
   const seen = new Set([root.key]);
   let outermost: Row | undefined;
@@ -181,6 +194,7 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
       ? projectJob(list, rows, outermost, { previous: options.previous?.job ?? undefined, activity: options.activity })
       : null,
     path: path.reverse(),
+    descendantKeys,
   };
 }
 

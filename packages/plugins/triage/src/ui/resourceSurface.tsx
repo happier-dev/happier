@@ -79,7 +79,9 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
   const text = usePluginTranslation();
   const selection = React.useMemo(() => launch === null ? null : ({ sectionId: null, entryRef: launch.entryRef,
     sourceInstanceId: launch.sourceInstance.sourceInstanceId }), [launch]);
-  const { row, completePostMutation, readFailed, exactRead, failure: exactFailure } = useTriagePostMutationRow(null, EMPTY_LANES, selection);
+  const { row, completePostMutation, readFailed, exactRead, taskInventory, failure: exactFailure } = useTriagePostMutationRow(
+    null, EMPTY_LANES, selection, null, undefined, { observeTaskInventory: true },
+  );
   const actions = useTriageActions();
   const pins = useTriagePinnedEntries();
   const identity = launch === null ? null : JSON.stringify(launch.entryRef);
@@ -206,7 +208,7 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
     pushedBelowWidthPx={paneMinimumWidths.minListWidth + paneMinimumWidths.minDetailWidth}
     backLabel={resource ? TRIAGE_DISPLAY_NAME : text('common.back', 'Back')}
     onBack={() => execute({ kind: 'closeDetail' })}>
-    {({ pushed, headerHosted }) => <TriageDetailRegion exactRead={exactRead} sourcePanelActions={sourcePanel.actions} row={row} completePostMutation={completePostMutation}
+    {({ pushed, headerHosted }) => <TriageDetailRegion exactRead={exactRead} taskInventory={taskInventory} sourcePanelActions={sourcePanel.actions} row={row} completePostMutation={completePostMutation}
       pushed={pushed} headerHosted={headerHosted}
       refreshGeneration={refreshGeneration} onFixPullRequestsRetryChange={reportFixRetry} onRetryFixPullRequests={() => execute({ kind: 'retryFixPullRequests' })}
       tabSelection={{ value: tab, onChange: value => execute({ kind: 'selectDetailTab', tab: value }), onAvailableTabsChange: reportTabs }}

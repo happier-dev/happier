@@ -11,6 +11,19 @@ import { sameTriageEntryRefV1, type TriageSurfaceSelectionV1 } from '../state/su
 import type { TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import type { TaskList } from '../../internalTasks/source.js';
+import { useTriageTaskInventory } from './job/useTriageTaskInventory.js';
+
+type TaskRevision = Readonly<{ version?: number; readiness: string | undefined }>;
+
+function readInventoryRevision(list: TaskList | undefined, entryRef: TriageListRowV1['entryRef'] | undefined): TaskRevision | undefined {
+  if (list === undefined || entryRef === undefined) return undefined;
+  const viewer = list.scope.accountId;
+  const owner = internalTaskOwnerAccountIdV1(entryRef, viewer);
+  const task = list.todos.find(item => item.id === entryRef.entryId && (item.ownerAccountId ?? viewer) === owner);
+  return task === undefined ? undefined : { version: task.version, readiness: JSON.stringify(task.readiness) };
+}
 
 export type TriageDetailRefresh = (reason?: 'notesSaved') => Promise<void>;
 
@@ -22,7 +35,9 @@ export function useTriagePostMutationRow(
   selection?: TriageSurfaceSelectionV1 | null,
   publication?: TriageListWindowStoreV1 | null,
   sourceInstanceRowId?: string,
-  { includeTaskFieldChoices = true }: Readonly<{ includeTaskFieldChoices?: boolean }> = {},
+  { includeTaskFieldChoices = true, observeTaskInventory = false }: Readonly<{
+    includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean;
+  }> = {},
 ) {
   const hostApi = usePluginHostApi();
   const { targetedContributions } = useSurfaceContext();
@@ -40,6 +55,9 @@ export function useTriagePostMutationRow(
   const ownerKey = entryRef === undefined || sourceInstanceId === undefined
     ? null
     : deriveTriageDetailMountInstanceKey(entryRef, sourceInstanceId);
+  const taskInventory = useTriageTaskInventory(observeTaskInventory && entryRef !== undefined && isInternalTaskReferenceV1(entryRef) ? ownerKey : null);
+  const inventoryRevision = React.useMemo(() => readInventoryRevision(taskInventory.list, entryRef), [taskInventory.list, entryRef]);
+  const previousInventory = React.useRef<{ authority: typeof taskInventory.authority; revision: TaskRevision }>(undefined);
   const [state, setState] = React.useState<Readonly<{
     ownerKey: string | null;
     generation: number;
@@ -47,6 +65,7 @@ export function useTriagePostMutationRow(
     readFailed: boolean;
     failure?: PluginError;
     exactRead: TriageExactEntryReadV1 | null;
+    taskRevision?: TaskRevision;
   }>>({ ownerKey, generation: 0, row: null, readFailed: false, exactRead: null });
   // Retire A before even one render can combine B's selection with A's observation.
   if (state.ownerKey !== ownerKey) {
@@ -74,6 +93,7 @@ export function useTriagePostMutationRow(
     setState(current => current.ownerKey === ownerKey && current.readFailed ? { ...current, readFailed: false } : current);
     let failure: PluginError | undefined;
     let exactRead: TriageExactEntryReadV1 | null = null;
+    let taskRevision: TaskRevision | undefined;
     const capabilities = includeTaskFieldChoices ? (requested?.observation.snapshot.taskCapabilities
       ?? resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)?.kinds.find(kind => kind.id === entryRef.kindId)?.taskCapabilities) : undefined;
     const next = await reobserveTriagePostMutationRow(hostApi, candidate ?? { entryRef }, lanes, sourceInstanceId, {
@@ -87,6 +107,9 @@ export function useTriagePostMutationRow(
       sourceInstanceRowId,
       onExactRead: (read, observation) => {
         exactRead = read;
+        if (isInternalTaskReferenceV1(entryRef) && observation.outcome.kind === 'present') {
+          taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
+        }
         // Record before publishing, so this read's own row cannot reopen it.
         const prior = readObservation.current;
         if (observation.outcome.kind === 'present'
@@ -107,7 +130,7 @@ export function useTriagePostMutationRow(
       const publishedInWindow = windowRow !== null && next !== null && retained === next;
       setState((current) => current.ownerKey !== ownerKey || current.generation !== lifecycleGeneration
         ? current
-        : { ...current, ...(next === null || publishedInWindow ? {} : { row: next }), exactRead,
+        : { ...current, ...(next === null || publishedInWindow ? {} : { row: next }), exactRead, taskRevision,
           readFailed: next === null, failure });
     }
     if (reobservation.current === controller) reobservation.current = null;
@@ -160,15 +183,29 @@ export function useTriagePostMutationRow(
   React.useEffect(() => {
     const read = readObservation.current;
     if (ownerKey === null || read?.ownerKey !== ownerKey) return;
-    // External source changes refresh full fields through this same owner.
+    // Keep an inventory change pending while an exact read is in flight. Its answer may already cover the change.
+    const previous = previousInventory.current;
+    let taskChanged = false;
+    if (inventoryRevision !== undefined && previous?.authority !== taskInventory.authority) {
+      previousInventory.current = { authority: taskInventory.authority, revision: inventoryRevision };
+    } else if (inventoryRevision !== undefined && previous !== undefined && reobservation.current === null) {
+      previousInventory.current = { authority: taskInventory.authority, revision: inventoryRevision };
+      if (previous.revision.version !== inventoryRevision.version || previous.revision.readiness !== inventoryRevision.readiness) {
+        const exact = state.taskRevision;
+        taskChanged = exact === undefined
+          || (inventoryRevision.version !== undefined && (exact.version === undefined || exact.version < inventoryRevision.version))
+          || (exact.version === inventoryRevision.version && exact.readiness !== inventoryRevision.readiness);
+      }
+    }
+    // Source changes refresh full fields through this same owner.
     // A later read stamp alone is merely a retained publication, not new demand.
-    if ((sourceUpdatedAtMs !== undefined && (read.sourceUpdatedAtMs === undefined || sourceUpdatedAtMs > read.sourceUpdatedAtMs))
+    if (taskChanged || (sourceUpdatedAtMs !== undefined && (read.sourceUpdatedAtMs === undefined || sourceUpdatedAtMs > read.sourceUpdatedAtMs))
       || (nativeRevision !== undefined && nativeRevision !== read.nativeRevision
         && observedAtMs !== undefined && (read.observedAtMs === undefined || observedAtMs > read.observedAtMs))) {
       void reobserveSelection(false);
     }
-  }, [ownerKey, sourceUpdatedAtMs, nativeRevision, observedAtMs, state.exactRead]);
-  return { row, completePostMutation, exactRead: state.ownerKey === ownerKey ? state.exactRead : null,
+  }, [ownerKey, sourceUpdatedAtMs, nativeRevision, observedAtMs, state, inventoryRevision, taskInventory.authority]);
+  return { row, taskInventory, completePostMutation, exactRead: state.ownerKey === ownerKey ? state.exactRead : null,
     readFailed: state.ownerKey === ownerKey && state.readFailed,
     failure: state.ownerKey === ownerKey && state.readFailed ? state.failure : undefined };
 }

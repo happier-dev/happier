@@ -627,6 +627,7 @@
   "plugins.triage.tasks.hold.allow": "新しい作業を許可",
   "plugins.triage.tasks.hold.pause": "新しい作業を一時停止",
   "plugins.triage.tasks.hold.reason": "理由（任意）",
+  "plugins.triage.tasks.hold.running": "すでに作業中のエージェントは最後まで続けます。",
   "plugins.triage.tasks.hold.shared": "タスクを 1 つだけ渡した相手は、そのタスクを今も開始できます。",
   "plugins.triage.tasks.progress.paused": "一時停止中",
   "plugins.triage.tasks.ready.hiddenPaused": "一時停止中 {count} 件",

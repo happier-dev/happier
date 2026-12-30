@@ -114,6 +114,8 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
     },
     // The same marks as the picture above, small: what a phase holds and how far it is, before anybody opens it.
     signal: phase => phase.pieces.length === 0 ? null : <PhaseMini phase={phase} />,
+    // One end column on the row's centre, so the row's menu takes its place there and never covers half of it.
+    titleMetaAlign: 'row',
     titleMeta: phase => <Text variant="meta" tone="secondary" value={words.phaseSummary(phase)} />,
     accessibilityLabel: phase => [phase.task?.title ?? '', words.phaseSummary(phase), words.phaseNow(phase)].filter(part => part !== '').join(', '),
   }), [model.complete, text, words]);

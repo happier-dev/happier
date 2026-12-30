@@ -629,6 +629,7 @@
   "plugins.triage.tasks.hold.allow": "Разрешить новую работу",
   "plugins.triage.tasks.hold.pause": "Приостановить новую работу",
   "plugins.triage.tasks.hold.reason": "Почему? (необязательно)",
+  "plugins.triage.tasks.hold.running": "Агенты, которые уже работают, закончат.",
   "plugins.triage.tasks.hold.shared": "Те, кому вы дали только одну задачу, всё ещё могут её начать.",
   "plugins.triage.tasks.progress.paused": "Приостановлено",
   "plugins.triage.tasks.ready.hiddenPaused": "приостановлено: {count}",

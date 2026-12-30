@@ -627,6 +627,7 @@
   "plugins.triage.tasks.hold.allow": "Permet feina nova",
   "plugins.triage.tasks.hold.pause": "Posa en pausa la feina nova",
   "plugins.triage.tasks.hold.reason": "Per què? (opcional)",
+  "plugins.triage.tasks.hold.running": "Els agents que ja treballen acabaran.",
   "plugins.triage.tasks.hold.shared": "Les persones a qui has donat una sola tasca encara la poden començar.",
   "plugins.triage.tasks.progress.paused": "En pausa",
   "plugins.triage.tasks.ready.hiddenPaused": "{count} en pausa",

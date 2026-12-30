@@ -10,6 +10,7 @@ import type {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
+  projectTriageDisplayTextV1,
   triageTaskStatusCategoryV1,
   type TriageEntryRefV1,
   type TriageTaskFieldChoicesV1,
@@ -24,6 +25,7 @@ import {
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import type { HostTaskShareRef } from '@happier-dev/plugin-ui/hostApi';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskRef, internalTaskStateV1, type TaskList } from '../../internalTasks/source.js';
 import type { TriageTaskDiscussionDirectoryV1 } from './taskDiscussionLink.js';
 import type { TriagePluralCountV1 } from '../pluralCount.js';
 import { formatTriageDateTime } from '../triageIntlCache.js';
@@ -114,14 +116,16 @@ const closedRelation = (candidate: TriageTaskRelationCandidateV1) =>
  */
 export function triageTaskRelationCandidatesV1(
   rows: readonly TriageListRowV1[],
+  inventory?: TaskList,
 ): ReadonlyMap<string, TriageTaskRelationCandidateV1> {
-  const listed: TriageTaskRelationCandidateV1[] = [];
+  const listed = new Map<string, TriageTaskRelationCandidateV1>();
   for (const row of rows) {
     const observation = readTriageSelectedObservationV1(row)?.observation;
     if (observation === undefined) continue;
     const snapshot = observation.snapshot;
-    listed.push({
-      key: triageEntryRowKey(row.entryRef),
+    const key = triageEntryRowKey(row.entryRef);
+    listed.set(key, {
+      key,
       ref: row.entryRef,
       title: snapshot.title,
       ...(snapshot.designation === undefined
@@ -131,9 +135,17 @@ export function triageTaskRelationCandidatesV1(
       ...(observation.sourceUpdatedAtMs === undefined ? {} : { updatedAtMs: observation.sourceUpdatedAtMs }),
     });
   }
-  listed.sort((a, b) => Number(closedRelation(a)) - Number(closedRelation(b))
-    || (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
-  return new Map(listed.map(candidate => [candidate.key, candidate]));
+  if (inventory !== undefined) {
+    const viewer = inventory.scope.accountId;
+    for (const task of inventory.todos) {
+      const ref = internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer);
+      const key = triageEntryRowKey(ref);
+      listed.set(key, { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id,
+        status: triageTaskStatusCategoryV1(internalTaskStateV1(task.state)), updatedAtMs: task.updatedAt });
+    }
+  }
+  return new Map([...listed].sort(([, a], [, b]) => Number(closedRelation(a)) - Number(closedRelation(b))
+    || (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)));
 }
 
 function describe(
@@ -205,6 +217,8 @@ export type TriageTaskPropertyInputV1 = Readonly<{
    */
   source?: TriageEntryRefV1['source'];
   candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>;
+  parentChoicesLoading?: boolean;
+  excludedParentKeys?: ReadonlySet<string>;
   /** Display names already resolved by the person owner; native ids remain the editor's values. */
   assigneeLabels?: ReadonlyMap<string, string | null>;
   /** Readable assignment from the source. Null is explicitly unassigned. */
@@ -412,12 +426,16 @@ export function projectTriageTaskPropertiesV1(
       // A parent lives in the same source (a Linear issue's parent is a Linear issue). Without a known source nothing is
       // offered: the rule never lapses into "any entry".
       const own = input.self?.source ?? input.source ?? null;
-      const eligible = (candidate: TriageTaskRelationCandidateV1) => candidate.key !== self
-        && own !== null && sameTriageSourceIdentity(candidate.ref.source, own);
+      const allowedParent = (key: string) => key !== self && !input.excludedParentKeys?.has(key);
+      const internal = own !== null && sameTriageSourceIdentity(own, INTERNAL_TASK_SOURCE_V1);
+      const eligible = (candidate: TriageTaskRelationCandidateV1) => allowedParent(candidate.key)
+        && own !== null && sameTriageSourceIdentity(candidate.ref.source, own)
+        && (!internal || !closedRelation(candidate));
       // Listed only when its picker reads them: a draft re-projects this on every title keystroke (round-8 P2 #1).
       const readChoices = () => {
         const choices = [...input.candidates.values()].filter(eligible);
-        if (current !== null && !choices.some((candidate) => candidate.key === current.key)) choices.unshift(current);
+        if (current !== null && (!internal || allowedParent(current.key))
+          && !choices.some((candidate) => candidate.key === current.key)) choices.unshift(current);
         return choices.map(choice);
       };
       items.push({
@@ -438,9 +456,10 @@ export function projectTriageTaskPropertiesV1(
           searchable: true,
           value: current?.key ?? null,
           choices: lazyChoiceList(readChoices),
+          ...(input.parentChoicesLoading ? { directory: { status: 'loading' as const } } : {}),
           ...fieldCommit(input, (next: string | null) => {
             if (next === null) return { parent: null };
-            if (current !== null && next === current.key) return { parent: current.ref };
+            if (current !== null && next === current.key) return !internal || allowedParent(next) ? { parent: current.ref } : null;
             const chosen = input.candidates.get(next);
             return chosen === undefined || !eligible(chosen) ? null : { parent: chosen.ref };
           }),

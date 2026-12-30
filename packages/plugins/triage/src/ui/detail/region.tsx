@@ -146,6 +146,8 @@ import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
 import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
+import { useTriageJob } from './job/useTriageJob.js';
+import type { TriageTaskInventory } from './job/useTriageTaskInventory.js';
 import { useHostTaskOwnWork, useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.js';
@@ -176,6 +178,7 @@ export type TriageDetailRegionProps = Readonly<{
   takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
   /** Opening and subsequent exact reads belong to the shell's one read owner. */
   exactRead?: import('./postMutationReobservation.js').TriageExactEntryReadV1 | null;
+  taskInventory?: TriageTaskInventory;
   exactReadFailure?: Readonly<{ failure?: PluginError }>;
   manageSources?: () => void;
   sourceBinding?: Readonly<{ sourceInstanceId: string; configurationRowId: string }>;
@@ -1316,6 +1319,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         start={observation && selection ? { sourceInstanceId: selection.sourceInstanceId,
           sourceInstanceRowId: selection.sourceInstanceRowId, lastKnownLocator: observation.locator } : undefined} /> : null;
   const snapshot = observation?.snapshot;
+  const job = useTriageJob({ entryRef: isInternalTaskReferenceV1(row.entryRef) ? row.entryRef : null,
+    inventory: props.taskInventory });
+  const taskInventory = props.taskInventory?.failed ? undefined : props.taskInventory?.list;
   const locator = observation?.locator;
   // Which tabs this entry's kind declares, joined with its linked fix PR's
   // (r0.42). The link is owned by `useTriageFixPullRequests`; an issue or error
@@ -1418,7 +1424,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     <>
       {pause === undefined
         ? (pauseFormKey === rowKey && canWriteTask && !terminalTask ? <TriageTaskPauseForm
-          hasChildren={(snapshot?.relations?.children?.total ?? 0) > 0}
+          sharedInside={(snapshot?.relations?.children?.total ?? 0) > 0}
           onCancel={() => setPauseFormKey(null)}
           pause={reason => pauseControl(reason === '' ? {} : { reason })} /> : null)
         : <TriageTaskPauseBanner at={pause.at} working={workingInside}
@@ -1611,7 +1617,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{discussionLink}{notes}</Stack>}
         entryRef={row.entryRef}
         {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
-        hasParent={snapshot?.relations?.parent != null}
+        jobRead={job}
         onApplied={completePostMutation}
         configuredActions={props.actions}
         review={taskReview}
@@ -1931,6 +1937,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {...(assignedAgent === undefined ? {} : { assignedAgent })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
+      taskInventory={taskInventory} taskInventoryLoading={props.taskInventory?.pending} excludedParentKeys={job.descendantKeys}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
       if (display === null || actionPresentation === null || selected === null) return renderDetail(null, task, detailBody);

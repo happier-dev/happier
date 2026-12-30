@@ -62,7 +62,7 @@ export function createTriageTaskColumnsV1(input: Readonly<{
     key: 'progress', title: text('plugins.triage.tasks.column.progress', 'Progress'), minWidth: 120, priority: 2,
     render: (item: TriageListItemV1) => {
       const progress = readTriageTaskProgressV1(item.task?.relations ?? null, text, blockerName, item.task?.readiness,
-        { taskId: item.row.entryRef.entryId, working: item.task?.category === 'started' });
+        { taskId: item.row.entryRef.entryId, working: item.task?.category === 'started' || item.agent?.kind === 'working' });
       if (progress === null) return null;
       const words = <Text variant="meta" tone="secondary" value={progress.label} numberOfLines={1} />;
       return progress.done === undefined ? words
@@ -89,7 +89,7 @@ export function createTriageTaskListFactV1(input: Readonly<{
     const due = item.task == null ? null : readTriageTaskDueV1(item.task.dueDate, item.task.category, locale, Date.now(), text);
     if (due?.tone != null) return <Text variant="meta" tone={due.tone} value={due.label} numberOfLines={1} />;
     const blocker = readTriageTaskBlockerLabelV1(text, item.task?.readiness, null,
-      { taskId: item.row.entryRef.entryId, working: item.task?.category === 'started' });
+      { taskId: item.row.entryRef.entryId, working: item.task?.category === 'started' || item.agent?.kind === 'working' });
     if (blocker !== null) {
       return <Text variant="meta" tone="secondary" value={blocker} numberOfLines={1} />;
     }
@@ -102,15 +102,14 @@ export function createTriageTaskListFactV1(input: Readonly<{
 /** A task's relation hint: what it says, and the share of sub-tasks done when the source counted them. */
 export type TriageTaskProgressV1 = Readonly<{ label: string; done?: Readonly<{ completed: number; total: number }> }>;
 
-/** The row's own Task: a pause of its own reads in full, one it inherits in a word, and work under way keeps its status. */
+/** The row's own Task: its own pause always shows, and one it inherits gives way to work still under way. */
 export type TriageTaskPauseReaderV1 = Readonly<{ taskId: string; working: boolean }>;
 
 export function readTriageTaskBlockerLabelV1(text: PluginTranslate, readiness: TodoReadinessV1 | undefined, name?: string | null,
   self?: TriageTaskPauseReaderV1): string | null {
   if (readiness?.ready !== false) return null;
   if (readiness.reason === 'on_hold') {
-    if (readiness.taskId === self?.taskId) return text('plugins.triage.tasks.hold.title', 'New work paused');
-    return self?.working === true ? null : text('plugins.triage.tasks.progress.paused', 'Paused');
+    return self?.working === true && readiness.taskId !== self.taskId ? null : text('plugins.triage.tasks.progress.paused', 'Paused');
   }
   if (readiness.reason === 'blocker_unreadable') return text('plugins.triage.tasks.progress.blockerUnavailable', 'Blocker unavailable');
   if (readiness.reason !== 'blocker_not_terminal') return null;

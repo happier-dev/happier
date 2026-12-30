@@ -13,6 +13,8 @@ import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
 import { TriageTaskStory } from '../taskStory.js';
+import { useTriageJob } from './useTriageJob.js';
+import { useTriageTaskInventory } from './useTriageTaskInventory.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,16 +57,19 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   }
   const { ref, source } = await observe(open);
   const relations = source.snapshot.relations;
-  const surface = defineUiSurface(() => (
-    <TriageTaskStory entryRef={address ?? ref} sourceInstanceId={sourceInstanceId} hasParent={relations?.parent != null}
+  const surface = defineUiSurface(function Story() {
+    const entryRef = address ?? ref;
+    const inventory = useTriageTaskInventory(entryRef.entryId);
+    const job = useTriageJob({ entryRef, inventory });
+    return <TriageTaskStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
       notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={async () => {
         listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]);
-      }} />
-  ));
+      }} />;
+  });
   const dataClient = { async watchAccountData(selection, next) {
     expect(selection).toEqual({ kind: 'internalTasks' });
     listener = next;
@@ -156,7 +161,7 @@ it('opens a job’s picture and phases, while an ordinary Task keeps its source 
   try {
     expect(section('triage-task-story:notes').textContent).toContain('Source notes');
     expect(document.querySelector('[data-testid="triage-job-picture"]')).toBeNull();
-    expect(leaf.listReads()).toBe(0);
+    expect(leaf.listReads()).toBe(1);
   } finally { await leaf.dispose(); }
 });
 

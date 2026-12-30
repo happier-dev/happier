@@ -627,6 +627,7 @@
   "plugins.triage.tasks.hold.allow": "允许新工作",
   "plugins.triage.tasks.hold.pause": "暂停新工作",
   "plugins.triage.tasks.hold.reason": "原因（可选）",
+  "plugins.triage.tasks.hold.running": "已经在工作的智能体会继续完成。",
   "plugins.triage.tasks.hold.shared": "只从你这里得到单个任务的人仍然可以开始该任务。",
   "plugins.triage.tasks.progress.paused": "已暂停",
   "plugins.triage.tasks.ready.hiddenPaused": "{count} 个已暂停",

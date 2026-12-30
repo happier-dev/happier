@@ -51,8 +51,8 @@ export function TriageTaskPauseBanner(props: Readonly<{
 export function TriageTaskPauseForm(props: Readonly<{
   /** Receives the words as typed; an empty reason pauses without one. */
   pause(reason: string): PauseControl;
-  /** Whether Tasks inside could have been given to somebody one by one. */
-  hasChildren: boolean;
+  /** Whether somebody was given one of the Tasks inside, and so doesn't see the pause above it. */
+  sharedInside: boolean;
   onCancel(): void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
@@ -60,9 +60,14 @@ export function TriageTaskPauseForm(props: Readonly<{
   const pause = props.pause(reason.trim());
   return (
     <Stack gap="small" testID={`${TRIAGE_TASK_PAUSE_TEST_ID_V1}:form`}>
-      <Form.TextField label={text('plugins.triage.tasks.hold.reason', 'Why? (optional)')} value={reason} onChange={setReason} />
-      {props.hasChildren ? <Text variant="meta" tone="secondary"
-        value={text('plugins.triage.tasks.hold.shared', 'People you gave only one task can still start it.')} /> : null}
+      <Stack gap="xsmall">
+        <Text variant="label" value={text('plugins.triage.tasks.hold.pause', 'Pause new work')} />
+        <Text variant="meta" tone="secondary" value={text('plugins.triage.tasks.hold.running', 'Agents already working will finish.')} />
+        {props.sharedInside ? <Text variant="meta" tone="secondary"
+          value={text('plugins.triage.tasks.hold.shared', 'People you gave only one task can still start it.')} /> : null}
+      </Stack>
+      <Form.TextField label={text('plugins.triage.tasks.hold.reason', 'Why? (optional)')} value={reason} onChange={setReason} autoFocus
+        onEscape={() => { props.onCancel(); return true; }} />
       <Row gap="small" wrap>
         <Action.Control action={pause.action} controller={pause.controller} disabled={pause.disabled === true}
           variant="primary" title={text('plugins.triage.tasks.hold.pause', 'Pause new work')} />

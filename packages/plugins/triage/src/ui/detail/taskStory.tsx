@@ -22,6 +22,7 @@ import type { TriageTaskClaimReleaseReasonV1 } from '../../internalTasks/claimRe
 
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageJobStory } from './job/useJobStory.js';
+import type { TriageJobRead } from './job/useTriageJob.js';
 import type {
   TriageEditTaskPlacementV1,
   TriageTaskRelationChapterV1,
@@ -58,8 +59,7 @@ export function TriageTaskStory(
     questionSessionId?: string | null;
     /** The connection this Task is read through: a Happier Task with Tasks inside opens as a job through it. */
     sourceInstanceId?: string;
-    /** The Task stands inside another one. */
-    hasParent?: boolean;
+    jobRead?: TriageJobRead;
     /** The configured actions a job's start offers. */
     configuredActions?: React.ComponentProps<typeof TriageJobStory>['configuredActions'];
     /** Reads the open Task again after one of its Sub-tasks changed. */
@@ -71,9 +71,9 @@ export function TriageTaskStory(
   }>,
 ): React.ReactElement {
   const { entryRef, sourceInstanceId } = props;
-  if (entryRef === undefined || sourceInstanceId === undefined || !isInternalTaskReferenceV1(entryRef)) return <TaskStoryBody {...props} job={null} />;
+  if (entryRef === undefined || sourceInstanceId === undefined || props.jobRead === undefined || !isInternalTaskReferenceV1(entryRef)) return <TaskStoryBody {...props} job={null} />;
   return (
-    <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} hasChildren={props.task.relations.subTasks !== null} hasParent={props.hasParent === true}
+    <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} read={props.jobRead}
       canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH} configuredActions={props.configuredActions ?? NO_ACTIONS}>
       {job => <TaskStoryBody {...props} job={job} />}
     </TriageJobStory>

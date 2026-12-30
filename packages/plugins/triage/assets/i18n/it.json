@@ -627,6 +627,7 @@
   "plugins.triage.tasks.hold.allow": "Consenti nuovo lavoro",
   "plugins.triage.tasks.hold.pause": "Metti in pausa il nuovo lavoro",
   "plugins.triage.tasks.hold.reason": "Perché? (facoltativo)",
+  "plugins.triage.tasks.hold.running": "Gli agenti già al lavoro finiranno.",
   "plugins.triage.tasks.hold.shared": "Chi ha ricevuto da te una sola attività può ancora iniziarla.",
   "plugins.triage.tasks.progress.paused": "In pausa",
   "plugins.triage.tasks.ready.hiddenPaused": "{count} in pausa",

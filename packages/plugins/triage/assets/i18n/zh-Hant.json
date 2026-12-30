@@ -627,6 +627,7 @@
   "plugins.triage.tasks.hold.allow": "允許新工作",
   "plugins.triage.tasks.hold.pause": "暫停新工作",
   "plugins.triage.tasks.hold.reason": "原因（選填）",
+  "plugins.triage.tasks.hold.running": "已經在工作的代理會繼續完成。",
   "plugins.triage.tasks.hold.shared": "只從你這裡得到單一任務的人仍然可以開始該任務。",
   "plugins.triage.tasks.progress.paused": "已暫停",
   "plugins.triage.tasks.ready.hiddenPaused": "{count} 個已暫停",

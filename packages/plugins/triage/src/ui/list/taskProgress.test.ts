@@ -29,7 +29,7 @@ describe('a task row\'s Progress hint', () => {
     const paused = { ready: false, reason: 'on_hold', taskId: 'job', hold: { at: 1, by: { kind: 'person', accountId: 'ann' } } } as const;
     const job = { children: { total: 5, completed: 3 } };
     expect(readTriageTaskProgressV1(job, text, nameOf, paused, { taskId: 'job', working: false }))
-      .toEqual({ label: 'New work paused', done: { completed: 3, total: 5 } });
+      .toEqual({ label: 'Paused', done: { completed: 3, total: 5 } });
     expect(readTriageTaskProgressV1({ parent: ref }, text, nameOf, paused, { taskId: 'child', working: false })?.label).toBe('Paused');
     expect(readTriageTaskProgressV1({ parent: ref }, text, nameOf, paused, { taskId: 'child', working: true })?.label).toBe('Sub-task');
     expect(readTriageTaskProgressV1({ children: { total: 5, completed: 3 } }, text)?.done).toEqual({ completed: 3, total: 5 });

@@ -10,7 +10,7 @@ import { useTriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobSubTasks, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
 import { TriageJobTop } from './JobTop.js';
-import { useTriageJob } from './useTriageJob.js';
+import type { TriageJobRead } from './useTriageJob.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
 import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, useTriageJobWords } from './jobWords.js';
 
@@ -31,8 +31,7 @@ export type TriageJobStoryParts = Readonly<{
 type StoryProps = Readonly<{
   entryRef: TriageEntryRefV1;
   sourceInstanceId: string;
-  hasChildren: boolean;
-  hasParent: boolean;
+  read: TriageJobRead;
   /** The Task's own page may be changed by this person. */
   canEdit: boolean;
   onApplied: TriageDetailRefresh;
@@ -46,7 +45,7 @@ type StoryProps = Readonly<{
  * List, Board and Flow, and what waits for it. Until they are read the page is the ordinary Task it was.
  */
 export function TriageJobStory(props: StoryProps): React.ReactElement {
-  const read = useTriageJob({ entryRef: props.entryRef, hasChildren: props.hasChildren, hasParent: props.hasParent });
+  const { read } = props;
   const { key, parent, job, path } = read;
   const model = React.useMemo(() => {
     const phase = read.model !== null ? undefined : parent?.phases.find(candidate => candidate.key === key);
@@ -68,7 +67,7 @@ function JobStory(props: StoryProps & Readonly<{
   model: TriageJobModel | null;
   around: TriageJobModel | null;
   path: readonly TriageJobTask[];
-  activity: ReturnType<typeof useTriageJob>['activity'];
+  activity: TriageJobRead['activity'];
   entryKey: string;
 }>): React.ReactElement {
   const { shown, model, around, path, activity, entryKey, sourceInstanceId } = props;

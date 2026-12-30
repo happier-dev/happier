@@ -294,6 +294,8 @@ describe('PRs & Issues table columns', () => {
       ['blocked', { ...planned!, key: 'blocked', agent: working, task: blocked }],
       ['working', { ...planned!, key: 'working', agent: working, task }],
       ['quiet', { ...planned!, key: 'quiet', agent: null, task }],
+      ['working under a paused job', { ...planned!, key: 'held', agent: { ...working, label: 'Still at it', labelKey: 'x.stillAtIt' }, task: { ...task,
+        readiness: { ready: false, reason: 'on_hold', taskId: 'job', hold: { at: 1, by: { kind: 'person', accountId: 'ann' } } } as const } }],
     ];
     let fixture!: PluginUiTestkit;
     await act(async () => {
@@ -313,6 +315,8 @@ describe('PRs & Issues table columns', () => {
     await expect(fixture.getByText(overdueLabel)).resolves.toBeDefined();
     await expect(fixture.getByText('Blocked')).resolves.toBeDefined();
     await expect(fixture.getByText('Working')).resolves.toBeDefined();
+    await expect(fixture.getByText('Still at it')).resolves.toBeDefined();
+    await expect(fixture.queryByText('Paused')).resolves.toBeUndefined();
   });
   it('says a task row\'s agent at the end of its line (lab tasks-list), and keeps the glyph badge to PRs & Issues (lab merged-detail)', async () => {
     const base = testkitObservation();

@@ -10,6 +10,7 @@ import { INTERNAL_TASK_DRAFT_V1, getInternalTask, type TaskList } from '../../..
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
 import { useTriageJob } from './useTriageJob.js';
+import { useTriageTaskInventory } from './useTriageTaskInventory.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,7 +26,8 @@ it('takes the state of a piece from a Session only once it has taken the Task', 
   ] };
   let current: ReturnType<typeof useTriageJob>;
   function Probe() {
-    current = useTriageJob({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') }, hasChildren: true, presented: true });
+    const inventory = useTriageTaskInventory('job');
+    current = useTriageJob({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') }, inventory });
     return null;
   }
   const dataClient = { async watchAccountData() { return { dispose() {} }; } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
@@ -68,7 +70,8 @@ it('says a started piece came back only when that is known of the Session that t
     ended: ['stopped', 'idle', false] } as const;
   let current: ReturnType<typeof useTriageJob>;
   function Probe() {
-    current = useTriageJob({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') }, hasChildren: true, presented: true });
+    const inventory = useTriageTaskInventory('job');
+    current = useTriageJob({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') }, inventory });
     return null;
   }
   const dataClient = { async watchAccountData() { return { dispose() {} }; } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
@@ -135,7 +138,8 @@ it('uses the real source child evidence, reads once on presentation, and retains
     const [presented, changePresented] = React.useState(true);
     setOpen = changeOpen;
     setPresented = changePresented;
-    current = useTriageJob({ entryRef, hasChildren: open && hasChildren, presented });
+    const inventory = useTriageTaskInventory(open && hasChildren ? entryRef.entryId : null, presented);
+    current = useTriageJob({ entryRef, inventory, presented });
     edits = useTriageJobEdits(current.parent, sourceInstanceId, async () => {});
     return null;
   }

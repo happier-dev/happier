@@ -51,6 +51,21 @@ it('names the job an inherited pause comes from, and offers a reader nothing to 
 });
 
 it('says before pausing whom the pause does not reach', async () => {
-  await mount('form', <TriageTaskPauseForm hasChildren pause={reason => writing({ hold: reason === '' ? {} : { reason } })} onCancel={() => {}} />);
+  await mount('form', <TriageTaskPauseForm sharedInside pause={reason => writing({ hold: reason === '' ? {} : { reason } })} onCancel={() => {}} />);
   expect(document.body.textContent).toContain('People you gave only one task can still start it.');
+  await mount('nobody', <TriageTaskPauseForm sharedInside={false} pause={() => writing({ hold: {} })} onCancel={() => {}} />);
+  expect(document.body.textContent!.split('People you gave only one task')).toHaveLength(2);
+});
+
+it('takes the cursor when it opens, and Escape closes only the field', async () => {
+  let closed = 0;
+  let outside = 0;
+  const listen = () => { outside += 1; };
+  document.addEventListener('keydown', listen);
+  await mount('keys', <TriageTaskPauseForm sharedInside={false} pause={() => writing({ hold: {} })} onCancel={() => { closed += 1; }} />);
+  const field = document.querySelector('input, textarea') as HTMLElement;
+  expect(document.activeElement).toBe(field);
+  await act(async () => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+  document.removeEventListener('keydown', listen);
+  expect([closed, outside]).toEqual([1, 0]);
 });
