@@ -1620,8 +1620,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Action-local state (including prompt typing) must not rerender the source's detail body: the body is built here,
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
   const renderDetailBody = (task: TriageEditTaskPlacementV1) => {
-    const taskDiscussion = isTask ? props.exactRead?.taskFields?.discussion : undefined;
-    const discussionLink = taskDiscussion == null ? null : <TriageTaskDiscussionLink discussion={taskDiscussion} />;
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
     // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
     // its whole detail scrolls itself, but a task's chapters are Triage's own.
@@ -1629,7 +1627,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       <ScrollArea clipContentOverflow style={DETAIL_FILL_STYLE_V1} testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
       <TriageTaskStory
         task={task}
-        notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}{discussionLink}</Stack>}
+        notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}</Stack>}
         entryRef={row.entryRef}
         {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
         jobRead={job}
@@ -1760,7 +1758,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
               overviewTail={(
                 <>
                   {isTask ? <TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} /> : null}
-                  {discussionLink}
                   {/* A task read through a tabbed source (a GitHub issue on Tasks) keeps its relations after the
                       source's own chapters, as sections. */}
                   {task.relations.blockedBy?.list('section') ?? null}
@@ -1873,6 +1870,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const headerInTask = props.pushed === true && openTask !== null;
   // While the Publish step is open its bar holds the page's actions.
   const publishTask = publishing && openTask !== null;
+  const taskDiscussion = isTask ? props.exactRead?.taskFields?.discussion : undefined;
   const headerContents = (
     <>
       <TriageDetailHeaderView
@@ -1893,6 +1891,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onLoadMoreLinkedSessions: sessionSelection.onLoadMore,
         } : {})}
       />
+      {taskDiscussion == null ? null : <TriageTaskDiscussionLink discussion={taskDiscussion} />}
 
       {pinned || publishTask ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}

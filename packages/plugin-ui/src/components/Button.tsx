@@ -18,6 +18,7 @@ import {
   resolveHappierButtonChrome,
   useHappierButtonMaterial,
 } from '../presentation/interaction/buttonChrome.js';
+import { HappierFieldBoxChevron } from '../presentation/form/FieldBox.js';
 import { HappierSpinner, iconMatchedSpinnerSize } from '../presentation/feedback/Spinner.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_ICON_BUTTON_WELL_SIZE, resolveHappierIconButtonChrome } from '../presentation/interaction/iconButtonChrome.js';
@@ -87,6 +88,10 @@ type ButtonCommonProps = Readonly<{
   busy?: boolean;
   /** Leading glyph. Sized and tinted by the caller. */
   icon?: ReactNode;
+  /** The press opens a choice: a caret after the label says so, as on a Menu's own trigger. */
+  opensChoice?: boolean;
+  /** `secondary` only: the open question of this view, outlined in the text's ink until it is answered. */
+  awaited?: boolean;
   /** The side this button shares with a Menu's caret in a split button (Fix | ⌄). */
   joinedEdge?: 'start' | 'end';
   /** The label stays on one line and ends in "…" where the row has no room (a phone's action band). */
@@ -138,6 +143,8 @@ export function Button({
   icon,
   joinedEdge,
   singleLine,
+  opensChoice,
+  awaited,
   accessibilityLabel,
   focusTarget,
   testID,
@@ -155,6 +162,7 @@ export function Button({
   const focusBinding = usePluginUiFocusTargetBindingInternal(focusTarget);
   const quietState = useContext(PluginUiQuietStateActionContext);
   const stateActionSize = useContext(PluginUiStateActionSizeContext);
+  const awaitedColor = usePluginTheme().colors.secondaryText;
   const face = useButtonFace(quietState && variant === 'primary' ? 'secondary' : variant, stateActionSize ?? size, disabled === true, joinedEdge);
 
   return (
@@ -167,10 +175,12 @@ export function Button({
       busy={busy}
       onPress={onPress}
       controlRef={focusBinding}
-      style={face.style}
+      style={awaited !== true || variant !== 'secondary' ? face.style
+        : (state) => ({ ...face.style(state), borderWidth: AWAITED_BORDER_PX, borderColor: awaitedColor })}
     >
       {(state) => face.renderContent(state, {
         icon,
+        ...(opensChoice === true ? { opensChoice: { open: false } } : {}),
         ...(singleLine === true ? { singleLine: true } : {}),
         children: children ?? label,
         ...(testID ? { spinnerTestID: `${testID}-spinner` } : {}),
@@ -203,6 +213,8 @@ Button.happierPageOperation = (
   };
 };
 
+/** The outline of a view's open question (lab `11-3`), a hair stronger than a control's own edge. */
+const AWAITED_BORDER_PX = 1.5;
 /** A busy button's content keeps its box but is not drawn under the spinner. */
 const BUSY_HIDDEN_STYLE = Object.freeze({ opacity: 0 });
 /** The spinner over a busy button's content, centred in its box, taking no room in the row. */
@@ -262,7 +274,7 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
   };
   const renderContent = (
     state: HappierPressableStyleState,
-    content: Readonly<{ icon?: ReactNode; children: ReactNode; spinnerTestID?: string; singleLine?: boolean }>,
+    content: Readonly<{ icon?: ReactNode; children: ReactNode; spinnerTestID?: string; singleLine?: boolean; opensChoice?: Readonly<{ open: boolean }> }>,
   ): ReactElement => {
     const surfaceState = resolveThemeSurfaceState('button', state);
     const spinnerOver = state.busy && !keepsBusyLabel;
@@ -289,6 +301,9 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
           </HappierText>
         ) : content.children}
       </View>
+      {content.opensChoice === undefined ? null : <View style={spinnerOver ? BUSY_HIDDEN_STYLE : undefined}>
+        <HappierFieldBoxChevron open={content.opensChoice.open} color={theme.colors.secondaryText} size={12} />
+      </View>}
       {spinnerOver ? (
         <View style={BUSY_SPINNER_OVERLAY_STYLE}
           {...(content.spinnerTestID === undefined ? {} : { testID: `${content.spinnerTestID}-overlay` })}>

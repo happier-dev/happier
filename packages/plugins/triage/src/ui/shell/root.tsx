@@ -26,6 +26,7 @@ import {
   ItemGroup,
   LoadingState,
   Menu,
+  PageHeader,
   Row,
   RowStatusLine,
   Screen,
@@ -366,6 +367,8 @@ export type TriageListShellProps = Readonly<{
   tasksPage?: boolean;
   launchNotice?: React.ReactElement;
   createDraft?: import('../../actions/tasksProtocol.js').TriageTaskDraftV1;
+  /** The draft is the whole surface (a details tab beside a conversation): one head line, no list and no way back to one. */
+  draftPage?: true;
   createDraftId?: string;
   onCreateDraftClose?: () => void;
   /** A one-shot draft placement opens its result before closing; pages select it in place. */
@@ -533,7 +536,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const hostSpeaksForOutage = readTriageHostOutageV1(surfaceContext).speaks;
   const listPublication = React.useMemo(createTriageListPublicationV1, []);
   // A New task's destination crumb, published by the open draft into the pane band it leads (polish-1130 §4).
-  const draftCrumbSlot = React.useMemo(createTriageTaskDraftCrumbSlotV1, []);
+  const draftCrumbSlot = React.useMemo(() => createTriageTaskDraftCrumbSlotV1(props.draftPage), [props.draftPage]);
   const window = useTriageListWindow(listPublication);
   const marks = useTriagePinnedEntries();
   const savedViews = useTriageSavedViews();
@@ -3115,6 +3118,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               )}
         />
       )}
+      {props.draftPage === true ? <>
+        <PageHeader title={text('plugins.triage.tasks.new', 'New task')} titlePresentation="crumb"
+          leading={<TriageTaskDraftCrumb slot={draftCrumbSlot} />} />
+        {renderDetail(TRIAGE_TASK_DRAFT_KEY_V1, { pushed: true, headerHosted: true })}
+      </> :
       <TriageEntryPublicationContext.Provider value={entryPublication}>
       <TriageHeaderPublicationContext.Provider value={readPublishedHeader}>
       <TriageListRowEnvironmentContext.Provider value={rowEnvironment}>
@@ -3511,7 +3519,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       </TriageListPreviewBadges>
       </TriageListRowEnvironmentContext.Provider>
       </TriageHeaderPublicationContext.Provider>
-      </TriageEntryPublicationContext.Provider>
+      </TriageEntryPublicationContext.Provider>}
       </Stack>
     </Screen>
   );

@@ -116,7 +116,8 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
         && mount.container === 'detailsTab' && mount.instanceKey
         ? { destination: mount.destination, instanceKey: `${mount.instanceKey}:saved` }
         : undefined;
-      return <TriageListShell tasksPage {...draft.shellProps} onCreateDraftClose={endDraft}
+      const ownPage = mount.kind === 'destination' && mount.container === 'detailsTab';
+      return <TriageListShell tasksPage {...(ownPage ? { draftPage: true as const } : {})} {...draft.shellProps} onCreateDraftClose={endDraft}
         onCreateDraftCreated={created => openTriageEntryDetails({ hostApi: context.hostApi,
           entryRef: created.entryRef,
           sourceInstance: { source: created.entryRef.source, sourceInstanceId: created.sourceInstanceId },

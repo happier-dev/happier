@@ -34,4 +34,12 @@ describe('who draws a surface Machine chip', () => {
         // The side tab itself keeps drawing it.
         expect(pluginSurfacePageOwnsMachineChip(details('rightSidebarTab'), false, undefined, 'acme.db')).toBe(false);
     });
+
+    it('leaves the choice to the plugin page for a task opened beside its Discussion, unless Details reads that Machine', () => {
+        const beside = (targetKind: string) => ({ contributionKind: 'surfacePlacement', pluginId: 'acme.tasks',
+            binding: { kind: 'destination', container: 'detailsTab', targetKind } });
+        expect(pluginSurfacePageOwnsMachineChip(beside('app'), false, undefined, null, false)).toBe(true);
+        expect(pluginSurfacePageOwnsMachineChip(beside('app'), false, undefined, null, true)).toBe(false);
+        expect(pluginSurfacePageOwnsMachineChip(beside('session'), false, undefined, null, false)).toBe(false);
+    });
 });

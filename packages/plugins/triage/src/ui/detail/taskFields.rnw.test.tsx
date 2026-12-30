@@ -734,12 +734,12 @@ it('holds Create until there is a title and keeps a rarer property behind the pi
 
 // Delta check 29 (e): a pushed (phone) New task keeps the pushed-page pattern. Its band names the page ("New task"),
 // the destination is a chip in the body with no crumb arrow, and nothing is published to the pane band's crumb.
-it.each([false, true])('places the New task destination in the band beside the list and in the body when pushed (pushed: %s)', async (pushed) => {
+it.each([[false, false], [true, false], [true, true]])('places the New task destination in the head, and in the body only when pushed from a list (pushed: %s, own page: %s)', async (pushed, ownPage) => {
   const source = createTriageSourceV1Fixture();
-  const slot = createTriageTaskDraftCrumbSlotV1();
+  const slot = createTriageTaskDraftCrumbSlotV1(ownPage);
   let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
   await act(async () => {
-    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-create-crumb', mountNonce: `crumb-${pushed}` },
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-create-crumb', mountNonce: `crumb-${pushed}-${ownPage}` },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => <TriageTaskDraftCrumbSlotContext.Provider value={slot}>
         <TriageCreateTaskFields pushed={pushed} sources={[{ sourceInstanceId: source.configuredInstance.instance.sourceInstanceId,
@@ -755,7 +755,7 @@ it.each([false, true])('places the New task destination in the band beside the l
   mounted.push(fixture);
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
   const inBody = document.querySelector(`[data-testid="${TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1}"]`) !== null;
-  expect({ published: slot.read() !== null, inBody }).toEqual(pushed ? { published: false, inBody: true } : { published: true, inBody: false });
+  expect({ published: slot.read() !== null, inBody }).toEqual(pushed && !ownPage ? { published: false, inBody: true } : { published: true, inBody: false });
 });
 
 async function mountAssigneeDraft(options: Readonly<{ internal: boolean;

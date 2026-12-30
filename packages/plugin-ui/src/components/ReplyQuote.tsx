@@ -17,6 +17,8 @@ export type ReplyQuoteProps = Readonly<{
    * `full`: the author over their whole words, formatted as they were written, for something made from what several people said.
    */
   form?: 'reply' | 'passage' | 'full';
+  /** `full` only: the author's face beside their words (an `Avatar`). */
+  leading?: ReactNode;
   /** `full` only: one control at the quote's end, such as leaving it out. */
   trailing?: ReactNode;
 }>;
@@ -28,7 +30,7 @@ export function ReplyQuote(props: ReplyQuoteProps): ReactElement {
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme);
   return <HappierReplyQuote testID={props.testID} source={props.source} Text={QuoteText} form={props.form} trailing={props.trailing}
-    leading={props.form === 'full' ? null : <Icon name={sourceMarks[props.kind]} size="small" tone="secondary" />}
+    leading={props.form === 'full' ? props.leading : <Icon name={sourceMarks[props.kind]} size="small" tone="secondary" />}
     words={props.form === 'full' && props.source.state === 'available'
       ? <Markdown value={props.source.text} testID={props.testID ? `${props.testID}.text` : undefined} /> : undefined}
     colors={{ text: theme.colors.text, secondaryText: theme.colors.secondaryText, border: theme.colors.divider, focus: theme.colors.focus,

@@ -290,9 +290,9 @@ it('does not abort or re-issue tasks/origin-v1 when SurfaceContext translations 
 });
 
 it.each([
-  { serverId: 'fixture-home', name: 'Open Falling sales', reads: 1 },
+  { serverId: 'fixture-home', name: 'Falling sales', reads: 1 },
   // Another Home's Discussion is never asked for here; its own page says who may read it.
-  { serverId: 'other-home', name: 'Open the Discussion', reads: 0 },
+  { serverId: 'other-home', name: 'A Discussion', reads: 0 },
 ])('names the Discussion a task is linked to as this reader may see it, and opens it ($name)', async ({ serverId, name, reads }) => {
   const asked: unknown[] = [];
   const opens: unknown[] = [];
@@ -303,12 +303,12 @@ it.each([
     surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'fixture-home', accountId: 'sarah' } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: {
-      executeAction: ({ input }) => { asked.push(input); return { discussion: { title: 'Falling sales' } }; },
+      executeAction: ({ input }) => { asked.push(input); return { discussion: { title: 'Falling sales', capabilities: { postMessages: true } } }; },
       openResource: ({ resource }) => { opens.push(resource); },
     },
   });
   mounted.push(fixture);
-  const link = await fixture.findByRole('button', { name });
+  const link = await fixture.findByRole('link', { name });
   await act(async () => { await fixture.press(link); });
   expect(asked).toHaveLength(reads);
   expect(opens).toEqual([{ kind: 'discussion', serverId, discussionId: 'thread-1' }]);
@@ -336,7 +336,7 @@ it('links one Discussion, replaces it in one press and unlinks it, reading the l
     surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'fixture-home', accountId: 'sarah' } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     handlers: { executeAction: ({ action, input }) => {
-      if (action === 'discussion.get') return { discussion: { title: names[(input as { discussionId: string }).discussionId] } };
+      if (action === 'discussion.get') return { discussion: { title: names[(input as { discussionId: string }).discussionId], capabilities: { postMessages: true } } };
       lists += 1;
       return { discussions: Object.entries(names).map(([id, title]) => ({ id, title })), nextCursor: null };
     } },

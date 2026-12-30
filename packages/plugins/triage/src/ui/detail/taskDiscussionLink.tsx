@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Button, Stack, usePluginHostApi, usePluginTranslation, useSurfaceContext, type PropertyChoice, type PropertyChoiceDirectory } from '@happier-dev/plugin-ui';
+import { HappierText, HappierTextLinkButton, Row, Text, usePluginHostApi, usePluginTheme, usePluginTranslation, useSurfaceContext, type PropertyChoice, type PropertyChoiceDirectory } from '@happier-dev/plugin-ui';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
@@ -70,10 +70,12 @@ export function useTriageTaskDiscussionDirectory(
   }, [discussion, linked, page, read, serverId, text]);
 }
 
+/** Holds the name's place while the sentence is split around it. */
+const NAME_PLACE = '\u0000';
 const FIRST_PAGE = Object.freeze({ status: 'loading' as const, choices: Object.freeze([]), next: null });
 
 /**
- * Opens the Discussion a task is linked to. The task keeps only its address, so its name is read with this reader's own
+ * Where a task came from, under its name, and the way back there. The task keeps only its address, so its name is read with this reader's own
  * access; whoever may not read it sees that there is one, and the Discussion's page says the rest.
  */
 export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: TaskDiscussion }>) {
@@ -81,11 +83,19 @@ export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: 
   const text = usePluginTranslation();
   const { serverId, discussionId } = discussion;
   const title = useTaskDiscussion(discussion)?.title ?? null;
-  return <Stack align="flex-start"><Button variant="plain" size="small"
-    title={title === null ? text('plugins.triage.tasks.openADiscussion', 'Open the Discussion')
-      : text('plugins.triage.tasks.openDiscussion', 'Open {discussion}', { discussion: title })}
-    onPress={async () => {
-      try { await host.openResource({ kind: 'discussion', serverId, discussionId }); }
-      catch (error: unknown) { await presentTriageMountedUiActionFailure(host, error, text); }
-    }} /></Stack>;
+  const theme = usePluginTheme();
+  const name = title ?? text('plugins.triage.tasks.unnamedDiscussion', 'A Discussion');
+  // Only the Discussion's name is the link; the words around it stand where the language puts them.
+  const [before = '', after = ''] = text('plugins.triage.tasks.fromDiscussion', 'From {discussion}', { discussion: NAME_PLACE }).split(NAME_PLACE);
+  return <Row gap="xsmall" align="center">
+    {before.trim() === '' ? null : <Text variant="meta" tone="secondary" value={before.trim()} />}
+    <HappierTextLinkButton presentation="inline" label={name} Text={HappierText}
+      labelStyle={{ fontSize: theme.typography.caption.fontSize, lineHeight: theme.typography.caption.lineHeight, color: theme.colors.secondaryText }}
+      hoverColor={theme.colors.text} focusColor={theme.colors.focus}
+      onPress={async () => {
+        try { await host.openResource({ kind: 'discussion', serverId, discussionId }); }
+        catch (error: unknown) { await presentTriageMountedUiActionFailure(host, error, text); }
+      }} />
+    {after.trim() === '' ? null : <Text variant="meta" tone="secondary" value={after.trim()} />}
+  </Row>;
 }

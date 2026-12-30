@@ -14,18 +14,20 @@ export const PluginSideColumnPluginContext = createContext<string | null>(null);
  * second one. An inline placement (an Agent's settings, a Session pane or info section) runs in its host's
  * Machine scope too, so the host owns the chip; a widget is a glance on its own and keeps its chip. A Details tab
  * or pane beside its own plugin's side-column surface leaves the chip to that surface, which draws it once
- * (dbRail/table lab); with the side column closed or folded, Details draws its own. Every other placement draws
- * the chip in its own band.
+ * (dbRail/table lab); with the side column closed or folded, Details draws its own. A Details tab beside an App page
+ * of ours (a task beside its Discussion) leaves the choice to the plugin's page too, unless it reads data on that
+ * Machine. Every other placement draws the chip in its own band.
  */
 export function pluginSurfacePageOwnsMachineChip(
     descriptor: Readonly<{
         contributionKind?: string;
         pluginId?: string;
-        binding?: Readonly<{ kind?: string; container?: string }> | null;
+        binding?: Readonly<{ kind?: string; container?: string; targetKind?: string }> | null;
     }> | null | undefined,
     openedFromPage: boolean,
     inlineRole?: PluginUiInlineSurfaceRoleV1,
     sideColumnPluginId: string | null = null,
+    readsMachineData = true,
 ): boolean {
     if (descriptor?.contributionKind !== 'surfacePlacement') return false;
     if (descriptor.binding?.kind === 'inline') return inlineRole !== undefined && inlineRole !== 'widget';
@@ -33,5 +35,6 @@ export function pluginSurfacePageOwnsMachineChip(
     const container = descriptor.binding.container;
     const besideOwnSideColumn = (container === 'detailsTab' || container === 'detailsPane')
         && sideColumnPluginId !== null && sideColumnPluginId === descriptor.pluginId;
-    return container === 'appPage' || openedFromPage || besideOwnSideColumn;
+    const besideAppPage = container === 'detailsTab' && descriptor.binding.targetKind === 'app' && !readsMachineData;
+    return container === 'appPage' || besideAppPage || openedFromPage || besideOwnSideColumn;
 }

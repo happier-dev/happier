@@ -294,6 +294,7 @@ type _AuthorItemGroupPropKeysAreCurated = Assert<IsEqual<keyof ItemGroupProps,
 type _AuthorPageHeaderPropKeysAreCurated = Assert<IsEqual<keyof PageHeaderProps,
   | 'title'
   | 'actionsLayout'
+  | 'titlePresentation'
   | 'titleKey'
   | 'description'
   | 'descriptionKey'

@@ -8,6 +8,8 @@ import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, internalTaskOwnerAc
 import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { presentInternalTaskReadFailure } from './readFailure.js';
 import { presentTriageMountedUiActionFailure } from '../ui/mountedActions.js';
+import { TriageDiscussionQuote } from '../ui/detail/discussionQuotes.js';
+import { readDiscussionTaskBody } from '../ui/detail/formatDiscussionTaskBody.js';
 import { InternalTaskLinks } from './taskLinks.js';
 
 type Task = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>['todos'][number];
@@ -80,13 +82,23 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
     {/* The last good read stays; a failed refresh over it is one quiet line, not an error card above the notes. */}
     {failed ? <Status tone="warning" label={text('plugins.triage.internal.unavailable', 'This task could not be read')} /> : null}
     {detail.notes?.trim()
-      ? <Markdown value={detail.notes} />
+      ? <InternalTaskNotes notes={detail.notes} />
       // No notes yet: one quiet line where they will go (the Notes pencil writes them), never an empty chapter. A
       // View-only reader cannot add any, so for them the chapter simply holds nothing.
       : access === 'view' ? null
         : <Text variant="reading" tone="muted" value={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes…')} />}
     {/* Labels are a typed property: the aggregate's PropertyList draws them once, above the notes. */}
     {detail.links === undefined ? null : <InternalTaskLinks links={detail.links} signal={context.signal} />}
+  </Stack>;
+}
+
+/** A task made from a Discussion leads with what was said there, each under who said it; the rest are its notes. */
+function InternalTaskNotes({ notes }: Readonly<{ notes: string }>): React.ReactElement {
+  const body = React.useMemo(() => readDiscussionTaskBody(notes), [notes]);
+  if (body.quotes.length === 0) return <Markdown value={notes} />;
+  return <Stack gap="medium">
+    {body.quotes.map((quote, index) => <TriageDiscussionQuote key={index} author={quote.author} words={quote.text} />)}
+    {body.notes.trim() ? <Markdown value={body.notes} /> : null}
   </Stack>;
 }
 

@@ -108,7 +108,8 @@ export type PopoverProps = Readonly<{
   triggerComposerStatus?: Pick<ComposerStatusBadgeProps, 'tone' | 'emphasis'>;
   /**
    * Draws a caret after a plain `text` trigger, so a title that opens a menu reads as one ("Entry ⌄" in
-   * a table's column header). Labelled appearances (`control`, `primary`) are buttons and never take it.
+   * a table's column header). A `control` takes it where its words alone don't say that they open a choice (the
+   * place a new task goes to, "Happier tasks ⌄").
    */
   triggerDisclosure?: boolean;
   /**
@@ -522,6 +523,7 @@ function PopoverPresentation({
               icon: <PluginUiIconGlyph name={triggerIcon} size={resolveHappierIconSize('small')} color={buttonFace.foreground} />,
             }),
           children: triggerContent ?? trigger,
+          ...(triggerDisclosure && triggerAppearance === 'control' ? { opensChoice: { open } } : {}),
         }) : triggerDisclosure && !iconOnly ? (
           <View style={disclosureTriggerStyle}>
             {/* Composed content (an identity block) keeps the disclosure caret beside it, as plain words do. */}

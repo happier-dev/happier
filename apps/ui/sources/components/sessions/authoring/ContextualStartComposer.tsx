@@ -333,7 +333,7 @@ function WhoFactButton(props: Omit<React.ComponentProps<typeof SelectionListTile
  * under the list.
  * Change opens that recipe there too and sets the question aside until it closes.
  */
-export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, added, presentationKey, whoCommandScope, choice = 'multiple', form = 'full', expandChoices = false, whoListMaxHeight }: Readonly<{
+export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, added, presentationKey, whoCommandScope, choice = 'multiple', form = 'full' }: Readonly<{
     model: ContextualStartComposerModel;
     /**
      * `short` (lab T3-A): a few mixed rows, each naming its kind, as a list until the person sets tiles; the search,
@@ -341,9 +341,6 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
      * start that is one quick wish beside other work.
      */
     form?: 'full' | 'short';
-    /** A dedicated picker starts with every offered group visible. */
-    expandChoices?: boolean;
-    whoListMaxHeight?: number;
     /**
      * `single`: the host keeps one choice (`selectedIds` holds at most one) and replaces it from each tile's
      * `onSelect`. Tiles draw no box; the chosen tile stays marked in the list (lab presets-crews-final pcWho).
@@ -498,7 +495,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         }
         // A short list shows whole, people after it; only a longer one folds (people then wait inside Show all).
         // A search reaches every row, so it never searches only the folded picks.
-        const foldable = !expandChoices && (short || candidates.length > WHO_PREVIEW.whole) && whoQuery.trim() === '';
+        const foldable = (short || candidates.length > WHO_PREVIEW.whole) && whoQuery.trim() === '';
         if (showingAll || !foldable || (short && peopleChosen)) {
             // A long open list keeps whoever is chosen at its top too, in sight wherever the choice was made.
             const leads = (option: SelectionListOption) => foldable && !keepsPlace && selectedIds.has(option.id);
@@ -574,7 +571,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, expandChoices, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);
@@ -658,7 +655,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             {/* Tiles stand on the form's edge, with the search over them (lab qa-1216). */}
             <View>
                 <WhoOpenOptionsContext.Provider value={optionsOpen ? optionsId : null}>
-                <SelectionList testID="contextual-start-who" rootStep={choosingStep} maxHeight={whoListMaxHeight}
+                <SelectionList testID="contextual-start-who" rootStep={choosingStep}
                     currentUiContextCommandScope={busy ? undefined : whoCommandScope}
                     inputValue={searching ? source.search?.value : undefined}
                     onChangeInputValue={searching ? source.search?.onChange : undefined}

@@ -7,7 +7,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
-  Action, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
+  Action, Avatar, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
   ReplyQuote, ScrollArea, Stack, TaskStatusGlyph, Text, Toggle,
   useMarkdownEditorModeControl, usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginUiFocusTarget, useSurfaceContext,
   type ActionFormFieldHint, type PropertyNameTones,
@@ -33,6 +33,7 @@ import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentati
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 import { formatDiscussionTaskBody } from './formatDiscussionTaskBody.js';
+import { TriageDiscussionQuote } from './discussionQuotes.js';
 import { projectTriageTaskDraftStatusV1 } from './taskDraftStatus.js';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { TriageTaskOriginLink, TriageTaskReviewOriginLink } from './taskOrigin.js';
@@ -342,8 +343,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   </Stack>;
   // What was said, under who said it, stands between the title and the person's own notes, as it is saved.
   const discussionQuotes = originDiscussion === undefined ? null : <Stack gap="medium">
-    {keptQuotes.map(quote => <ReplyQuote key={quote.messageId} kind="message" form="full"
-      source={{ state: 'available', label: quote.author, text: quote.text }}
+    {keptQuotes.map(quote => <TriageDiscussionQuote key={quote.messageId} author={quote.author} words={quote.text}
       trailing={<IconButton icon={<Icon name="close" size="small" tone="secondary" />} disabled={write.busy}
         accessibilityLabel={text('plugins.triage.tasks.draft.leaveOutQuote', 'Leave out what {author} said', { author: quote.author })}
         onPress={() => setLeftOut(previous => new Set([...previous, quote.messageId]))} />} />)}
@@ -514,9 +514,7 @@ export function TriageCreateTaskFields(props: Readonly<{
     picker.current?.abort.abort();
     picker.current = null;
   }, [pickerPlace]);
-  React.useEffect(() => {
-    const active = picker.current;
-    if (!pickerPending || active === null || active.opened || pickerDirectory?.status === 'loading') return;
+  const presentParticipants = (active: NonNullable<typeof picker.current>) => {
     active.opened = true;
     const people = (peopleDirectory?.choices ?? []).map(({ id, label }) => ({ id, label }));
     void host.selectActionInput({ hostAction: { action: 'session.spawn_new', projection: 'taskParticipant' }, people,
@@ -542,12 +540,20 @@ export function TriageCreateTaskFields(props: Readonly<{
       picker.current = null;
       setPendingPickerPlace(null);
     });
-  }, [host, includeAccountPeople, peopleDirectory, pickerDirectory?.status, pickerPending, text]);
+  };
+  // Only a source whose people are still loading opens the list later than its press.
+  React.useEffect(() => {
+    const active = picker.current;
+    if (!pickerPending || active === null || active.opened || pickerDirectory?.status === 'loading') return;
+    presentParticipants(active);
+  });
   const openParticipant = () => {
     if (picker.current !== null) return;
     picker.current = { abort: new AbortController(), opened: false };
     pickerDirectory?.onOpen?.();
     setPendingPickerPlace(pickerPlace);
+    // Within the press, so the list hangs from this button.
+    if (pickerDirectory === undefined || pickerDirectory.status === 'ready') presentParticipants(picker.current);
   };
   const candidates = React.useMemo(() => triageTaskRelationCandidatesV1(props.suggestionRows ?? []), [props.suggestionRows]);
   const allPlaces = choices.map(choice => ({ source: choice.source.configured.instance.source, sourceInstanceId: choice.source.sourceInstanceId,
@@ -868,7 +874,9 @@ export function TriageCreateTaskFields(props: Readonly<{
   const placeLocked = settled;
   // Beside the list the destination is the first crumb of the pane's band ("Happier tasks ▾ › New task"); pushed
   // (a phone) the band names the page, and the destination is a chip leading the draft, with no crumb arrow.
-  const destinationInBand = crumbSlot !== null && props.pushed !== true;
+  // A draft that is its own page has one head line at every width, and there the place is the control it is on a phone.
+  const ownPage = crumbSlot?.ownPage === true;
+  const destinationInBand = crumbSlot !== null && (ownPage || props.pushed !== true);
   const menuGroups = [...new Set([...placeGroups, ...(narrowerPlaces.length === 0 ? [] : [chosen.group])])];
   const placePageActions = new Map<string, () => void>();
   const destinationGroups = menuGroups.map(group => ({ id: group, accessibilityLabel: group,
@@ -897,10 +905,10 @@ export function TriageCreateTaskFields(props: Readonly<{
     <Row gap="xsmall" align="center">
       <Menu open={placeOpen && !placeLocked} onOpenChange={next => { setPlaceQuery(''); setPlaceOpen(next && !placeLocked); }}
         disabled={placeLocked} trigger={placeName}
-        {...(destinationInBand
+        {...(destinationInBand && !ownPage
           ? { triggerDisclosure: true, triggerTextVariant: 'label' as const,
             triggerContent: <Row gap="xsmall" align="center">{mark(chosen)}<Text variant="label" value={placeName} numberOfLines={1} /></Row> }
-          : { triggerAppearance: 'control' as const, triggerMark: mark(chosen) })}
+          : { triggerAppearance: 'control' as const, triggerMark: mark(chosen), triggerDisclosure: !placeLocked })}
         triggerAccessibilityLabel={text('plugins.triage.tasks.where.changeNamed', 'Where: {place}. Change', { place: placeName })}
         testID={TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1}
         groups={destinationGroups}
@@ -924,7 +932,7 @@ export function TriageCreateTaskFields(props: Readonly<{
           }
           choose(next);
         }} />
-      {destinationInBand ? <Icon name="forward" size="small" tone="secondary" /> : null}
+      {destinationInBand && !ownPage ? <Icon name="forward" size="small" tone="secondary" /> : null}
     </Row>
   );
   crumb.current = destinationInBand ? destination : null;
@@ -939,7 +947,8 @@ export function TriageCreateTaskFields(props: Readonly<{
       : assigneeNames?.get(assignedPerson) ?? assigneeDirectory?.choices.find(person => person.id === assignedPerson)?.label ?? assignedPerson);
   const participantPill = canPickParticipant ? <Button title={participantLabel ?? whoDoesIt}
     accessibilityLabel={participantLabel === null ? whoDoesIt : `${whoDoesIt}, ${participantLabel}`}
-    icon={<Icon name="assigned" />} variant="secondary" size="small" disabled={locked} busy={pickerPending}
+    icon={participant?.kind === 'person' || (participant === null && participantLabel !== null) ? <Avatar name={participantLabel ?? whoDoesIt} size="small" /> : <Icon name="assigned" />}
+    variant="secondary" size="small" opensChoice awaited={participantLabel === null} disabled={locked} busy={pickerPending}
     onPress={openParticipant} /> : null;
   // The draft is the task's detail before it exists (lab `create-*`, polish-1130): the title, the notes written in
   // place as the document they become, then the place's own properties. Create is pinned at the foot.
