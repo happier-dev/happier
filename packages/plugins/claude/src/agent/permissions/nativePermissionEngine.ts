@@ -189,7 +189,8 @@ export async function requestClaudeNativePermissionDecision(
     return nativeChoices;
   };
   if (options.preToolUse) buildNativeChoices.acceptsListedToolApproval = true;
-  const result = await context.services.interactions.requestApproval({
+  const requestApproval = options.requestNativeChildApproval ?? context.services.interactions.requestApproval;
+  const result = await requestApproval({
     kind: 'approval', title: 'Claude permission', nativeChoices,
     subject: { kind: 'tool', name: toolName, input: toolInput.data,
       ...(toolCallId ? { toolCallId } : {}),

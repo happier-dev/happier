@@ -244,7 +244,7 @@ import {
 } from './executionRunPermissionResponseTarget';
 import type { AgentStateResponseTargetDispatch, ExecutionRunRequestTurn } from '@/agent/permissions/agentStateRequestStore';
 import { readExecutionRunParentSessionPermissionResponseTarget } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
-import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
+import { buildRunScopedExecutionPermissionRequestId, isOccurrenceApproval } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions, type LiveQuestionAnswer } from '@/agent/permissions/structuredQuestionAnswers';
@@ -6594,6 +6594,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const store = interaction?.store ?? null;
     const outstanding = store?.readOutstandingRequest?.(params.requestId) ?? null;
     const target = readExecutionRunParentSessionPermissionResponseTarget(outstanding?.responseTarget);
+    const ownsOccurrenceApproval = store === controller.standalonePermissionRequestStore && isOccurrenceApproval(outstanding);
     if (
       !store?.completeRequest
       || !target
@@ -6604,10 +6605,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       || target.backendId !== run.backendId
       || target.controllerOccurrenceId !== controller.controllerOccurrenceId
       || !this.isExactExecutionRunPermissionRequestIdentity(params.requestId, target)
-      || !controller.turnInFlight
-      || !interaction?.turnId
-      || (controller.currentInputTurn && (interaction.turnId !== controller.currentInputTurn.turnId
-        || !controller.currentInputTurn.inputIds.includes(interaction.localInputId)))
+      || (!ownsOccurrenceApproval && (!controller.turnInFlight || !interaction?.turnId
+        || (controller.currentInputTurn && (interaction.turnId !== controller.currentInputTurn.turnId
+          || !controller.currentInputTurn.inputIds.includes(interaction.localInputId)))))
     ) {
       return { ok: false, errorCode: 'permission_request_not_found', error: 'Permission request not found' };
     }

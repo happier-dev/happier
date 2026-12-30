@@ -241,6 +241,7 @@ const LifecycleSchemas = [
     ...TurnEventBaseShape,
     kind: z.literal('turn-start'),
     startedBy: z.enum(['host', 'provider']),
+    providerWake: z.optional(z.literal(true)),
     causedByTurnId: z.optional(HostIdSchema),
     /** Host-correlated Queue localId that caused this exact native new-turn start. */
     startingInputId: z.optional(InputIdSchema),

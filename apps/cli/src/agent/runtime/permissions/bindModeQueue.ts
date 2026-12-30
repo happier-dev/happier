@@ -319,6 +319,14 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const reviewInput = readSessionReviewInput(message.meta);
     const authority = readSessionInputAuthority(message.meta, 'stored');
     const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
+    const followsSessionPolicy = message[nativePendingVerifiedPresentWriter] === 'owner'
+      && receipt.success && authority?.v === 1 && isTypedByPerson(authority, receipt.data)
+      && !nobodyTyped && !authority.sourceSession && !authority.followDeliveryV1 && !authority.returnedAnswer
+      && !authority.automation && !actionRequestAttributionV1?.fromAnotherPerson
+      && !message.callerInputConstraints && !receipt.data.callerInputConstraints
+      && causalPermissionAuthority && !causalPermissionAuthority.sourceAuthority
+      && causalPermissionAuthority.admittedPermissionCeiling === (resolvedMode.currentPermissionMode ?? 'default')
+      && !resolvedMode.didChange;
     const discussionAddressing = authority?.discussionAddressing;
     const followDelivery = authority?.v === 1 ? authority.followDeliveryV1 : undefined;
     if (followDelivery && !localId) return true;
@@ -481,6 +489,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       localId,
       ...(pendingProviderAction === 'send' && requestedAction?.kind === 'enqueue' ? { opensPendingDrain: true as const } : {}),
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
+      ...(followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
       ...(message[nativePendingVerifiedPresentWriter]
         ? { [nativePendingVerifiedPresentWriter]: message[nativePendingVerifiedPresentWriter] } : {}),
       ...queuedPromptIdentityFields,
@@ -904,6 +913,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               localId,
               ...queuedPromptIdentityFields,
               ...(requestedAction?.kind === 'steer_now' ? { steerTiming: 'immediate' as const } : {}),
+              ...(queuedPrompt.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
               ...(queuedPrompt[nativePendingVerifiedPresentWriter]
                 ? { [nativePendingVerifiedPresentWriter]: queuedPrompt[nativePendingVerifiedPresentWriter] } : {}),
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),

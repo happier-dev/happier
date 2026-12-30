@@ -79,6 +79,36 @@ it.each([true, false])('uses the person request store when a Run starts its own 
   }
 });
 
+it('keeps a native child approval pending across its Run turn and excludes it from later turn outcomes', async () => {
+  const f = fixture();
+  const admitted = resolveExecutionRunInputAuthority({ permissionMode: 'default' });
+  if (!admitted.ok) throw new Error(admitted.error);
+  const scope = { runId: 'native-permission-run', controllerOccurrenceId: 'current' };
+  const run = createRunScopedExecutionPermissionHandler({
+    ...scope, handler: f.handler, readInteractionMode: () => 'prompt_in_execution_scope',
+  });
+  const choices: NativePermissionChoicesV1 = { ...nativeChoices, choices: [...nativeChoices.choices, {
+    id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' },
+  }] };
+  const requestId = buildRunScopedExecutionPermissionRequestId({ ...scope, providerRequestId: 'child-request' });
+  const pending = run.handler.handleToolCall('child-request', 'Bash', { command: 'touch marker' }, {
+    turnId: 'launch-turn', lifetime: 'occurrence', causalPermissionAuthority: admitted.causalPermissionAuthority,
+    source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, nativeChoices: choices, requireExplicitApproval: 'provider',
+  });
+  try {
+    await vi.waitFor(() => expect(f.state().requests?.[requestId]).toBeDefined());
+    await run.settleTurnPermissions();
+    expect(f.state().requests?.[requestId]).toBeDefined();
+    const answer = { decision: 'denied' as const, nativeChoice: { requirementId: choices.requirementId, choiceId: 'deny' } };
+    expect(await run.respondToPermissionRequest('child-request', answer)).toEqual(answer);
+    await expect(pending).resolves.toEqual(answer);
+    expect(run.readRefusedTool()).toBeNull();
+  } finally {
+    await run.dispose('test cleanup');
+    await pending;
+  }
+});
+
 it.each(['permissions', 'interactions'] as const)('waits for provider-required approval through Run %s', async surface => {
   const f = fixture('read-only');
   const requestId = 'provider-required-discovery';

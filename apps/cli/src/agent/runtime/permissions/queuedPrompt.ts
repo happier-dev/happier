@@ -68,6 +68,7 @@ export type PermissionModeQueuedPrompt = Readonly<{
   sealedGitIdentityV1?: string;
   /** A schedule, a followed Session, an Automation, another Session's Agent or an answer brought it (`turnRequester.ts`). */
   nobodyTyped?: true;
+  followsSessionPolicy?: true;
   text: string;
   /** Original user text when the Agent receives a rendered prompt. */
   displayText?: string;
@@ -184,6 +185,7 @@ export function combinePermissionModeQueuedPrompts(
     localId: first?.localId ?? null,
     ...(prompts.length === 1 && first?.opensPendingDrain ? { opensPendingDrain: true as const } : {}),
     ...(first?.actionRequestAttributionV1 ? { actionRequestAttributionV1: first.actionRequestAttributionV1 } : {}),
+    ...(prompts.length > 0 && prompts.every(prompt => prompt.followsSessionPolicy) ? { followsSessionPolicy: true as const } : {}),
     ...(prompts.length > 0 && prompts.every(prompt => prompt.nobodyTyped) ? { nobodyTyped: true as const } : {}),
     ...(first?.structuredInput ? { structuredInput: first.structuredInput } : {}),
     ...(first?.forgeEvidence ? { forgeEvidence: first.forgeEvidence } : {}),

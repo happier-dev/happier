@@ -80,6 +80,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('turn-start'),
     startedBy: zOptional(zString()),
+    providerWake: zOptional(zLiteral(true)),
     causedByTurnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     continuationId: zOptional(providerIdentity()),
   }),

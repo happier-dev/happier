@@ -2,6 +2,7 @@ import { createUnavailableInteractions, createUnavailablePresentation, throwUiEr
 import { randomUUID } from 'node:crypto';
 
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import type { AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
     ApprovalQueueService,
     CurrentSessionPresentationIntentV1,
@@ -14,7 +15,6 @@ import type {
     InteractionTransientQuestionsAuthorRequestV1,
     InteractionTransientQuestionsResultV1,
     InteractionSeverity,
-    InteractionsService,
     PresentationService,
     UiWidget,
 } from '@happier-dev/plugin-sdk/interactions';
@@ -37,6 +37,7 @@ type CurrentSessionUiBinding = Readonly<{
     interactions?: CurrentSessionUiServices['interactions'];
     presentation?: CurrentSessionUiServices['presentation'];
     readObservedActiveTurnId?: CurrentSessionUiServices['readObservedActiveTurnId'];
+    readUnattributedApproval?: CurrentSessionUiServices['readUnattributedApproval'];
 }>;
 
 function assertPresentationApplied(result: PresentationResult): asserts result is AppliedPresentationResult {
@@ -118,14 +119,25 @@ type InvocationPresentationParams = Omit<InvocationInteractionParams, 'isOccurre
 export function readActiveTurnPermissionContext(
     params: Pick<InvocationInteractionParams, 'readActiveTurnAdmissionWitness'>,
     readObservedActiveTurnId?: () => string | null,
-) {
+    unattributed?: ReturnType<NonNullable<CurrentSessionUiServices['readUnattributedApproval']>>,
+): Pick<NonNullable<HostSessionInteractionOptions['permissionContext']>,
+    'turnId' | 'causalPermissionAuthority' | 'callerPermissionMode' | 'actionRequestAttributionV1'
+    | 'requireExplicitApproval' | 'followsSessionPolicy'> | undefined {
     if (!params.readActiveTurnAdmissionWitness && !readObservedActiveTurnId) return undefined;
     try {
         const witness = params.readActiveTurnAdmissionWitness?.();
+        if (unattributed) {
+            return Object.freeze({
+                turnId: readObservedActiveTurnId?.() ?? null,
+                causalPermissionAuthority: null,
+                ...(unattributed !== 'refuse' ? { requireExplicitApproval: true as const } : {}),
+            });
+        }
         return Object.freeze({
             // A provider-started Turn can be observed before any requester is admitted.
             turnId: witness?.turnId ?? readObservedActiveTurnId?.() ?? null,
             causalPermissionAuthority: witness?.causalPermissionAuthority ?? null,
+            ...(witness?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
             ...(witness?.callerPermissionMode !== undefined ? { callerPermissionMode: witness.callerPermissionMode } : {}),
             ...(witness?.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
         });
@@ -135,7 +147,23 @@ export function readActiveTurnPermissionContext(
     }
 }
 
-export function createPluginInteractionsService(params: InvocationInteractionParams): InteractionsService {
+export function captureNativeChildPermissionContext(
+    params: Pick<InvocationInteractionParams, 'readActiveTurnAdmissionWitness'>,
+    turnId: string,
+) {
+    const permissionContext = readActiveTurnPermissionContext(params);
+    if (!permissionContext?.causalPermissionAuthority || permissionContext.turnId !== turnId) return undefined;
+    const { callerPermissionMode, ...admission } = permissionContext;
+    return Object.freeze({
+        ...admission, turnId, causalPermissionAuthority: permissionContext.causalPermissionAuthority,
+        ...(permissionContext.followsSessionPolicy || callerPermissionMode === undefined ? {} : { callerPermissionMode }),
+        lifetime: 'occurrence' as const,
+    });
+}
+
+export function createPluginInteractionsService(
+    params: InvocationInteractionParams,
+): AgentRuntimeContext['services']['interactions'] {
     const createOperationId = params.createOperationId ?? randomUUID;
     if (!params.currentSession && !params.reviewedParent) return createUnavailableInteractions(params.approvals, createOperationId);
 
@@ -158,24 +186,35 @@ export function createPluginInteractionsService(params: InvocationInteractionPar
             );
         }
     };
-    const operationOptions = (options?: ApprovalInteractionOptions): HostSessionInteractionOptions => {
-        const signal = options?.signal;
-        const activeTurnPermissionContext = readActiveTurnPermissionContext(params, currentSession?.readObservedActiveTurnId);
-        const requireExplicitApproval = options?.requireExplicitApproval === true;
+    const operationOptions = (
+        options?: ApprovalInteractionOptions,
+        childPermissionContext?: ReturnType<typeof captureNativeChildPermissionContext>,
+        toolApproval = false,
+    ): HostSessionInteractionOptions => {
+        const unattributed = toolApproval && !childPermissionContext ? currentSession?.readUnattributedApproval?.() : null;
+        const approvalSignal = unattributed && unattributed !== 'refuse' ? unattributed : null;
+        const signal = options?.signal && approvalSignal
+            ? AbortSignal.any([options.signal, approvalSignal]) : options?.signal ?? approvalSignal;
+        const activeTurnPermissionContext = childPermissionContext
+            ?? readActiveTurnPermissionContext(params, currentSession?.readObservedActiveTurnId, unattributed);
+        const lifetime = childPermissionContext?.lifetime ?? options?.lifetime;
+        const requireExplicitApproval = activeTurnPermissionContext?.requireExplicitApproval === true
+            ? true : options?.requireExplicitApproval === true ? 'provider' : undefined;
         const nativeSubagentInheritsPlan = options?.nativeSubagentInheritsPlan === true;
         const permissionContext = params.permissionOwner || activeTurnPermissionContext !== undefined
-            || options?.lifetime !== undefined || options?.toolCallId !== undefined
+            || lifetime !== undefined || options?.toolCallId !== undefined
             || requireExplicitApproval || nativeSubagentInheritsPlan
             ? Object.freeze({
                 ...(params.permissionOwner ? { owner: params.permissionOwner } : {}),
-                ...(options?.lifetime ? { lifetime: options.lifetime } : {}),
+                ...(lifetime ? { lifetime } : {}),
                 ...(options?.toolCallId ? { toolCallId: options.toolCallId } : {}),
-                ...(requireExplicitApproval ? { requireExplicitApproval: 'provider' as const } : {}),
+                ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
                 ...(nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(activeTurnPermissionContext !== undefined
                     ? {
                         turnId: activeTurnPermissionContext.turnId,
                         causalPermissionAuthority: activeTurnPermissionContext.causalPermissionAuthority,
+                        ...(activeTurnPermissionContext.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
                         ...('callerPermissionMode' in activeTurnPermissionContext
                           ? { callerPermissionMode: activeTurnPermissionContext.callerPermissionMode } : {}),
                         ...('actionRequestAttributionV1' in activeTurnPermissionContext
@@ -194,36 +233,51 @@ export function createPluginInteractionsService(params: InvocationInteractionPar
         });
     };
 
+    async function requestApproval(
+        request: InteractionTransientApprovalAuthorRequestV1,
+        interactionOptions?: ApprovalInteractionOptions,
+        childPermissionContext?: ReturnType<typeof captureNativeChildPermissionContext>,
+    ): Promise<InteractionTransientApprovalResultV1> {
+        const fallbackRequestId = createOperationId();
+        if (params.reviewedParent && request.nativeChoices === undefined && interactionOptions?.requireExplicitApproval !== true) {
+            if (params.signal.aborted || interactionOptions?.signal?.aborted) {
+                return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'requesterAborted' });
+            }
+            if (!isCurrent()) return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'occurrenceRetired' });
+            return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'approved', persistence: 'once' });
+        }
+        if (!currentSession?.interactions) {
+            return approvalUnavailable(fallbackRequestId);
+        }
+        try {
+            assertCurrent();
+            const options = operationOptions(interactionOptions, childPermissionContext, true);
+            const offer = options.permissionContext?.requireExplicitApproval === true && request.allowSessionPersistence
+                ? { ...request, allowSessionPersistence: false }
+                : request;
+            const result = await currentSession.interactions.request(offer, options);
+            return result;
+        } catch (error) {
+            if (isWorkflowInteractionCapacityError(error)) throw error;
+            if (params.signal.aborted || interactionOptions?.signal?.aborted) {
+                return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'requesterAborted' });
+            }
+            if (!isCurrent()) {
+                return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'occurrenceRetired' });
+            }
+            return approvalUnavailable(fallbackRequestId);
+        }
+    }
+
     return Object.freeze({
-        async requestApproval(
-            request: InteractionTransientApprovalAuthorRequestV1,
-            interactionOptions?: ApprovalInteractionOptions,
-        ): Promise<InteractionTransientApprovalResultV1> {
-            const fallbackRequestId = createOperationId();
-            if (params.reviewedParent && request.nativeChoices === undefined && interactionOptions?.requireExplicitApproval !== true) {
-                if (params.signal.aborted || interactionOptions?.signal?.aborted) {
-                    return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'requesterAborted' });
-                }
-                if (!isCurrent()) return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'occurrenceRetired' });
-                return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'approved', persistence: 'once' });
-            }
-            if (!currentSession?.interactions) {
-                return approvalUnavailable(fallbackRequestId);
-            }
-            try {
-                assertCurrent();
-                const result = await currentSession.interactions.request(request, operationOptions(interactionOptions));
-                return result;
-            } catch (error) {
-                if (isWorkflowInteractionCapacityError(error)) throw error;
-                if (params.signal.aborted || interactionOptions?.signal?.aborted) {
-                    return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'requesterAborted' });
-                }
-                if (!isCurrent()) {
-                    return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'occurrenceRetired' });
-                }
-                return approvalUnavailable(fallbackRequestId);
-            }
+        requestApproval: (request: InteractionTransientApprovalAuthorRequestV1, options?: ApprovalInteractionOptions) =>
+            requestApproval(request, options),
+        bindNativeChildApproval(turnId: string) {
+            if (!currentSession?.interactions || !isCurrent()) return undefined;
+            const permissionContext = captureNativeChildPermissionContext(params, turnId);
+            if (!permissionContext) return undefined;
+            return (request: InteractionTransientApprovalAuthorRequestV1, options?: ApprovalInteractionOptions) =>
+                requestApproval(request, options, permissionContext);
         },
         async askQuestions(
             request: InteractionTransientQuestionsAuthorRequestV1,

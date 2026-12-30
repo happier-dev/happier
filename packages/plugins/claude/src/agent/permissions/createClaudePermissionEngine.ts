@@ -1,5 +1,5 @@
 import type { AgentSessionModesService } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { ApprovalInteractionOptions } from '@happier-dev/plugin-sdk/interactions';
+import type { ApprovalInteractionOptions, InteractionsService } from '@happier-dev/plugin-sdk/interactions';
 import { describeToolPermissionRefusalV1 } from '@happier-dev/plugin-sdk/interactions';
 import {
     NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
@@ -18,6 +18,8 @@ import {
 
 export const CLAUDE_NATIVE_QUESTION_REQUEST_SOURCE = 'claude_native_question';
 
+export type ClaudeNativeChildApprovalRequest = InteractionsService['requestApproval'];
+
 export type ClaudePermissionEngine = Readonly<{
     canCallTool(
         toolName: string,
@@ -33,6 +35,7 @@ export type ClaudePermissionEngine = Readonly<{
             useNativePermissionSuggestions?: true;
             permissionSuggestions?: readonly unknown[];
             onPermissionAbort?: () => void;
+            requestNativeChildApproval?: ClaudeNativeChildApprovalRequest;
         }>,
     ): Promise<PermissionResult>;
 }>;

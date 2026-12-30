@@ -374,6 +374,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
         startedBy: event.startedBy === 'host' ? 'host' : 'provider',
+        ...(event.providerWake ? { providerWake: true as const } : {}),
         ...(event.causedByTurnId ? { causedByTurnId: event.causedByTurnId } : {}),
         ...(event.continuationId ? { continuationId: event.continuationId } : {}),
       };
@@ -1878,6 +1879,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
       executionRunId: input.request.runId,
       initialProviderSessionId: input.request.kind === 'resume' ? input.request.checkpointId : null,
       publishSdkMessages: true,
+      bindNativeChildApproval: context.services.interactions.bindNativeChildApproval,
     };
   const initialResetToDefault = !providerModel && explicitlySelectedClaudeDefault(request.configuration?.model);
   const initialModelOverride = await resolveClaudeResumeModelOverride({

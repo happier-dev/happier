@@ -67,7 +67,18 @@ export type HostSessionInteractionOptions = Readonly<{
     }>;
 }>;
 
+export type HostNativeChildPermissionContext = Readonly<{
+    turnId: string;
+    causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1;
+    callerPermissionMode?: string | null;
+    actionRequestAttributionV1?: AcpPermissionCallContext['actionRequestAttributionV1'];
+    followsSessionPolicy?: true;
+    lifetime: 'occurrence';
+}>;
+
 export interface HostCurrentSessionInteractionsService {
+    readUnattributedApproval?(phase: 'idle'): AbortSignal | 'refuse' | null;
+    captureNativeChildPermissionContext?(turnId: string): HostNativeChildPermissionContext | undefined;
     request(request: HostSessionApprovalRequest, options?: HostSessionInteractionOptions): Promise<HostSessionApprovalResult>;
     request(request: HostSessionQuestionsRequest, options?: HostSessionInteractionOptions): Promise<HostSessionQuestionsResult>;
     request(request: HostSessionConfirmationRequest, options?: HostSessionInteractionOptions): Promise<HostSessionConfirmationResult>;
@@ -117,6 +128,7 @@ export type HostCurrentSessionUiServices = Readonly<{
     interactions: HostCurrentSessionInteractionsService;
     presentation?: HostCurrentSessionPresentationService;
     readObservedActiveTurnId?(): string | null;
+    readUnattributedApproval?(phase?: 'idle'): AbortSignal | 'refuse' | null;
 }>;
 
 /** Host-local name for the exact public service bag carried into Agent code. */

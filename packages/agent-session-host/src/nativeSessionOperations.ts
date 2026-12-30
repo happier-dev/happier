@@ -315,7 +315,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     bindActiveTurnReaders?: (
         readAdmissionWitness: () => NativeAgentNewTurnAdmissionWitness | null,
         readObservedActiveTurnId: () => string | null,
+        readUnattributedApproval: (phase?: 'idle') => AbortSignal | 'refuse' | null,
     ) => void;
+    freshOwnerSession?: boolean;
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver;
     runtimeIncarnationId?: string;
 }>): Readonly<{ operations: NativeSessionOperations; activeControlUnavailable: () => boolean }> {
@@ -386,6 +388,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const toolExecutionKey = (turnId: string, callId: string): string =>
         `${turnId.length}:${turnId}${callId}`;
     let activeTurnAuthority: NativeTurnAuthority | null = null;
+    // A resumed runtime can hear from work admitted before this host opened.
+    let unattributedHistory: 'empty' | 'uncertain' | AbortController = params.freshOwnerSession ? 'empty' : 'uncertain';
+    const invalidateUnattributedHistory = (): void => {
+        const previous = unattributedHistory;
+        unattributedHistory = 'uncertain';
+        if (typeof previous !== 'string') previous.abort();
+    };
+    let autonomousWakeTurnId: string | null = null;
     /** Kept apart: a message sent meanwhile already holds the authority of its own later turn. */
     let continuationTurnAuthority: NativeTurnAuthority | null = null;
     let limitSelfStartedTurn: SelfStartedTurnLimit | null = null;
@@ -529,7 +539,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!record) return null;
         const { admitted, source } = record;
         if (!source) return admitted;
-        const { discussionAddressing: _discussionAddressing, requestLocalId: _requestLocalId, ...turn } = admitted;
+        const {
+            discussionAddressing: _discussionAddressing, requestLocalId: _requestLocalId,
+            followsSessionPolicy: _followsSessionPolicy, ...turn
+        } = admitted;
         return Object.freeze({
             ...turn,
             sourceInputId: source.inputId,
@@ -537,10 +550,17 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
             ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),
             ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
+            ...(source.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
             ...(source.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),
         });
     };
-    bindActiveTurnReaders?.(readActiveTurnAdmissionWitness, () => invariant.read().activeTurnId);
+    bindActiveTurnReaders?.(readActiveTurnAdmissionWitness, () => invariant.read().activeTurnId, (phase) => {
+        const { activeTurnId, runtimeEnded } = invariant.read();
+        if (phase === 'idle' ? activeTurnId !== null : activeTurnId === null || activeTurnId !== autonomousWakeTurnId) return null;
+        if (disposeStarted || runtimeEnded || controls.signal.aborted) return 'refuse';
+        if (activeTurnId === null && activeTurnAuthority !== null) return null;
+        return typeof unattributedHistory === 'string' ? 'refuse' : unattributedHistory.signal;
+    });
     const prepareInputCorrelation = (inputId: string): void => {
         // Definitive refusal ends this provider attempt. The durable Pending
         // owner may retry the same user input; uncertain custody stays fenced.
@@ -822,6 +842,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!correlation || !matchesNativeAgentInput(correlation, event)) return;
         if (acceptedInputIds.has(correlation.inputId) && event.kind !== 'input-delivery-failed') return;
         if (rejectedInputIds.has(correlation.inputId) && event.kind !== 'input-rejected') return;
+        if (unattributedHistory !== 'uncertain') {
+            if (event.kind === 'input-accepted') {
+                if (!correlation.followsSessionPolicy) invalidateUnattributedHistory();
+                else if (unattributedHistory === 'empty') unattributedHistory = new AbortController();
+            } else if (event.kind !== 'input-rejected' && !correlation.followsSessionPolicy) {
+                invalidateUnattributedHistory();
+            }
+        }
         if (event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
             uncertainInputIds.add(correlation.inputId);
             if (
@@ -1026,9 +1054,17 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }
             }
             const continuation = observation.providerContinuationContext;
-            const goalSetter = !continuation && event.startedBy === 'provider' && isUnclaimedTurn(event.turnId)
-                ? directFacets?.goalTurnAuthority?.readSetter() : undefined;
+            const unclaimedProviderTurn = event.startedBy === 'provider' && isUnclaimedTurn(event.turnId);
+            const goalSetter = !continuation && unclaimedProviderTurn ? directFacets?.goalTurnAuthority?.readSetter() : undefined;
             const goalLimit = goalSetter ? limitSelfStartedTurn?.(undefined, goalSetter) ?? null : null;
+            // A named but unresolved continuation cannot stand in for proof of a wake.
+            const autonomousWake = event.providerWake === true && (continuation != null
+                || (event.continuationId === undefined && event.causedByTurnId === undefined && unclaimedProviderTurn));
+            autonomousWakeTurnId = autonomousWake && !goalSetter ? event.turnId : null;
+            if (goalSetter || (unclaimedProviderTurn && !autonomousWake && !continuation)
+                || (autonomousWake && continuation && !continuation.witness.followsSessionPolicy)) {
+                invalidateUnattributedHistory();
+            }
             if (continuation || goalLimit) {
                 const witness: NativeAgentNewTurnAdmissionWitness = continuation?.witness ?? {
                     inputId: `goal:${event.turnId}`,
@@ -1060,9 +1096,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }
             }
         }
-        if (event.kind === 'turn-progress' && event.typedInTerminal && typedInTerminal && isUnclaimedTurn(event.turnId)) {
-            claimOwnTurn(event.turnId, typedInTerminal(event.turnId));
+        if (event.kind === 'turn-progress' && event.typedInTerminal) {
+            if (autonomousWakeTurnId === event.turnId) autonomousWakeTurnId = null;
+            invalidateUnattributedHistory();
+            if (typedInTerminal && isUnclaimedTurn(event.turnId)) claimOwnTurn(event.turnId, typedInTerminal(event.turnId));
         }
+        if (event.kind === 'turn-cancelled') invalidateUnattributedHistory();
         if (event.kind === 'provider-session-id') {
             lastProviderSessionEvent = event;
             directFacets?.observeProviderSessionId?.(event.providerSessionId, event.nativeSessionLogPath?.trim() || null, event.replacesProviderSessionId);
@@ -2039,6 +2078,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }
         if (turnCompletion) turnCompletion.cancelRequested ??= true;
         if (!turnId) {
+            if (reason === 'user') invalidateUnattributedHistory();
             compactionStop.abort();
             compactionStop = new AbortController();
             if (unstarted) {
@@ -2058,6 +2098,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             settleUnstartedTurn();
             return 'requested';
         }
+        invalidateUnattributedHistory();
         return await requestTurnCancellation(turnId, reason, startedTurnId === turnId, options?.waitForStart) ?? 'requested';
     }
 
@@ -2084,6 +2125,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 input.signal.removeEventListener('abort', dispose);
                 controller.abort();
             };
+            invalidateUnattributedHistory();
             nativeRealtimeInput = Object.freeze({ admission, agentStartCaller: Object.freeze({ ...caller.data }), signal, dispose });
             input.signal.addEventListener('abort', dispose, { once: true });
             if (input.signal.aborted) dispose();
@@ -2513,6 +2555,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         throw createRuntimeTurnFailureAlreadySurfacedError({ message: error instanceof Error ? error.message : 'Native Agent refused the prompt' });
                     }
                     if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
+                        if (!correlation.followsSessionPolicy) invalidateUnattributedHistory();
                         uncertainInputIds.add(correlation.inputId);
                         if (
                             activeTurnAuthority?.admitted.inputId
@@ -2621,6 +2664,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 });
             } catch (error) {
                 if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
+                    if (!correlation.followsSessionPolicy) invalidateUnattributedHistory();
                     uncertainInputIds.add(correlation.inputId);
                     emitDeliveryOutcome({
                         type: 'input-custody-unknown',

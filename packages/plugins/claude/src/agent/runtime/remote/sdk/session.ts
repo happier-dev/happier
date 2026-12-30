@@ -20,6 +20,8 @@ import {
     type SessionContextUsageSnapshotV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isAsyncSubagentLaunchToolResult, isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
+import { describeToolPermissionRefusalV1 } from '@happier-dev/plugin-sdk/interactions';
+import { isAskUserQuestionToolName } from '../../../permissions/askUserQuestion.js';
 import { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService, type AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
 import { createClaudeMcpUsageWitness, readClaudeMcpNativeServers, type ClaudeMcpNativeInventory } from './mcpUsage.js';
@@ -50,6 +52,7 @@ import { join } from 'node:path';
 import {
     createClaudePermissionEngine,
     isExitPlanModeToolName,
+    type ClaudeNativeChildApprovalRequest,
     type ClaudePermissionEngine,
 } from '../../../permissions/createClaudePermissionEngine.js';
 import {
@@ -961,6 +964,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     ctx: ClaudeAgentSdkContext;
     queryContext?: ClaudeSdkQueryContext;
     permissionEngine?: ClaudePermissionEngine;
+    bindNativeChildApproval?: (turnId: string) => ClaudeNativeChildApprovalRequest | undefined;
     directory: string;
     launchEnv: Readonly<Record<string, string>>;
     nativeArgs?: readonly string[];
@@ -1895,11 +1899,13 @@ export function createClaudeAgentSdkTurnOperations(
 
     const nativeLaunchArgs = createClaudeNativeLaunchArgs(params.nativeArgs);
     const sdkRequestClocks = new WeakMap<SDKMessage, number>();
+    const bindNativeChildApproval = params.bindNativeChildApproval;
     function createOwnedQuery(config: Parameters<typeof queryWithContext>[1], readTurnId?: () => string | null): ClaudeSdkQuery {
         if (runtimeDisposed) throw new Error('Claude Agent SDK runtime is disposed.');
         let inference: { id: string; sessionId: string | null; startedAtMs: number } | null = null;
         const cliArgs = nativeLaunchArgs.read(Boolean(config.options?.resume));
         if (config.options?.resume) nativeLaunchArgs.consumeStartupSelectors();
+        const canCallTool = config.options?.canCallTool;
         let hasInitializeCatalog = false;
         const turnQuery = queryWithContext(params.queryContext ?? params.ctx.agentRuntime.exec, {
             ...config,
@@ -1915,6 +1921,23 @@ export function createClaudeAgentSdkTurnOperations(
             options: {
                 ...config.options,
                 ...noToolsLaunchOptions,
+                ...(bindNativeChildApproval && canCallTool ? {
+                    canCallTool: (toolName, input, options) => {
+                        if (!options.agentId || isAskUserQuestionToolName(toolName)) return canCallTool(toolName, input, options);
+                        const approval = providerSessionId
+                            ? providerActivityLedger.readNativeChildApproval({ sessionId: providerSessionId, taskId: options.agentId }, turnQuery)
+                            : undefined;
+                        if (!approval) return canCallTool(toolName, input, options);
+                        if (approval === 'refuse') return Promise.resolve({
+                            behavior: 'deny',
+                            message: describeToolPermissionRefusalV1('causal_permission_authority_invalid') ?? 'Permission denied',
+                        });
+                        return resolvePermission(toolName, input, {
+                            ...options, signal: AbortSignal.any([options.signal, approval.lifetime.signal]),
+                            requestNativeChildApproval: approval.requestApproval,
+                        });
+                    },
+                } satisfies Pick<QueryOptions, 'canCallTool'> : {}),
                 ...(cliArgs.length ? { extraArgs: [...(config.options?.extraArgs ?? []), ...cliArgs] } : {}),
                 onPermissionAbort: (agentId) => {
                     // A Stop for the main request can end as error_during_execution.
@@ -1977,10 +2000,14 @@ export function createClaudeAgentSdkTurnOperations(
                     }
                 }
                 if (!isReplayClaudeAgentSdkMessage(message)) {
+                    const launchTurnId = bindNativeChildApproval && activeQuery === turnQuery
+                        && !cancelledQueries.has(turnQuery) && isClaudePrimaryNativeActivity(message) ? readTurnId?.() : null;
+                    const launchSessionId = launchTurnId ? readClaudeProviderIdentityValue(message.session_id) : null;
                     for (const block of extractToolUseBlocksFromSdkMessage(message)) {
                         providerActivityLedger.observeToolUse(turnQuery, block.id, readClaudeProviderTaskToolTarget(
                             block.name, block.input, readString(message.session_id) ?? providerSessionId,
-                        ));
+                        ), launchTurnId && launchSessionId && isGenericSubagentToolName(block.name)
+                            ? { sessionId: launchSessionId, turnId: launchTurnId } : undefined);
                     }
                 }
                 config.onMessageReceived?.(message);
@@ -2220,7 +2247,7 @@ export function createClaudeAgentSdkTurnOperations(
     async function resolvePermission(
         toolName: string,
         input: unknown,
-        options: Parameters<CanCallToolCallback>[2],
+        options: Parameters<CanCallToolCallback>[2] & Readonly<{ requestNativeChildApproval?: ClaudeNativeChildApprovalRequest }>,
     ): Promise<PermissionResult> {
         const parsedInput = readAgentToolInputRecord(input);
         if (!parsedInput) return deniedToolInterception('Claude supplied invalid tool input.');
@@ -2375,6 +2402,7 @@ export function createClaudeAgentSdkTurnOperations(
 
     function publishCancelledTurnTerminal(completion: DeferredCompletion, reason: string, turnId: string | null): void {
         if (!completion.claimTerminalPublication()) return;
+        if (turnId && bindNativeChildApproval) providerActivityLedger.cancelNativeChildApprovals(turnId);
         publishSdkTurnCheckpoint(completion, turnId);
         publishRuntimeEvent(ClaudeProviderEventSchema.parse({
             sessionId: readRuntimeEventSessionId(),
@@ -2513,6 +2541,7 @@ export function createClaudeAgentSdkTurnOperations(
             if (foregroundCompleted ? retainedIdleQuery?.query !== turnQuery && waitingTurn?.query !== turnQuery
                 : !openTurnId || !(causes.hasUnanswered() ? causes.answersOtherThan(openTurnId) : awaitedAgents !== null && countWorkingAgents() >= awaitedAgents)) return false;
             completeOpenTurn();
+            const wokeForTask = causes.hasUnanswered();
             const cause = causes.takeCause();
             const nextTurnId = `claude-agent-sdk-turn-${randomUUID()}`;
             const next = createDeferred();
@@ -2521,7 +2550,7 @@ export function createClaudeAgentSdkTurnOperations(
             selfStartedTurn = { turnId: nextTurnId, completion: next };
             lastTurnCompletionFailure = null;
             publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'turn-start', sessionId: readRuntimeEventSessionId(),
-                emittedAtMs: Date.now(), turnId: nextTurnId, startedBy: 'provider', ...(cause ?? {}) }));
+                emittedAtMs: Date.now(), turnId: nextTurnId, startedBy: 'provider', ...(wokeForTask ? { providerWake: true as const } : {}), ...(cause ?? {}) }));
             if (cause) publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'provider-continuation-released',
                 sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(), continuationId: cause.continuationId }));
             continueWith(message, { completion: next, turnId: nextTurnId, hasPerson: cause !== null });
@@ -2818,6 +2847,12 @@ export function createClaudeAgentSdkTurnOperations(
                 const completedBackgroundTasks = observeProviderTaskActivity(message, undefined, turnQuery, taskEvent)
                     && sawResult
                     && !providerActivityLedger.hasUnsettledProviderTasks(turnQuery);
+                if (bindNativeChildApproval && taskEvent.activity?.type === 'started'
+                    && messageSessionId === taskEvent.activity.sessionId && messageSessionId === providerSessionId) {
+                    providerActivityLedger.retainNativeChildApproval(taskEvent.activity, turnQuery,
+                        turnHasPerson && (message.type === 'system' || isClaudePrimaryNativeActivity(message)) ? readForegroundTurnId() : null,
+                        bindNativeChildApproval);
+                }
                 if (params.enableSessionWorkState === true && message.type === 'user'
                     && readForegroundTurnId() && isClaudePrimaryNativeActivity(message)) {
                     const launch = readClaudeTaskLifecycleEnvelope(message);

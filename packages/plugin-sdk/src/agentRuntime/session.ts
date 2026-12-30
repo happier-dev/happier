@@ -284,6 +284,8 @@ export type AgentSessionRuntimeEvent =
       agentTurnId?: string;
       kind: 'turn-start';
       startedBy: 'host' | 'provider';
+      /** A provider-observed autonomous wake, such as a completed background task. */
+      providerWake?: true;
       causedByTurnId?: string;
       /** Host-stamped Queue localId; native Agent declarations cannot supply this proof. */
       startingInputId?: string;

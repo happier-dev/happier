@@ -392,9 +392,12 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
 
     // Respect user "don't ask again for session" choices captured via our permission UI.
     const { effective, mcpTool } = facts ?? this.readToolPermissionFacts(toolName, options);
-    const nativeChoices = options?.buildNativeChoices
+    const offeredChoices = options?.buildNativeChoices
       ? options.buildNativeChoices({ mcpTool })
       : options?.nativeChoices;
+    const nativeChoices = options?.requireExplicitApproval === true && offeredChoices
+      ? { ...offeredChoices, choices: offeredChoices.choices.filter(choice => choice.scope === 'once') }
+      : offeredChoices;
     const causalPermissionContext = nativeChoices === undefined
       ? options
       : { ...options, nativeChoices };

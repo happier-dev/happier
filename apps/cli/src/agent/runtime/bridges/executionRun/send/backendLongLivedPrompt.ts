@@ -335,6 +335,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   const releaseTurnInteraction = (): void => {
     const binding = ctrl2.currentInputPermissionRequestStore;
     if (binding?.turnId !== turnId) return;
+    // The standalone Run owns native child approvals across foreground inputs.
+    if (binding.store === ctrl2.standalonePermissionRequestStore) return;
     ctrl2.currentInputPermissionRequestStore = undefined;
     binding.releaseResponseTarget();
   };
@@ -370,8 +372,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const pending = ctrl2.currentInputPermissionRequestStore;
     const isProvisionedInput = pending?.turnId === undefined && pending?.localInputId === nativeInputId
       && pending.store === permissionRequestStore;
-    if (pending && isProvisionedInput) {
-      ctrl2.currentInputPermissionRequestStore = { ...pending, turnId };
+    const isStandaloneRegistration = pending?.store === permissionRequestStore
+      && permissionRequestStore === ctrl2.standalonePermissionRequestStore;
+    if (pending && (isProvisionedInput || isStandaloneRegistration)) {
+      ctrl2.currentInputPermissionRequestStore = { ...pending, localInputId: nativeInputId, turnId };
     } else {
       pending?.releaseResponseTarget();
       bindExecutionRunInputPermissionStore(ctrl2, { localInputId: nativeInputId, turnId, store: permissionRequestStore },

@@ -4,11 +4,14 @@ import {
   loadCommittedTranscriptLocalIdBaseline,
   readCommittedToolLaunch,
 } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { projectNativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunListRequest, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { vi } from 'vitest';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -437,6 +440,7 @@ export async function openSession(
     onAgentState?(state: AgentState): void;
     beforeInputMetadataRefresh?(): Promise<void>;
     managedSession?: boolean;
+    nativePendingPresentOwner?: true;
     hasSessionManager?(): boolean;
     fixtureSessionId?: string;
     notifyDaemonTurnLifecycle?: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
@@ -680,6 +684,7 @@ export async function openSession(
     readStructuredInputDispatchServices: () => ({ sessionId: session.sessionId,
       reconcileSessionInputForProviderDispatch: input => session.reconcileSessionInputForProviderDispatch(input) }),
   } });
+  operations.setSelfStartedTurnLimit?.(queue.turnRequester.limit);
   // A message of which nobody knows whether it arrived starts no turn; the person sees it on the message itself.
   operations.setOnPromptDeliveryOutcome?.(outcome => {
     accepted.observeProviderInputOutcome(outcome);
@@ -739,10 +744,20 @@ export async function openSession(
     const seq = ++inputs;
     const localId = `input-${seq}`;
     const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
+    const receipt: SessionInputAdmissionReceiptV1 | undefined = teamBinding || engine.nativePendingPresentOwner ? {
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: readAccountIdFromToken(credentials.token), sessionRelationship: 'owner',
+      ...(engine.nativePendingPresentOwner ? { verifiedPresentUser: true } : {}),
+    } : undefined;
+    // Match the native Pending port when the test supplies an authenticated, present sender.
+    const attribution = engine.nativePendingPresentOwner ? deriveSessionInputActionRequestAttributionV1({
+      requestRef: localId, persona: { serverId: configuration.activeServerId, sessionId: session.sessionId },
+      messageRole: 'user', inputAdmissionReceipt: receipt, origin: null,
+    }) : undefined;
     if (!homeSession) written.push(new EngineAppInputRow(message, localId));
     receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending,
-      ...(teamBinding ? { inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
-        actorAccountId: readAccountIdFromToken(credentials.token), sessionRelationship: 'owner' } } : {}),
+      ...(receipt ? { inputAdmissionReceipt: receipt } : {}),
+      ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
+      ...projectNativePendingPresentWriter({ receipt, attribution }),
       meta: {
       ...(teamBinding ? readSessionMessageChoices(stored) : {}),
       ...(requestedPermission ? { permissionMode: requestedPermission } : {}),

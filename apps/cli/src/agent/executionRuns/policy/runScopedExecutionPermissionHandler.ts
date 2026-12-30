@@ -13,6 +13,14 @@ export { buildRunScopedExecutionPermissionRequestId };
 /** The tool this turn was refused last, with the Agent's own call id. */
 export type RefusedRunTool = Readonly<{ toolCallId: string; toolName: string; personRefused?: true; reasonCode?: string }>;
 
+function isNativeToolApproval(context: Readonly<{ source?: string }> | null | undefined): boolean {
+  return context?.source === NATIVE_TOOL_APPROVAL_REQUEST_SOURCE || context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE;
+}
+
+export function isOccurrenceApproval(context: Readonly<{ source?: string; lifetime?: 'turn' | 'occurrence' }> | null | undefined): boolean {
+  return context?.lifetime === 'occurrence' && isNativeToolApproval(context);
+}
+
 export function readRunScopedExecutionProviderRequestId(params: Readonly<{
   runId: string;
   controllerOccurrenceId: string;
@@ -56,7 +64,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   if (typeof abortPendingRequestAndFlush !== 'function') {
     throw new Error('Execution-run permission scope requires exact permission cancellation support');
   }
-  const pendingRequestCounts = new Map<string, number>();
+  const pendingRequests = new Map<string, { count: number; occurrenceApproval: boolean }>();
   const toolPolicy = params.toolPolicy ? prepareRunToolPolicy(params.toolPolicy) : undefined;
   const cleanupRequestIds = new Set<string>();
   const abortingRequestIds = new Set<string>();
@@ -75,8 +83,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     providerRequestId: requestId,
   });
   const scopedContext = (toolName: string, context: ExecutionRunPermissionCallContext): ToolPermissionCallContext => {
-    const ownTurn = context?.turnId !== undefined
-      && (context.source === NATIVE_TOOL_APPROVAL_REQUEST_SOURCE || context.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE)
+    const ownTurn = context?.turnId !== undefined && isNativeToolApproval(context) && !isOccurrenceApproval(context)
       ? params.readOwnTurnWorkAuthority?.(context.turnId) : undefined;
     const mcpToolPolicy = context?.mcpToolPolicy?.selectedTool ? context.mcpToolPolicy
       : params.mcpToolPolicy ?? (toolPolicy?.getMcpToolContext
@@ -100,20 +107,21 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   };
 
   const abortExact = async (requestId: string, reason: string, options?: Readonly<{ preserveQuestions?: boolean }>): Promise<void> => {
-    if (!pendingRequestCounts.has(requestId) && !cleanupRequestIds.has(requestId)) return;
+    if (!pendingRequests.has(requestId) && !cleanupRequestIds.has(requestId)) return;
     cleanupRequestIds.add(requestId);
     abortingRequestIds.add(requestId);
     try {
       await abortPendingRequestAndFlush.call(params.handler, requestId, reason, options);
       await params.onPendingRequestAborted?.({ requestId, reason });
-      pendingRequestCounts.delete(requestId);
+      pendingRequests.delete(requestId);
       cleanupRequestIds.delete(requestId);
     } finally {
       abortingRequestIds.delete(requestId);
     }
   };
   const abortPendingRequestsAndFlush: NonNullable<AcpPermissionHandler['abortPendingRequestsAndFlush']> = async (reason, options) => {
-    await Promise.all([...new Set([...pendingRequestCounts.keys(), ...cleanupRequestIds])].map(async (requestId) => {
+    await Promise.all([...new Set([...pendingRequests.keys(), ...cleanupRequestIds])].map(async (requestId) => {
+      if (options?.keepRetainedPastTurn && pendingRequests.get(requestId)?.occurrenceApproval) return;
       await abortExact(requestId, reason, options);
     }));
   };
@@ -124,24 +132,26 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
         ? {
             getImmediateDecision: (toolCallId, toolName, input, context) => {
               const result = params.handler.getImmediateDecision!(scopedRequestId(toolCallId), toolName, input, scopedContext(toolName, context));
-              if (result) noteDecision(toolCallId, toolName, result);
+              if (result && !isOccurrenceApproval(context)) noteDecision(toolCallId, toolName, result);
               return result;
             },
           }
         : {}),
       async handleToolCall(toolCallId, toolName, input, context) {
         const requestId = scopedRequestId(toolCallId);
-        pendingRequestCounts.set(requestId, (pendingRequestCounts.get(requestId) ?? 0) + 1);
+        const occurrenceApproval = isOccurrenceApproval(context);
+        const pending = pendingRequests.get(requestId) ?? { count: 0, occurrenceApproval };
+        pending.count += 1;
+        pendingRequests.set(requestId, pending);
         try {
           const result = await params.handler.handleToolCall(requestId, toolName, input, scopedContext(toolName, context));
           // An answer that arrives while the request is taken back is not about the tool.
-          if (!abortingRequestIds.has(requestId)) noteDecision(toolCallId, toolName, result);
+          if (!occurrenceApproval && !abortingRequestIds.has(requestId)) noteDecision(toolCallId, toolName, result);
           return result;
         } finally {
-          const count = pendingRequestCounts.get(requestId);
-          if (count && !abortingRequestIds.has(requestId)) {
-            if (count === 1) pendingRequestCounts.delete(requestId);
-            else pendingRequestCounts.set(requestId, count - 1);
+          if (pendingRequests.get(requestId) === pending && !abortingRequestIds.has(requestId)) {
+            pending.count -= 1;
+            if (pending.count === 0) pendingRequests.delete(requestId);
           }
         }
       },
@@ -151,13 +161,13 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
       abortPendingRequestsAndFlush,
       async settleObservedDecision(observed) {
         const requestId = scopedRequestId(observed.requestId);
-        if (!pendingRequestCounts.has(requestId) || !params.handler.settleObservedDecision) return false;
+        if (!pendingRequests.has(requestId) || !params.handler.settleObservedDecision) return false;
         return await params.handler.settleObservedDecision({ ...observed, requestId });
       },
     },
     respondToPermissionRequest(providerRequestId, response) {
       const requestId = scopedRequestId(providerRequestId);
-      if (!pendingRequestCounts.has(requestId)) return false;
+      if (!pendingRequests.has(requestId)) return false;
       const responder = params.handler.respondToPermissionRequest;
       if (!responder) return false;
       return responder(requestId, response);
@@ -165,7 +175,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     readRefusedTool: () => refusedTool,
     settleTurnPermissions() {
       refusedTool = null;
-      return abortPendingRequestsAndFlush('Execution run turn ended', { preserveQuestions: true });
+      return abortPendingRequestsAndFlush('Execution run turn ended', { preserveQuestions: true, keepRetainedPastTurn: true });
     },
     dispose: abortPendingRequestsAndFlush,
   };

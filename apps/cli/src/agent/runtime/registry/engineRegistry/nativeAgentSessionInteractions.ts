@@ -24,7 +24,7 @@ import { normalizeQuestionAnswers, type QuestionAnswerWireValue } from '@/agent/
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { isWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { createPluginInteractionsService, readActiveTurnPermissionContext } from '@/plugins/runtime/invocation/services/interactions';
+import { captureNativeChildPermissionContext, createPluginInteractionsService, readActiveTurnPermissionContext } from '@/plugins/runtime/invocation/services/interactions';
 import type { ExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { StoredCredentials } from '@/persistence';
@@ -121,6 +121,7 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     resolveCallerMaterialization?(): PluginMachineMaterializationRefV1 | null;
     readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
     readObservedActiveTurnId?(): string | null;
+    readUnattributedApproval?: HostCurrentSessionUiServices['readUnattributedApproval'];
     /** Nobody can answer the request; `toolName` is the tool it asked about. */
     onUnavailable?(toolName?: string): void;
 }>;
@@ -398,6 +399,14 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
         this.requester = defaultRequester(params);
     }
 
+    readUnattributedApproval(phase: 'idle') {
+        return 'readUnattributedApproval' in this.params ? this.params.readUnattributedApproval?.(phase) ?? null : null;
+    }
+
+    captureNativeChildPermissionContext(turnId: string) {
+        return captureNativeChildPermissionContext(this.params, turnId);
+    }
+
     request(request: PluginSessionApprovalRequest, options?: HostSessionInteractionOptions): Promise<PluginSessionApprovalResult>;
     request(request: PluginSessionQuestionsRequest, options?: HostSessionInteractionOptions): Promise<PluginSessionQuestionsResult>;
     request(request: PluginSessionConfirmationRequest, options?: HostSessionInteractionOptions): Promise<PluginSessionConfirmationResult>;
@@ -445,6 +454,7 @@ export function createNativeAgentCurrentSessionUiServices(
         interactions: Object.freeze(new NativeAgentCurrentInteractionAdapter(params)),
         ...(params.presentation ? { presentation: params.presentation } : {}),
         readObservedActiveTurnId: params.readObservedActiveTurnId,
+        readUnattributedApproval: params.readUnattributedApproval,
     });
 }
 
@@ -624,6 +634,7 @@ export function createNativeAgentSessionServices(params: NativeAgentSessionInter
                                             ? { readActiveTurnAdmissionWitness: params.readActiveTurnAdmissionWitness }
                                             : {}),
                                         readObservedActiveTurnId: params.readObservedActiveTurnId,
+                                        readUnattributedApproval: params.readUnattributedApproval,
                                         ...(params.media ? { media: params.media } : {}),
                                         ...(params.signal ? { signal: params.signal } : {}),
                                         isCurrent: params.isCurrent!,

@@ -1843,6 +1843,7 @@ export function createNativeAgentSessionOperations(
     bindActiveTurnReaders?: Parameters<typeof createPortableOperations>[0]['bindActiveTurnReaders'],
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver,
     runtimeIncarnationId = randomUUID(),
+    freshOwnerSession?: boolean,
 ): PluginRuntimeHookOperations {
     const canWriteOwnerMetadata = interactionLifecycle?.canWriteOwnerMetadata ?? (() => true);
     const hasOwnerMetadataAuthority = interactionLifecycle?.hasOwnerMetadataAuthority ?? (() => true);
@@ -1898,6 +1899,7 @@ export function createNativeAgentSessionOperations(
         sanitizeDisposeError,
         authorizeNewTurn,
         bindActiveTurnReaders,
+        freshOwnerSession,
         toolExecutionLifecycle,
         runtimeIncarnationId,
         keepPartialTurnResult: directFacets?.keepPartialTurnResult,
@@ -2962,6 +2964,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             let readActiveTurnAdmissionWitness = ():
                 NativeAgentNewTurnAdmissionWitness | null => null;
             let readObservedActiveTurnId = (): string | null => null;
+            let readUnattributedApproval = (_phase?: 'idle'): AbortSignal | 'refuse' | null => null;
             // Owner facts a Session runner sends to its daemon once this Open is recorded
             // (permission mode, terminal binding, work state, rollback ranges).
             let deferredForkAttestation: ReturnType<typeof Promise.withResolvers<boolean>> | undefined;
@@ -3077,6 +3080,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 readActiveTurnAdmissionWitness: () =>
                     readActiveTurnAdmissionWitness(),
                 readObservedActiveTurnId: () => readObservedActiveTurnId(),
+                readUnattributedApproval: (phase?: 'idle') => readUnattributedApproval(phase),
                 ...(mediaAdapter ? {
                     media: mediaAdapter.forAuthorizedSession(sessionId, authorizeNativeMediaRoot),
                 } : {}),
@@ -4412,8 +4416,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 },
                 sanitizeBoundaryError,
                 params.authorizeNewTurn,
-                (readAdmissionWitness, readObservedTurnId) => {
+                (readAdmissionWitness, readObservedTurnId, readLateApproval) => {
                     readObservedActiveTurnId = readObservedTurnId;
+                    readUnattributedApproval = readLateApproval;
                     readActiveTurnAdmissionWitness = () => {
                         const witness = readAdmissionWitness();
                         return witness
@@ -4437,6 +4442,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     }
                     : undefined,
                 runtimeIncarnationId,
+                openIntent.kind === 'create' && openRequest.kind === 'create' && !openingExistingBinding
+                    && hostRuntimeParams.session.hasOwnerMetadataAuthority?.() === true,
             );
             if (!unavailableSavedModel && !signal.aborted && bindingConfiguration.discardedReasoningEffort) {
                 await publishDiscardedReasoningEffort(bindingConfiguration.discardedReasoningEffort);

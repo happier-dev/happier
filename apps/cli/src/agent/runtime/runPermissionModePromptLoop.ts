@@ -1991,6 +1991,9 @@ export async function runPermissionModePromptLoop(opts: {
           ...(resolvedStructuredInput
             ? { structuredInput: resolvedStructuredInput }
             : {}),
+          ...(message.message.followsSessionPolicy && !hostContextOnly
+              && requestedBy === message.message.actionRequestAttributionV1
+            ? { followsSessionPolicy: true as const } : {}),
           // The sender's own confirmation doesn't carry over to another person's turn.
           ...(message.message[nativePendingVerifiedPresentWriter] && requestedBy === message.message.actionRequestAttributionV1
             ? { [nativePendingVerifiedPresentWriter]: message.message[nativePendingVerifiedPresentWriter] } : {}),

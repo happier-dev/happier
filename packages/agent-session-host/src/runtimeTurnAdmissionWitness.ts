@@ -33,6 +33,7 @@ export type RuntimeTurnAdmissionInput =
     sealedGitIdentityV1?: string;
     causalPermissionAuthority?: import('@happier-dev/protocol')
       .SessionInputCausalPermissionAuthorityV1;
+    followsSessionPolicy?: true;
     callerPermissionMode?: import('@happier-dev/protocol')
       .SessionPermissionMode | null;
     agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;

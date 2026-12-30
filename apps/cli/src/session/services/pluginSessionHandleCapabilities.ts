@@ -28,6 +28,7 @@ import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import { readActiveTurnPermissionContext } from '@/plugins/runtime/invocation/services/interactions';
 import type { CurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { isAgentStructuredQuestionToolName } from '@/agent/permissions/requestKind';
 
 export type PluginSessionLiveCapabilities = Readonly<{
@@ -41,6 +42,7 @@ export type PluginSessionLiveCapabilities = Readonly<{
   isCurrent?: () => boolean;
   readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
   readObservedActiveTurnId?(): string | null;
+  readUnattributedApproval?(phase?: 'idle'): AbortSignal | 'refuse' | null;
 }>;
 
 export type PluginSessionCapabilityCaller = Readonly<{
@@ -171,10 +173,13 @@ export async function requestNativePermissionDecision(params: Readonly<{
       owner: params.owner,
       ...params.permissionContext,
       ...(toolCallId ? { toolCallId } : {}),
-      ...(request.requireExplicitApproval === true ? { requireExplicitApproval: 'provider' } : {}),
+      ...(request.requireExplicitApproval === true && !params.permissionContext?.requireExplicitApproval
+        ? { requireExplicitApproval: 'provider' } : {}),
       ...(isAgentStructuredQuestionToolName(toolName)
         ? { origin: 'host_occurrence_question' as const, lifetime: 'occurrence' as const } : {}),
-      ...(request.source?.trim() ? { source: request.source.trim() } : {}),
+      ...(params.permissionContext?.requireExplicitApproval === true
+        ? { source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE }
+        : request.source?.trim() ? { source: request.source.trim() } : {}),
       ...(request.traceSummary ? { traceSummary: request.traceSummary } : {}),
       ...bindNativePermissionChoices({ nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices },
         params.preparePermissionModeIntent),
@@ -314,10 +319,12 @@ export function createPluginSessionHandleCapabilitiesFactory(
         if (!live?.permissionHandler || !isLiveCurrent(live)) {
           return permissionUnavailable('plugin_session_permission_scope_unavailable');
         }
+        const unattributed = isAgentStructuredQuestionToolName(request.toolName ?? '') ? null : live.readUnattributedApproval?.();
+        const signal = operationSignal(live, options?.signal);
         const result = await requestNativePermissionDecision({
           permissionHandler: live.permissionHandler, owner, request,
-          permissionContext: readActiveTurnPermissionContext(live, live.readObservedActiveTurnId),
-          signal: operationSignal(live, options?.signal),
+          permissionContext: readActiveTurnPermissionContext(live, live.readObservedActiveTurnId, unattributed),
+          signal: combineSignals(signal, unattributed === 'refuse' ? undefined : unattributed ?? undefined),
           acknowledgeDecisionApplication: options?.acknowledgeDecisionApplication,
           buildNativeChoices: options?.buildNativeChoices,
           preparePermissionModeIntent: live.preparePermissionModeIntent,

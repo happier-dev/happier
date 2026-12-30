@@ -5,6 +5,7 @@ import { normalizeClaudeAgentSdkProviderTaskId } from './providerTaskStatus.js';
 import { isSidechainSessionHook } from '../../../hooks/sidechain.js';
 import type { ClaudeRuntimeActivityProjection } from '../../shared/runtimeActivityPublisher.js';
 import type { SDKHookResponseMessage } from '../../../sdk/types.js';
+import type { ClaudeNativeChildApprovalRequest } from '../../../permissions/createClaudePermissionEngine.js';
 
 export type ClaudeProviderTaskIdentity = Readonly<{ sessionId: string; taskId: string }>;
 export type ClaudeProviderTaskActivity =
@@ -330,6 +331,12 @@ function withParent(parentTaskId: string | undefined): { parentTaskId?: string }
 }
 
 export function createClaudeProviderActivityLedger(options?: ClaudeProviderActivityLedgerOptions) {
+  type LaunchTurn = Readonly<{ sessionId: string; turnId: string }>;
+  type NativeChildApproval = Readonly<{
+    turnId: string;
+    requestApproval: ClaudeNativeChildApprovalRequest;
+    lifetime: AbortController;
+  }>;
   type LedgerEntry = ClaudeProviderTaskIdentity & Readonly<{
     phase: 'active' | 'terminal_before_confirmation';
     observed: boolean;
@@ -338,6 +345,7 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
     requiresOwnerConfirmation?: true;
     parentTaskId?: string;
     childToolUseId?: string;
+    nativeChildApproval?: NativeChildApproval;
     /**
      * Claude reports an Agent `completed` each time it stops, including when it stops to wait on
      * background children it still owns; it wakes when they settle. Such an Agent is not active,
@@ -348,7 +356,11 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
   }>;
   const entries = new Map<string, LedgerEntry>();
   let observationPhase: 'observing' | 'lost' | 'stopped' = 'observing';
-  type ToolCall = Readonly<{ target?: ClaudeProviderTaskIdentity; targetOwner?: object }>;
+  type ToolCall = Readonly<{
+    target?: ClaudeProviderTaskIdentity;
+    targetOwner?: object;
+    nativeChildLaunch?: LaunchTurn;
+  }>;
   type OwnerObservation =
     | { kind: 'query'; observed: boolean; toolCalls: Map<string, ToolCall> }
     | { kind: 'completed-query' }
@@ -470,11 +482,20 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
       ownerObservations.delete(sourceScope);
       notifyIfChanged(previous);
     },
-    observeToolUse(ownerScope: object, toolUseId: string, target: ClaudeProviderTaskIdentity | null): void {
+    observeToolUse(
+      ownerScope: object,
+      toolUseId: string,
+      target: ClaudeProviderTaskIdentity | null,
+      nativeChildLaunch?: LaunchTurn,
+    ): void {
       const owner = ownerObservations.get(ownerScope);
       if (owner?.kind !== 'query') return;
       const targetOwner = target ? entries.get(keyOf(target))?.ownerScope : undefined;
-      owner.toolCalls.set(toolUseId, target ? { target, ...(targetOwner ? { targetOwner } : {}) } : {});
+      owner.toolCalls.set(toolUseId, {
+        ...(target ? { target } : {}),
+        ...(targetOwner ? { targetOwner } : {}),
+        ...(nativeChildLaunch ? { nativeChildLaunch } : {}),
+      });
     },
     resolveToolUse(toolUseId: string): Readonly<{ ownerScope: object; target?: ClaudeProviderTaskIdentity; targetOwner?: object }> | null {
       let match: Readonly<{ ownerScope: object; target?: ClaudeProviderTaskIdentity; targetOwner?: object }> | null = null;
@@ -494,6 +515,55 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
     getProviderTaskOwner(identity: ClaudeProviderTaskIdentity): object | undefined {
       const entry = entries.get(keyOf(identity));
       return entry?.phase === 'active' ? entry.ownerScope : undefined;
+    },
+    /** Binds a background helper to the turn that launched it. `openTurnId` is the person's turn that is open now. */
+    retainNativeChildApproval(
+      activity: Extract<ClaudeProviderTaskActivity, { type: 'started' }>,
+      ownerScope: object,
+      openTurnId: string | null,
+      bind: (turnId: string) => ClaudeNativeChildApprovalRequest | undefined,
+    ): void {
+      const owner = ownerObservations.get(ownerScope);
+      if (owner?.kind !== 'query' || !owner.observed) return;
+      const key = keyOf(activity);
+      const entry = entries.get(key);
+      if (entry?.phase !== 'active' || !entry.observed || entry.ownerScope !== ownerScope) return;
+      const launchedAgain = activity.admission === 'resume';
+      if (entry.nativeChildApproval && !launchedAgain) return;
+      const parent = entry.parentTaskId
+        ? entries.get(keyOf({ sessionId: entry.sessionId, taskId: entry.parentTaskId })) : undefined;
+      let turnId: string | undefined;
+      let requestApproval: ClaudeNativeChildApprovalRequest | undefined;
+      if (parent && !launchedAgain) {
+        if (parent.nativeChildApproval?.lifetime.signal.aborted === false) ({ turnId, requestApproval } = parent.nativeChildApproval);
+      } else if (openTurnId) {
+        // A launch or resume result answers a call of the open turn, and a helper missing here blocks that turn.
+        // Claude also announces an earlier helper that wakes, so a task row needs its call.
+        const launch = activity.childToolUseId ? owner.toolCalls.get(activity.childToolUseId)?.nativeChildLaunch : undefined;
+        if (!activity.childToolUseId || entry.parentTaskId
+          || (launch?.sessionId === activity.sessionId && launch.turnId === openTurnId)) {
+          turnId = openTurnId;
+          requestApproval = bind(openTurnId);
+        }
+      }
+      entry.nativeChildApproval?.lifetime.abort();
+      const { nativeChildApproval: _previous, ...unbound } = entry;
+      entries.set(key, turnId && requestApproval
+        ? { ...unbound, nativeChildApproval: { turnId, requestApproval, lifetime: new AbortController() } } : unbound);
+    },
+    /** `undefined` for a helper that is no background task: it blocks its turn, which still answers for it. */
+    readNativeChildApproval(identity: ClaudeProviderTaskIdentity, ownerScope: object): NativeChildApproval | 'refuse' | undefined {
+      const entry = entries.get(keyOf(identity));
+      if (!entry) return undefined;
+      const owner = ownerObservations.get(ownerScope);
+      const approval = owner?.kind === 'query' && owner.observed && entry.phase === 'active' && entry.observed
+        && entry.ownerScope === ownerScope ? entry.nativeChildApproval : undefined;
+      return approval && !approval.lifetime.signal.aborted ? approval : 'refuse';
+    },
+    cancelNativeChildApprovals(turnId: string): void {
+      for (const { nativeChildApproval } of entries.values()) {
+        if (nativeChildApproval?.turnId === turnId) nativeChildApproval.lifetime.abort();
+      }
     },
     resolveNativeChild(sessionId: string, toolUseId: string, ownerScope?: object): LedgerEntry | null {
       let match: LedgerEntry | null = null;
@@ -521,6 +591,7 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
           if (current.ownerScope !== undefined && current.ownerScope !== ownerScope) return false;
           // Only a completed stop can be interim; a failed or stopped Agent never wakes.
           const awaitsChildren = activity.terminalStatus === 'completed' && hasLiveChild(activity);
+          if (!awaitsChildren) current.nativeChildApproval?.lifetime.abort();
           entries.set(key, {
             sessionId: activity.sessionId,
             taskId: activity.taskId,
@@ -533,6 +604,7 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
                   awaitingChildren: true as const,
                   ...(current.ownerScope ? { ownerScope: current.ownerScope } : {}),
                   ...(current.childToolUseId ? { childToolUseId: current.childToolUseId } : {}),
+                  ...(current.nativeChildApproval ? { nativeChildApproval: current.nativeChildApproval } : {}),
                 }
               : {}),
             ...withParent(current.parentTaskId),
@@ -540,7 +612,8 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
         } else if (current?.awaitingChildren === true && activity.terminalStatus !== 'completed') {
           if (current.ownerScope !== undefined && current.ownerScope !== ownerScope) return false;
           // A later stop/failure settles the pending wake; duplicate completed rows do not.
-          const { awaitingChildren: _settled, ownerScope: _owner, ...terminal } = current;
+          const { awaitingChildren: _settled, ownerScope: _owner, nativeChildApproval, ...terminal } = current;
+          nativeChildApproval?.lifetime.abort();
           entries.set(key, terminal);
         } else {
           if (!current) {
@@ -572,6 +645,7 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
             backgroundConfirmed: true,
             ...(current.ownerScope ? { ownerScope: current.ownerScope } : {}),
             ...(current.childToolUseId ? { childToolUseId: current.childToolUseId } : {}),
+            ...(current.nativeChildApproval ? { nativeChildApproval: current.nativeChildApproval } : {}),
             ...withParent(current.parentTaskId),
           });
           notifyIfChanged(previous);
@@ -599,7 +673,8 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
             }
             return false;
           }
-          const { childToolUseId: _previousChild, ...reowned } = current;
+          const { childToolUseId: _previousChild, nativeChildApproval, ...reowned } = current;
+          nativeChildApproval?.lifetime.abort();
           entries.set(key, { ...reowned, ...parentLink, ...childLink, ownerScope });
           return true;
         }
@@ -608,6 +683,7 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
           if (!current.backgroundConfirmed) entries.set(key, { ...current, backgroundConfirmed: true });
           return false;
         }
+        current?.nativeChildApproval?.lifetime.abort();
         entries.set(key, {
           sessionId: activity.sessionId,
           taskId: activity.taskId,
@@ -654,7 +730,9 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
       // Unresolved identities remain available for exact task operations. Only fresh native
       // evidence about an individual task can restore its current activity after observer loss.
       for (const [key, entry] of entries) {
-        if (entry.phase === 'active' && (ownerScope === undefined || entry.ownerScope === ownerScope)) {
+        if (ownerScope !== undefined && entry.ownerScope !== ownerScope) continue;
+        entry.nativeChildApproval?.lifetime.abort();
+        if (entry.phase === 'active') {
           entries.set(key, { ...entry, observed: false });
         }
       }
@@ -672,14 +750,15 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
       }
       if (ownerScope !== undefined) ownerObservations.delete(ownerScope);
       for (const [key, entry] of entries) {
-        if (entry.awaitingChildren === true && (ownerScope === undefined || entry.ownerScope === ownerScope)) {
+        if (ownerScope !== undefined && entry.ownerScope !== ownerScope) continue;
+        entry.nativeChildApproval?.lifetime.abort();
+        if (entry.awaitingChildren === true) {
           // A stopped provider cannot wake an Agent that was waiting on its children.
-          const { awaitingChildren: _released, ownerScope: _owner, ...settled } = entry;
+          const { awaitingChildren: _released, ownerScope: _owner, nativeChildApproval: _approval, ...settled } = entry;
           entries.set(key, settled);
           continue;
         }
         if (entry.phase !== 'active') continue;
-        if (ownerScope !== undefined && entry.ownerScope !== ownerScope) continue;
         entries.set(key, {
           sessionId: entry.sessionId,
           taskId: entry.taskId,

@@ -54,6 +54,14 @@ export type {
 export type AgentRuntimeContext = PluginInvocationContext & Readonly<{
   agent: Readonly<{ id: string }>;
   protocols: AgentRuntimeProtocolComposers;
+  services: PluginInvocationContext['services'] & Readonly<{
+    interactions: PluginInvocationContext['services']['interactions'] & Readonly<{
+      /** Bind approval to the admitted turn that the provider identifies as this helper's launcher. */
+      bindNativeChildApproval?(
+        turnId: string,
+      ): PluginInvocationContext['services']['interactions']['requestApproval'] | undefined;
+    }>;
+  }>;
 }>;
 
 export type AgentSessionHookProviderPayload = Readonly<Record<string, unknown>>;
