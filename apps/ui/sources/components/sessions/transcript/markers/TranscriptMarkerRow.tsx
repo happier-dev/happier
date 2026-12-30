@@ -21,7 +21,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
-import { AnswerResults } from './AnswerResults';
+import { AnswerResults } from './AnswerResultsRow';
 import { TranscriptQuietLine, TranscriptQuietLineName } from './TranscriptQuietLine';
 
 /**
