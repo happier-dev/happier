@@ -11,7 +11,7 @@ import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ReviewFindingSchema } from './ReviewFinding.js';
 import { ExecutionRunStartResponseSchema, type ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
-import { ExecutionRunActionResponseSchema } from '../execution/runs/index.js';
+import { ExecutionRunActionResponseSchema } from '../execution/runs/runPrimitives.js';
 import { ReviewDocumentSubjectV1Schema } from './reviewKindsV1.js';
 import { ReviewNewRoundScopeV1Schema } from './reviewNewRoundScopeV1.js';
 export { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
