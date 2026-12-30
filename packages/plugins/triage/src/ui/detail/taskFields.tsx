@@ -1072,6 +1072,7 @@ export type TriageTaskRelationChapterV1 = Readonly<{
 
 /** Where the detail places a task's parts (lab t1: status leads the action row, relations are chapters). */
 export type TriageEditTaskPlacementV1 = Readonly<{
+  assigneeNames?: ReadonlyMap<string, string | null> | undefined;
   linkedDiscussion?: TriageLinkedTaskDiscussion;
   /**
    * What the entry is, leading its one action row: a task's Status button (a menu of the source's own workflow), then
@@ -1323,7 +1324,8 @@ export function TriageEditTaskScope(props: Readonly<{
     && resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'edit') !== undefined;
   // The same provider tree on every path, so a read that lands never remounts the detail under it.
   const place = (placement: TriageEditTaskPlacementV1, facts: TriageStoryFactsV1 | null) => (
-    <TriageStoryFactsProvider value={facts}>{props.children({ ...placement, linkedDiscussion: discussionLink })}</TriageStoryFactsProvider>
+    <TriageStoryFactsProvider value={facts}>{props.children({ ...placement, linkedDiscussion: discussionLink,
+      ...(happierTask ? { assigneeNames: propertyAssigneeLabels } : {}) })}</TriageStoryFactsProvider>
   );
   // The entry's state as a read-only pill, led by its lifecycle glyph from the one glyph owner the row marks use (open,
   // merged…): what a pull request leads with, and a task whose source offers no Status control (delta check 31).

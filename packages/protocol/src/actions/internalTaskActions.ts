@@ -192,7 +192,7 @@ export type InternalTaskMutationOutput = z.infer<typeof InternalTaskMutationOutp
 export type InternalTaskScope = z.infer<typeof InternalTaskScopeSchema>;
 export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema,
-    preview: z.optional(InternalTaskGraphPreviewV1Schema) }),
+    preview: z.optional(InternalTaskGraphPreviewV1Schema), returnedAtMs: z.optional(z.number()) }),
   z.strictObject({ status: z.literal('present_content_withheld'), address: TaskResourceAddressV1Schema,
     reason: z.literal(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) }),
   unavailable, failed, refused,

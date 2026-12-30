@@ -18,7 +18,7 @@ import { planTodoRemovalV1, previewTodoMoveV1, type VersionedTodoV1 } from './to
 import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
-import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
+import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, projectTodoReturnTimeV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import { applyTodoWorkSpendingLimitV1, isTodoWorkSpendingTakerV1, type TodoWorkSpendingPortV1 } from './todoWorkSpendingV1.js';
 export type { TodoWorkSpendingPortV1 } from './todoWorkSpendingV1.js';
@@ -884,6 +884,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           }
           return { status: 'applied', scope: args.scope, todo: { ...await observeReadiness(projectResource(current), true),
             labelColors: projectTodoLabelColorsV1(current.todo.labels ?? [], (await readLabelCatalog()).value) },
+            ...projectTodoReturnTimeV1(current.todo.settledClaim),
             ...(preview === undefined ? {} : { preview }) };
         }
         const readAcceptanceBasis = transition?.claim?.kind === 'accept' ? args.readAcceptanceBasis : undefined;
@@ -963,6 +964,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       }
       return { status: 'applied', scope: args.scope, todo: { ...await observeReadiness(todo, false),
         labelColors: projectTodoLabelColorsV1(todo.labels ?? [], (await readLabelCatalog()).value) },
+        ...projectTodoReturnTimeV1(stored.settledClaim),
         ...(preview === undefined ? {} : { preview }) };
     }
     // Only an exact committed replay is acknowledged after a CAS conflict.

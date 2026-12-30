@@ -22,6 +22,8 @@ import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageJobStory } from './job/useJobStory.js';
 import type { TriageJobRead } from './job/useTriageJob.js';
 import { TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
+import type { TaskStep } from './taskSteps.js';
+import { TaskSteps } from './taskStepsView.js';
 import type {
   TriageEditTaskPlacementV1,
   TriageTaskRelationChapterV1,
@@ -48,6 +50,7 @@ export function TriageTaskStory(
     entryRef?: TriageEntryRefV1;
     /** A Happier Task's own read (its state and the Run that last worked on it), from its exact-read `detailData`. */
     review?: InternalTaskDetailDataV1 | null;
+    steps?: readonly TaskStep[] | undefined;
     /** The positive fact that released this Task's claim (its Run ended or its Machine went offline); `null` while held. */
     claimRelease?: TriageTaskClaimReleaseReasonV1 | null;
     /** The Task's working Session, where a question of its agent would wait. */
@@ -153,6 +156,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
     )] as const]),
     ...(props.entryRef === undefined || !isInternalTaskReferenceV1(props.entryRef) ? [] : [['activity', (
       <Step title={text('plugins.triage.tasks.activity', 'Activity')}>
+        {props.steps === undefined ? null : <TaskSteps steps={props.steps} />}
         {/* Who may read and post is the Task's; View only is the edit owner's own decision. An external
             item's private comments ride its source composer's Internal switch instead. */}
         <AnchoredDiscussionThread anchor={props.entryRef} readOnly={task.edit === null}

@@ -146,6 +146,7 @@ import { projectPullRequestStatusFactsV1 } from '../../sessions/pullRequestGlanc
 import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
+import { readTaskSteps } from './taskSteps.js';
 import { TriageTaskStory } from './taskStory.js';
 import { createTriageTaskPersonTake } from './taskPersonTake.js';
 import type { TriageJobMenuItem } from './job/useJobStory.js';
@@ -1798,6 +1799,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         settleJobDeletion={settleJobDeletion}
         onApplied={completePostMutation}
         review={taskReview}
+        steps={taskReview === null ? undefined : readTaskSteps(taskReview, {
+          createdAtMs: snapshot?.createdAtMs, completedAtMs: snapshot?.completedAtMs,
+          viewerIsAuthor, viewerAccountId: context.accountScope?.accountId,
+          personName: id => task.assigneeNames?.get(id) ?? pauseNames?.get(id),
+          agentName: id => linkedSessionStates.get(id)?.state?.agent?.displayName,
+        })}
         {...(pauseContent === undefined ? {} : { pause: pauseContent })}
         agentAtWork={agentAtWork}
         claimRelease={claimRelease}

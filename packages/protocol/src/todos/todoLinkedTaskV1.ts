@@ -73,6 +73,12 @@ export function projectTodoLastReturnV1(settled: TodoItemV1['settledClaim']) {
     : { by: settled.attempt, version: settled.expectedVersion + 1 };
 }
 
+/** The exact read can date a return from its receipt, even after the Task changes again. */
+export function projectTodoReturnTimeV1(settled: TodoItemV1['settledClaim']) {
+  const returnedAtMs = settled?.returnReceipt?.todo.updatedAt;
+  return returnedAtMs === undefined ? {} : { returnedAtMs };
+}
+
 /** Completion of a return is admitted as Accept. An ordinary PR is still completed by merge. */
 export function readTodoCompletionAcceptanceV1(todo: Readonly<{
   lastReturned?: ReturnType<typeof projectTodoLastReturnV1>;

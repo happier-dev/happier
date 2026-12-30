@@ -77,6 +77,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
   ask?: ReturnType<typeof askSchema.parse>;
   /** The returned attempt's facts; the live claim is represented separately. */
   earlierResult?: InternalTaskEarlierResultV1;
+  returnedAtMs?: number;
   /** Whether the latest returned edition waits for a yes, or who gave it. */
   acceptance?: InternalTaskAcceptanceV1;
   sessionLinks?: Exclude<TriageSourceSessionLinksSliceV1, { kind: 'failed' }>;
@@ -159,7 +160,9 @@ export function readInternalTaskDetailDataV1(
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
     ...(ask === undefined ? {} : { ask }),
-    ...(earlierResult.success ? { earlierResult: earlierResult.data } : {}),
+    ...(earlierResult.success ? { earlierResult: earlierResult.data,
+      ...(typeof record.returnedAtMs === 'number' && Number.isFinite(record.returnedAtMs) ? { returnedAtMs: record.returnedAtMs } : {}),
+    } : {}),
     ...(acceptance.success ? { acceptance: acceptance.data } : {}),
     ...(sessionLinks.success && sessionLinks.data.kind === 'complete' ? { sessionLinks: sessionLinks.data } : {}),
     ...(agent === undefined ? {} : { assignedAgent: nonEmptyString(agent.sessionId) ? { sessionId: agent.sessionId } : {} }),

@@ -484,11 +484,12 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
   }
   return taskGetResult(task, result, input.localRef, children, projectInternalTaskSessionLinks(input, {
     scope: result.scope, todos: [task],
-  }), holderTask);
+  }), holderTask, result.returnedAtMs);
 }
 
 function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: TriageSourceEntryLocalRefV1,
-  children?: TaskChildren, sessionLinks?: InternalTaskDetailDataV1['sessionLinks'], holderTask?: Task): TriageGetPresentV1 {
+  children?: TaskChildren, sessionLinks?: InternalTaskDetailDataV1['sessionLinks'], holderTask?: Task,
+  returnedAtMs?: number): TriageGetPresentV1 {
   const owner = ownerOf(task, list);
   const assignee = task.owner;
   const ask = readInternalTaskAskV1(task);
@@ -520,6 +521,8 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
       ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
       ...(task.handoff === undefined ? {} : { pullRequestUrl: task.handoff.prRef.url }),
     } }),
+    // The returned result is a closed object in older App readers.
+    ...(returnedAtMs === undefined ? {} : { returnedAtMs }),
     ...(acceptance === undefined ? {} : { acceptance }),
     ...(sessionLinks === undefined ? {} : { sessionLinks }),
     ...(task.assignee === undefined || task.assignee.kind === 'person' ? {}

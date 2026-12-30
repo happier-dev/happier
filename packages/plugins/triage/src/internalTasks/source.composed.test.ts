@@ -7,12 +7,12 @@ import { TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1'
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { TriageListEntriesResultV1Schema } from '../actions/listEntriesProtocol.js';
 import { executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { applyTodoSessionLinkV1, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { applyTodoSessionLinkV1, bindTodoClaimV1, TodoItemV1StoredSchema, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { InternalTaskListInputSchema, InternalTaskListOutputSchema, InternalTaskReadInputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from './contribution.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { buildTriageTaskHandoverFactsV1 } from './handover.js';
-import { fixture } from './taskGraph.test-support.js';
+import { fixture, graphFixture } from './taskGraph.test-support.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { runTriageScanPass } from '../projection/scanPass.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, TRIAGE_LIST_NO_FILTERS_V1 } from '../projection/listWindow.js';
@@ -675,6 +675,52 @@ describe('registered internal Happier task source', () => {
       if (id !== 'tasks.internal.read' && id !== 'tasks.internal.list') throw new Error(`Unexpected Action ${id}`);
       return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
     });
+  });
+  it('reads the receipt time beside the unchanged result for a later attempt, including a shared reader', async () => {
+    const previousWorker = { sessionId: 'previous-worker', runId: 'previous-run' };
+    const nextWorker = { sessionId: 'next-worker', runId: 'next-run' };
+    const rows = new Map<string, { value: unknown; version: number }>([
+      ['todo.old', { value: { ...predecessor, id: 'old', state: 'started', attemptBinding: previousWorker }, version: 4 }],
+    ]);
+    const owner = await fixture(undefined, rows);
+    const shared = await graphFixture({ childOnly: true, access: 'view' });
+    try {
+      const row = rows.get('todo.old')!;
+      const write = await executeInternalTaskAction({ actionId: 'tasks.internal.transition', scope, claimant: previousWorker,
+        input: { taskId: 'old', expectedVersion: row.version, state: 'ready_for_review', claim: { kind: 'result', report: 'Earlier report' } },
+        port: {
+          read: async key => rows.get(key) ?? { value: null, version: -1 },
+          list: async () => [],
+          mutate: async mutations => ({ success: true, results: mutations.map(({ key, value, version }) => {
+            rows.set(key, { value, version: version + 1 });
+            return { key, version: version + 1 };
+          }) }),
+        }, requireCurrent() {}, createId: () => 'unused',
+      });
+      expect(write).toMatchObject({ status: 'applied' });
+      const stored = rows.get('todo.old')!;
+      const result = TodoItemV1StoredSchema.parse(stored.value);
+      const returnedAtMs = result.settledClaim!.returnReceipt!.todo.updatedAt;
+      const next = { value: bindTodoClaimV1(result, nextWorker, returnedAtMs + 1), version: stored.version + 1 };
+      rows.set('todo.old', next);
+      shared.rows.set('todo.old', next);
+
+      const oldResult = { by: previousWorker, version: 5, runLink: previousWorker, report: 'Earlier report' };
+      const readDetails = [
+        await owner.detail(),
+        TriageGetResultV1Schema.parse(await shared.kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef: internalTaskLocalRefV1('old', scope.accountId) })),
+      ];
+      for (const detail of readDetails) {
+        if (detail.kind !== 'present') throw new Error('Expected the admitted Task detail');
+        expect(detail.detailData).toHaveProperty('earlierResult', oldResult);
+        expect(readInternalTaskDetailDataV1(detail.detailData)).toMatchObject({
+          earlierResult: oldResult, returnedAtMs, claim: { attemptBinding: nextWorker, claimedAt: returnedAtMs + 1 },
+        });
+        expect(readInternalTaskDetailDataV1({ earlierResult: oldResult })?.earlierResult).toEqual(oldResult);
+      }
+    } finally {
+      await Promise.all([owner.kit.dispose(), shared.kit.dispose()]);
+    }
   });
   it('keeps the Responsible person in Mine while showing an earlier return beside the live worker', async () => {
     const current = { sessionId: 'live-worker', runId: 'live-run' };

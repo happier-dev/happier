@@ -1,0 +1,70 @@
+import * as React from 'react';
+import { HappierStatusDot, HappierTextLinkButton, HappierText, Row, Stack, Text, usePluginTheme, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { formatTriageDateTime } from '../triageIntlCache.js';
+import type { TaskStep } from './taskSteps.js';
+
+const STEP_DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
+const LINE = Object.freeze({ minHeight: 28, columnGap: 10 });
+const MARK_COLUMN = Object.freeze({ width: 18, alignItems: 'center' as const });
+/** More than this many lines, and only the last three stand open (lab 13-8). */
+const LINES_OPEN = 4;
+const LAST_LINES = 3;
+
+/** What happened to the Task, one quiet line each, above what people say about it. */
+export function TaskSteps({ steps }: Readonly<{ steps: readonly TaskStep[] }>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  const theme = usePluginTheme();
+  const { locale } = useSurfaceContext();
+  const [all, setAll] = React.useState(false);
+  const say = (step: TaskStep): string | null => {
+    const date = formatTriageDateTime(locale, 'day-month', STEP_DAY, step.at);
+    const you = step.who?.kind === 'you';
+    const name = step.who?.kind === 'name' ? step.who.name : undefined;
+    switch (step.kind) {
+      case 'added': return you ? text('plugins.triage.tasks.steps.youAdded', '{date}: You added it', { date })
+        : text('plugins.triage.tasks.steps.added', '{date}: Added', { date });
+      case 'asked': {
+        const to = step.to?.kind === 'name' ? step.to.name : undefined;
+        if (step.to?.kind === 'you') return name === undefined ? text('plugins.triage.tasks.steps.youWereAsked', '{date}: You were asked to take it', { date })
+          : text('plugins.triage.tasks.steps.askedYou', '{date}: {name} asked you to take it', { date, name });
+        if (to === undefined) return null;
+        if (you) return text('plugins.triage.tasks.steps.youAsked', '{date}: You asked {to} to take it', { date, to });
+        return name === undefined ? text('plugins.triage.tasks.steps.wasAsked', '{date}: {to} was asked to take it', { date, to })
+          : text('plugins.triage.tasks.steps.asked', '{date}: {name} asked {to} to take it', { date, name, to });
+      }
+      case 'taken': return you ? text('plugins.triage.tasks.steps.youTook', '{date}: You took it', { date })
+        : name === undefined ? text('plugins.triage.tasks.steps.agentTook', '{date}: An agent took it', { date })
+          : text('plugins.triage.tasks.steps.took', '{date}: {name} took it', { date, name });
+      case 'returned': return name === undefined ? text('plugins.triage.tasks.steps.agentReturned', '{date}: An agent brought it back', { date })
+        : text('plugins.triage.tasks.steps.returned', '{date}: {name} brought it back', { date, name });
+      case 'done': return text('plugins.triage.tasks.steps.done', '{date}: Done', { date });
+    }
+  };
+  const lines = steps.flatMap(step => {
+    const words = say(step);
+    return words === null ? [] : [{ words, good: step.kind === 'returned' || step.kind === 'done' }];
+  });
+  if (lines.length === 0) return null;
+  const folded = all || lines.length <= LINES_OPEN ? 0 : lines.length - LAST_LINES;
+  return (
+    <Stack gap="none" testID="triage-task-steps">
+      {folded === 0 ? null : (
+        <Row align="center" style={LINE}>
+          <HappierTextLinkButton expanded={false} Text={HappierText}
+            label={text('plugins.triage.tasks.steps.earlier', '{count} earlier', { count: folded })}
+            labelStyle={{ color: theme.colors.secondaryText, lineHeight: LINE.minHeight }}
+            hoverColor={theme.colors.text} focusColor={theme.colors.focus}
+            onPress={() => { setAll(true); }} />
+        </Row>
+      )}
+      {lines.slice(folded).map((line, index) => (
+        <Row key={folded + index} align="center" style={LINE}>
+          <Stack gap="none" style={MARK_COLUMN}>
+            <HappierStatusDot glyph="check" color={line.good ? theme.colors.success : theme.colors.secondaryText} size={16} />
+          </Stack>
+          <Stack grow><Text tone="secondary" value={line.words} /></Stack>
+        </Row>
+      ))}
+    </Stack>
+  );
+}

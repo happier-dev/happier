@@ -37,7 +37,7 @@ const LINEAR_TASK: TriageEntryRefV1 = {
 
 function placement(editable: boolean): TriageEditTaskPlacementV1 {
   return {
-    status: null,
+    lead: null,
     controls: null,
     relations: { blockedBy: null, subTasks: null },
     form: null,
@@ -85,6 +85,32 @@ it('ends a Happier Task story with its comments in the host thread, writable for
   ).toBeTruthy();
   expect(await fixture.getByRole('textbox', { name: 'Comment' })).toBeTruthy();
   expect(document.body.textContent).toContain('Activity');
+});
+
+it('places Task steps above the comments and keeps them off external issues and pull requests', async () => {
+  const steps = [{ kind: 'added', at: Date.UTC(2026, 1, 23, 12), who: { kind: 'you' } }, { kind: 'done', at: Date.UTC(2026, 2, 16, 12) }] as const;
+  const fixture = await mountStory(HAPPIER_TASK, true, { steps });
+  expect(await fixture.getByRole('group', { name: 'Comments on task-7' })).toBeTruthy();
+  const comments = document.querySelector('[aria-label="Comments on task-7"]');
+  const activity = [...document.querySelectorAll('h2, [role="heading"]')].find(node => node.textContent === 'Activity');
+  expect(activity).toBeDefined();
+  expect(comments).not.toBeNull();
+  const textBeforeComments = document.createRange();
+  textBeforeComments.setStartAfter(activity!);
+  textBeforeComments.setEndBefore(comments!);
+  expect(textBeforeComments.toString()).toBe('23 February: You added it16 March: Done');
+  await mounted.pop()!.dispose();
+
+  const pullRequest = { ...LINEAR_TASK, source: { pluginId: 'happier.github', localId: 'pull-requests' },
+    kindId: 'pull_request', entryId: '42' } as TriageEntryRefV1;
+  for (const ref of [LINEAR_TASK, pullRequest]) {
+    const external = await mountStory(ref, true, { steps });
+    expect(await external.getByRole('heading', { name: 'Notes' })).toBeTruthy();
+    expect(await external.queryByRole('heading', { name: 'Activity' })).toBeUndefined();
+    expect(await external.queryByText('23 February: You added it')).toBeUndefined();
+    expect(await external.queryByText('16 March: Done')).toBeUndefined();
+    await mounted.pop()!.dispose();
+  }
 });
 
 it('passes the Task owner’s View only through, so the thread offers no composer', async () => {
@@ -267,4 +293,18 @@ it('says calmly when a Task’s claim was released, and says nothing while it is
   mounted.splice(mounted.indexOf(released), 1);
   await mountStory(HAPPIER_TASK, true, { claimRelease: null });
   expect(document.body.textContent).not.toContain('Released');
+});
+
+it('folds the earlier of many steps behind one press', async () => {
+  const day = (date: number) => Date.UTC(2026, 1, date, 12);
+  const claude = { kind: 'name', name: 'Claude' } as const;
+  const fixture = await mountStory(HAPPIER_TASK, true, { steps: [
+    { kind: 'added', at: day(1), who: { kind: 'you' } }, { kind: 'asked', at: day(2), who: { kind: 'you' }, to: { kind: 'name', name: 'Pat' } },
+    { kind: 'taken', at: day(3), who: claude }, { kind: 'returned', at: day(4), who: claude }, { kind: 'done', at: day(5) },
+  ] });
+  expect(await fixture.queryByText('1 February: You added it')).toBeUndefined();
+  expect(await fixture.getByText('4 February: Claude brought it back')).toBeTruthy();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '2 earlier' })); });
+  expect(await fixture.getByText('1 February: You added it')).toBeTruthy();
+  expect(await fixture.getByText('2 February: You asked Pat to take it')).toBeTruthy();
 });

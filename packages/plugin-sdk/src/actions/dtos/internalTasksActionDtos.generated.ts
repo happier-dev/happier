@@ -171,6 +171,7 @@ export type InternalTasksActionResultById = {
         scope: ActionDtoShape_e1f335a6ed747447;
         todo: ActionDtoShape_bc3fdf60202a46bb;
         preview?: ActionDtoShape_1699307357bcb923;
+        returnedAtMs?: number | undefined;
     } | {
         status: 'failed';
         reason: string;
