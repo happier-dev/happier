@@ -1972,9 +1972,10 @@ it.each([
 
       await session.chooseMode('plan');
       await session.send(planRecording.input);
+      // Entering and leaving Plan each restart Codex.
       await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
         collaborationMode: { mode: 'plan', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
-      }));
+      }), { timeout: 5_000 });
       await engine.vendor.replay!(planRecording.steps[0]!.frames.filter(frame =>
         frame.method.startsWith('item/plan/') || ('item' in frame.params && frame.params.item?.type === 'plan')));
       await engine.vendor.finishTurn();
@@ -1996,7 +1997,7 @@ it.each([
         threadId: nativeThread,
         model: nativeCodexThreadModel,
         collaborationMode: { mode: 'default', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
-      }));
+      }), { timeout: 5_000 });
       if (reopen) expect(engine.vendor.prompts.at(-1)?.resumed).toBe(nativeThread);
       expect(engine.vendor.prompts.at(-1)?.readOnlyWorkspace).toBe(false);
       expect(engine.vendor.permissionRequests('thread/start')).toHaveLength(1);
