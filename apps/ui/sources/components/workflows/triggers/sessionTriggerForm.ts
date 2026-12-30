@@ -180,7 +180,7 @@ export type TriggerThenValue =
         /** Keep retained settings that the compact prompt and Agent controls do not edit. */
         sourceDefinition?: WorkflowDefinitionV1 }>
     /** One Action step with literal field values, its fields drawn from the Action's own input hints. */
-    | Readonly<{ kind: 'doAction'; actionId: string | null; input: Readonly<Record<string, unknown>> }>
+    | Readonly<{ kind: 'doAction'; actionId: string | null; input: Readonly<Record<string, unknown>>; stepId?: string }>
     | Readonly<{ kind: 'notifyMe'; message: string; title: string; channels: readonly NotificationSendTo[]; stepId?: string }>
     | Readonly<{ kind: 'runWorkflow'; ref: string | null; inputs: Readonly<Record<string, JsonValue>> }>
     /** Steps this popover does not author (several steps, an Action step): kept exactly as they are. */
@@ -453,7 +453,7 @@ export function buildTriggerTarget(then: TriggerThenValue, scope: 'session' | 'a
             const input = Object.fromEntries(Object.entries(then.input)
                 .filter(([, value]) => value !== undefined && value !== '')
                 .map(([key, value]) => [key, { kind: 'literal', value }]));
-            const definition = normalizeInline({ version: 1, blocks: [{ kind: 'action', id: 'action', actionId: then.actionId, input }] });
+            const definition = normalizeInline({ version: 1, blocks: [{ kind: 'action', id: then.stepId ?? 'action', actionId: then.actionId, input }] });
             return definition === null ? null : { kind: 'inline', definition };
         }
         case 'notifyMe': {
@@ -550,13 +550,15 @@ export function readTriggerThen(
     }
     if (only?.kind === 'action') {
         const entries = Object.entries(only.input);
-        // Only literal values are this popover's to edit; a step bound to anything else is kept.
+        // Only literal values are this popover's to edit. A step with more (another binding, a condition) is kept.
         if (entries.every(([, binding]) => binding.kind === 'literal')) {
-            return {
+            const compact: TriggerThenValue = {
                 kind: 'doAction',
+                ...(only.id === 'action' ? {} : { stepId: only.id }),
                 actionId: only.actionId,
                 input: Object.fromEntries(entries.map(([key, binding]) => [key, binding.kind === 'literal' ? binding.value : undefined])),
             };
+            if (sameStrictJsonValue(buildTriggerTarget(compact, 'account'), target)) return compact;
         }
     }
     return { kind: 'kept', target, inputs };

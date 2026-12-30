@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { TriggerTargetV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetSchemaV1';
 import { AutomationTriggerDefinitionBindingV1Schema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationActionTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -582,6 +583,21 @@ describe('session trigger form', () => {
         expect(target.definition.blocks[0]?.kind === 'action' ? Object.keys(target.definition.blocks[0].input) : null).toEqual(['message']);
         expect(readTriggerThen(target)).toEqual({ kind: 'doAction', actionId: 'session.message.send', input: { message: 'Status?' } });
         expect(buildTriggerTarget({ kind: 'doAction', actionId: null, input: {} })).toBeNull();
+    });
+
+    it.each(['account', 'session'] as const)('keeps a Do Action condition when only the rest of a %s trigger is edited', scope => {
+        const plain = buildTriggerTarget({ kind: 'doAction', actionId: 'session.message.send', input: { message: 'Status?' } }, scope);
+        if (plain?.kind !== 'inline') throw new Error('expected an inline target');
+        const withStep = (extra: object) => TriggerTargetV1Schema.parse({ ...plain, definition: { ...plain.definition,
+            blocks: plain.definition.blocks.map(block => ({ ...block, ...extra })) } });
+        const conditional = withStep({ onlyWhen: { kind: 'compare', left: { kind: 'literal', value: 'a' }, operator: 'eq',
+            right: { kind: 'literal', value: 'b' } } });
+        expect(conditional).toMatchObject({ definition: { blocks: [{ onlyWhen: expect.anything() }] } });
+        expect(buildTriggerTarget(readTriggerThen(conditional), scope)).toEqual(conditional);
+
+        const named = withStep({ id: 'ask-status' });
+        expect(readTriggerThen(named)).toMatchObject({ kind: 'doAction', input: { message: 'Status?' } });
+        expect(buildTriggerTarget(readTriggerThen(named), scope)).toEqual(named);
     });
 
     it('sends an Account prompt where Runs in says: a new session, a chosen session, or a background run', () => {
