@@ -1,7 +1,7 @@
 import { TeamInvitationPostAuthContinuationV1Schema } from "@happier-dev/protocol/teams/invitation";
 import { readTeamInvitationPostAuthContinuationInTx } from "@/app/teams/invitations/postAuthContinuation";
 import { createApiServer } from "../../apiServer";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { createHash } from "node:crypto";
 import type { InjectOptions } from "fastify";
@@ -59,31 +59,21 @@ describe("authRoutes (mTLS) (integration)", () => {
     let harness: LightSqliteHarness;
     let captureSqliteStatement: ((sql: string) => void) | undefined;
 
-    beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+    beforeEach(async () => {
+        const testHarness = await createLightSqliteHarness({
             tempDirPrefix: "happier-auth-mtls-",
             initAuth: true,
             onSqliteStatementAttempt: sql => captureSqliteStatement?.(sql),
         });
+        harness = testHarness;
+        return async () => {
+            try {
+                await closeTrackedApps();
+            } finally {
+                await testHarness.close();
+            }
+        };
     }, 120_000);
-    afterEach(async () => {
-        await closeTrackedApps();
-        await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS mtls_invitation_mint_failure');
-        harness.resetEnv();
-        vi.unstubAllGlobals();
-        await db.teamInvitation.deleteMany().catch(() => {});
-        await db.teamMembership.deleteMany().catch(() => {});
-        await db.team.deleteMany().catch(() => {});
-        await db.repeatKey.deleteMany().catch(() => {});
-        await db.homeGovernancePolicy.deleteMany().catch(() => {});
-        await db.homeSettings.deleteMany();
-        await db.accountIdentity.deleteMany().catch(() => {});
-        await db.account.deleteMany().catch(() => {});
-    });
-
-    afterAll(async () => {
-        await harness.close();
-    });
 
     function useDeploymentCertificateMapping(mode: "keyless" | "keyed") {
         harness.resetEnv({
@@ -1673,7 +1663,7 @@ describe("authRoutes (mTLS) (integration)", () => {
 
         const account = await db.account.create({
             data: {
-                publicKey: "pk-mtls-e2ee",
+                publicKey: crypto.randomUUID(),
                 encryptionMode: "e2ee",
             },
             select: { id: true },
