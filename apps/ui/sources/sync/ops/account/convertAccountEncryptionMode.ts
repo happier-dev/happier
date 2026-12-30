@@ -26,6 +26,8 @@ import { getMachineDisplayName, readMachineName } from '@/utils/sessions/machine
 import { HappyError } from '@/utils/errors/errors';
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { derivePasswordAuthenticationKey } from '@/auth/password/preparePasswordCredential';
+import { resolveHomePasswordUnlockAddress, withPasswordRecoveryEnvelope } from '@/auth/password/recoverPasswordEnvelopeSecret';
+import { createEmailPasswordDraft, describeEmailPasswordFailure, resolveEmailPasswordProblemMessage, validateEmailPasswordDraft } from '@/components/account/auth/emailPassword/emailPasswordFormModel';
 import { holdsAccountE2eeMaterial, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -89,6 +91,7 @@ import { encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJ
 import type { ServerFetch } from '@/sync/http/client';
 import { presentAccountRecoveryKeyEntry } from '@/components/settings/account/presentAccountRecoveryKeyEntry';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
+import { readHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { persistAccountE2eeMaterialCustody } from './accountE2eeMaterialCustody';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -612,7 +615,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             }
         }
         requireCurrentScope();
-        const transitionPassword = accountSecurity.password.status === 'enrolled'
+        const requireRecoveryKeyProof = async ({ secret, locator }: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>) => {
+            // Tagged keys provide their proof through the password mutation challenge.
+            if (!locator) (await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: secret })).seed.fill(0);
+        };
+        let transitionPassword = accountSecurity.password.status === 'enrolled' && (nextMode === 'e2ee' || accountSecurity.nativeEmail)
             ? await Modal.prompt(
                 t('settingsAccount.nativePassword.currentPassword'),
                 t('settingsAccount.nativePassword.currentPasswordForEncryptionChange'),
@@ -620,6 +627,55 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             )
             : null;
         requireCurrentScope();
+        if (nextMode === 'plain' && accountSecurity.password.status === 'enrolled') {
+            const email = accountSecurity.nativeEmail;
+            if (email && transitionPassword === null) return null;
+            if (email && transitionPassword !== null) {
+                const runtimeOrigin = readHttpConditionalTransportScope(homeRequest)?.runtimeOrigin;
+                if (!runtimeOrigin) throw new Error('Account Settings request has no Home transport');
+                const unlockAddress = resolveHomePasswordUnlockAddress({ ...target, runtimeOrigin });
+                try {
+                    await withPasswordRecoveryEnvelope({
+                        email, password: transitionPassword, request: homeRequest, signal: migrationScope.signal,
+                        readAddress: () => unlockAddress,
+                    }, async ({ accountId: unlockedAccountId, secret, locator }) => {
+                        if (unlockedAccountId !== accountId) throw accountEncryptionRestoreRequired();
+                        await requireRecoveryKeyProof({ secret, locator });
+                        requireCurrentScope();
+                        temporaryRecoverySecret = secret.slice();
+                        recoveryLocator = locator;
+                    });
+                } catch (error) {
+                    requireCurrentScope();
+                    if (error instanceof HappyError && error.status === 403 && error.code === 'method_not_available') {
+                        transitionPassword = null;
+                    } else if ((error instanceof HappyError && error.code === 'authentication_failed')
+                        || (error instanceof Error && error.message === 'password_authentication_failed')) {
+                        throw new HappyError(resolveEmailPasswordProblemMessage(describeEmailPasswordFailure(error)), false, {
+                            code: 'authentication_failed', kind: 'auth', cause: error,
+                            status: error instanceof HappyError ? error.status : undefined,
+                        });
+                    } else {
+                        throw error;
+                    }
+                }
+            }
+            if (transitionPassword === null) {
+                // This Home cannot unlock by password. A confirmed replacement still needs the Account key.
+                const unavailable = t('settingsAccount.nativePassword.unavailable');
+                const password = await Modal.prompt(t('settingsAccount.nativePassword.newPassword'), unavailable, { inputType: 'secure-text' });
+                requireCurrentScope();
+                if (password === null) return null;
+                const confirmPassword = await Modal.prompt(t('settingsAccount.nativePassword.confirmPassword'), unavailable, { inputType: 'secure-text' });
+                requireCurrentScope();
+                if (confirmPassword === null) return null;
+                const validation = validateEmailPasswordDraft({ purpose: 'change', draft: { ...createEmailPasswordDraft(), password, confirmPassword } });
+                if (!validation.ok) {
+                    throw new HappyError(resolveEmailPasswordProblemMessage(validation.problem), false, { code: 'password_not_accepted' });
+                }
+                transitionPassword = validation.password;
+            }
+        }
         if (accountSecurity.password.status === 'enrolled' && transitionPassword === null) return null;
         let nativeAuthKey: string | undefined;
         if (nextMode === 'e2ee' && transitionPassword !== null) {
@@ -657,10 +713,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 }
                 const entered = await enterRecoveryKey();
                 if (!entered) return null;
-                if (!entered.locator) {
-                    // A wrong key is refused here, before the password work starts.
-                    (await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: entered.secret })).seed.fill(0);
-                }
+                await requireRecoveryKeyProof(entered);
             }
             if (temporaryRecoverySecret?.length !== 32) throw accountEncryptionRestoreRequired();
             requireCurrentScope();

@@ -1477,7 +1477,7 @@ it('re-enables E2EE after recovery entry on a QR-linked data-key device', async 
     }, 'linked-device', undefined, secret);
 });
 
-it('cancels and changes encryption mode with a password on a linked device after recovery key replacement', async () => {
+it('changes encryption mode with a password on a linked device after recovery key replacement', async () => {
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
     try {
         await withCurrentAccount(async (fixture, backup) => {
@@ -1494,13 +1494,7 @@ it('cancels and changes encryption mode with a password on a linked device after
                         }
                         return stored;
                     };
-                    const recoveryOpened = vi.fn();
-                    await toggle(false, { closeRecovery: recoveryOpened });
-                    expect(recoveryOpened).toHaveBeenCalledOnce();
-                    expect(alert).not.toHaveBeenCalled();
-                    expect(migrations).toEqual([]);
-
-                    await toggle(false, enterRecovery);
+                    await toggle(false);
                     expect(migrations).toEqual([200]);
                     expect(await fetchAccountEncryptionCurrentness(await readStoredSignIn(), { request: fixture.request }))
                         .toMatchObject({ mode: 'plain' });
@@ -1513,7 +1507,7 @@ it('cancels and changes encryption mode with a password on a linked device after
                             action: { pluginId: 'example.automations', localId: 'retained-action' } } },
                     }, { request: fixture.request, serverId: fixture.scope.serverId });
 
-                    recoveryOpened.mockClear();
+                    const recoveryOpened = vi.fn();
                     await toggle(true, { closeRecovery: recoveryOpened });
                     expect(recoveryOpened).toHaveBeenCalledOnce();
                     expect(alert).not.toHaveBeenCalled();
@@ -1532,19 +1526,47 @@ it('cancels and changes encryption mode with a password on a linked device after
     } finally { prompt.mockRestore(); }
 });
 
-it('refuses a wrong recovery key before turning encryption off with a password on a linked device', async () => {
+it.each(['sign-in disabled', 'no native email'] as const)('uses a confirmed password and the recovery key when password unlock is unavailable: %s', async reason => {
     const secret = nacl.randomBytes(32);
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
     try {
         await withCurrentAccount(async fixture => {
-            await enrollPassword({ ...fixture, credentials: { token: fixture.credentials.token, secret: encodeBase64(secret, 'base64url') } });
+            const email = await enrollPassword({ ...fixture, credentials: { token: fixture.credentials.token, secret: encodeBase64(secret, 'base64url') } });
+            if (reason === 'sign-in disabled') {
+                database.resetEnv({ HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: 'false' });
+            } else {
+                // An enrolled credential can outlive its sign-in address.
+                await db.accountIdentity.delete({ where: { accountId_provider: { accountId: fixture.scope.accountId, provider: 'email' } } });
+            }
             await withEncryptionSettings(fixture, async (toggle, alert) => {
+                prompt.mockImplementation(async title => title === t('settingsAccount.nativePassword.confirmPassword')
+                    ? 'correct horse battery stapel' : accountPassword);
+                await toggle(false, { enterRecovery: secret });
+                expect(migrations).toEqual([]);
+                expect(alert).toHaveBeenCalledWith(expect.anything(), t('settingsAccount.nativePassword.passwordMismatch'));
+
+                prompt.mockResolvedValue(accountPassword);
                 await toggle(false, { enterRecovery: nacl.randomBytes(32) });
                 expect(migrations).toEqual([]);
                 expect(alert).toHaveBeenCalledWith(expect.anything(), 'The existing Account key must be restored before changing encryption mode');
+
+                await toggle(false, { enterRecovery: secret });
+                expect(migrations).toEqual([200]);
+                const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: fixture.scope.serverId });
+                if (!downgraded) throw new Error('Conversion did not retain the device credential');
+                await expect(fetchAccountEncryptionCurrentness(downgraded, { request: fixture.request })).resolves.toMatchObject({ mode: 'plain' });
             });
+            if (reason === 'sign-in disabled') {
+                expect(homeRequests).toContain('POST /v1/auth/email/prelogin 403');
+                database.resetEnv();
+                const signedIn = await loginEmailPassword({ email, password: accountPassword, target: { endpointUrl: homeUrl,
+                    canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: fixture.scope.serverId, serverIdentityId: homeId } });
+                expect(await serverAuth.verifyToken(signedIn.token)).toMatchObject({ userId: fixture.scope.accountId });
+            } else {
+                expect(homeRequests.some(line => line.includes('/v1/auth/email/prelogin'))).toBe(false);
+            }
         }, 'linked-device', undefined, secret);
-    } finally { prompt.mockRestore(); }
+    } finally { prompt.mockRestore(); database.resetEnv(); }
 });
 
 it.each(['token only', 'data key without a content root'] as const)('offers Restore before prompting on a %s sign-in', async signIn => {
@@ -3936,6 +3958,41 @@ it.each([
                 canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } });
             expect(await serverAuth.verifyToken(signedIn.token)).toMatchObject({ userId: scope.accountId });
         }, signIn);
+    } finally { prompt.mockRestore(); database.resetEnv(); }
+});
+
+it.each(['recovery', 'rotated-linked-device'] as const)('checks the current password before turning encryption off: %s', async signIn => {
+    database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: homeUrl });
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue('correct horse battery stapel');
+    let email: string;
+    const enroll = async (fixture: CurrentAccount) => {
+        email = await enrollPassword(fixture);
+        return { email, password: accountPassword };
+    };
+    try {
+        await withCurrentAccount(async fixture => {
+            const { scope, request, credentials } = fixture;
+            if (signIn === 'recovery') await enroll(fixture);
+            const signInWithPassword = () => loginEmailPassword({ email, password: accountPassword, target: { endpointUrl: homeUrl,
+                canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                const recoveryOpened = vi.fn();
+                await toggle(false, { closeRecovery: recoveryOpened });
+                expect(migrations).toEqual([]);
+                expect(alert).toHaveBeenCalledWith(expect.anything(), t('settingsAccount.nativePassword.signInFailed'));
+                await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
+                expect(await serverAuth.verifyToken((await signInWithPassword()).token)).toMatchObject({ userId: scope.accountId });
+
+                prompt.mockResolvedValue(accountPassword);
+                await toggle(false, { closeRecovery: recoveryOpened });
+                expect(recoveryOpened).not.toHaveBeenCalled();
+                expect(migrations).toEqual([200]);
+            });
+            const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+            if (!downgraded) throw new Error('Conversion did not retain the device credential');
+            await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
+            expect(await serverAuth.verifyToken((await signInWithPassword()).token)).toMatchObject({ userId: scope.accountId });
+        }, signIn, enroll);
     } finally { prompt.mockRestore(); database.resetEnv(); }
 });
 
