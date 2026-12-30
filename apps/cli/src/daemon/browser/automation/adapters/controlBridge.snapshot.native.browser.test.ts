@@ -299,9 +299,12 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                         effects
                     ]`);
                     const resetFocus = () => evaluatePage('anchor.focus(); effects.length = 0');
-                    for (const kind of ['id', 'data-testid']) {
+                    for (const [kind, sameStart] of [['id', false], ['data-testid', false], ['id', true]] as const) {
                         await evaluatePage(`(() => {
                             production.after(staging);
+                            if (${sameStart}) for (const row of [production, staging]) {
+                                row.cells[0].outerHTML = '<td>Healthy</td><td>' + row.cells[0].textContent + '</td>';
+                            }
                             production.querySelector('input').value = '1';
                             staging.querySelector('input').value = '3';
                             const markSlots = () => [...document.querySelectorAll('tr input')].forEach((input, slot) => {
@@ -312,7 +315,8 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                             markSlots();
                             window.sortDeployments = () => { staging.after(production); markSlots(); };
                         })()`);
-                        const observed = (await readElements()).find(element => element.name === 'Replicas' && element.context === 'Staging')!;
+                        const observed = (await readElements()).find(element => element.name === 'Replicas'
+                            && element.context === (sameStart ? 'Healthy Staging' : 'Staging'))!;
                         await evaluatePage('sortDeployments()');
                         await resetFocus();
                         expect.soft(await run('setValue', observed.selector, '2'), `${target.viewId} ${kind}`).toMatchObject({ ok: true });
@@ -321,6 +325,8 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     }
                     await evaluatePage(`production.after(staging);
                         for (const [row, value] of [[production, '1'], [staging, '3']]) {
+                            row.deleteCell(0);
+                            row.cells[0].outerHTML = '<th scope="row">' + row.cells[0].textContent + '</th>';
                             const input = row.querySelector('input');
                             input.removeAttribute('id');
                             input.removeAttribute('data-testid');
