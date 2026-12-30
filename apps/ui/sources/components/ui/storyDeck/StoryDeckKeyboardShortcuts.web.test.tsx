@@ -144,6 +144,26 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         act(() => { tree?.unmount(); });
     });
 
+    it('presses a host answer once by its own letter, and types that letter in a field', async () => {
+        const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
+        const fix = vi.fn();
+        const onAdvance = vi.fn();
+        const fakeWindow = installFakeWindow();
+
+        let tree: renderer.ReactTestRenderer | null = null;
+        act(() => { tree = renderer.create(<StoryDeckKeyboardShortcuts onAdvance={onAdvance} keys={{ f: fix }} />); });
+
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'f', target: { tagName: 'INPUT' } }));
+        expect(fix).not.toHaveBeenCalled();
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'f' }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'f', repeat: true }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'x' }));
+        expect(fix).toHaveBeenCalledTimes(1);
+        expect(onAdvance).not.toHaveBeenCalled();
+
+        act(() => { tree?.unmount(); });
+    });
+
     it('does not advance while text composition owns the key event', async () => {
         const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
         const onAdvance = vi.fn();

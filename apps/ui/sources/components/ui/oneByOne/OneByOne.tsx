@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { resolveStepTransitionDirection, StepTransitionFrame } from '@/components/ui/motion/StepTransitionFrame';
 import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckKeyboardShortcuts';
 import { Text } from '@/components/ui/text/Text';
 
@@ -19,22 +20,28 @@ export function OneByOneArrivals({ line, action, onAdd }: Arrivals) {
 
 /**
  * Going through several things one at a time: the one thing, and an offer for what came meanwhile, so nothing joins the
- * walk by itself. Right or Enter goes on and Left goes back; a field being typed in keeps its keys. How far, Previous,
- * Skip and Next belong to the host's own head and foot.
+ * walk by itself. Right or Enter goes on, Left goes back and a host's own answers have their letters; a field being typed
+ * in keeps its keys. How far, Previous, Skip, Next and the answers belong to the host's own head and foot.
  */
 export function OneByOne(props: React.PropsWithChildren<Readonly<{
     /** The thing shown; a new one starts at its own top. */
     itemKey: string;
+    /** Where the thing stands among them: going on enters from the right, going back from the left. */
+    position: number;
     onNext: () => void;
     onPrevious?: () => void;
+    /** The host's own answers by letter (web), `{ f: fix, d: later }`; the host draws each letter on its button with `KeyHint`. */
+    keys?: Readonly<Record<string, () => void>>;
     arrived?: Arrivals;
 }>>) {
-    const { arrived } = props;
+    const { arrived, itemKey, position } = props;
+    const [shown, setShown] = React.useState({ itemKey, position, direction: resolveStepTransitionDirection({ previousIndex: null, nextIndex: position }) });
+    if (shown.itemKey !== itemKey) setShown({ itemKey, position, direction: resolveStepTransitionDirection({ previousIndex: shown.position, nextIndex: position }) });
     return (
         <View style={styles.walk}>
-            <StoryDeckKeyboardShortcuts onAdvance={props.onNext} onBack={props.onPrevious} allowNavigationRepeat={false} />
+            <StoryDeckKeyboardShortcuts onAdvance={props.onNext} onBack={props.onPrevious} allowNavigationRepeat={false} keys={props.keys} />
             {arrived ? <OneByOneArrivals {...arrived} /> : null}
-            <React.Fragment key={props.itemKey}>{props.children}</React.Fragment>
+            <StepTransitionFrame transitionKey={itemKey} direction={shown.direction}>{props.children}</StepTransitionFrame>
         </View>
     );
 }

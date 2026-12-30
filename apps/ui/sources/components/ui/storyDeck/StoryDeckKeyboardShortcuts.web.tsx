@@ -10,6 +10,8 @@ export type StoryDeckKeyboardShortcutsProps = Readonly<{
     onBack?: () => void;
     onDismiss?: () => void;
     allowNavigationRepeat?: boolean;
+    /** What a host's own letters do (`{ f: fix }`), once per press. Shift stays free: `F` is another key. */
+    keys?: Readonly<Record<string, () => void>>;
 }>;
 
 /**
@@ -17,6 +19,7 @@ export type StoryDeckKeyboardShortcutsProps = Readonly<{
  *   - Right / Enter -> advance (Enter on a focused control presses that control instead)
  *   - Left          -> back
  *   - Escape        -> dismiss
+ *   - a host's own letters -> its `keys`
  *
  * A deck under another dialog, or on a page that is not in front, leaves the keys alone.
  */
@@ -52,8 +55,12 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
                         props.onDismiss();
                     }
                     return;
-                default:
-                    return;
+                default: {
+                    const press = props.keys && Object.hasOwn(props.keys, event.key) ? props.keys[event.key] : undefined;
+                    if (!press) return;
+                    event.preventDefault();
+                    if (!event.repeat) press();
+                }
             }
         };
 
@@ -61,7 +68,7 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
         return () => {
             w.removeEventListener('keydown', handler);
         };
-    }, [props.onAdvance, props.onBack, props.onDismiss, props.allowNavigationRepeat, surface]);
+    }, [props.onAdvance, props.onBack, props.onDismiss, props.allowNavigationRepeat, props.keys, surface]);
 
     return null;
 }

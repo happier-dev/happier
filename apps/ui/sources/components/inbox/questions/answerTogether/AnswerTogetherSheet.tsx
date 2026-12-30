@@ -100,7 +100,7 @@ export function AnswerTogetherSheet(props: SheetProps) {
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             {view === 'one' && entry ? (
-                <OneByOne itemKey={entry.key} onNext={answered || settled(entry) ? goOn : noop} onPrevious={previous} arrived={arrived}>
+                <OneByOne itemKey={entry.key} position={at} onNext={answered || settled(entry) ? goOn : noop} onPrevious={previous} arrived={arrived}>
                     <View style={styles.question}>
                         <View style={styles.head}>
                             <Pressable testID="answer-together.asker" accessibilityRole="link" accessibilityLabel={t('answerTogether.openAsker', { name: entry.member.sessionTitle })}
