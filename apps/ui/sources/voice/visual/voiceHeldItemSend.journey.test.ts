@@ -517,7 +517,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
-        scope, serverId, otherServerId, otherTitle, share, started, received, receivedByHome, spoken, told, waiting,
+        scope, serverId, otherServerId, otherTitle, otherIdentityId, otherAccountId, share, started, received, receivedByHome, spoken, told, waiting,
         clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
         replyEnds: () => finishVoiceVisualTurn(ledger, turn),
         /** How the request ended, as the model hears it: once. */
@@ -617,9 +617,19 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
-    it('sends the reviewed recording to the stopped Session on its own Machine after an interrupted upload is retried', async () => {
+    it.each([
+        { kind: 'recording', destination: 'a stopped Session' },
+        { kind: 'recording', destination: 'another Home with the same Session ID' },
+        { kind: 'picture', destination: 'another Home with the same Session ID' },
+    ] as const)('sends the reviewed $kind to $destination after an interrupted upload is retried', async ({ kind, destination }) => {
         await held.end();
-        held = await startCall({ targetSleeps: true, unnamed: false });
+        const targetSleeps = destination === 'a stopped Session';
+        held = await startCall({ targetSleeps, unnamed: false, secondHome: !targetSleeps });
+        const destinationServerId = targetSleeps ? held.serverId : held.otherServerId!;
+        const destinationScope = {
+            serverId: resolveServerProfileScopeIdForIdentifier(destinationServerId),
+            accountId: targetSleeps ? held.scope.accountId : held.otherAccountId,
+        };
         const { registerSessionHandlers } = await import('../../../../cli/src/rpc/handlers/registerSessionHandlers');
         const { sessionAttachmentsUploadFile } = await vi.importActual<typeof import('@/sync/domains/transfers/ops/uploadSessionAttachment')>(
             '@/sync/domains/transfers/ops/uploadSessionAttachment',
@@ -629,9 +639,9 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const receiver = registerSessionHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, directory, {
             sessionId: TARGET,
             readSessionAttachmentNativeRuntime: () => ({ requester: {
-                sessionId: TARGET, homeServerIdentityId: 'srv_voice_held',
+                sessionId: TARGET, homeServerIdentityId: targetSleeps ? 'srv_voice_held' : held.otherIdentityId,
                 identity: { kind: 'isolated', separationRequired: true, requester: {
-                    serverId: held.serverId, accountId: held.scope.accountId, machineId: TARGET_MACHINE, installationId: 'target-installation',
+                    serverId: destinationServerId, accountId: destinationScope.accountId, machineId: TARGET_MACHINE, installationId: 'target-installation',
                 } },
             } }),
         });
@@ -639,14 +649,33 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             try { await receiver.dispose(); }
             finally { await rm(directory, { recursive: true, force: true }); }
         });
-        const recordingId = await held.record();
-        const card = await asks({ kind: 'recording', recordingId });
-        expect(await held.record()).not.toBe(recordingId);
+        const recordingId = kind === 'recording' ? await held.record() : undefined;
+        if (kind === 'picture') {
+            installImageAnnotationCanvasBoundary();
+            expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+                .toMatchObject({ ok: true, result: { status: 'captured' } });
+        }
+        const requestedFile = kind === 'recording'
+            ? { bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' }
+            : { bytes: new Uint8Array([9, 8, 7]), name: 'Picture.png', mimeType: 'image/png' };
+        async function askForSend() {
+            const answer = await held.call('sendSessionMessage', {
+                sessionTitle: targetSleeps ? TARGET_TITLE : held.otherTitle,
+                message: 'What is this?',
+                reply: 'wait',
+                heldItem: kind === 'recording' ? { kind, recordingId } : { kind },
+            });
+            expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, kind: 'approval_request_created', voiceApprovalGuidance: 'tap_required' });
+            if (!targetSleeps) expect(home.artifacts(held.serverId).list()).toEqual([]);
+            return held.card(destinationServerId);
+        }
+        const card = await askForSend();
+        if (recordingId) expect(await held.record()).not.toBe(recordingId);
         let interrupted = false;
         const finalized: unknown[] = [];
         const transfers: Array<Awaited<ReturnType<typeof sessionAttachmentsUploadFile>>> = [];
         upload.mockImplementation(async (request: Parameters<typeof sessionAttachmentsUploadFile>[0]) => {
-            if (!held.started.includes(TARGET)) throw new Error('The receiving Session has not started');
+            if (targetSleeps && !held.started.includes(TARGET)) throw new Error('The receiving Session has not started');
             const result = await sessionAttachmentsUploadFile({ ...request, transferContext: {
                 kind: 'sessionBound', sessionId: request.sessionId,
                 async call<T>(method: string, payload: unknown): Promise<T> {
@@ -666,6 +695,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             return result;
         });
 
+        expect(upload).not.toHaveBeenCalled();
         await card.approve();
         await held.ending();
         expect(upload).toHaveBeenCalledTimes(1);
@@ -675,20 +705,30 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(held.received).toEqual([]);
 
         await held.personSpeaks();
-        const retry = await asks({ kind: 'recording', recordingId });
+        const retry = await askForSend();
+        expect(retry.artifactId).not.toBe(card.artifactId);
         await retry.approve();
         await vi.waitFor(() => expect(held.told).toHaveLength(2));
         expect(held.told[1]?.text).toContain('It is the Save button.');
-        expect(upload.mock.calls.map(([request]) => ({ target: request.sessionTarget, bytes: request.file.bytes })))
-            .toEqual(Array.from({ length: 2 }, () => ({ target: { ...held.scope, sessionId: TARGET }, bytes: held.clip })));
+        expect(upload).toHaveBeenCalledTimes(2);
+        for (const [request] of upload.mock.calls) {
+            expect(request).toMatchObject({
+                sessionTarget: { ...destinationScope, sessionId: TARGET },
+                file: { kind: 'memory', ...requestedFile },
+            });
+        }
+        expect(held.receivedByHome).toEqual([destinationServerId]);
         expect(held.received).toHaveLength(1);
-        expect(held.received[0]).toMatchObject({ sessionId: TARGET, structuredInput: { v: 1, sessionAttachments: [expect.anything()] } });
+        expect(held.received[0]).toMatchObject({
+            sessionId: TARGET, message: 'What is this?', reply: 'wait',
+            structuredInput: { v: 1, sessionAttachments: [expect.anything()] },
+        });
         const handle = SessionAttachmentHandleV1Schema.parse(held.received[0]?.structuredInput.sessionAttachments[0]);
         expect(finalized).toEqual([expect.objectContaining({ success: true, attachmentHandle: handle })]);
         const issued = receiver.resolveSessionAttachment(handle);
         expect(issued).not.toBeNull();
-        expect(await readFile(issued!.filePath)).toEqual(Buffer.from(held.clip));
-        expect(held.started).toEqual([TARGET]);
+        expect(await readFile(issued!.filePath)).toEqual(Buffer.from(requestedFile.bytes));
+        expect(held.started).toEqual(targetSleeps ? [TARGET] : []);
     });
 
     it('starts a sleeping Session before it hands over the recording', async () => {
@@ -751,25 +791,6 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         await card.approve();
         expect((await held.ending()).text).toContain('It is the Save button.');
         expectOneMessage({ kind: 'memory', bytes: new Uint8Array([9, 8, 7]), name: 'Picture.png', mimeType: 'image/png' });
-    });
-
-    it('sends a requested picture from the calling Home to the named Session on another Home with the same Session ID', async () => {
-        await held.end();
-        held = await startCall({ unnamed: false, secondHome: true });
-        installImageAnnotationCanvasBoundary();
-        expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
-            .toMatchObject({ ok: true, result: { status: 'captured' } });
-
-        const input = { sessionTitle: held.otherTitle, message: 'What is this?', reply: 'wait', heldItem: { kind: 'picture' } };
-        const asked = await held.call('sendSessionMessage', input);
-        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, kind: 'approval_request_created' });
-        const card = await held.card(held.otherServerId);
-        expect(home.artifacts(held.serverId).list()).toEqual([]);
-        expect(upload).not.toHaveBeenCalled();
-        await card.approve();
-        expect((await held.ending()).text).toContain('It is the Save button.');
-        expectOneMessage({ kind: 'memory', bytes: new Uint8Array([9, 8, 7]), name: 'Picture.png', mimeType: 'image/png' });
-        expect(held.receivedByHome).toEqual([held.otherServerId]);
     });
 
     it.each(['text', 'picture'] as const)('keeps equal %s sends to the same Session ID on two Homes independently reviewable', async kind => {
