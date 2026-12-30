@@ -117,6 +117,7 @@ vi.mock('@/agents/catalog/catalog', () => ({
 }));
 
 // Load the real owner after boundary setup so cold module evaluation is outside a test and its act lifetime.
+const { changedPlanAnswer } = await import('@/components/sessions/plans/offeredPlanAnswer');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
 
 let settings: Partial<Settings> = {};
@@ -307,7 +308,8 @@ describe('ToolTimelineRow (tap action)', () => {
 
     // Seen live 12-30: after a reload the stored answer names no person, and a changed plan read "Permission denied" in red.
     it.each([
-        { name: 'a changed plan', result: JSON.stringify({ plan: 'Check tablets too' }), native: true, shown: 'session.planOutput.changed' },
+        { name: 'a changed plan', result: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too' }), native: true, shown: 'session.planOutput.changed' },
+        { name: 'a plan changed earlier', result: JSON.stringify({ plan: 'Check tablets too' }), native: true, shown: 'session.planOutput.changed' },
         { name: 'a declined plan', result: 'Permission denied', native: true, shown: 'approvals.status.rejected' },
         { name: 'a declined plan without offered choices', result: 'Permission denied', native: false, shown: 'approvals.status.rejected' },
     ])('says what the person answered to $name after a reload', async ({ result, native, shown }) => {

@@ -30,6 +30,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { ExitPlanToolView } = await import('./ExitPlanToolView');
 const { renderToolPermissionFooter } = await import('@/components/tools/shell/permissions/renderToolPermissionFooter');
+const { changedPlanAnswer } = await import('@/components/sessions/plans/offeredPlanAnswer');
 const { PermissionPromptCard } = await import('@/components/tools/shell/permissions/PermissionPromptCard');
 // The card loads its body on demand; load it here so the first render already draws the plan.
 await import('@/components/tools/shell/views/ToolInlineBody');
@@ -221,7 +222,10 @@ it('submits the edited detail and the full plan for the original request', async
         turnId: 'original-turn',
         requestCreatedAt: 1,
     }));
-    expect(JSON.parse(respondToPermission.mock.calls[0]?.[0].reason ?? '{}')).toEqual({
+    const answer = respondToPermission.mock.calls[0]?.[0].reason ?? '';
+    // A real Claude took the bare fields for a failed call and never offered the changed plan.
+    expect(answer.slice(0, answer.indexOf('{'))).toContain('ExitPlanMode');
+    expect(JSON.parse(answer.slice(answer.indexOf('{')))).toEqual({
         plan: 'Prepare the project, then verify the result.',
         tasks: [graph[0], { ...graph[1], details: 'Run the focused check' }],
         milestones,
@@ -336,7 +340,8 @@ it.each([
 });
 
 it.each([
-    { name: 'nothing more for a changed plan', feedback: JSON.stringify({ plan: 'Check tablets too', tasks }), shown: [] },
+    { name: 'nothing more for a changed plan', feedback: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too', tasks }), shown: [] },
+    { name: 'nothing more for an earlier changed plan', feedback: JSON.stringify({ plan: 'Check tablets too', tasks }), shown: [] },
     { name: 'a note in plain words', feedback: 'Use a smaller change', shown: ['Use a smaller change'] },
 ])('shows $name below the answered call', async ({ feedback, shown }) => {
     const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', permission: { id: 'native-plan-request', status: 'denied',

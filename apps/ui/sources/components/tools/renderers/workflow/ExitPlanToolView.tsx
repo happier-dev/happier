@@ -23,6 +23,7 @@ import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissi
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
 import { readExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { changedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { canSavePlanTasks } from '@/components/sessions/plans/planTaskSaveState';
@@ -360,7 +361,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         const nextChecks = next.checks.map(check => ({
             ...originalChecks.get(check.id), name: check.name, measure: check.measure,
         }));
-        return sendRevision(JSON.stringify({
+        return sendRevision(changedPlanAnswer(tool.name, {
             ...original,
             plan: next.text,
             ...(tasks || nextTasks.length ? { tasks: nextTasks } : {}),

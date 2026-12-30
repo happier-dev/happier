@@ -5,9 +5,22 @@ import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatus
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { t } from '@/text';
 
-/** Whether an answer is the person's changed plan, which goes to the Agent as the plan's own fields. */
+const CHANGED_PLAN_OPENING = 'The person changed your plan.';
+
+/**
+ * What the Agent reads when the person changed its plan: the plan's own fields after plain words. Providers mark every
+ * answer but Start as an error, and a real Claude then repeated the change in the chat and never offered the plan again.
+ */
+export function changedPlanAnswer(toolName: string, plan: Readonly<Record<string, unknown>>): string {
+    return `${CHANGED_PLAN_OPENING} This is not an error, and no work has started. The changed plan follows. `
+        + `Take over the changes, also in the plan's file if it has one, and call ${toolName} again now with the whole changed plan. `
+        + `Repeating it in the chat doesn't show it to the person as a plan.\n\n${JSON.stringify(plan)}`;
+}
+
+/** Whether an answer is the person's changed plan. Earlier answers are the plan's fields without words. */
 function isChangedPlan(answer: unknown): boolean {
-    const { plan } = readRecord(maybeParseJson(answer));
+    const fields = typeof answer === 'string' && answer.startsWith(CHANGED_PLAN_OPENING) ? answer.slice(answer.indexOf('{')) : answer;
+    const { plan } = readRecord(maybeParseJson(fields));
     return typeof plan === 'string' && plan.trim().length > 0;
 }
 
