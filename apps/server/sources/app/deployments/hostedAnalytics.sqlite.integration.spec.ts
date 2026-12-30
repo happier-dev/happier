@@ -25,11 +25,12 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1,
+import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { decideDeploymentVersionV1, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { decideDeploymentVersionV1, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { db } from '@/storage/db';
+import { projectDeploymentVersionReadRow } from '../../../../ui/sources/components/projects/deployments/versions/deploymentVersionReadRow';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx, deleteProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -879,10 +880,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors'] as const)('closes counted versions: %s', async mode => {
+    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const autoKeep = mode === 'keep the winner';
+        const emptyPeriod = mode === 'stop as enrollment starts';
+        const early = emptyPeriod || mode === 'read running without private content' || mode === 'stop early' || mode === 'keep early' || mode === 'turn off early'
+            || mode === 'stop with store away' || mode === 'stop with writes pending';
         if (autoKeep || mode === 'reweight with prior visitors') {
             const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
             config.plans[0].limits.hostedAnalyticsEventsPerMonth = 256;
@@ -923,7 +927,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
             originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
             allowedOrigins: [],
-        }, ...(content ? { content } : { draft: { title, sentence: 'Research notes', choices: [] } }) });
+        }, ...(content ? { content } : early ? {} : { draft: { title, sentence: 'Research notes', choices: [] } }) });
         expect(saved.statusCode, saved.body).toBe(200);
         const enrollmentEndsAt = Date.now() + 60_000;
         const evidenceEndsAt = enrollmentEndsAt + 60_000;
@@ -956,7 +960,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(await db.automation.count({ where: { accountId: f.ownerId, cloudJobKind: 'deployment_version_effect' } })).toBe(0);
             return;
         }
-        const started = await write('start', startRequest);
+        const startAction = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+            serverId, environmentId: f.environmentId, key, ...startRequest,
+        });
+        const started = await app.inject({ method: 'POST', url: startAction.path, headers, payload: startAction.body as object });
         expect(started.statusCode, started.body).toBe(200);
 
         const moved = mode === 'finish after a worker restarts';
@@ -1000,8 +1007,15 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     versionContext: [context] }] : []),
             ];
         });
+        loseInsertResponse = mode === 'stop with writes pending';
+        if (loseInsertResponse) {
+            onInsert = async () => {
+                runningInsertIds.add(lastInsertId);
+                onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+            };
+        }
         const captured = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders, payload: { events: batch } });
-        expect(captured.statusCode, captured.body).toBe(200);
+        expect(captured.statusCode, captured.body).toBe(loseInsertResponse ? 503 : 200);
         expect(writes.flat()).toHaveLength(batch.length);
         if (content) {
             const enrolled = enrolledVisitors[0]!;
@@ -1023,6 +1037,76 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
             const earlierB = versions.get('b')![0]!;
+            if (early) {
+                const list = async (includeCountedDetails = true) => {
+                    const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
+                        serverId, projectSourceId: f.sourceId, ...(includeCountedDetails ? { includeCountedDetails: true } : {}),
+                    });
+                    const response = await app.inject({ method: 'POST', url: bound.path, headers, payload: bound.body as object });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return DeploymentVersionListResultV1Schema.parse(response.json()).items.find(row => row.mayChange && row.key === key);
+                };
+                if (mode === 'read running without private content') {
+                    const running = await list();
+                    expect(running).toMatchObject({ countedPlan: { decision: 'manual', comparison: {
+                        testId: earlierB.testId, round: 1, allocationRevision: 2, goal: startRequest.counted.comparison.goal,
+                    } } });
+                    if (!running?.mayChange || !running.serving) throw new Error('Expected the readable running row');
+                    expect(running.content).toBeNull();
+                    expect(projectDeploymentVersionReadRow(running, running.serving, null).environment.test?.reading)
+                        .toEqual({ state: 'live', measures: { goal: { kind: 'rate', title: 'purchase' } }, comparison: running.countedPlan?.comparison });
+                    expect(await list(false)).not.toHaveProperty('countedPlan');
+                    return;
+                }
+                const running = emptyPeriod ? await list() : undefined;
+                const cutoff = running?.mayChange && running.countedPlan
+                    ? running.countedPlan.comparison.enrollmentStartsAt : enrollmentEndsAt - 1;
+                vi.setSystemTime(cutoff);
+                const reads: number[] = [];
+                onAnalyticsRead = async (_signal, request) => {
+                    reads.push(Number(request.searchParams.get('param_until')));
+                    if (mode === 'stop with store away') return new Response('', { status: 503 });
+                    return new Response([...versions.keys()].map(version => {
+                        const assigned = writes.flat().filter(row => row.at < cutoff
+                            && JSON.parse(row.version_context ?? '[]')[0]?.version === version).length;
+                        return JSON.stringify({ at: 0, version, assigned, displayed: 0, couldntShow: 0, waiting: 0,
+                            n0: assigned, sum0: 0, sq0: 0, missing0: 0 });
+                    }).join('\n'));
+                };
+                const keep = mode === 'keep early';
+                const leaf = keep ? 'keep' : mode === 'turn off early' ? 'turn-off' : 'stop';
+                const ended = await write(leaf, { expectedRevision: 2, ...(keep ? { versionId: 'b' } : {}) });
+                expect(ended.statusCode, ended.body).toBe(200);
+                expect(ended.json()).toMatchObject({ revision: 3 });
+                const first = await list();
+                expect(first).toMatchObject({ serving: { test: { state: keep ? 'kept' : 'stopped' } } });
+                expect(first).not.toHaveProperty('countedPlan');
+                if (mode === 'stop with store away' || mode === 'stop with writes pending') {
+                    expect(first).not.toHaveProperty('countedResults');
+                } else {
+                    expect(first).toMatchObject({ countedResults: [{ choice: { kind: 'record' },
+                        mainGoal: startRequest.counted.comparison.goal,
+                        result: { round: 1, allocationRevision: 2, versions: [{ assigned: emptyPeriod ? 0 : 1 }, { assigned: emptyPeriod ? 0 : 1 }] },
+                    }] });
+                    expect(first?.mayChange && first.countedResults).toHaveLength(1);
+                    const round = first?.mayChange && first.countedResults?.[0];
+                    expect(round).not.toHaveProperty('interruptedPeriod');
+                    if (emptyPeriod) expect(round).not.toHaveProperty('operands');
+                    else expect(round).toMatchObject({ operands: { evidenceEndsAt: cutoff } });
+                    const legacy = await list(false);
+                    expect(legacy?.mayChange && legacy.countedResults?.[0]).not.toHaveProperty('operands');
+                }
+                expect(reads).toEqual(emptyPeriod || mode === 'stop with writes pending' ? [] : [cutoff]);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                    .toMatchObject({ versionId: keep ? 'b' : 'a' });
+                vi.setSystemTime(evidenceEndsAt + 1);
+                await pass();
+                expect(await claim('ended-before-close')).toBeNull();
+                const reopened = await list();
+                expect(reopened).toMatchObject({ revision: 3, serving: first?.mayChange && first.serving });
+                expect(reopened?.mayChange && reopened.countedResults).toEqual(first?.mayChange && first.countedResults);
+                return;
+            }
             if (reweights) {
                 vi.setSystemTime(enrollmentEndsAt - 1);
                 const comparisonReads: Array<{ allocationRevision: number; cutoff: number }> = [];
@@ -1201,8 +1285,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
 
             onAnalyticsRead = async () => {
                 if (mode === 'stop during the read') {
-                    const stopped = await write('stop', { expectedRevision: runningRevision });
-                    expect(stopped.statusCode, stopped.body).toBe(200);
+                    const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(ms => {
+                        expect(ms).toBe(30_000);
+                        const controller = new AbortController();
+                        setImmediate(() => controller.abort());
+                        return controller.signal;
+                    });
+                    try {
+                        const stopped = await write('stop', { expectedRevision: runningRevision });
+                        expect(stopped.statusCode, stopped.body).toBe(200);
+                        expect(deadline).toHaveBeenCalled();
+                    } finally {
+                        deadline.mockRestore();
+                    }
                 }
                 const data = writes.flat();
                 const context = (row: Row): { version: string; outcome?: string } => JSON.parse(row.version_context!)[0];

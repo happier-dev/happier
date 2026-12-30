@@ -34,28 +34,26 @@ describe('the Deployment Changes Home read', () => {
     beforeEach(() => homes.reset());
     afterEach(() => standardCleanup());
 
-    it('reads Ask state on a new Home and keeps closed rows on a Home with the old strict request', async () => {
+    it.each(['counted', 'askable', 'legacy'] as const)('reads deployment changes on a %s Home', async generation => {
         const accountId = 'ask-reader';
         const serverId = await homes.addHome({ name: 'Versions', serverUrl: 'https://version-ask.test',
             serverIdentityId: `srv_${'9'.repeat(32)}`, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId, projectSourceId: 'site' };
         const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const closed = { environmentId: 'production', mayChange: false };
-        let legacy = false;
         homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { select: input => {
-            if (!input || typeof input !== 'object' || !('includeAskable' in input) || input.includeAskable !== true) {
-                return { body: { items: [closed] } };
+            if (!input || typeof input !== 'object' || !('includeAskable' in input)) return { body: { items: [closed] } };
+            if (generation === 'legacy' || (generation === 'askable' && 'includeCountedDetails' in input)) {
+                return { status: 400, body: { ok: false, error: 'deployment_invalid' } };
             }
-            return legacy ? { status: 400, body: { ok: false, error: 'deployment_invalid' } }
-                : { body: { items: [{ ...closed, askable: [{ key: 'offer%/new', asked: true }] }] } };
+            return { body: { items: [{ ...closed, askable: [{ key: 'offer%/new', asked: true }] }] } };
         } });
         const transport = createDeploymentReadTransport(lifetime);
         const loadRows = () => transport.listVersionRows!(scope, { signal: new AbortController().signal });
-        expect(await loadRows()).toMatchObject({ ok: true, value: { closedEnvironmentIds: ['production'],
-            askableVersionsByEnvironment: { production: [{ key: 'offer%/new', asked: true }] } } });
-        legacy = true;
-        expect(await loadRows()).toMatchObject({ ok: true, value: { closedEnvironmentIds: ['production'] } });
-        expect(homes.requests.filter(request => request.path === DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1)).toHaveLength(3);
+        expect(await loadRows()).toMatchObject({ ok: true, value: {
+            closedEnvironmentIds: ['production'],
+            askableVersionsByEnvironment: generation === 'legacy' ? undefined : { production: [{ key: 'offer%/new', asked: true }] },
+        } });
     });
 
     it.each(['plain', 'e2ee'] as const)('keeps a refused %s Team draft private through the App Save', async mode => {

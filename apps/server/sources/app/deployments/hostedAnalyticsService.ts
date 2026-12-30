@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { DeploymentEnvironmentInsightsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -939,7 +940,10 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         input: VersionComparisonInputV1, readAt: number, signal: AbortSignal) {
         if (!store) return { kind: 'unavailable', cause: 'hosted_analytics_not_configured' } as const;
         const partition = hostedAnalyticsPartition(projectSourceId, environmentId);
-        try {
+        // A partial round uses the store's existing request budget for the entire snapshot, including queueing.
+        const partial = input.state === 'stopped';
+        const readSignal = partial ? AbortSignal.any([signal, store.startReadDeadline()]) : signal;
+        const read = async () => {
             // Join any claim admission already holding this Environment before sampling its pre-cutoff batches.
             const submissions = await inTx(async tx => {
                 await lockDeploymentEnvironmentInTx(tx, environmentId);
@@ -948,12 +952,15 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                         createdAt: { lt: new Date(Math.min(input.evidenceEndsAt, readAt)) } },
                     select: { value: true },
                 });
-            }, { ...usageTx, signal });
+            }, { ...usageTx, signal: readSignal });
             // The synchronous insert can still be writing after its write-before limit. Use the store's proof.
-            if (!await store.hasQuiescentInserts(submissions.map(({ value }) => submittedInsert(value)))) {
+            if (!await store.hasQuiescentInserts(submissions.map(({ value }) => submittedInsert(value)), partial ? readSignal : undefined)) {
                 return { kind: 'pending', cause: 'hosted_analytics_writes_pending' } as const;
             }
-            return { kind: 'finished' as const, result: await store.queryVersionComparison({ ...input, partition, readAt, signal }) };
+            return { kind: 'finished' as const, result: await store.queryVersionComparison({ ...input, partition, readAt, signal: readSignal }) };
+        };
+        try {
+            return await (partial ? raceWithAbort(read(), readSignal) : read());
         } catch {
             return { kind: 'unavailable', cause: 'analytics_store_unavailable' } as const;
         }

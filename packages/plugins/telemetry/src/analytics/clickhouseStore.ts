@@ -25,6 +25,10 @@ function liveWindow(until: number) {
 }
 // Match the official ClickHouse HTTP client's default request timeout.
 const requestTimeoutMs = 30_000;
+
+function requestDeadline() {
+    return AbortSignal.timeout(requestTimeoutMs);
+}
 const millisecond = 'toUnixTimestamp64Milli(at)';
 
 function bucketExpression(timestamp: string, bucketMs: number) {
@@ -273,7 +277,9 @@ export function createClickHouseAnalyticsStore(options: {
     deleteActor(partition: string, actorId: string, prepare?: ActorErasurePreparation): Promise<{ deleted: number }>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
     quiescentInsertIds(inserts: readonly InsertObservation[]): Promise<ReadonlySet<string>>;
-    hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
+    hasQuiescentInserts(inserts: readonly InsertObservation[], signal?: AbortSignal): Promise<boolean>;
+    startReadDeadline(): AbortSignal;
+} {
     const transport = options.fetch ?? globalThis.fetch;
 
     function connection() {
@@ -316,7 +322,7 @@ export function createClickHouseAnalyticsStore(options: {
         try {
             response = await transport(url, {
                 method: 'POST', headers, body: incoming ?? sql, redirect: 'error',
-                signal: signal ?? AbortSignal.timeout(requestTimeoutMs),
+                signal: signal ?? requestDeadline(),
             });
             body = await response.text();
         } catch {
@@ -493,7 +499,7 @@ export function createClickHouseAnalyticsStore(options: {
         return { accepted };
     }
 
-    async function pendingInserts(inserts: readonly InsertObservation[]) {
+    async function pendingInserts(inserts: readonly InsertObservation[], signal?: AbortSignal) {
         const pending = new Map(inserts.filter(({ queryId, failure }) =>
             !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
         ).map(insert => [insert.queryId, insert.writeBefore]));
@@ -504,7 +510,7 @@ export function createClickHouseAnalyticsStore(options: {
             const [sample] = await lookup<{ observedAt: number; runningIds: string[] }>(
                 `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
                 FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
-                { queryIds });
+                { queryIds }, signal);
             if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
                 && sample.runningIds.every(id => typeof id === 'string')) {
                 const running = new Set(sample.runningIds);
@@ -521,7 +527,7 @@ export function createClickHouseAnalyticsStore(options: {
                 `SELECT DISTINCT query_id FROM system.query_log
                 WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
                 AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
-                { queryIds });
+                { queryIds }, signal);
             for (const row of rows) pending.delete(row.query_id);
         }
         return pending;
@@ -544,9 +550,10 @@ export function createClickHouseAnalyticsStore(options: {
             const pending = await pendingInserts(inserts);
             return new Set(inserts.map(({ queryId }) => queryId).filter(queryId => !pending.has(queryId)));
         },
-        async hasQuiescentInserts(inserts) {
-            return (await pendingInserts(inserts)).size === 0;
+        async hasQuiescentInserts(inserts, signal) {
+            return (await pendingInserts(inserts, signal)).size === 0;
         },
+        startReadDeadline: requestDeadline,
         queryTrend: trend,
         async queryBotTraffic(input) {
             const { where, params } = selection(input, 'bot');

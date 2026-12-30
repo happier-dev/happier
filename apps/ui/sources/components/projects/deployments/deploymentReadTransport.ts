@@ -806,10 +806,18 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         listVersionRows: (scope, options) => scoped(scope, options, async account => {
             const input = { ...home, projectSourceId: scope.projectSourceId };
             const actionOptions = { signal: options.signal };
-            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...input, includeAskable: true }, actionOptions)
+            const askable = { ...input, includeAskable: true };
+            // Strict older Homes may support Ask state without counted details.
+            const retryOlderHome = (error: unknown) => {
+                if (failureFromError(error).failure.code !== 'deployment_invalid') throw error;
+            };
+            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...askable, includeCountedDetails: true }, actionOptions)
                 .catch((error: unknown) => {
-                    // Older Homes reject the optional field in their strict request schema.
-                    if (failureFromError(error).failure.code !== 'deployment_invalid') throw error;
+                    retryOlderHome(error);
+                    return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, askable, actionOptions);
+                })
+                .catch((error: unknown) => {
+                    retryOlderHome(error);
                     return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input, actionOptions);
                 });
             const parsed = DeploymentVersionListResultV1Schema.safeParse(response);

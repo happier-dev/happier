@@ -197,6 +197,7 @@ export const DeploymentVersionAskInputV1Schema = z.object({ serverId: identifier
 export const DeploymentVersionAskResultV1Schema = z.object({ status: z.enum(['asked', 'alreadyAsked']) }).strict();
 export const DeploymentVersionListInputV1Schema = z.object({
     serverId: identifier, projectSourceId: identifier, includeAskable: z.literal(true).optional(),
+    includeCountedDetails: z.literal(true).optional(),
 }).strict();
 
 export const DeploymentVersionAudienceViewV1Schema = z.object({
@@ -264,6 +265,7 @@ export const DeploymentVersionReadableItemV1Schema = z.object({
     lastAskedOnDay: z.string().nullable(),
     changedByName: z.string().nullable().optional(), keptOnPurpose: z.boolean().optional(),
     audience: DeploymentVersionAudienceViewV1Schema.optional(), offFor: DeploymentVersionAudienceViewV1Schema.nullable().optional(),
+    countedPlan: DeploymentVersionHostedCountedPlanV1Schema.optional(),
     countedResults: DeploymentVersionCountedResultsV1Schema.optional(),
     countedClosePending: z.literal(true).optional(),
     countedCloseUnavailable: z.literal(true).optional(),

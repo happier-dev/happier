@@ -121,7 +121,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
 
             const reopen = async () => {
                 const response = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list', headers,
-                    payload: { serverId, projectSourceId } });
+                    payload: { serverId, projectSourceId, includeCountedDetails: true } });
                 expect(response.statusCode, response.body).toBe(200);
                 const item = DeploymentVersionListResultV1Schema.parse(response.json()).items
                     .find(candidate => candidate.mayChange && candidate.key === key);
@@ -182,8 +182,19 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
                         throw new Error('The close finished before querying the comparison');
                     })]);
                     expect(await reopen()).toMatchObject({ revision: 2, countedClosePending: true });
-                    const kept = await write('keep', { expectedRevision: 2, versionId: 'b' });
-                    expect(kept.statusCode, kept.body).toBe(200);
+                    const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(ms => {
+                        expect(ms).toBe(30_000);
+                        const controller = new AbortController();
+                        setImmediate(() => controller.abort());
+                        return controller.signal;
+                    });
+                    try {
+                        const kept = await write('keep', { expectedRevision: 2, versionId: 'b' });
+                        expect(kept.statusCode, kept.body).toBe(200);
+                        expect(deadline).toHaveBeenCalled();
+                    } finally {
+                        deadline.mockRestore();
+                    }
                 } finally {
                     releaseComparison.resolve();
                     await closing;

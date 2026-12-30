@@ -11,19 +11,24 @@ const comparisonMeasures = ({ goal, furtherGoals, limits }: Pick<NonNullable<Dep
 export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableItemV1, serving: DeploymentVersionServingV1,
     draft: DeploymentVersionDraftV1 | null): DeploymentVersionReadRowV1 {
     const { content: _content, serving: _serving, changedByName, keptOnPurpose, audience, offFor, latestPublication,
-        countedClosePending, countedCloseRefusal, countedCloseUnavailable, countedResults, ...environment } = row;
+        countedClosePending, countedCloseRefusal, countedCloseUnavailable, countedPlan, countedResults, ...environment } = row;
     const { rules, versions, originalVersionId, test } = serving;
     const summaries = audience !== undefined && offFor !== undefined
         ? { audience, offFor } : projectDeploymentVersionAudiencesV1(serving, new Map());
     const plan = draft?.testReading;
     const measures = plan?.measures ?? {};
-    const admitted = plan && test && plan.allocationRevision === test.allocationRevision
-        && test.newVisitorsUntilMs !== null && test.resultOnMs !== null
-        ? bindDeploymentVersionComparisonV1(plan.comparison, {
+    const matchingPlan = plan && test && plan.allocationRevision === test.allocationRevision ? plan : undefined;
+    const admitted = matchingPlan && test && test.newVisitorsUntilMs !== null && test.resultOnMs !== null
+        ? bindDeploymentVersionComparisonV1(matchingPlan.comparison, {
             testId: test.id, round: test.round, allocationRevision: test.allocationRevision, startedAtMs: test.startedAtMs,
             newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs,
         })
         : undefined;
+    const livePlan = test?.state === 'running' ? (
+        matchingPlan ?? (countedPlan && { ...countedPlan, allocationRevision: countedPlan.comparison.allocationRevision })
+    ) : undefined;
+    const liveComparison = admitted ?? countedPlan?.comparison;
+    const environmentPlan = test?.state === 'running' ? livePlan : plan;
     const settled = countedResults?.find(({ result }) =>
         test?.id === result.testId && test.round === result.round && test.allocationRevision === result.allocationRevision);
     const countedRounds = countedResults?.filter(({ interruptedPeriod, result }) =>
@@ -42,8 +47,9 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
         : undefined;
     let reading: DeploymentVersionTestReadingV1 | undefined = countedRounds?.find(({ comparison }) =>
         comparison === settled?.result);
-    if (!reading && !countedCloseUnavailable && !countedCloseRefusal && admitted && test?.state === 'running') {
-        reading = { state: 'live', measures: { ...countedMeasures(comparisonMeasures(admitted), draft?.pageEvents), ...measures }, comparison: admitted };
+    if (!reading && !countedCloseUnavailable && !countedCloseRefusal && liveComparison && test?.state === 'running') {
+        reading = { state: 'live', comparison: liveComparison,
+            measures: { ...countedMeasures(comparisonMeasures(liveComparison), draft?.pageEvents), ...matchingPlan?.measures } };
     }
     const projectedTest = test && {
         ...test, state: test.state === 'finished' ? 'decide' as const : test.state,
@@ -60,7 +66,7 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
             ...(draft?.links === undefined ? {} : { links: draft.links }),
             ...(countedRounds ? { countedRounds } : {}),
             ...(draft?.pageAddress ? { pageAddress: draft.pageAddress } : {}),
-            ...(plan ? { testReading: plan } : {}),
+            ...(environmentPlan ? { testReading: environmentPlan } : {}),
             ...(mainGoal ? { mainGoal } : {}),
             publishedAtMs: latestPublication?.publishedAtMs ?? null,
             changedByName: changedByName ?? null, keptOnPurpose: keptOnPurpose ?? false, oneVersionId: versionForEverybody(serving),

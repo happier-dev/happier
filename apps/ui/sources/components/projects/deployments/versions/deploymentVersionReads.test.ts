@@ -84,6 +84,41 @@ describe('the Deployment Changes page', () => {
         });
     });
 
+    it('reads the admitted running comparison without private words and prefers the matching draft', () => {
+        const test = {
+            id: 'live-test', ruleId: 'everyone', startedAtMs: 1, newVisitorsUntilMs: 10, resultOnMs: 20,
+            allocationRevision: 2, round: 1, state: 'running', endedAtMs: null, keptVersionId: null,
+            shares: [{ versionId: 'original', percent: 50 }, { versionId: 'new', percent: 50 }],
+        } satisfies NonNullable<DeploymentVersionServingV1['test']>;
+        const serving: DeploymentVersionServingV1 = {
+            ...row('production', 'pricing').environment.serving, test,
+        };
+        const comparison = {
+            versions: [{ version: 'original', share: 5000, needed: 50 }, { version: 'new', share: 5000, needed: 50 }],
+            goal: { id: 'goal', kind: 'rate', direction: 'higher', unit: 'rate', windowMs: 10,
+                step: { event: 'signed-up' } } as const, furtherGoals: [], limits: [],
+        };
+        const countedPlan = { decision: 'manual' as const, comparison: bindDeploymentVersionComparisonV1(comparison, {
+            testId: test.id, round: test.round, allocationRevision: test.allocationRevision, startedAtMs: test.startedAtMs,
+            newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs,
+        }) };
+        const item = { mayChange: true as const, environmentId: 'production', environmentName: 'Production', production: true,
+            key: 'pricing', revision: 2, serving, content: null, changedAtMs: 1, lastAskedOnDay: null, countedPlan };
+        const plan = { decision: 'automatic' as const, comparison: { ...comparison, goal: {
+            ...comparison.goal, step: { event: 'paid' },
+        } }, allocationRevision: test.allocationRevision, measures: { goal: { kind: 'rate' as const, title: 'Private goal' } } };
+        const draft = { title: null, sentence: null, choices: [], testReading: plan };
+        for (const candidate of [null, { ...draft, testReading: { ...plan, allocationRevision: 1 } }]) {
+            const { environment } = projectDeploymentVersionReadRow(item, serving, candidate);
+            expect(environment.test?.reading).toEqual({ state: 'live', comparison: countedPlan.comparison,
+                measures: { goal: { kind: 'rate', title: 'signed-up' } } });
+            expect(environment.testReading).toMatchObject(countedPlan);
+        }
+        const { environment } = projectDeploymentVersionReadRow(item, serving, draft);
+        expect(environment.testReading).toEqual(plan);
+        expect(environment.test?.reading).toMatchObject({ state: 'live', comparison: { goal: plan.comparison.goal }, measures: plan.measures });
+    });
+
     it('reopens counted rounds with safe saved operands or their matching private draft', () => {
         const test = {
             id: 'release-test', ruleId: 'everyone', startedAtMs: 21, newVisitorsUntilMs: 29, resultOnMs: 31,

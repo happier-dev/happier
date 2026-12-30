@@ -208,6 +208,16 @@ function keepDeploymentVersion(serving: DeploymentVersionServingV1, versionId: s
 
 type CountedRoundReading = Awaited<ReturnType<ReturnType<typeof createHostedAnalyticsService>['readAdmittedVersionComparison']>>;
 
+function settledCountedReading(reading: DeploymentVersionCountedResultV1, goal: HostedCountedPlan['comparison']['goal'],
+    operands: HostedCountedPlan['comparison'] | undefined): DeploymentVersionCountedResultV1 {
+    // Filter operands stay in the private draft after the active plan has been released.
+    return {
+        ...reading,
+        ...(goal.step?.propertyFilter ? {} : { mainGoal: goal }),
+        ...(operands && !hasHostedVersionComparisonFilter(operands) ? { operands } : {}),
+    };
+}
+
 export async function changeDeploymentVersion(actor: string, authentication: DeploymentAuthentication, change: DeploymentVersionChange,
     signal = new AbortController().signal) {
     const pageFiles = new DeploymentWriteEffect<void>();
@@ -241,8 +251,18 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     const previousTest = current?.test;
     const reweights = change.kind === 'start' && previousTest?.state === 'running'
         && !sameStrictJsonValue(change.input.shares, previousTest.shares);
-    const history = change.kind === 'start' && previous?.countedResults != null
-        ? DeploymentVersionCountedResultsV1Schema.parse(previous.countedResults) : [];
+    const readHistory = () => previous?.countedResults == null
+        ? [] : DeploymentVersionCountedResultsV1Schema.parse(previous.countedResults);
+    const history = change.kind === 'start' ? readHistory() : [];
+    const readPartialRound = (prior: HostedCountedPlan['comparison']) => {
+        const cutoff = Math.min(nowMs, prior.evidenceEndsAt);
+        const comparison = { ...prior, state: 'stopped' as const, evidenceEndsAt: cutoff,
+            enrollmentEndsAt: Math.min(prior.enrollmentEndsAt, cutoff) };
+        const reading = roundReading.read(JSON.stringify(prior), () =>
+            createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
+                loaded.row.projectSourceId, environmentId, comparison, nowMs, signal));
+        return { cutoff, comparison, reading };
+    };
     let countedResults: DeploymentVersionCountedResultV1[] | undefined;
     let serving: DeploymentVersionServingV1 | null;
     let preparedContent: PreparedVersionContent | undefined;
@@ -342,12 +362,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         if (!comparison.success) return deploymentFailure('deployment_invalid');
         if (reweights && active && previousTest) {
             const prior = active.comparison;
-            const cutoff = Math.min(nowMs, prior.evidenceEndsAt);
-            const reading = roundReading.read(JSON.stringify(prior), () =>
-                createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
-                    loaded.row.projectSourceId, environmentId, {
-                        ...prior, state: 'stopped', evidenceEndsAt: cutoff, enrollmentEndsAt: Math.min(prior.enrollmentEndsAt, cutoff),
-                    }, nowMs, signal));
+            const { cutoff, reading } = readPartialRound(prior);
             if (reading.kind !== 'finished') return { ok: false as const, error: reading.cause };
             countedResults = [...history, { choice: { kind: 'record' }, result: reading.result,
                 interruptedPeriod: { fromMs: prior.enrollmentStartsAt, toMs: cutoff } }];
@@ -362,6 +377,15 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     if (active && previousTest && !reweights) {
         const schedule = { ...where, allocationRevision: previousTest.allocationRevision };
         if (!test || test.state !== 'running') {
+            if (previousTest.state === 'running' && (change.kind === 'stop' || change.kind === 'keep' || change.kind === 'turnOff')) {
+                const { comparison, reading } = readPartialRound(active.comparison);
+                if (reading.kind === 'finished') {
+                    // Stopping at enrollment start produces a zero-count result with no valid query window to reopen.
+                    const operands = AnalyticsBoundVersionComparisonV1Schema.safeParse(comparison).data;
+                    const settled = settledCountedReading({ choice: { kind: 'record' }, result: reading.result }, comparison.goal, operands);
+                    countedResults = [...readHistory(), settled];
+                }
+            }
             await cancelHostedDeploymentVersionCloseInTx(tx, schedule);
             countedPlan = prismaRuntime.DbNull;
         } else if (change.kind === 'start' && test.newVisitorsUntilMs !== null && test.resultOnMs !== null) {
@@ -586,13 +610,7 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
     if (!next) return null;
     const revision = row.revision + 1;
     const history = row.countedResults === null ? [] : DeploymentVersionCountedResultsV1Schema.parse(row.countedResults);
-    const { goal } = comparison;
-    // Filter operands stay in the private draft after the active plan has been released.
-    const settledReading = {
-        ...reading,
-        ...(goal.step?.propertyFilter ? {} : { mainGoal: goal }),
-        ...(hasHostedVersionComparisonFilter(comparison) ? {} : { operands: comparison }),
-    };
+    const settledReading = settledCountedReading(reading, comparison.goal, comparison);
     return { accountIds, apply: async () => {
         const applied = await updateDeploymentVersionInTx(tx, row, {
             revision, serving: next, countedPlan: prismaRuntime.DbNull, countedResults: [...history, settledReading],
@@ -667,6 +685,9 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         if (!environment) return [];
         const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
         const latest = row.history[0];
+        const countedPlan = input.includeCountedDetails && serving.data?.test?.state === 'running'
+            ? hostedCountedPlan.safeParse(row.countedPlan).data : undefined;
+        const countedResults = row.countedResults === null ? undefined : DeploymentVersionCountedResultsV1Schema.parse(row.countedResults);
         const address = {
             environmentId: environment.id, environmentName: names.get(environment.id) ?? environment.id,
             production: environment.protection === 'production', key: row.key,
@@ -677,7 +698,9 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
             content: contentArtifactId && contentHeaderVersion !== null && contentBodyVersion !== null
                 ? { artifactId: contentArtifactId, headerVersion: contentHeaderVersion, bodyVersion: contentBodyVersion } : null,
             changedAtMs: row.updatedAt.getTime(), lastAskedOnDay: row.lastAskedOnDay,
-            ...(row.countedResults === null ? {} : { countedResults: DeploymentVersionCountedResultsV1Schema.parse(row.countedResults) }),
+            ...(countedPlan ? { countedPlan } : {}),
+            ...(countedResults ? { countedResults: input.includeCountedDetails
+                ? countedResults : countedResults.map(({ operands: _operands, ...result }) => result) } : {}),
             ...closes.get(row.id),
             latestPublication: latest ? { revision: latest.revision, accountId: latest.actorAccountId, publishedAtMs: latest.createdAt.getTime() } : null,
             changedByName: row.history[0]?.actor ? resolveAccountDisplayLabelV1(row.history[0].actor) : null,
