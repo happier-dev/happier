@@ -18,6 +18,7 @@ export type PreparedCallerHostedHtmlSurface =
             network?: 'none' | 'open';
         }>;
         advertisedHostMethods: readonly PluginUiHostMethodV1[];
+        sessionWork?: true;
         /** The exact immutable mount input; outer Session authority binds refs. */
         capabilityManifest: Readonly<{
             version: 1;
@@ -43,6 +44,7 @@ export type PreparedCallerHostedHtmlSurface =
  */
 export function prepareCallerHostedHtmlSurface(input: Readonly<{
     source: unknown;
+    canOpenSessionWorkRow?: boolean;
     requestedCapabilities?: unknown;
     admittedHostMethods: readonly PluginUiHostMethodV1[];
 }>): PreparedCallerHostedHtmlSurface {
@@ -50,11 +52,13 @@ export function prepareCallerHostedHtmlSurface(input: Readonly<{
     if (!source.success) return Object.freeze({ kind: 'rejected', code: 'source_invalid' });
     const admission = admitCallerAuthoredUiSurfaceCapabilitiesV1({
         request: input.requestedCapabilities,
+        canOpenSessionWorkRow: input.canOpenSessionWorkRow,
         admittedHostMethods: input.admittedHostMethods,
     });
     if (admission.kind === 'rejected') return admission;
     return Object.freeze({
         kind: 'admitted',
+        ...(admission.sessionWork ? { sessionWork: true as const } : {}),
         frameSource: Object.freeze({
             bundle: source.data,
             networkOrigins: admission.capabilities.networkOrigins,

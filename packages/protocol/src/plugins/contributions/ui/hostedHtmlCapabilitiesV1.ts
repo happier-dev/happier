@@ -8,13 +8,13 @@ import { CanonicalHttpOriginSchema } from '../../../http/canonicalHttpOrigin.js'
 import {
   PluginContributionIdentityV1Schema,
   buildQualifiedPluginContributionKey,
-  type PluginContributionIdentityV1,
 } from '../../contributionIdentity.js';
 import {
   PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1,
   PluginUiHostMethodV1Schema,
   type PluginUiHostMethodV1,
 } from '../../ui/hostApiDefinition.js';
+import { PluginUiSessionWorkReadReferenceV1Schema } from '../../ui/sessionWorkResource.js';
 
 /**
  * The declared authority a hosted-HTML document asks for.
@@ -53,9 +53,11 @@ export const UiSurfaceNetworkOriginV1Schema = lazyZodSchema(() => z.string().che
 })));
 export type UiSurfaceNetworkOriginV1 = z.infer<typeof UiSurfaceNetworkOriginV1Schema>;
 
-/** Resources are always the canonical qualified contribution identity. */
-export const UiSurfaceResourceRequestV1Schema = asProtocolZod(PluginContributionIdentityV1Schema);
-export type UiSurfaceResourceRequestV1 = PluginContributionIdentityV1;
+/** Caller HTML can declare a qualified contribution or the App's mounted Session Work. */
+export const UiSurfaceResourceRequestV1Schema = lazyZodSchema(() => z.union([
+  asProtocolZod(PluginContributionIdentityV1Schema), PluginUiSessionWorkReadReferenceV1Schema,
+]));
+export type UiSurfaceResourceRequestV1 = z.infer<typeof UiSurfaceResourceRequestV1Schema>;
 
 /**
  * An Action request names either a closed host ActionSpec id or an exact
@@ -100,7 +102,9 @@ export type UiSurfaceNetworkRequestV1 = z.infer<typeof UiSurfaceNetworkRequestV1
  * does not own. Two host-method declarations on one renderer would be two
  * decision-makers for the same fact.
  */
-export const PluginUiHostedHtmlRequestedCapabilitiesV1Schema = lazyZodSchema(() => z.omit(capabilityRequestFieldsV1(), { hostMethods: true }).check(z.superRefine(validateNetworkAlternativeV1)));
+export const PluginUiHostedHtmlRequestedCapabilitiesV1Schema = lazyZodSchema(() => z.extend(z.omit(capabilityRequestFieldsV1(), { hostMethods: true }), {
+  resources: z.optional(z.array(asProtocolZod(PluginContributionIdentityV1Schema))),
+}).check(z.superRefine(validateNetworkAlternativeV1)));
 export type PluginUiHostedHtmlRequestedCapabilitiesV1 =
   z.infer<typeof PluginUiHostedHtmlRequestedCapabilitiesV1Schema>;
 
@@ -190,7 +194,7 @@ export function normalizeUiSurfaceCapabilityRequestV1(
     hostMethods: sortedUnique(parsed.data.hostMethods ?? [], (method) => method),
     resources: sortedUnique(
       parsed.data.resources ?? [],
-      (resource) => buildQualifiedPluginContributionKey(resource),
+      (resource) => 'hostRead' in resource ? resource.hostRead : buildQualifiedPluginContributionKey(resource),
     ),
     actions: sortedUnique(parsed.data.actions ?? [], formatUiSurfaceActionRequestV1),
     network: parsed.data.network ?? ((parsed.data.networkOrigins?.length ?? 0) > 0 ? 'origins' : 'none'),
@@ -222,6 +226,7 @@ export type UiSurfaceCapabilityAdmissionV1 =
       kind: 'admitted';
       capabilities: NormalizedUiSurfaceCapabilityRequestV1;
       advertisedHostMethods: readonly PluginUiHostMethodV1[];
+      sessionWork?: true;
     }>
   | Readonly<{
       kind: 'rejected';
@@ -252,11 +257,24 @@ export function admitCallerAuthoredUiSurfaceCapabilitiesV1(
   input: Readonly<{
     request: unknown;
     admittedHostMethods: readonly PluginUiHostMethodV1[];
+    canOpenSessionWorkRow?: boolean;
   }>,
 ): UiSurfaceCapabilityAdmissionV1 {
   const capabilities = normalizeUiSurfaceCapabilityRequestV1(input.request);
   if (!capabilities) {
     return Object.freeze({ kind: 'rejected', code: 'capability_request_invalid' } as const);
+  }
+  if (capabilities.resources.some(resource => 'hostRead' in resource)) {
+    if (capabilities.resources.length !== 1 || capabilities.actions.length !== 0 || capabilities.network !== 'none'
+      || capabilities.hostMethods.length !== 2 || !capabilities.hostMethods.includes('readResource')
+      || !capabilities.hostMethods.includes('watchResource')) {
+      return { kind: 'rejected', code: 'capability_request_invalid' };
+    }
+    const methods: PluginUiHostMethodV1[] = ['context', 'watchContext', 'readResource', 'watchResource'];
+    if (input.canOpenSessionWorkRow) methods.push('openResource');
+    return { kind: 'admitted', capabilities, sessionWork: true,
+      advertisedHostMethods: methods.filter(method => method !== 'context' && method !== 'watchContext'
+        || input.admittedHostMethods.includes(method)) };
   }
   if (capabilities.hostMethods.some((method) => !CALLER_HOSTED_HTML_HOST_METHODS.has(method))) {
     return Object.freeze({

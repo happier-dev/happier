@@ -18006,6 +18006,11 @@ const sessionBoardTranslations = { pl: {
                 title: 'Wtyczka niedostępna na tym urządzeniu',
                 reason: 'Widżet jest zachowany. Wyświetli się ponownie, gdy wtyczka będzie tu dostępna.',
             },
+            workAccessEnded: "Nie możesz już zobaczyć tutaj pracy tej sesji.",
+            workOpen: "Otwórz Pracę",
+            workOutsideSession: "Ta strona śledzi bieżącą pracę. Zobaczysz ją tylko w jej sesji.",
+            workNeedsPermission: "Ta strona potrzebuje Twojej zgody, aby odczytać pracę tej sesji.",
+            workPermissionSettings: "Ustawienia uprawnień",
             rendererUnavailable: {
                 title: 'Tego widżetu nie da się pokazać na tym urządzeniu',
                 reason: 'Treść jest zachowana. Otwórz go tam, gdzie widoki interaktywne są obsługiwane.',

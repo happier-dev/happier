@@ -17975,6 +17975,11 @@ const sessionBoardTranslations = { ca: {
                 title: 'Plugin no disponible en aquest dispositiu',
                 reason: 'El giny es conserva. Tornarà a mostrar-se quan el plugin hi sigui disponible.',
             },
+            workAccessEnded: "Ja no pots veure aquí el treball d’aquesta sessió.",
+            workOpen: "Obre Treball",
+            workOutsideSession: "Aquesta pàgina segueix el treball en curs. Només la pots veure a la seva sessió.",
+            workNeedsPermission: "Aquesta pàgina necessita el teu permís per llegir el treball d’aquesta sessió.",
+            workPermissionSettings: "Configuració de permisos",
             rendererUnavailable: {
                 title: 'No es pot mostrar aquest giny en aquest dispositiu',
                 reason: 'El contingut es conserva. Obre’l on les vistes interactives siguin compatibles.',

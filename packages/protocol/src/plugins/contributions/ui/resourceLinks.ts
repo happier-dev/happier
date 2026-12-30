@@ -104,6 +104,13 @@ const hostOpenResourceIntentSchema = defineProtocolUnion([
 ]);
 export type PluginUiHostOpenResourceIntentV1 = ReturnType<typeof hostOpenResourceIntentSchema.parse>;
 
+/** An ephemeral caller-frame key. It is never a stored Resource intent. */
+export const PluginUiSessionWorkRowTargetV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('sessionWorkRow'),
+  key: z.string().check(z.minLength(1)),
+}));
+export type PluginUiSessionWorkRowTargetV1 = z.infer<typeof PluginUiSessionWorkRowTargetV1Schema>;
+
 
 /**
  * The control that opened a presentation, in the guest's own viewport: a hosted frame's host maps it through the

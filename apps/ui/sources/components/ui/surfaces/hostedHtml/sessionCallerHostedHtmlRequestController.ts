@@ -4,6 +4,7 @@ import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actio
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
     PluginUiExecuteActionRequestV1Schema,
+    PluginUiSessionWorkReadReferenceV1Schema,
     PluginUiResourceSubscriptionRequestV1Schema,
     type PluginUiJsonValueV1,
     type PluginUiResourceSubscriptionEventV1,
@@ -37,6 +38,9 @@ import {
     type PluginSurfaceResourceWatchTransport,
 } from '@/components/plugins/surfaces/pluginSurfaceResourceWatch';
 
+import type { WorkItem } from '@/components/sessions/work/workProjection';
+import { createSessionWorkHostResource } from './sessionWorkHostResource';
+
 export type CurrentCallerHostedHtmlPluginTarget = Readonly<{
     machineId: string | null;
     serverId: string | null;
@@ -46,6 +50,10 @@ export type CurrentCallerHostedHtmlPluginTarget = Readonly<{
 
 export type SessionCallerHostedHtmlRequestController = Readonly<{
     handleRequest: CallerHostedHtmlHostApiRequestHandler;
+    setPresentationActive?(active: boolean): void;
+    retireWork?(code: 'denied' | 'stale_surface'): void;
+    readWorkSnapshot?(): string | undefined;
+    canPublishWork?(): boolean;
     updateSurfaceTarget?(target: PluginUiHostApiSurfaceTargetV1): void;
     dispose(): void;
 }>;
@@ -138,6 +146,14 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
     /** The Board host already classified this item's Action as the viewer's own. */
     boardActionContentWrittenByViewer?: true;
     readActionsSettings?: (signal?: AbortSignal) => Promise<ActionsSettingsV1>;
+    sessionWork?: boolean;
+    isWorkRequestReady?: () => boolean;
+    openWorkRow?: (item: WorkItem) => void;
+    canOpenWorkRow?: (item: WorkItem) => boolean;
+    subscribeWorkPolicy?: (listener: (settings: ActionsSettingsV1) => void) => () => void;
+    onWorkAccessEnded?: () => void;
+    onWorkRefusal?: (code: 'approval_required' | 'action_disabled') => void;
+    subscribeWorkAccess?: (onWithdraw: () => void) => () => void;
     pluginTarget: CurrentCallerHostedHtmlPluginTarget | null;
     surfaceTarget?: PluginUiHostApiSurfaceTargetV1;
     mountInstanceKey?: string;
@@ -170,6 +186,35 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
         const settings = await input.readActionsSettings?.(signal) ?? { v: 1 as const, actions: {} };
         return settings;
     };
+    const workPolicyRefusal = (settings: ActionsSettingsV1) => {
+        const context = { surface: 'ui' as const, ...callerContext() };
+        const id = 'session.work.get';
+        if (!isActionEnabledByActionsSettings(id, settings, context)) return 'action_disabled';
+        if (isApprovalRequiredByActionsSettings(id, settings, context)) return 'approval_required';
+        return null;
+    };
+    const work = input.sessionWork && input.sessionId ? createSessionWorkHostResource({
+        scope: { serverId: input.serverId, accountId: input.accountId },
+        sessionId: input.sessionId,
+        isCurrent,
+        isRequestReady: input.isWorkRequestReady,
+        isSessionOwned: () => input.isSessionOwned?.() === true,
+        async admit(signal) {
+            const refusal = workPolicyRefusal(await readSettings(signal));
+            if (refusal) {
+                input.onWorkRefusal?.(refusal);
+                throw Object.assign(new Error(refusal), { code: refusal });
+            }
+        },
+        subscribePolicy: input.subscribeWorkPolicy && (withdraw => input.subscribeWorkPolicy!(settings => {
+            if (workPolicyRefusal(settings)) withdraw();
+        })),
+        subscribeAccess: input.subscribeWorkAccess,
+        onWithdraw: input.onWorkAccessEnded,
+        publish: input.publishResourceEvent,
+        canOpen: input.canOpenWorkRow,
+        open: input.openWorkRow,
+    }) : null;
     const readPluginTarget = (): CurrentCallerHostedHtmlPluginTarget => {
         const target = input.pluginTarget;
         if (!target || !target.isCurrent()) {
@@ -212,6 +257,15 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
     };
 
     const handleRequest: CallerHostedHtmlHostApiRequestHandler = async (request, options) => {
+        if (work) {
+            const record = readJsonRecord(request.payload);
+            const isWorkRead = (request.method === 'readResource' || request.method === 'watchResource')
+                && PluginUiSessionWorkReadReferenceV1Schema.safeParse(record?.resource).success;
+            const isWorkDisposal = request.method === 'disposeHostResource' && typeof record?.subscriptionId === 'string'
+                && work.ownsSubscription(record.subscriptionId);
+            return isWorkRead || isWorkDisposal || request.method === 'openResource'
+                ? work.handle(request, options) : createPluginSurfaceHostApiError('denied');
+        }
         if (!isCurrent()) throw new Error('caller_surface_retired');
         if (request.method === 'executeAction') {
             const parsed = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
@@ -360,6 +414,10 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
 
     return Object.freeze({
         handleRequest,
+        setPresentationActive: work?.setActive,
+        retireWork: work?.retire,
+        readWorkSnapshot: work?.readSnapshot,
+        canPublishWork: work?.canPublish,
         updateSurfaceTarget(target: PluginUiHostApiSurfaceTargetV1): void {
             if (disposed || areSnapshotProjectionsEquivalent(surfaceTarget, target)) return;
             if (input.sessionId !== undefined && (target.kind !== 'session' || target.sessionId !== input.sessionId)) {
@@ -378,6 +436,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
         dispose(): void {
             if (disposed) return;
             disposed = true;
+            work?.retire();
             retireResourceTarget();
         },
     });

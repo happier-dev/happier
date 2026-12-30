@@ -629,6 +629,19 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         controller.dispose();
     });
 
+    it('retains the document while the Home revalidates its Account mode', async () => {
+        const screen = await renderScreen(<CallerSurface runtime={pluginRuntime} value="retained" />);
+        await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
+        const frame = frames.at(-1)!;
+        vi.stubGlobal('fetch', (_input: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        }));
+        await act(async () => { invalidateAccountEncryptionModeCache(); });
+        await screen.update(<CallerSurface runtime={{ ...pluginRuntime, phase: 'retainedOffline', interactionEnabled: false }} value="retained" />);
+        expect(screen.findByTestId('physical-caller-frame')).not.toBeNull();
+        expect(frames.at(-1)!.webMessageBridge).toBe(frame.webMessageBridge);
+    });
+
     it('withdraws prior guest authority while the canonical Account mode is revalidated', async () => {
         const hook = await renderHook(() => useSessionCallerHostedHtmlRuntime('srv_home-a', undefined));
         await vi.waitFor(() => expect(hook.getCurrent()).not.toBeNull());

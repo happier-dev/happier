@@ -14,6 +14,12 @@ import { HostedHtmlMcpAppSurface } from '../../../ui/surfaces/hostedHtml/HostedH
 import { createSessionCallerHostedHtmlRequestController } from '../../../ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { projectWork, type WorkItem, type WorkOpenTarget } from '@/components/sessions/work/workProjection';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { projectSelectedHostedWebBrowserArtifactAvailability } from '@/sync/domains/plugins/availability/hostedWebArtifactLease';
 import type { PluginSelectedArtifactLease } from '@/sync/domains/plugins/availability/artifactLease';
 import { replyToHostedArtifactResourceRequest } from '@/components/plugins/hostedWeb/replyToHostedArtifactResourceRequest';
@@ -78,6 +84,92 @@ function CallerPresentation(props: { body: string }) {
 function mountCaller(body: string) {
     heights.length = 0;
     root.render(<CallerPresentation body={body} />);
+}
+
+const workScope = { serverId: 'browser-home', accountId: 'browser-work-viewer' };
+const workSessionId = 'browser-work-lead';
+const workTarget = { kind: 'session' as const, sessionId: workSessionId };
+const workDeclaration = {
+    network: 'none', hostMethods: ['readResource', 'watchResource'], resources: [{ hostRead: 'session.work.get', input: {} }],
+};
+const openedWorkRows: WorkOpenTarget[] = [];
+let updateCallerWork: (title: string) => void = () => undefined;
+const workCallerRuntime: CallerHostedHtmlRuntime = {
+    ...callerRuntime,
+    accountId: workScope.accountId,
+    admittedHostMethods: ['context', 'watchContext', 'readResource', 'watchResource', 'openResource'],
+    createRequestController: (publishResourceEvent, mount) => {
+        const options = {
+            sessionId: workSessionId, serverId: workScope.serverId, serverIdentityId: 'browser-home', accountId: workScope.accountId,
+            isAccountCurrent: () => true, isSessionCurrent: () => true, isSessionOwned: () => false, isContentForeign: () => true,
+            pluginTarget: null, surfaceTarget: mount?.target, mountInstanceKey: mount?.mountInstanceKey, publishResourceEvent,
+            sessionWork: mount?.sessionWork === true,
+            openWorkRow: (item: WorkItem) => { openedWorkRows.push(item.open); },
+            readActionsSettings: async () => normalizeActionsSettingsV1({ v: 1, actions: {}, callerSurfacePolicies: {
+                foreign_session_html: { 'session.work.get': 'allowed' },
+            } }),
+            executeHostAction: async () => { throw new Error('The Work guest must read its mounted owner'); },
+            notify: () => undefined,
+        };
+        return createSessionCallerHostedHtmlRequestController(options);
+    },
+};
+
+function projectCallerWork(title: string) {
+    const now = Date.now();
+    const reportSession = createSessionListRenderableSessionFixture({ id: 'browser-work-report', active: true,
+        activeAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+    return projectWork({
+        sessionId: workSessionId,
+        reportSessions: [{ sessionId: reportSession.id, managerSessionId: workSessionId, title, agentId: null,
+            facts: [], statusFacts: readSessionWorkStatusFacts(reportSession, now), stalled: false, archived: false }],
+        agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
+        describeAgentStatus: entry => entry.status,
+        describeProgress: ({ completed, total }) => `${completed} of ${total}`,
+    });
+}
+
+function CallerWork(props: { source: ArtifactHtmlBundleV1 }) {
+    const [active, setActive] = React.useState(true);
+    React.useLayoutEffect(() => {
+        let current = true;
+        let projection = projectCallerWork('Preparing report');
+        const listeners = new Set<() => void>();
+        updateCallerWork = title => {
+            projection = projectCallerWork(title);
+            for (const listener of listeners) listener();
+        };
+        const read = () => ({ projection, transcriptLoaded: true, managedRuns: { phase: 'loaded' as const, refreshFailed: false } });
+        const owner = {
+            scope: workScope, sessionId: workSessionId, isCurrent: () => current, read,
+            subscribe: (listener: () => void) => {
+                listeners.add(listener);
+                return () => { listeners.delete(listener); };
+            },
+            readGuest: read,
+        };
+        const unregister = registerMountedWorkReadOwner(owner);
+        return () => { current = false; unregister(); };
+    }, []);
+    return <>
+        <button onClick={() => setActive(false)}>Park Work</button>
+        <button onClick={() => {
+            const shell = document.querySelector<HTMLIFrameElement>('iframe[data-testid="work-caller"]');
+            shell?.contentWindow?.frames[0]?.postMessage('try-work-open', '*');
+        }}>App control</button>
+        <PluginSurfaceFocusEligibilityProvider active={active} currentUiContextActive>
+            <div style={{ height: 280, display: 'flex', flexDirection: 'column' }}>
+                <HostedHtmlSurfaceAdapter sessionId={workSessionId} title="Caller Work" recordRevision="1" approvalSubject="browser-work"
+                    source={props.source} requestedCapabilities={workDeclaration} target={workTarget} contentFromAnotherPerson
+                    runtime={workCallerRuntime} testID="work-caller" />
+            </div>
+        </PluginSurfaceFocusEligibilityProvider>
+    </>;
+}
+
+function mountCallerWork(body: string) {
+    openedWorkRows.length = 0;
+    root.render(<CallerWork source={artifactHtmlBundleFromBodyV1(body)} />);
 }
 
 function mountWidget(source: ArtifactHtmlBundleV1, viewportHeight: number) {
@@ -275,7 +367,8 @@ function mountPreview(url: string) {
 
 Object.assign(globalThis, { hostedFrameHarness: { mountRuntimeResources, runtimeResourceReadPaths, runtimeResourceCounts,
     expireRuntimeResourceLease: () => expireRuntimeResourceLease(), disconnectRuntimeResourceHost,
-    mountPreview, mount, mountBundle, mountCaller, mountWidget, mountMcpApp, appToolCalls,
+    mountPreview, mount, mountBundle, mountCaller, mountCallerWork, openedWorkRows, mountWidget, mountMcpApp, appToolCalls,
+    updateCallerWork: (title: string) => updateCallerWork(title),
     showMcpApp: (visible: boolean) => setAppVisible(visible), heights, events, activations, rejections,
     setCallerTheme: (theme: 'light' | 'dark') => UnistylesRuntime.setTheme(theme),
     push: (message: unknown) => sendHost?.(message) } });

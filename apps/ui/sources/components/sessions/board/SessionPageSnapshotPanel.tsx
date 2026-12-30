@@ -57,6 +57,9 @@ export function SessionPageSnapshotPanel(props: Readonly<{
     const { outcome, preview } = snapshot;
     const [form, setForm] = React.useState<Form>('page');
     const awaitsApproval = outcome !== null && 'approvalId' in outcome;
+    const captureFailure = snapshot.failure?.code;
+    const captureFailureTitle = captureFailure === 'home_unreachable' ? t('sidebarFooter.homeStartupUnreachableTitle')
+        : captureFailure === 'account_mode_pending' ? t('sessionBoard.item.loading.title') : t('keptPages.snapshotFailed');
 
     const post = async () => {
         const result = await snapshot.post();
@@ -109,7 +112,7 @@ export function SessionPageSnapshotPanel(props: Readonly<{
                     </Text>
                 </View>
             ) : snapshot.failure ? (
-                <SurfaceStateCard testID={`${testID}.failed`} kind="error" size="line" title={t('keptPages.snapshotFailed')}
+                <SurfaceStateCard testID={`${testID}.failed`} kind="error" size="line" title={captureFailureTitle}
                     action={{ label: t('common.retry'), onPress: () => { void snapshot.capture(); } }} />
             ) : <SurfaceStateCard testID={`${testID}.loading`} kind="loading" size="line" title={t('common.loading')} />}
         </WidgetFlowPanel>

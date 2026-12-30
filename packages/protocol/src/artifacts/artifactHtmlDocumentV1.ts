@@ -6,6 +6,7 @@ import type { ArtifactHtmlDeferredResourceV1 } from './artifactHtmlDeferredResou
 import { isArtifactHtmlNetworkHintRelV1 } from './artifactHtmlFrameAdmissionV1.js';
 import artifactHtmlGuest from './artifactHtmlGuest.generated.json' with { type: 'json' };
 import { artifactHtmlBundleFromBodyV1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
+import { declaresSessionWork, SESSION_WORK_OUTSIDE_SESSION_MESSAGE } from '../plugins/ui/sessionWorkResource.js';
 import type { PluginHostedWebBridgeBootstrapConfigV1 } from '../plugins/ui/hostedWebBridge.js';
 import { normalizeUiSurfaceCapabilityRequestV1, type UiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 
@@ -133,6 +134,10 @@ function inspectArtifactHtmlDocumentV1(
   const bundle = discovery ? bundleInput
     : (generatedNonce === undefined ? ArtifactHtmlBundleV1Schema : GeneratedArtifactHtmlBundleV1Schema).parse(bundleInput);
   if (bundle.inert) return discovery ? '' : buildInertArtifactHtmlDocumentV1(bundle);
+  if (!discovery && options.bootstrapConfig === undefined && !options.refuseMissingAssets
+    && declaresSessionWork(options.requestedCapabilities?.resources ?? bundle.requestedCapabilities?.resources)) {
+    return snapshotDocument(`<p>${SESSION_WORK_OUTSIDE_SESSION_MESSAGE}</p>`, true);
+  }
   // The trusted generated document gets blob-worker capability when it ships
   // a worker entry. The list resolves local URLs to the verified graph.
   const deferred = generatedNonce !== undefined && !egressCeiling && options.deferredResources

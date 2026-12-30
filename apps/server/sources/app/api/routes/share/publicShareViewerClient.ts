@@ -279,7 +279,10 @@ async function mountPublicWidgetDefinition(root: HTMLElement, definition: Widget
     }
     if (definition.body.kind === 'html') {
         renderArtifactHtmlViewer(root, definition.body.source, definition.name, {
-            requestedCapabilities: options.networkOverride ?? readWidgetDefinitionNetworkOverrideV1(definition) ?? { network: 'none' },
+            requestedCapabilities: {
+                ...(options.networkOverride ?? readWidgetDefinitionNetworkOverrideV1(definition) ?? { network: 'none' }),
+                resources: definition.body.requestedCapabilities?.resources ?? definition.body.source.requestedCapabilities?.resources,
+            },
             networkOff: options.networkOff,
         });
         return () => root.replaceChildren();

@@ -7,11 +7,24 @@ import { buildArtifactHtmlContentCspV1, buildArtifactHtmlDocumentV1, prepareArti
 import { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
 import { readArtifactReturnedV1 } from './artifactReturnedV1.js';
 import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
+import { SESSION_WORK_OUTSIDE_SESSION_MESSAGE } from '../plugins/ui/sessionWorkResource.js';
 
 const bundle = { v: 1 as const, entrypoint: 'index.html', files: { 'index.html': {
   mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode('<h1>Hello</h1>')),
 } } };
 describe('Artifact HTML bundle V1', () => {
+  it('shows the Session entry point outside a live Work mount', () => {
+    const source = artifactHtmlBundleFromBodyV1('<button id="native-work-row">Open</button>');
+    const saved = buildArtifactHtmlDocumentV1(source, {
+      requestedCapabilities: {
+        hostMethods: ['readResource', 'watchResource'],
+        resources: [{ hostRead: 'session.work.get', input: {} }],
+        network: 'none',
+      },
+    });
+    expect(saved).toContain(SESSION_WORK_OUTSIDE_SESSION_MESSAGE);
+    expect(saved).not.toContain('native-work-row');
+  });
   it('admits blob workers only in a verified plugin document that ships a worker', () => {
     const input = artifactHtmlBundleFromBodyV1('<main id="viewer"></main>');
     input.files['assets/engine.worker-TEST.js'] = {

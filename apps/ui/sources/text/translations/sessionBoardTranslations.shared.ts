@@ -93,6 +93,11 @@ export type SessionBoardTranslation = Readonly<{
         removed: SessionBoardStateTranslation;
         pluginUnavailable: SessionBoardStateTranslation;
         rendererUnavailable: SessionBoardStateTranslation;
+        workAccessEnded: string;
+        workOpen: string;
+        workOutsideSession: string;
+        workNeedsPermission: string;
+        workPermissionSettings: string;
         provenance: Readonly<{
             note: string;
             /** An agent visual whose root is a declarative chart, table or counted groups. */
@@ -390,6 +395,11 @@ export const sessionBoardTranslationsEnglish = { en: {
                 title: 'Plugin unavailable on this device',
                 reason: 'The widget is preserved. It will render again once the plugin is available here.',
             },
+            workAccessEnded: "You can no longer see this session’s work here.",
+            workOpen: "Open Work",
+            workOutsideSession: "This page follows live work. You can see it only in its session.",
+            workNeedsPermission: "This page needs your permission to read this session’s work.",
+            workPermissionSettings: "Permission settings",
             rendererUnavailable: {
                 title: 'This widget cannot be shown on this device',
                 reason: 'Its content is preserved. Open it on a device that supports interactive views.',

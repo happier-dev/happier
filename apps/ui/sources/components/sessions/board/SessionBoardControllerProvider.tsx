@@ -19,7 +19,7 @@ import type { FocusReturnRef, FocusReturnTarget } from '@/keyboard/focusReturn';
 import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { useSessionPluginPolicyContext } from '@/components/sessions/plugins/useSessionPluginPolicyContext';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
-import { useSessionCallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
+import { useSessionCallerHostedHtmlRuntimeState } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
 import type { CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { useSessionBoardComposerSuggestion } from './useSessionBoardComposerSuggestion';
@@ -30,6 +30,7 @@ import {
 } from './SessionBoardContinuity';
 import {
     createSessionBoardSourceAvailabilityResolver,
+    type SessionBoardHostedHtmlUnavailableReason,
 } from './sessionBoardItemPresentation';
 import { useSessionBoardSnapshot } from './useSessionBoardSnapshot';
 import {
@@ -96,6 +97,7 @@ function SessionBoardWidgetCandidateSelection(props: Readonly<{
     boardFeatureEnabled: boolean;
     canEdit: boolean;
     hostedHtmlRendererAvailable: boolean;
+    hostedHtmlUnavailableReason: SessionBoardHostedHtmlUnavailableReason | null;
     children: (selection: Readonly<{
         candidates: readonly WidgetCandidate[];
         resolveSourceAvailability: ReturnType<typeof createSessionBoardSourceAvailabilityResolver>;
@@ -105,6 +107,7 @@ function SessionBoardWidgetCandidateSelection(props: Readonly<{
         candidates: NO_INSTALLED_WIDGET_CANDIDATES,
         resolveSourceAvailability: createSessionBoardSourceAvailabilityResolver({
             hostedHtmlRendererAvailable: props.hostedHtmlRendererAvailable,
+            hostedHtmlUnavailableReason: props.hostedHtmlUnavailableReason,
         }),
     });
     return (
@@ -114,6 +117,7 @@ function SessionBoardWidgetCandidateSelection(props: Readonly<{
             boardFeatureEnabled={props.boardFeatureEnabled}
             canEdit={props.canEdit}
             hostedHtmlRendererAvailable={props.hostedHtmlRendererAvailable}
+            hostedHtmlUnavailableReason={props.hostedHtmlUnavailableReason}
         >
             {props.children}
         </SessionBoardWidgetCandidateSelectionReady>
@@ -126,6 +130,7 @@ function SessionBoardWidgetCandidateSelectionReady(props: Readonly<{
     boardFeatureEnabled: boolean;
     canEdit: boolean;
     hostedHtmlRendererAvailable: boolean;
+    hostedHtmlUnavailableReason: SessionBoardHostedHtmlUnavailableReason | null;
     children: (selection: Readonly<{
         candidates: readonly WidgetCandidate[];
         resolveSourceAvailability: ReturnType<typeof createSessionBoardSourceAvailabilityResolver>;
@@ -151,8 +156,9 @@ function SessionBoardWidgetCandidateSelectionReady(props: Readonly<{
     const resolveSourceAvailability = React.useMemo(
         () => createSessionBoardSourceAvailabilityResolver({
             hostedHtmlRendererAvailable: props.hostedHtmlRendererAvailable,
+            hostedHtmlUnavailableReason: props.hostedHtmlUnavailableReason,
         }),
-        [props.hostedHtmlRendererAvailable],
+        [props.hostedHtmlRendererAvailable, props.hostedHtmlUnavailableReason],
     );
     const { children } = props;
     return React.useMemo(() => children({ candidates, resolveSourceAvailability }), [candidates, children, resolveSourceAvailability]);
@@ -237,11 +243,12 @@ function SessionBoardControllerRuntimeOwner(props: React.PropsWithChildren<Reado
     });
     const pluginRuntime = props.pluginRuntime ?? resolvedPluginRuntime;
     const session = useSessionViewShellSession(props.address.sessionId, props.address.serverId);
-    const callerHostedHtmlRuntime = useSessionCallerHostedHtmlRuntime(
+    const hostedHtml = useSessionCallerHostedHtmlRuntimeState(
         props.address.serverId,
         props.address.sessionId,
         pluginRuntime,
     );
+    const callerHostedHtmlRuntime = hostedHtml.runtime;
     const [viewFocusTargetsRef] = React.useState(() => ({ current: new Map<string, FocusReturnTarget>() }));
     const viewActionsFocusTargetRef = React.useRef<FocusReturnTarget>(null);
     const onViewFocusTargetChange = React.useCallback((viewId: string, target: FocusReturnTarget) => {
@@ -333,6 +340,7 @@ function SessionBoardControllerRuntimeOwner(props: React.PropsWithChildren<Reado
             boardFeatureEnabled={boardFeatureEnabled}
             canEdit={binding.status === 'ready' && binding.snapshot.canEdit}
             hostedHtmlRendererAvailable={callerHostedHtmlRuntime !== null}
+            hostedHtmlUnavailableReason={hostedHtml.kind === 'ready' || callerHostedHtmlRuntime ? null : hostedHtml.reason}
         >
             {({ candidates: installedWidgetCandidates, resolveSourceAvailability }) => (
                 <SessionBoardControllerOwner

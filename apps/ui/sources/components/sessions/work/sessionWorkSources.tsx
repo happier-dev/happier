@@ -32,15 +32,18 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
-import { readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
-    type SessionRelationRecord, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import {
+    createSessionListPresentationSource, readSessionListPresentationDisplay, readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
+    type SessionRelationRecord, type SessionPresentationRecord,
+} from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { readSessionListRowsForServerId, resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { EMPTY_SESSION_RELATION_FACTS } from '@/sync/store/domains/sessionRelations';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { sessionWorkStalledFromStatus, readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
-import { getSessionWorkContextParts, hasPendingUserMessagesFromSource } from '@/utils/sessions/sessionUtils';
+import { getSessionWorkContextParts, hasPendingUserMessagesFromSource, readSessionOwnTitle, readUnreadSessionName } from '@/utils/sessions/sessionUtils';
 import { countNextTurnHostInputs } from '@/sync/domains/session/input/hostAuthoredInput';
 import { projectSessionOpenApprovalRow, readSessionOpenApproval } from '@/sync/domains/session/listing/sessionOpenApprovalRows';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
@@ -245,6 +248,35 @@ export function toWorkReportSessionSource(
     };
 }
 
+function toGuestWorkReportSessionSource(
+    viewerRow: SessionListRenderableSession,
+    serverId: string,
+    leadSessionId: string,
+    nowMs: number,
+): WorkReportSessionSource {
+    // Status comes from this viewer's row, independently of other Work and Inbox sources.
+    const row = { ...viewerRow, managedSessions: null, workDisplay: null, workflowHeadline: null, openApprovalObservedAt: null };
+    const source = createSessionListPresentationSource(row, { serverId });
+    const statusFacts = readSessionWorkStatusFacts(row, nowMs, source);
+    const display = readSessionListPresentationDisplay(source);
+    return {
+        sessionId: row.id,
+        // Each admitted report stands on its own. Its position doesn't expose a hidden manager.
+        managerSessionId: leadSessionId,
+        title: readSessionOwnTitle(display) ? sessionDisplayTitle(display, serverId, { fallbackToWorkspace: false }) : readUnreadSessionName(),
+        agentId: null,
+        facts: [],
+        createdAt: row.createdAt,
+        atMs: resolveSessionListRenderableMeaningfulActivityAt({ ...source.lifecycle, createdAt: row.createdAt }),
+        statusFacts,
+        stalled: sessionWorkStalledFromStatus(source.lifecycle, statusFacts),
+        archived: typeof row.archivedAt === 'number',
+    };
+}
+
+const NO_WORK_TRIGGER_RUNS: ReadonlySet<string> = new Set();
+const describeAgentStatus: Parameters<typeof projectWork>[0]['describeAgentStatus'] = entry => resolveAgentActivityEntryStatus(entry).label;
+
 function toManagedRunSources(state: SessionManagedWorkflowRunsState): readonly WorkManagedRunSource[] {
     return state.runs.map((run) => ({
         run,
@@ -416,9 +448,12 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const, sessionMessages: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
         [enabled, params.sessionId],
     );
-    const workerUpdates = useStorage((state) => (enabled && params.sessionId
-        ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.latestWorkerUpdates?.session
-        : undefined), transcriptScope);
+    const [workerUpdates, transcriptLoaded, guestTranscriptLoaded] = useStorage(useShallow((state) => {
+        const transcript = enabled && params.sessionId
+            ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId)) : null;
+        return [transcript?.latestWorkerUpdates?.session,
+            enabled && state.sessionMessages[params.sessionId]?.isLoaded === true, transcript?.isLoaded === true] as const;
+    }), transcriptScope);
     const workerReports = useStorage(useShallow((state) => {
         const messages = workerUpdates && readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.messagesById;
         return messages ? Object.values(workerUpdates).map(update => messages[update.messageId]) : EMPTY_WORKER_REPORTS;
@@ -472,7 +507,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             workflowHeadlineRuns: workflowActivity.activeRuns,
             managedRuns: toManagedRunSources(managedRuns),
             ownTriggerRunIds,
-            describeAgentStatus: (entry) => resolveAgentActivityEntryStatus(entry).label,
+            describeAgentStatus,
             describeProgress,
             describeReportsTo,
         }, previous?.sessionId === params.sessionId && previous.serverId === operationServerId && previous.accountId === operationAccountId
@@ -487,15 +522,61 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         managedRuns,
         transcriptLoaded: getStorage().getState().sessionMessages[params.sessionId]?.isLoaded ?? false,
     }));
+    const readGuestWork = useEventCallback((serverId: string) => {
+        const state = getStorage().getState();
+        const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId);
+        const nowMs = Date.now();
+        const reportSessions = reportIds.flatMap(sessionId => {
+            const row = rows?.[sessionId];
+            if (row?.id !== sessionId || row.access?.capabilities.readTranscript !== true
+                || (row.serverId && !areServerProfileIdentifiersEquivalent(row.serverId, serverId))) return [];
+            return [toGuestWorkReportSessionSource(row, serverId, params.sessionId, nowMs)];
+        });
+        return {
+            projection: projectWork({
+                sessionId: params.sessionId,
+                reportSessions,
+                agentEntries: [],
+                workflowHeadlineRuns: [],
+                managedRuns: [],
+                ownTriggerRunIds: NO_WORK_TRIGGER_RUNS,
+                describeAgentStatus,
+                describeProgress,
+            }),
+            managedRuns: IDLE_SESSION_MANAGED_WORKFLOW_RUNS,
+            transcriptLoaded: readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(serverId, params.sessionId))?.isLoaded ?? false,
+        };
+    });
+    const listeners = React.useMemo(() => new Set<() => void>(), [lifetime, operationBinding, params.sessionId]);
+    React.useLayoutEffect(() => {
+        // Row access can change without altering the retained native projection.
+        for (const listener of listeners) listener();
+    }, [guestTranscriptLoaded, listeners, managedRuns.phase, managedRuns.refreshFailed, projection, reportIds, reportSessions, transcriptLoaded]);
     React.useLayoutEffect(() => {
         if (!operationBinding?.isCurrent() || !lifetime?.isCurrent()
             || !areServerAccountScopesEqual(operationBinding.scope, lifetime.scope)) return;
-        return registerMountedWorkReadOwner({
+        const unregister = registerMountedWorkReadOwner({
             scope: operationBinding.scope, sessionId: params.sessionId,
             isCurrent: () => operationBinding.isCurrent() && lifetime.isCurrent(),
             read: readWork,
+            readGuest: () => readGuestWork(operationBinding.scope.serverId),
+            subscribe: (listener, audience) => {
+                listeners.add(listener);
+                const stopRows = audience === 'guest' ? getStorage().subscribe((current, previous) => {
+                    const serverId = operationBinding.scope.serverId;
+                    if (current.sessionListRowsByServerId !== previous.sessionListRowsByServerId
+                        && readSessionListRowsForServerId(current.sessionListRowsByServerId, serverId)
+                            !== readSessionListRowsForServerId(previous.sessionListRowsByServerId, serverId)) listener();
+                }) : undefined;
+                return () => { listeners.delete(listener); stopRows?.(); };
+            },
         });
-    }, [lifetime, operationBinding, params.sessionId, readWork]);
+        return () => {
+            unregister();
+            for (const listener of listeners) listener();
+            listeners.clear();
+        };
+    }, [lifetime, listeners, operationBinding, params.sessionId, readGuestWork, readWork]);
 
     return React.useMemo(() => ({
         sessionId: params.sessionId,

@@ -17874,6 +17874,11 @@ const sessionBoardTranslations = { es: {
                 title: 'Plugin no disponible en este dispositivo',
                 reason: 'El widget se conserva. Volverá a mostrarse cuando el plugin esté disponible aquí.',
             },
+            workAccessEnded: "Ya no puedes ver aquí el trabajo de esta sesión.",
+            workOpen: "Abrir Trabajo",
+            workOutsideSession: "Esta página sigue el trabajo en curso. Solo puedes verla en su sesión.",
+            workNeedsPermission: "Esta página necesita tu permiso para leer el trabajo de esta sesión.",
+            workPermissionSettings: "Ajustes de permisos",
             rendererUnavailable: {
                 title: 'No se puede mostrar este widget en este dispositivo',
                 reason: 'Su contenido se conserva. Ábrelo donde se admitan las vistas interactivas.',

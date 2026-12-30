@@ -295,6 +295,10 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                             lastDigest = digest;
                             input.deliver(invalidatedEvent(subscriptionId, digest));
                         }
+                    } else {
+                        // A parked local entry has released its value. Its next
+                        // visible value is an invalidation, even with equal bytes.
+                        lastDigest = undefined;
                     }
                 }, true);
                 signal?.addEventListener('abort', close, { once: true });

@@ -512,8 +512,18 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         pageReader.current = read;
         return () => { if (pageReader.current === read) pageReader.current = null; };
     }, []);
-    const readPage = React.useCallback<HostedHtmlVisualSnapshotReader>((revision, signal) => pageReader.current?.(revision, signal)
-        ?? Promise.resolve({ ok: false, code: 'frame_missing' }), []);
+    const pageAvailability = {
+        readWaitingReason: props.callerHostedHtmlRuntime?.readWaitingReason,
+        waitingReason: presentation.kind === 'state' ? presentation.card.waitingReason : undefined,
+    };
+    const snapshotAvailability = React.useRef(pageAvailability);
+    snapshotAvailability.current = pageAvailability;
+    const readPage = React.useCallback<HostedHtmlVisualSnapshotReader>((revision, signal) => {
+        const { readWaitingReason, waitingReason } = snapshotAvailability.current;
+        const unavailable = readWaitingReason?.() ?? waitingReason;
+        if (unavailable) return Promise.resolve({ ok: false, code: unavailable });
+        return pageReader.current?.(revision, signal) ?? Promise.resolve({ ok: false, code: 'frame_missing' });
+    }, []);
     const [snapshotOpen, setSnapshotOpen] = React.useState(false);
     const closeSnapshot = React.useCallback(() => setSnapshotOpen(false), []);
     const pageSnapshot = React.useMemo(() => copyAccount && props.item.revision !== null && isLivePage(readyItem)

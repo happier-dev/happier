@@ -14,6 +14,7 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -349,6 +350,114 @@ describe('the Session Work operation source', () => {
         const row = buildSessionListRenderableFromSession(declared);
         const reports = selectSessionReportSubtree({}, 'lead', 'home', { home: { child: row } });
         expect(toWorkReportSessionSource(reports[0]!, Date.now())).toMatchObject({ title: 'Review release', agentId: 'acme.reviewer' });
+    });
+    it('observes only independently admitted guest report facts from this Home', async () => {
+        const { createSessionAccessFixture, createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const readOwners = await import('@/sync/ops/actions/mountedWorkReadAction');
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-guest-reports.test', serverIdentityId: 'srv_work_guest_reports', accountId: 'viewer',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return new Response(null, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'viewer' };
+        const now = Date.now();
+        const lead = createSessionFixture({ id: 'guest-lead', serverId, ownerAccountId: 'installed-owner', accessLevel: 'view' });
+        const manager = { sessionId: lead.id };
+        const ownerOnly = createSessionFixture({ id: 'hydrated-only', serverId, manager });
+        const report = createSessionListRenderableSessionFixture({ id: 'guest-report', serverId, manager,
+            ownerAccountId: 'installed-owner', accessLevel: 'view', active: true, activeAt: now, thinking: true, thinkingAt: now,
+            meaningfulActivityAt: now - 10, metadata: { name: 'Viewer-visible report', path: '/private-folder', host: 'report-host' } });
+        const archived = createSessionListRenderableSessionFixture({ id: 'guest-archive', serverId, manager,
+            accessLevel: 'view', archivedAt: now, metadata: { path: '/private-workspace', host: 'report-host' } });
+        const denied = createSessionListRenderableSessionFixture({ id: 'denied-report', serverId, manager,
+            access: createSessionAccessFixture('view', { readTranscript: false }), active: true, activeAt: now,
+            thinking: true, thinkingAt: now, metadata: { name: 'Denied name', path: '', host: '' } });
+        const heldReport = createSessionFixture({ id: report.id, serverId, manager, active: false, archivedAt: now,
+            metadata: { name: 'Held owner title', path: '', host: '' } });
+        const rows = { [report.id]: report, [archived.id]: archived, [denied.id]: denied };
+        storage.setState({
+            sessions: { [lead.id]: lead, [ownerOnly.id]: ownerOnly, [heldReport.id]: heldReport },
+            sessionListRowsByServerId: {
+                [serverId]: rows,
+                'different-home': { [denied.id]: { ...denied, serverId: 'different-home', access: createSessionAccessFixture('view') } },
+            },
+        });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: lead.id, serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: lead.id, serverId }) }));
+            try {
+                expect(hook.getCurrent().projection.sessions.map(item => item.key)).toContain('session:hydrated-only');
+                expect(hook.getCurrent().projection.sessions.map(item => item.key)).toContain('session:denied-report');
+                const owner = readOwners.findMountedWorkReadOwner?.(scope, lead.id);
+                expect(owner?.readGuest?.().projection).toMatchObject({
+                    sessions: [{ title: 'Viewer-visible report', status: { bucket: 'working' }, atMs: now - 10 }],
+                    archivedSessions: [{ title: t('message.provenanceSession'), status: { state: 'archived' } }],
+                    summary: { sessions: 1, outstanding: 1, needsYou: 0, stalled: 0, runs: 0 },
+                });
+                const { createSessionCallerHostedHtmlRequestController } = await import(
+                    '@/components/ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController');
+                const events: unknown[] = [];
+                const openWorkRow = vi.fn();
+                let homeCurrent = true;
+                const controller = createSessionCallerHostedHtmlRequestController({
+                    ...scope, serverIdentityId: 'srv_work_guest_reports', sessionId: lead.id,
+                    sessionWork: true, isSessionOwned: () => false, isSessionCurrent: () => true,
+                    isAccountCurrent: () => homeCurrent, openWorkRow,
+                    readActionsSettings: async () => normalizeActionsSettingsV1({ v: 1, actions: {}, callerSurfacePolicies: {
+                        foreign_session_html: { 'session.work.get': 'allowed' },
+                    } }),
+                    executeHostAction: async () => ({ ok: true, result: null }),
+                    pluginTarget: null, publishResourceEvent: event => events.push(event), notify: () => {},
+                });
+                const resource = { hostRead: 'session.work.get', input: {} };
+                const read = { method: 'readResource' as const, requestId: 'read', payload: { resource } };
+                const readValue = async () => {
+                    const result = await controller.handleRequest(read);
+                    expect(result).toMatchObject({ contentType: 'application/json' });
+                    const bytes = Buffer.from((result as { bytesBase64: string }).bytesBase64, 'base64').toString();
+                    expect(bytes).not.toMatch(/Held owner title|hydrated-only|Denied name|private-folder|private-workspace|guest-report/);
+                    return JSON.parse(bytes);
+                };
+                try {
+                    await expect(controller.handleRequest({ method: 'watchResource', requestId: 'watch',
+                        payload: { resource, subscriptionId: 'mounted-guest' },
+                    })).resolves.toMatchObject({ subscriptionId: 'mounted-guest' });
+                    const initialValue = await readValue();
+                    expect(initialValue).toMatchObject({
+                        summary: { sessions: 1, outstanding: 1, runs: 0 },
+                        rows: [{ title: 'Viewer-visible report', status: { bucket: 'working' } }, { title: t('message.provenanceSession') }],
+                    });
+                    const key = initialValue.rows[0].key;
+                    const open = { method: 'openResource' as const, requestId: 'open', payload: { kind: 'sessionWorkRow', key } };
+                    await expect(controller.handleRequest(open, { consumeHostTransientActivation: () => true })).resolves.toBeNull();
+                    expect(openWorkRow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ open: { kind: 'session', sessionId: report.id } }));
+                    const updated = { ...report, metadata: { ...report.metadata!, name: 'Updated viewer report' } };
+                    await act(async () => { storage.setState({ sessionListRowsByServerId: { [serverId]: {
+                        ...rows, [report.id]: updated,
+                    } } }); });
+                    expect(events).toContainEqual(expect.objectContaining({ kind: 'invalidated', subscriptionId: 'mounted-guest' }));
+                    expect((await readValue()).rows).toMatchObject([{ key, title: 'Updated viewer report' }, { title: t('message.provenanceSession') }]);
+                    await act(async () => { storage.setState({ sessionListRowsByServerId: { [serverId]: {
+                        ...rows, [report.id]: { ...updated, access: denied.access },
+                    } } }); });
+                    expect(await readValue()).toMatchObject({ summary: { sessions: 0, outstanding: 0, runs: 0 },
+                        rows: [{ title: t('message.provenanceSession') }] });
+                    await expect(controller.handleRequest(open, { consumeHostTransientActivation: () => true })).resolves.toMatchObject({ code: 'denied' });
+                    const pendingRead = controller.handleRequest(read);
+                    homeCurrent = false;
+                    controller.retireWork?.('stale_surface');
+                    await expect(pendingRead).resolves.toMatchObject({ code: 'stale_surface' });
+                    expect(events.at(-1)).toMatchObject({ kind: 'error', code: 'stale_surface', subscriptionId: 'mounted-guest' });
+                } finally { controller.dispose(); }
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
     });
     it('avoids report inventory traversal on unrelated publications while updating admitted rows, relations and hydrated bases', async () => {
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');

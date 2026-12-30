@@ -206,6 +206,7 @@ export type HostedFrameHostApiBridgeHandler<TAuthority> = ((
      */
     publishResourceSubscriptionEvent(
         event: PluginUiResourceSubscriptionEventV1,
+        terminal?: boolean,
     ): boolean;
     /** Delivers one exact Composer snapshot through the existing framed wire. */
     publishComposerSubscriptionEvent: PluginHostedWebComposerSubscriptionPublisher;
@@ -305,6 +306,8 @@ type HostedFrameHostApiBridgeParams<TAuthority> = Readonly<{
      * subscription method.
      */
     postToFrame?: PluginHostedWebHostMessageSink;
+    /** A volatile caller Resource uses the attached frame's synchronous delivery edge. */
+    canPublishCallerResourceResult?: () => boolean;
     bootstrap?: Readonly<{
         frameOrigin: string;
         launchInput?: PluginUiLaunchInputV1;
@@ -1033,14 +1036,23 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     }
                 }
             }
-            return canonicalBridgeResponse(envelope, {
+            const wire = {
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'result',
                 identity: binding.identity,
                 requestId: message.requestId,
                 method: message.method,
                 ...(result === undefined ? {} : { result }),
-            });
+            } as const;
+            if (params.canPublishCallerResourceResult
+                && (message.method === 'readResource' || message.method === 'watchResource')) {
+                if (disposed || !isCurrent() || !params.canPublishCallerResourceResult()) {
+                    return canonicalRequestError(envelope, message, 'unavailable');
+                }
+                pushToFrame(wire);
+                return canonicalBridgeAck(envelope);
+            }
+            return canonicalBridgeResponse(envelope, wire);
         } catch {
             return canonicalRequestError(envelope, message, 'internal_error', ['host_api_handler_failed']);
         } finally {
@@ -1256,17 +1268,18 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 });
             }
         },
-        publishResourceSubscriptionEvent: (event: PluginUiResourceSubscriptionEventV1): boolean => {
+        publishResourceSubscriptionEvent: (event: PluginUiResourceSubscriptionEventV1, terminal = false): boolean => {
             const binding = params.canonicalHostApi;
             const state = hostResourceState(event.subscriptionId);
-            if (disposed || !binding || !isCurrent() || !isPublishableHostResourceState(state)) return false;
+            const deliverAtRetirement = terminal && state === 'active' && event.kind === 'error';
+            if (disposed || !binding || (!deliverAtRetirement && !isCurrent()) || !isPublishableHostResourceState(state)) return false;
             pushToFrame({
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'subscription',
                 identity: binding.identity,
                 subscriptionId: event.subscriptionId,
                 event: event as unknown as PluginUiJsonValueV1,
-            });
+            }, deliverAtRetirement);
             // A terminal arm ends the subscription at the host too, so a later
             // event cannot address a subscription the guest already retired.
             // While the establishment is still in flight the id must stay

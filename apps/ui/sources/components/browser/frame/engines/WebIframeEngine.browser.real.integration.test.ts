@@ -1,10 +1,12 @@
-import { chromium } from 'playwright';
+import { build } from 'esbuild';
+import { chromium, type Frame } from 'playwright';
 import { buildCooperativeNavigationRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
 import type { BrowserFrameNavigationCommand, BrowserFrameNavigationState } from '../types';
 import { createSocket } from 'node:dgram';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { buildWebAppContentSecurityPolicy } from '@happier-dev/protocol/webAppCsp';
@@ -29,6 +31,9 @@ type HarnessWindow = Window & { previewFrameHarness: {
     mount: (body: string, network: 'none' | 'open', networkOrigins?: string[], generatedSdk?: boolean) => void;
     mountBundle: (bundle: ArtifactHtmlBundleV1, options?: Parameters<typeof buildArtifactHtmlDocumentV1>[1]) => void;
     mountCaller: (body: string) => void;
+    mountCallerWork: (body: string) => void;
+    updateCallerWork: (title: string) => void;
+    openedWorkRows: unknown[];
     mountWidget: (source: ArtifactHtmlBundleV1, viewportHeight: number) => void;
     mountMcpApp: (html: string, connectDomains: readonly string[]) => void;
     showMcpApp: (visible: boolean) => void;
@@ -111,6 +116,60 @@ function generatedProbeBundle(): ArtifactHtmlBundleV1 {
         ['payload.css', 'text/css', 'cssInjected'], ['payload.txt', 'text/plain', 'plainInjected'],
     ]) bundle.files[path] = file(mime, `globalThis.${flag}=true;`);
     return bundle;
+}
+
+async function buildCallerWorkGuest(): Promise<string> {
+    const client = await build({
+        bundle: true, write: false, format: 'iife', platform: 'browser', conditions: ['happier-source'], minify: true,
+        stdin: {
+            resolveDir: fileURLToPath(new URL('../../../../../', import.meta.url)),
+            contents: `
+                import { createPluginUiHostApiClient } from '@happier-dev/plugin-sdk/ui/client';
+                const resource = { hostRead: 'session.work.get', input: {} };
+                const row = document.querySelector('#work-row');
+                const title = document.querySelector('#work-title');
+                const result = document.querySelector('#open-result');
+                async function initialize() {
+                    const api = await createPluginUiHostApiClient();
+                    const refresh = async () => {
+                        const snapshot = await api.readResource(resource);
+                        const item = JSON.parse(new TextDecoder().decode(snapshot.bytes)).rows[0];
+                        title.textContent = item.title;
+                        row.hidden = !item.openable;
+                        row.onclick = async () => {
+                            try {
+                                await api.openResource({ kind: 'sessionWorkRow', key: item.key });
+                                result.textContent = 'opened';
+                            } catch (error) { result.textContent = error.code; }
+                        };
+                    };
+                    await api.watchResource(resource, event => { if (event.kind === 'invalidated') void refresh(); });
+                    await refresh();
+                    row.click();
+                    addEventListener('message', event => { if (event.data === 'try-work-open') row.click(); });
+                }
+                initialize().catch(error => { result.textContent = error.code ?? error.message; });
+            `,
+        },
+    });
+    return `<label>Draft <input></label>
+        <section id="scroll-area" style="height: 80px; overflow: auto"><div style="height: 320px">Report details</div></section>
+        <p id="work-title" role="status"></p><button id="work-row" hidden>Open Work row</button><output id="open-result"></output>
+        <script>${client.outputFiles[0].text}</script>`;
+}
+
+function readWorkGuestPosition(guest: Frame) {
+    return guest.evaluate(() => {
+        const input = document.querySelector<HTMLInputElement>('input')!;
+        return {
+            focused: document.activeElement === input,
+            draft: input.value,
+            start: input.selectionStart,
+            end: input.selectionEnd,
+            scrollTop: document.querySelector('#scroll-area')!.scrollTop,
+            timeOrigin: performance.timeOrigin,
+        };
+    });
 }
 
 let script = '';
@@ -766,6 +825,48 @@ describe('caller-authored hosted frame requests in Chromium', () => {
             await page.setViewportSize({ width: 390, height: 844 });
             expect(await guest.evaluate(() => ({ timeOrigin: performance.timeOrigin, count: document.querySelector('button')?.textContent })))
                 .toEqual({ timeOrigin: before.timeOrigin, count: '1' });
+        } finally { await browser.close(); }
+    });
+
+    it('keeps the Work guest focused and scrolled on live updates and opens a row only after a real press', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        try {
+            const page = await browser.newPage();
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            const body = await buildCallerWorkGuest();
+            await page.evaluate(html => (window as unknown as HarnessWindow).hostedFrameHarness.mountCallerWork(html), body);
+            const surface = page.getByTestId('work-caller');
+            const unavailable = page.getByTestId('work-caller-unavailable');
+            await surface.or(unavailable).waitFor({ state: 'attached' });
+            expect(await unavailable.count(), 'The caller Session Work declaration should mount a guest').toBe(0);
+            const row = page.frameLocator('[data-testid="work-caller"]').frameLocator('iframe').getByRole('button', { name: 'Open Work row' });
+            await row.waitFor();
+            const guest = page.frames().find(frame => frame.parentFrame()?.parentFrame() === page.mainFrame());
+            if (!guest) throw new Error('Work guest did not mount inside its navigation shell');
+            const openedRows = () => page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.openedWorkRows);
+            await expect.poll(() => guest.locator('#open-result').textContent()).toBe('denied');
+            expect(await openedRows()).toEqual([]);
+            expect(await guest.locator('#work-title').textContent()).toBe('Preparing report');
+
+            const draft = guest.getByRole('textbox', { name: 'Draft' });
+            await draft.fill('unfinished draft');
+            await draft.evaluate((input: HTMLInputElement) => input.setSelectionRange(2, 8));
+            await guest.locator('#scroll-area').evaluate(element => { element.scrollTop = 73; });
+            const before = await readWorkGuestPosition(guest);
+            expect(before).toMatchObject({ focused: true, draft: 'unfinished draft', start: 2, end: 8, scrollTop: 73 });
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.updateCallerWork('Report ready'));
+            await expect.poll(() => guest.locator('#work-title').textContent()).toBe('Report ready');
+            expect(await readWorkGuestPosition(guest)).toEqual(before);
+
+            await row.click();
+            await expect.poll(() => guest.locator('#open-result').textContent()).toBe('opened');
+            expect(await openedRows()).toEqual([{ kind: 'session', sessionId: 'browser-work-report' }]);
+
+            await page.getByRole('button', { name: 'Park Work' }).click();
+            await page.getByRole('button', { name: 'App control' }).click();
+            await expect.poll(() => guest.locator('#open-result').textContent()).toMatch(/^(denied|unavailable)$/);
+            expect(await openedRows()).toEqual([{ kind: 'session', sessionId: 'browser-work-report' }]);
         } finally { await browser.close(); }
     });
 

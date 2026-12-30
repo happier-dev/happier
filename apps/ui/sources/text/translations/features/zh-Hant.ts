@@ -17885,6 +17885,11 @@ const sessionBoardTranslations = { 'zh-Hant': {
                 title: '這台裝置上沒有該外掛',
                 reason: '小工具已保留。外掛在這裡可用後會再次顯示。',
             },
+            workAccessEnded: "你無法再在此處檢視這個工作階段的工作。",
+            workOpen: "開啟工作",
+            workOutsideSession: "此頁面追蹤進行中的工作，只能在其工作階段中檢視。",
+            workNeedsPermission: "此頁面需要你的許可才能讀取這個工作階段的工作。",
+            workPermissionSettings: "權限設定",
             rendererUnavailable: {
                 title: '這台裝置無法顯示這個小工具',
                 reason: '內容已保留。請在支援互動檢視的裝置上開啟。',

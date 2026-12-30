@@ -12,6 +12,8 @@ type WorkReadOwner = MountedOwner & Readonly<{
     sessionId: string;
     read: () => Readonly<{ projection: WorkProjection; transcriptLoaded: boolean;
         managedRuns: Readonly<{ phase: 'idle' | 'loading' | 'loaded' | 'failed'; refreshFailed: boolean }> }>;
+    readGuest?: () => ReturnType<WorkReadOwner['read']>;
+    subscribe?: (listener: () => void, audience: 'owner' | 'guest') => () => void;
 }>;
 type InboxReadOwner = MountedOwner & (
     | Readonly<{ read: () => InboxActionReadSnapshot }>
@@ -47,9 +49,18 @@ export function subscribeMountedWorkReadOwners(listener: () => void): () => void
     return () => { addressListeners.delete(listener); };
 }
 export function registerMountedWorkReadOwner(owner: WorkReadOwner): () => void {
-    workOwners.add(owner);
+    const mountedOwner = { ...owner, isCurrent: () => workOwners.has(mountedOwner) && owner.isCurrent() };
+    workOwners.add(mountedOwner);
     publishMountedReadAddresses();
-    return () => { workOwners.delete(owner); publishMountedReadAddresses(); };
+    return () => { workOwners.delete(mountedOwner); publishMountedReadAddresses(); };
+}
+export function findMountedWorkReadOwner(scope: ServerAccountScope, sessionId: string): WorkReadOwner | undefined {
+    // Retained routes and opened panes may mount the same canonical semantic producer.
+    // Any current source at its exact address answers; mounts never merge or own new state.
+    for (const owner of workOwners) {
+        if (owner.sessionId === sessionId && areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent()) return owner;
+    }
+    return undefined;
 }
 export function registerMountedInboxReadOwner(owner: InboxReadOwner): () => void {
     inboxOwners.add(owner);
@@ -121,10 +132,7 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
     const scope = { serverId: context.serverId, accountId: context.runtimeAccountId };
     if (actionId === 'session.work.get') {
         const { sessionId } = AppShellActionInputSchemas[actionId].parse(input);
-        // Retained routes and opened panes may mount the same canonical semantic producer.
-        // Any current source at its exact address answers; mounts never merge or own new state.
-        const owner = [...workOwners].find(owner => owner.sessionId === sessionId
-            && areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
+        const owner = findMountedWorkReadOwner(scope, sessionId);
         if (!owner) return { status: 'unavailable' };
         const snapshot = owner.read();
         if (!owner.isCurrent()) return { status: 'unavailable' };

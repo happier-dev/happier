@@ -54,3 +54,16 @@ it('shows both forms of the page as it was when the panel opened, then keeps exa
         expect(atob(keptPage.files['index.html']!.contentBase64)).toContain('2 bags left');
     } finally { await home.dispose(); }
 });
+
+it('shows the Home refusal when a live page is waiting for its Home', async () => {
+    const home = await createPlainArtifactHomeFixture('https://page-snapshot-awaits-home.test', { accountId: 'keeper', currentAccount: true });
+    try {
+        const screen = await renderScreen(<SessionPageSnapshotPanel account={{ serverId: home.home.id, accountId: 'keeper' }}
+            sessionId="lead" itemId="stock" revision="r1" item={item} onClose={() => {}} testID="snapshot"
+            readPage={async () => ({ ok: false, code: 'home_unreachable' })} />);
+        await flushHookEffects({ cycles: 4 });
+        expect(screen.getTextContent()).toContain("Can't reach this Home");
+        expect(screen.findByTestId('snapshot.post')?.props.disabled).toBe(true);
+        expect(home.boundary.list()).toEqual([]);
+    } finally { await home.dispose(); }
+});

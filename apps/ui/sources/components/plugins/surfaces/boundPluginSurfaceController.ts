@@ -1745,6 +1745,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 return readFrom(workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId);
             },
             async admit(reference, signal) {
+                if (reference.hostRead === 'session.work.get') {
+                    throw new PluginError({ code: 'permission_denied' });
+                }
                 const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal);
                 try {
                     if (!isInteractionCurrent() || account.accountId !== accountLifetime.scope.accountId) {

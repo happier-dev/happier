@@ -17976,6 +17976,11 @@ const sessionBoardTranslations = { de: {
                 title: 'Plugin auf diesem Gerät nicht verfügbar',
                 reason: 'Das Widget bleibt erhalten. Es wird wieder angezeigt, sobald das Plugin hier verfügbar ist.',
             },
+            workAccessEnded: "Du kannst die Arbeit dieser Session hier nicht mehr sehen.",
+            workOpen: "Arbeit öffnen",
+            workOutsideSession: "Diese Seite zeigt laufende Arbeit. Du siehst sie nur in ihrer Session.",
+            workNeedsPermission: "Diese Seite braucht deine Erlaubnis, um die Arbeit dieser Session zu lesen.",
+            workPermissionSettings: "Berechtigungen öffnen",
             rendererUnavailable: {
                 title: 'Dieses Widget lässt sich hier nicht anzeigen',
                 reason: 'Der Inhalt bleibt erhalten. Öffne es auf einem Gerät, das interaktive Ansichten unterstützt.',

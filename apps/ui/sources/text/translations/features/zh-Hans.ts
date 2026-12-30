@@ -17864,6 +17864,11 @@ const sessionBoardTranslations = { 'zh-Hans': {
                 title: '此设备上没有该插件',
                 reason: '组件已保留。插件在这里可用后会再次显示。',
             },
+            workAccessEnded: "你无法再在此处查看这个会话的工作。",
+            workOpen: "打开工作",
+            workOutsideSession: "此页面跟踪进行中的工作，只能在其会话中查看。",
+            workNeedsPermission: "此页面需要你的许可才能读取这个会话的工作。",
+            workPermissionSettings: "权限设置",
             rendererUnavailable: {
                 title: '此设备无法显示该组件',
                 reason: '内容已保留。请在支持交互视图的设备上打开。',

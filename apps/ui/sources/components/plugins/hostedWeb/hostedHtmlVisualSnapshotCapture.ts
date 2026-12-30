@@ -1,9 +1,11 @@
 import * as React from 'react';
 import type { PluginUiHostApiWireIdentityV1 } from '@happier-dev/protocol/plugins/ui';
 import type { KeptPageArrangementV1 } from '@happier-dev/protocol/widgets';
+import type { CallerHostedHtmlWaitingReason } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
 import type { BrowserFrameHostMessageSend } from '@/components/browser/frame/types';
 
 export type HostedHtmlVisualSnapshotFailure =
+    | CallerHostedHtmlWaitingReason
     | 'frame_missing'
     | 'frame_unavailable'
     | 'frame_replaced'

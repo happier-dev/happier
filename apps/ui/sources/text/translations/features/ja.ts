@@ -17924,6 +17924,11 @@ const sessionBoardTranslations = { ja: {
                 title: 'この端末ではプラグインを利用できません',
                 reason: 'ウィジェットは残っています。プラグインが使えるようになれば再び表示されます。',
             },
+            workAccessEnded: "このセッションの作業はここでは表示できなくなりました。",
+            workOpen: "作業を開く",
+            workOutsideSession: "このページは進行中の作業を表示します。元のセッションでのみ表示できます。",
+            workNeedsPermission: "このページがこのセッションの作業を読み取るには、あなたの許可が必要です。",
+            workPermissionSettings: "権限の設定",
             rendererUnavailable: {
                 title: 'この端末ではこのウィジェットを表示できません',
                 reason: '内容は残っています。インタラクティブビューに対応した端末で開いてください。',
