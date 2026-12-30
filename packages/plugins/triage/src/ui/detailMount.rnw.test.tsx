@@ -5235,6 +5235,119 @@ it('keeps the job page To do when its Task has settled Pi work', async () => {
     } finally { await graph.kit.dispose(); }
 });
 
+/** `old` came back from its agent at one edition; a pull request may wait for the person's yes. */
+function returnGraphTask(graph: TaskGraphFixture, report: string, edition: number, handoff?: Readonly<{ merged?: boolean }>) {
+    const attempt = { sessionId: 'session' };
+    graph.rows.set('todo.old', { version: edition, value: { ...graph.readStored('old'), state: 'ready_for_review', report,
+        settledClaim: { attempt, expectedVersion: edition - 1 },
+        ...(handoff === undefined ? {} : { handoff: { kind: 'mark_completed_on_merge', requireAccept: true, taskId: 'old',
+            attempt, returnVersion: edition, prRef: { url: 'https://example.test/pull/61' },
+            ...(handoff.merged ? { mergeCommitSha: 'a'.repeat(40) } : {}) } }) } });
+}
+const seesText = (words: string) => vi.waitFor(() => expect(document.body.textContent).toContain(words));
+const YES = { returnVersion: 3, attempt: { sessionId: 'session' }, acceptedBy: { kind: 'person', accountId: 'account' } };
+
+it.each([false, true])('accepts what came back on the Task page and says who did (encrypted Home: %s)', async encrypted => {
+    const graph = await graphFixture({ encrypted });
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3);
+        const page = await openGraphPage(graph, 'old');
+        await seesText('Both emails are written.');
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
+        await seesText('You accepted it.');
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([false, true])('accepts nothing when something newer came back meanwhile, shows it, and accepts that (encrypted Home: %s)', async encrypted => {
+    const graph = await graphFixture({ encrypted });
+    try {
+        returnGraphTask(graph, 'The first try.', 3);
+        const page = await openGraphPage(graph, 'old');
+        await seesText('The first try.');
+        returnGraphTask(graph, 'The second try.', 6);
+        await pressGraphButton(page, 'Accept');
+        await seesText('The second try.');
+        await seesText('It changed while you were reading. Look at it again first.');
+        expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review' });
+        expect(graph.readStored('old').returnAcceptances).toBeUndefined();
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed',
+            returnAcceptances: [{ ...YES, returnVersion: 6 }] }));
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([false, true])('records a yes to a pull request and completes the Task only once it is merged (merged: %s)', async merged => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'The number keyboard is fixed.', 3, { merged });
+        const page = await openGraphPage(graph, 'old');
+        await seesText('The number keyboard is fixed.');
+        if (merged) expect(document.body.textContent).toContain('It’s merged, and still waits for your Accept.');
+        await pressGraphButton(page, 'Accept');
+        await seesText('You accepted it.');
+        expect(graph.readStored('old')).toMatchObject({ state: merged ? 'completed' : 'ready_for_review', returnAcceptances: [YES] });
+        expect(document.body.textContent?.includes('It’s done once the pull request is merged.')).toBe(!merged);
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('does not offer Accept when the pull request belongs to a different attempt', async () => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'The latest result.', 3, {});
+        const task = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, handoff: { ...task.handoff, attempt: { sessionId: 'earlier-session' } } };
+        const page = await openGraphPage(graph, 'old');
+        await seesText('The latest result.');
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('asks again for a version that came back after an accepted one', async () => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'The second try.', 6, {});
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), returnAcceptances: [YES] };
+        const page = await openGraphPage(graph, 'old');
+        await seesText('The second try.');
+        expect(document.body.textContent).toContain('An earlier version was accepted. This one is new.');
+        expect(document.body.textContent).not.toContain('You accepted it.');
+        await expect(page.getByRole('button', { name: 'Accept' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('shows a reader who may only view the Task what came back, without a button', async () => {
+    const graph = await graphFixture({ childOnly: true, access: 'view' });
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3);
+        const page = await openGraphPage(graph, 'old');
+        await expect(page.findByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps the step when Home cannot be reached, and accepts once it can', async () => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3);
+        const page = await openGraphPage(graph, 'old');
+        await seesText('Both emails are written.');
+        graph.network.down = true;
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(document.querySelector('[role="alert"], [role="status"]')).not.toBeNull());
+        expect(document.body.textContent).not.toContain('You accepted it.');
+        expect(graph.readStored('old').state).toBe('ready_for_review');
+        graph.network.down = false;
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
+    } finally { await graph.kit.dispose(); }
+});
+
 async function pressGraphButton(shell: PluginUiTestkit, name: string) {
     const target = await vi.waitFor(async () => {
         const button = await shell.queryByRole('button', { name });

@@ -54,6 +54,8 @@ export function TriageTaskStory(
     questionSessionId?: string | null;
     /** The Agent that brought the Task's work back. */
     returnedBy?: string | undefined;
+    /** Who accepted what came back. */
+    acceptedBy?: React.ComponentProps<typeof TriageTaskReturned>['acceptedBy'];
     /** The connection this Task is read through: a Happier Task with Tasks inside opens as a job through it. */
     sourceInstanceId?: string;
     jobRead?: TriageJobRead;
@@ -161,7 +163,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
       {job?.top != null || task.relations.subTasks !== null || props.questionSessionId == null ? null
         : <SessionQuestion candidates={[{ sessionId: props.questionSessionId }]} />}
       {released}
-      <TriageTaskReturned review={props.review ?? null} complete={task.complete} agentName={props.returnedBy} place={job?.place} />
+      <TriageTaskReturned review={props.review ?? null} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} />
       {job?.top}
       {/* A hairline between sections, each section header the shared heading rhythm away from it (16 above, 4 over
           its body; round 2, owner 2026-12-01). */}

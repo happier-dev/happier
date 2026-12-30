@@ -116,6 +116,7 @@ export { ReviewRoundBindingV1ProtocolSchema, ReviewAttentionV1ProtocolSchema, ty
 export { AccountNoticeActivityV1ProtocolSchema, type AccountNoticeActivityV1 } from './reviews.js';
 export {
     ResourceCallerAccessV1ProtocolSchema,
+    TodoAcceptanceActorV1ProtocolSchema,
     TodoAssigneeV1ProtocolSchema,
     TodoClaimAttemptBindingV1ProtocolSchema,
     TodoClaimMutationV1ProtocolSchema,
@@ -126,6 +127,7 @@ export {
     WorkerKeptArtifactAddressV1ProtocolSchema,
     InternalTaskGraphPreviewV1ProtocolSchema,
     deriveTodoClaimReleaseV1,
+    readTodoReturnAcceptanceV1,
     type TodoClaimObservationV1,
     type TodoReadinessV1,
 } from './taskClaims.js';

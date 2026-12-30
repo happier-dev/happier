@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.js';
 
@@ -352,6 +353,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
   children?: TaskChildren, sessionLinks?: InternalTaskDetailDataV1['sessionLinks'], holderTask?: Task): TriageGetPresentV1 {
   const owner = ownerOf(task, list);
   const assignee = task.owner;
+  const acceptance = readTodoReturnAcceptanceV1(task);
   return { ...observation(task, list, children), localRef, taskFields: {
     title: task.title, body: task.notes ?? '', assigneeIds: assignee === undefined ? [] : [assignee],
     labelIds: [...(task.labels ?? [])], dueDate: taskDueDate(task),
@@ -375,6 +377,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
       ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
       ...(task.handoff === undefined ? {} : { pullRequestUrl: task.handoff.prRef.url }),
     } }),
+    ...(acceptance === undefined ? {} : { acceptance }),
     ...(sessionLinks === undefined ? {} : { sessionLinks }),
     ...(task.assignee === undefined || task.assignee.kind === 'person' ? {}
       : { assignedAgent: task.assignee.kind === 'session' ? { sessionId: task.assignee.sessionId } : {} }),
@@ -517,7 +520,9 @@ export async function transitionInternalTask(input: TriageTaskTransitionInputV1,
   return invokeWrite(() => context.services.actions.execute('tasks.internal.transition', { taskId: input.localRef.entryId,
     ...(ownerAccountId === undefined ? {} : { ownerAccountId }),
     ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
-    ...(input.claim === undefined ? {} : { claim: input.claim }), state }, { signal: context.signal }), context);
+    ...(input.claim === undefined ? {} : { claim: input.claim }),
+    // A yes moves the Task only as far as its pull request lets it; naming the state would complete it without the merge.
+    ...(input.claim?.kind === 'accept' ? {} : { state }) }, { signal: context.signal }), context);
 }
 
 export async function linkInternalTaskSession(input: TriageSourceLinkSessionInputV1, context: TriageDataActionContext): Promise<TriageSourceLinkSessionResultV1> {

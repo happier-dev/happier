@@ -12,6 +12,8 @@ export type TodoLinkedEvidenceReaderV1 = Readonly<{
 }>;
 type LinkedMutation = Extract<TodoClaimMutationV1, { kind: 'merge' | 'deployment' | 'accept' }>;
 type TaskHandoff = NonNullable<TodoItemV1['handoff']>;
+type ReturnContext = Pick<TodoItemV1, 'id' | 'attemptBinding' | 'handoff'>;
+type HandoffState = Pick<TodoItemV1, 'done' | 'state' | 'returnAcceptances'>;
 
 export function isTodoLinkedMutationV1(claim: TodoClaimMutationV1 | undefined): claim is LinkedMutation {
   return claim?.kind === 'merge' || claim?.kind === 'deployment' || claim?.kind === 'accept';
@@ -48,7 +50,7 @@ function legacyIncident(handoff: TaskHandoff): boolean {
     && handoff.deployTo !== undefined && !handoff.requireAccept && !handoff.requireCleanDeployment;
 }
 
-function resolveHandoffState(todo: TodoItemV1, handoff: TaskHandoff): TodoStateV1 {
+function resolveHandoffState(todo: HandoffState, handoff: TaskHandoff): TodoStateV1 {
   const complete = (handoff.kind === 'mark_completed_on_merge' || handoff.requireAccept || handoff.requireCleanDeployment)
     && handoff.mergeCommitSha && (!handoff.requireAccept || readAcceptance(todo, handoff.returnVersion))
     && (!handoff.requireCleanDeployment || handoff.deploymentOutcome === 'clean');
@@ -82,8 +84,7 @@ export function readTodoCompletionAcceptanceV1(todo: Readonly<{
   return { kind: 'accept', returnVersion: returned.version };
 }
 
-function readAcceptableReturn(todo: TodoItemV1, returnVersion: number) {
-  const returned = projectTodoLastReturnV1(todo.settledClaim);
+function readAcceptableReturn(todo: ReturnContext, returned: ReturnType<typeof projectTodoLastReturnV1>, returnVersion: number) {
   if (!returned || todo.attemptBinding || returned.version !== returnVersion) return undefined;
   const handoff = todo.handoff;
   if (handoff && (handoff.taskId !== todo.id || handoff.returnVersion !== returnVersion
@@ -91,12 +92,36 @@ function readAcceptableReturn(todo: TodoItemV1, returnVersion: number) {
   return returned;
 }
 
-function readAcceptance(todo: TodoItemV1, returnVersion: number | undefined): TodoAcceptanceActorV1 | undefined {
+/** Project the current edition's acceptance for a Task reader. The write still checks the edition and Task version. */
+export function readTodoReturnAcceptanceV1(todo: Readonly<ReturnContext & HandoffState & {
+  lastReturned?: ReturnType<typeof projectTodoLastReturnV1>;
+}>) {
+  const { lastReturned, handoff } = todo;
+  if (!lastReturned) return undefined;
+  const returnVersion = lastReturned.version;
+  const by = readAcceptance(todo, returnVersion);
+  const current = resolveTodoStateV1(todo);
+  const mergeOnly = handoff !== undefined && !handoff.requireAccept;
+  const asked = current === 'ready_for_review' && !mergeOnly && readAcceptableReturn(todo, lastReturned, returnVersion) !== undefined
+    && (by === undefined || resolveAcceptedState(todo, undefined) !== current);
+  return {
+    returnVersion,
+    ...(asked ? { asked: true as const } : {}),
+    ...(by === undefined ? {} : { by }),
+    ...(by === undefined && todo.returnAcceptances?.length ? { earlier: true as const } : {}),
+    ...(handoff === undefined ? {} : {
+      pullRequest: handoff.mergeCommitSha === undefined ? 'open' as const : 'merged' as const,
+      ...(mergeOnly ? { mergeOnly: true as const } : {}),
+    }),
+  };
+}
+
+function readAcceptance(todo: Pick<TodoItemV1, 'returnAcceptances'>, returnVersion: number | undefined): TodoAcceptanceActorV1 | undefined {
   return todo.returnAcceptances?.find(acceptance => acceptance.returnVersion === returnVersion)?.acceptedBy;
 }
 
 /** Where an accepted return leaves its Task: a PR that still waits for its merge stays where it is. */
-function resolveAcceptedState(todo: TodoItemV1, state: TodoStateV1 | undefined): TodoStateV1 {
+function resolveAcceptedState(todo: HandoffState & Pick<TodoItemV1, 'handoff'>, state: TodoStateV1 | undefined): TodoStateV1 {
   return todo.handoff && state !== 'completed' ? resolveHandoffState(todo, todo.handoff) : 'completed';
 }
 
@@ -109,7 +134,7 @@ function isCurrentHandoff(todo: TodoItemV1, expectedVersion: number): boolean {
 export function matchesTodoLinkedFactReplayV1(todo: TodoItemV1, claim: LinkedMutation, expectedVersion: number,
   acceptedBy: TodoAcceptanceActorV1, state?: TodoStateV1): boolean {
   if (claim.kind === 'accept') {
-    return Boolean(expectedVersion >= claim.returnVersion && readAcceptableReturn(todo, claim.returnVersion)
+    return Boolean(expectedVersion >= claim.returnVersion && readAcceptableReturn(todo, projectTodoLastReturnV1(todo.settledClaim), claim.returnVersion)
       && resolveTodoStateV1(todo) === resolveAcceptedState(todo, state)
       && sameStrictJsonValue(readAcceptance(todo, claim.returnVersion) ?? null, acceptedBy));
   }
@@ -127,7 +152,7 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
   const handoff = todo.handoff;
   const current = resolveTodoStateV1(todo);
   if (claim.kind === 'accept') {
-    const returned = readAcceptableReturn(todo, claim.returnVersion);
+    const returned = readAcceptableReturn(todo, projectTodoLastReturnV1(todo.settledClaim), claim.returnVersion);
     if (!returned) return { ok: false as const, reason: 'task_version_conflict' };
     if (handoff && !handoff.requireAccept) return { ok: false as const, reason: 'task_handoff_mismatch' };
     const accepted = readAcceptance(todo, returned.version);

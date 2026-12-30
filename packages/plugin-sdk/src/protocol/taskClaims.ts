@@ -10,6 +10,7 @@ export const ResourceCallerAccessV1ProtocolSchema: ProtocolComposableSchema<Reso
 
 export {
     InternalTaskGraphPreviewV1ProtocolSchema,
+    TodoAcceptanceActorV1ProtocolSchema,
     TodoAssigneeV1ProtocolSchema,
     TodoClaimAttemptBindingV1ProtocolSchema,
     TodoClaimMutationV1ProtocolSchema,
@@ -22,3 +23,4 @@ export {
     type TodoClaimObservationV1,
     type TodoReadinessV1,
 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+export { readTodoReturnAcceptanceV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';

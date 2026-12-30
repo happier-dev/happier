@@ -136,6 +136,14 @@ it('leads with Accept in a job, where other work waits for the yes', async () =>
   expect(document.body.textContent).toContain('1 waits for it');
 });
 
+it('says who accepted it and links the changes in that sentence', async () => {
+  const review = { state: 'completed', acceptance: { returnVersion: 3, by: { kind: 'person' as const, accountId: 'me' } },
+    earlierResult: { by: { sessionId: 'lead' }, version: 3, pullRequestUrl: 'https://example.test/pull/61' } };
+  const fixture = await mountNode(<TriageTaskReturned review={review} complete={null} acceptedBy={{ you: true }} />, 'returned-accepted');
+  expect(document.body.textContent).toContain('You accepted it.');
+  expect(await fixture.getByRole('link', { name: 'See the changes' })).toBeTruthy();
+});
+
 it('attributes a Run report to Save only when the result was recorded at Save', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const { source, ...localRef } = HAPPIER_TASK;

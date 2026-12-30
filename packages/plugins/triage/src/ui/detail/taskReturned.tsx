@@ -3,10 +3,16 @@ import {
   Action,
   Card,
   ContentPreview,
+  HappierStatusDot,
+  HappierText,
+  HappierTextLinkButton,
   Row,
   Stack,
+  Status,
   Surface,
   Text,
+  usePluginHostApi,
+  usePluginTheme,
   usePluginTranslation,
   WorkerUpdateCard,
 } from '@happier-dev/plugin-ui';
@@ -17,6 +23,10 @@ import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 
 export const TRIAGE_TASK_REVIEW_TEST_ID_V1 = 'triage-task-review';
 const MARK_PX = 16;
+/** A link in the sentence's own size, one weight up. */
+function LinkWords(props: Pick<React.ComponentProps<typeof HappierText>, 'children' | 'style'>) {
+  return <HappierText variant="meta" emphasis="semiBold" {...props} />;
+}
 /** Enough to judge a short result; a long one opens in place. */
 const REPORT_LINES = 8;
 
@@ -29,18 +39,23 @@ export function TriageTaskReturned(props: Readonly<{
   complete: TriageEditTaskPlacementV1['complete'];
   /** The Agent that brought it back, once its Session is read. */
   agentName?: string | undefined;
+  /** Who accepted the latest edition; its name while known. */
+  acceptedBy?: Readonly<{ you: boolean; name?: string }> | undefined;
   /** Its place in a job: who waits for it, and the phase it is the last open Task of. */
   place?: TriageJobStoryParts['place'];
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
+  const host = usePluginHostApi();
+  const theme = usePluginTheme();
   const complete = props.complete ?? null;
   const runLink = props.review?.runLink;
   const earlierResult = props.review?.earlierResult;
+  const acceptance = props.review?.acceptance;
   const report = earlierResult?.report?.trim();
   const added = earlierResult?.addedAtSave !== true ? null : (
     <Text variant="meta" tone="muted" value={text('plugins.triage.tasks.review.addedAtSave', 'Result added when this was saved as a task')} />
   );
-  const answer = runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : complete === null || !report ? null : (
+  const answer = runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : (complete === null && acceptance === undefined) || !report ? null : (
     <Card padding="medium">
       <ContentPreview lines={REPORT_LINES}
         showMoreLabel={text('happier.plugin-ui.returnedAnswer.showMore', 'Show more')}
@@ -50,14 +65,40 @@ export function TriageTaskReturned(props: Readonly<{
     </Card>
   );
   const result = answer === null && added === null ? null : <>{answer}{added}</>;
-  // A job goes on from here, so the yes leads; a Task on its own only gets ticked off (lab stories 13 and 11).
-  const inJob = props.place != null;
-  if (complete === null) return result === null ? null : <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>{result}</Stack>;
+  const changesUrl = earlierResult?.pullRequestUrl;
+  // The yes stands for the edition it was given to; one that waits for its own says so instead.
+  const accepted = props.acceptedBy === undefined || acceptance?.by === undefined || acceptance.asked === true ? null : (
+    <Row gap="small" align="center">
+      <HappierStatusDot glyph="check" color={theme.colors.success} size={MARK_PX} />
+      <Row gap="xsmall" align="center" wrap>
+        <Text value={props.acceptedBy.you ? text('plugins.triage.tasks.returned.acceptedYou', 'You accepted it.')
+          : props.acceptedBy.name === undefined ? text('plugins.triage.tasks.returned.accepted', 'It was accepted.')
+            : text('plugins.triage.tasks.returned.acceptedBy', '{name} accepted it.', { name: props.acceptedBy.name })} />
+        {changesUrl === undefined ? null : <HappierTextLinkButton presentation="inline" Text={LinkWords}
+          label={text('plugins.triage.tasks.returned.seeChanges', 'See the changes')}
+          labelStyle={{ lineHeight: theme.typography.caption.lineHeight, color: theme.colors.text }}
+          hoverColor={theme.colors.text} focusColor={theme.colors.focus}
+          onPress={() => { void host.openExternalLink(changesUrl); }} />}
+      </Row>
+    </Row>
+  );
+  if (complete === null) return result === null && accepted === null ? null
+    : <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>{accepted}{result}</Stack>;
+  // A job goes on from here and a pull request may wait for the yes, so it leads; a Task on its own only gets ticked
+  // off (lab stories 13, 10 and 11). Where the merge alone completes the Task, nobody is asked to accept it.
+  const pullRequest = acceptance?.pullRequest;
+  const accepts = pullRequest === undefined ? props.place != null : acceptance?.asked === true;
   const said = [
     props.agentName === undefined ? undefined
       : text('plugins.triage.tasks.returned.by', '{agent} brought it back.', { agent: props.agentName }),
     props.place?.lastOf === undefined ? undefined
       : text('plugins.triage.tasks.returned.last', 'It’s the last one of {phase}.', { phase: props.place.lastOf }),
+    accepted !== null && pullRequest === 'open'
+      ? text('plugins.triage.tasks.returned.waitsForMerge', 'It’s done once the pull request is merged.') : undefined,
+    acceptance?.asked === true && pullRequest === 'merged'
+      ? text('plugins.triage.tasks.returned.merged', 'It’s merged, and still waits for your Accept.') : undefined,
+    acceptance?.asked === true && acceptance.earlier === true
+      ? text('plugins.triage.tasks.returned.newer', 'An earlier version was accepted. This one is new.') : undefined,
   ].filter(part => part !== undefined).join(' ');
   return (
     <Surface tone="inset" padding="medium">
@@ -71,11 +112,13 @@ export function TriageTaskReturned(props: Readonly<{
           {said === '' ? null : <Text variant="meta" tone="secondary" value={said} />}
         </Stack>
         {result}
-        <Row gap="small" align="center" wrap>
-          <Action.Control action={complete.action} controller={complete.controller} variant={inJob ? 'primary' : 'secondary'}
-            title={inJob ? text('plugins.triage.tasks.returned.accept', 'Accept') : text('plugins.triage.tasks.complete', 'Mark as done')}
+        {accepted ?? <Row gap="small" align="center" wrap>
+          <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}
+            title={accepts ? text('plugins.triage.tasks.returned.accept', 'Accept') : text('plugins.triage.tasks.complete', 'Mark as done')}
             disabled={complete.disabled} />
-        </Row>
+          {complete.changed !== true ? null : <Status tone="warning"
+            label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />}
+        </Row>}
       </Stack>
     </Surface>
   );

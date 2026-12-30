@@ -1055,7 +1055,9 @@ export type TriageEditTaskPlacementV1 = Readonly<{
    * The source's own move to a completed status that needs no extra fields ("Accept" on work that came back), through the same
    * transition write the Status menu uses; `null` when the task is already completed or the source offers none.
    */
-  complete?: Readonly<{ label: string; action: string; controller: PluginUiActionControlController; disabled: boolean }> | null;
+  complete?: Readonly<{ label: string; action: string; controller: PluginUiActionControlController; disabled: boolean;
+    /** The last press found something newer than what it said yes to. */
+    changed?: boolean }> | null;
 }>;
 
 const NO_RELATION_CANDIDATES: ReturnType<typeof triageTaskRelationCandidatesV1> = new Map();
@@ -1168,7 +1170,7 @@ export function TriageEditTaskScope(props: Readonly<{
   row: TriageListRowV1; instance?: TriageConfiguredSourceInstanceV1; disabled: boolean; onApplied: TriageDetailRefresh;
   startedTaskReadyForReview?: boolean;
   taskVersion?: number;
-  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'earlierResult'>;
+  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'earlierResult' | 'acceptance'>;
   /**
    * The detail's read is still out. A tabbed story's first step will carry the properties, so until it can claim them
    * they wait unseen rather than standing above the tabs and leaving when the story lands (N17, the deep-link frame).
@@ -1205,6 +1207,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const editing = editingDraft !== null;
   const [statusOpen, setStatusOpen] = React.useState(false);
   const [saidAtBlockers, setSaidAtBlockers] = React.useState(false);
+  const [changedSincePress, setChangedSincePress] = React.useState(false);
   const preparedMove = React.useRef<Awaited<ReturnType<typeof prepareTriageTaskMove>> | null>(null);
   // A tabbed source's story may carry the properties in its first step; until it claims them they stay above it.
   const [factsClaimed, setFactsClaimed] = React.useState(false);
@@ -1496,11 +1499,31 @@ export function TriageEditTaskScope(props: Readonly<{
       : textFields.includes('title') ? text('plugins.triage.tasks.editTitle', 'Edit title')
         : text('plugins.triage.tasks.editNotes', 'Edit notes'),
   } : null;
-  const completeTransition = readyForReview ? transitions.find(transition => transition.state !== undefined
+  const acceptance = reportDetail?.acceptance;
+  const hasReviewStep = acceptance === undefined || acceptance.asked === true || acceptance.mergeOnly === true || acceptance.by !== undefined;
+  const completeTransition = readyForReview && hasReviewStep ? transitions.find(transition => transition.state !== undefined
     && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0) : undefined;
-  const complete = completeTransition === undefined ? null
+  const completeController = completeTransition === undefined ? null
+    : acceptance?.asked !== true ? workflow.control(completeTransition) : {
+      // The yes is for the edition on screen, so it names it; the same transition write carries it.
+      prepare: () => {
+        setChangedSincePress(false);
+        return write.prepare(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, {
+          ...buildTriageTaskTransitionV1(address, completeTransition.id),
+          ...(props.taskVersion === undefined ? {} : { expectedVersion: props.taskVersion }),
+          claim: { kind: 'accept', returnVersion: acceptance.returnVersion },
+        });
+      },
+      onSettled: (execution: PluginUiActionControlExecution) => {
+        if (!isTaskVersionConflict(write.settle(execution) ?? null)) return;
+        // Nothing was accepted: show what is there now, and let the person say yes to that.
+        setChangedSincePress(true);
+        write.dismissConflict();
+      },
+    };
+  const complete = completeTransition === undefined || completeController === null ? null
     : { label: presentTriageStatusWordV1(completeTransition.label, text), action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
-      controller: workflow.control(completeTransition), disabled: statusDisabled };
+      controller: completeController, disabled: statusDisabled, changed: changedSincePress };
   if (!storyPlacement) return place({ lead, controls, relations, edit, form, complete }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.

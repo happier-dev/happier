@@ -1,6 +1,6 @@
 import {
-  ResourceCallerAccessV1ProtocolSchema, TodoAssigneeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema,
-  WorkerKeptArtifactAddressV1ProtocolSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString,
+  ResourceCallerAccessV1ProtocolSchema, TodoAcceptanceActorV1ProtocolSchema, TodoAssigneeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema,
+  WorkerKeptArtifactAddressV1ProtocolSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import { TriageSourceReadSessionLinksResultV1Schema, type TriageDetailSurfaceInputV1, type TriageEntryRefV1, type TriageSourceSessionLinksSliceV1 } from '@happier-dev/triage-protocol/v1';
@@ -30,6 +30,18 @@ const earlierResultSchema = defineProtocolObject({
   pullRequestUrl: defineProtocolString({ minLength: 1 }).optional(),
   results: defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema).optional(),
 }, { policy: 'closed' });
+
+const acceptanceSchema = defineProtocolObject({
+  /** The returned edition a yes is for. */
+  returnVersion: defineProtocolNumber({ integer: true, minimum: 0 }),
+  asked: defineProtocolLiteral(true).optional(),
+  by: TodoAcceptanceActorV1ProtocolSchema.optional(),
+  mergeOnly: defineProtocolLiteral(true).optional(),
+  /** Only an earlier edition was accepted. */
+  earlier: defineProtocolLiteral(true).optional(),
+  pullRequest: defineProtocolUnion([defineProtocolLiteral('open'), defineProtocolLiteral('merged')]).optional(),
+}, { policy: 'closed' });
+export type InternalTaskAcceptanceV1 = ReturnType<typeof acceptanceSchema.parse>;
 export type InternalTaskEarlierResultV1 = ReturnType<typeof earlierResultSchema.parse>;
 
 const discussionQuoteAuthorsSchema = defineProtocolArray(defineProtocolObject({
@@ -47,6 +59,8 @@ export type InternalTaskDetailDataV1 = Readonly<{
   runLink?: Readonly<{ sessionId: string; runId: string }>;
   /** The returned attempt's facts; the live claim is represented separately. */
   earlierResult?: InternalTaskEarlierResultV1;
+  /** Whether the latest returned edition waits for a yes, or who gave it. */
+  acceptance?: InternalTaskAcceptanceV1;
   sessionLinks?: Exclude<TriageSourceSessionLinksSliceV1, { kind: 'failed' }>;
   /** The Task's assignee is an Agent, not a person: the Session it works in, when the assignment names one. */
   assignedAgent?: Readonly<{ sessionId?: string }>;
@@ -88,6 +102,7 @@ export function readInternalTaskDetailDataV1(
   const access = ResourceCallerAccessV1ProtocolSchema.safeParse(record.access);
   const discussionQuoteAuthors = discussionQuoteAuthorsSchema.safeParse(record.discussionQuoteAuthors);
   const earlierResult = earlierResultSchema.safeParse(record.earlierResult);
+  const acceptance = acceptanceSchema.safeParse(record.acceptance);
   const sessionLinks = TriageSourceReadSessionLinksResultV1Schema.safeParse(record.sessionLinks);
   const links = readLinks(record.links);
   const link = record.runLink;
@@ -123,6 +138,7 @@ export function readInternalTaskDetailDataV1(
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
     ...(earlierResult.success ? { earlierResult: earlierResult.data } : {}),
+    ...(acceptance.success ? { acceptance: acceptance.data } : {}),
     ...(sessionLinks.success && sessionLinks.data.kind === 'complete' ? { sessionLinks: sessionLinks.data } : {}),
     ...(agent === undefined ? {} : { assignedAgent: nonEmptyString(agent.sessionId) ? { sessionId: agent.sessionId } : {} }),
     ...(attemptBinding?.success !== true ? {} : { claim: { attemptBinding: attemptBinding.data,

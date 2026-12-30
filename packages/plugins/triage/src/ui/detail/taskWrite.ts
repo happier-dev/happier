@@ -19,6 +19,7 @@ import { TriageSetTaskOriginErrorResultV1Schema } from '../../actions/taskOrigin
 import type { TriageCreateTaskActionInputV1 } from '../../actions/tasksProtocol.js';
 import { triageTaskLinkInvocationFailureV1, triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
 import { isTaskVersionConflict } from '../taskWriteMessage.js';
+import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 
 type TaskAction = typeof TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 | typeof TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1
   | typeof TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1;
@@ -252,7 +253,9 @@ function createTaskWriteOperation() {
           || result.observation.sourceInstanceId !== address.sourceInstanceId
           || result.observation.outcome.kind !== 'present') return false;
         const outcome = result.observation.outcome;
-        const stateMatches = transition?.success && intent.state !== undefined && Object.entries(intent.state).every(([field, value]) =>
+        const accept = transition?.success && transition.data.claim?.kind === 'accept' ? transition.data.claim : undefined;
+        const acceptance = accept === undefined ? undefined : readInternalTaskDetailDataV1(result.detailData)?.acceptance;
+        const stateMatches = accept === undefined && transition?.success && intent.state !== undefined && Object.entries(intent.state).every(([field, value]) =>
           pluginJsonValuesEqual(outcome.snapshot.state[field as keyof TriageEntryStateV1], value));
         if (stateMatches && (transition.data.fieldValues?.length ?? 0) > 0) {
           // The source confirmed the status. The submitted native field values remain unknown.
@@ -263,10 +266,13 @@ function createTaskWriteOperation() {
         const matches = edit?.success
           ? result.taskFields !== undefined && Object.keys(edit.data.fields).length > 0 && Object.entries(edit.data.fields).every(([field, value]) =>
             pluginJsonValuesEqual(result.taskFields?.[field as keyof TriageTaskFieldsV1], value))
-          : stateMatches;
+          : accept === undefined ? stateMatches : acceptance?.returnVersion === accept.returnVersion && acceptance.by !== undefined;
         if (conflict || !matches) {
           if (edit?.success && result.taskFields !== undefined) {
             publish({ ...snapshot, rebase: { fields: result.taskFields, version: outcome.snapshot.version }, checking: false });
+          } else if (accept !== undefined) {
+            publish({ ...snapshot, rebase: { sourceInstanceId: address.sourceInstanceId, state: outcome.snapshot.state,
+              transitions: outcome.snapshot.taskCapabilities?.transitions ?? [] }, checking: false });
           }
           return false;
         }

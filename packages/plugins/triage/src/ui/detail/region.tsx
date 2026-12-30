@@ -1407,14 +1407,19 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   }, [taskReview?.state, taskReview?.claim, linkedSessionIds, linkedSessionStates, snapshot?.taskReadiness]);
   const pause = taskReview?.pause;
   const pausePersonId = pause?.by.kind === 'person' ? pause.by.accountId : undefined;
+  const acceptedBy = taskReview?.acceptance?.by;
+  const acceptedPersonId = acceptedBy?.kind === 'person' && acceptedBy.accountId !== context.accountScope?.accountId ? acceptedBy.accountId : undefined;
+  const namedPersonIds = [pausePersonId, acceptedPersonId].filter((id): id is string => id !== undefined);
   const pauseSelfName = useTriageSelfAssigneeLabel(context.accountScope?.accountId);
   const pauseDirectory = useTriageAssigneeDirectory({
-    scope: context.accountScope, happier: pausePersonId !== undefined,
-    ...(pausePersonId === undefined ? {} : { assignedIds: [pausePersonId] }),
+    scope: context.accountScope, happier: namedPersonIds.length > 0,
+    ...(namedPersonIds.length === 0 ? {} : { assignedIds: namedPersonIds }),
   });
   const pauseNames = useTriageAssigneeNames(pauseSelfName, pauseDirectory);
   const pauseByName = pausePersonId !== undefined ? pauseNames?.get(pausePersonId)
     : pause?.by.kind === 'session' ? linkedSessionStates.get(pause.by.sessionId)?.state?.agent?.displayName : undefined;
+  const acceptedByName = acceptedPersonId !== undefined ? pauseNames?.get(acceptedPersonId)
+    : acceptedBy?.kind === 'session' ? linkedSessionStates.get(acceptedBy.sessionId)?.state?.agent?.displayName : undefined;
   const startDisabledReason = snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'on_hold'
     ? text('plugins.triage.tasks.hold.startDisabled', 'New work is paused') : undefined;
   const [pausedHereKey, setPausedHereKey] = React.useState<string | null>(null);
@@ -1649,6 +1654,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         agentAtWork={agentAtWork}
         claimRelease={claimRelease}
         questionSessionId={questionSessionId}
+        {...(acceptedBy === undefined ? {} : { acceptedBy: { you: acceptedBy.kind === 'person' && acceptedPersonId === undefined,
+          ...(acceptedByName == null ? {} : { name: acceptedByName }) } })}
         returnedBy={linkedSessionStates.get(taskReview?.claim?.attemptBinding.sessionId ?? taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent?.displayName}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
         // hairline over an empty section.

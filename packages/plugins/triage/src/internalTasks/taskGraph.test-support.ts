@@ -6,7 +6,7 @@ import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/ta
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { parseTriageRouteSubPathV1 } from '../ui/navigation/location.js';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '../actions/tasksProtocol.js';
-import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -51,7 +51,8 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
   const invoke = async (id: string, input: unknown) => {
     const result = await executor.execute(InternalTaskActionIdSchema.parse(id), input, context);
     if (result.ok) return result.result;
-    throw new Error(result.error);
+    // As the host hands a refusal to a plugin: its code stays its code.
+    throw new PluginError({ code: result.errorCode, message: result.error, retryable: false });
   };
   const actions = { execute: resources === undefined ? execute : invoke } as unknown as PluginServices['actions'];
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN, services: { actions } });
@@ -62,7 +63,9 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
   return { rows, reads, execute, kit, scan, detail, executor, context, invoke };
 }
 
-export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
+export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean; encrypted?: boolean;
+  /** What a shared reader may do with the Task. */
+  access?: 'edit' | 'view'; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
   const viewer = options.childOnly ? { ...scope, accountId: 'guest' } : scope;
   const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, options.childOnly ? scope.accountId : undefined) });
   const task = (id: string, title: string, parentId?: string) => createTodoItemV1({ id, title,
@@ -72,18 +75,24 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
     ['todo.other', { value: task('other', 'Existing job'), version: 1 }],
     ['todo.destination', { value: task('destination', 'Destination job'), version: 1 }],
   ]);
+  // Home only ever holds what the Account sealed; the box itself is the platform's.
+  const seal = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
+  const unseal = (box: string): unknown => JSON.parse(Buffer.from(box, 'base64').toString());
   const resource = (taskId: string, row: { value: unknown; version: number }) => ({
-    taskId, ownerAccountId: scope.accountId, version: row.version, access: options.childOnly ? 'edit' : 'owner', encryptionMode: 'plain',
-    encryptedDataKey: null, content: { t: 'plain', v: row.value },
+    taskId, ownerAccountId: scope.accountId, version: row.version, access: options.childOnly ? options.access ?? 'edit' : 'owner',
+    encryptionMode: options.encrypted ? 'e2ee' : 'plain', encryptedDataKey: null,
+    content: options.encrypted ? { t: 'encrypted', c: seal(row.value) } : { t: 'plain', v: row.value },
   });
   const requests: string[] = [];
+  const network = { down: false };
   const rejectCrypto = (): never => { throw new Error('Unexpected encrypted Task'); };
   const f = await fixture({
     accountId: viewer.accountId, requireCurrent() {},
-    crypto: { randomBytes: rejectCrypto, sealAccount: rejectCrypto, openKey: rejectCrypto, open: rejectCrypto,
-      seal: rejectCrypto, openAccount: rejectCrypto },
+    crypto: { randomBytes: rejectCrypto, sealAccount: options.encrypted ? async value => seal(value) : rejectCrypto, openKey: rejectCrypto, open: rejectCrypto,
+      seal: rejectCrypto, openAccount: options.encrypted ? async box => ({ value: unseal(box) }) : rejectCrypto },
     async request({ method, path, body }) {
       requests.push(`${method} ${path}`);
+      if (network.down) throw new TypeError('Network request failed');
       if (path.startsWith('/v1/tasks?') || path === '/v1/tasks') {
         return { status: 200, body: { tasks: [...rows].filter(([key]) => key !== 'todo.index' && (!options.childOnly || key === 'todo.old'))
           .map(([key, row]) => resource(key.slice(5), row)), selectionApplied: true } };
@@ -100,10 +109,12 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
         return { status: 200, body: { deleted: true } };
       }
       if (method === 'PUT') {
-        if (options.childOnly && TodoItemV1StoredSchema.parse((body as { content: { v: unknown } }).content.v).state === 'started') {
+        const written = body as { expectedVersion?: number; content: { t: string; v?: unknown; c?: string } };
+        const value = written.content.t === 'encrypted' ? unseal(written.content.c!) : written.content.v;
+        if (options.childOnly && TodoItemV1StoredSchema.parse(value).state === 'started') {
           return { status: 403, body: { error: 'task_access_forbidden' } };
         }
-        current.value = (body as { content: { v: unknown } }).content.v;
+        current.value = value;
         current.version++;
       }
       return { status: 200, body: resource(id, current) };
@@ -129,6 +140,6 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
       if (selected !== undefined && selected !== null) opened.push(selected.entryId);
     },
   } as Pick<PluginUiHostApi, 'executeAction' | 'notify' | 'openSurface'>;
-  return { ...f, ref, viewer, requests, previews, notices, opened, host,
+  return { ...f, ref, viewer, requests, network, previews, notices, opened, host,
     readStored: (id: string) => TodoItemV1StoredSchema.parse(rows.get(`todo.${id}`)?.value) };
 }

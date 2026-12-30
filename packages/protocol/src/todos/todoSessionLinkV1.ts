@@ -57,16 +57,16 @@ const taskPullRequest = defineProtocolObject({ url: taskIdentity, headSha: taskC
 const taskVersion: ProtocolComposableSchema<number> = projectZodProtocolSchema(TaskResourceVersionV1Schema);
 const taskResults = defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema);
 const deploymentOutcome = defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]);
-const taskAcceptanceActor = defineProtocolUnion([
+export const TodoAcceptanceActorV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('workflowRun'), runId: taskIdentity }, { policy: 'closed' }),
 ]);
-export type TodoAcceptanceActorV1 = ReturnType<typeof taskAcceptanceActor.parse>;
+export type TodoAcceptanceActorV1 = ReturnType<typeof TodoAcceptanceActorV1ProtocolSchema.parse>;
 const taskReturnAcceptance = defineProtocolObject({
   returnVersion: taskVersion,
   attempt: TodoClaimAttemptBindingV1ProtocolSchema,
-  acceptedBy: taskAcceptanceActor,
+  acceptedBy: TodoAcceptanceActorV1ProtocolSchema,
 }, { policy: 'closed' });
 const taskDeploymentTarget = defineProtocolObject({ environmentId: taskIdentity, projectSourceId: taskIdentity }, { policy: 'closed' });
 const taskFinishMode = defineProtocolUnion([
