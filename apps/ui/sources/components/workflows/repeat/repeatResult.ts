@@ -14,7 +14,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 
 import { presentReturnedResult, readReturnedArtifactReference } from '../../results/returnedResult';
 import type { ReturnedResultRow } from '../../results/useReturnedResults';
-import { readSavedResults, type AnswerResult } from '../../sessions/transcript/markers/answerResults';
+import { readAnswerApprovalSaves, readSavedResults, type AnswerResult } from '../../sessions/transcript/markers/answerResults';
 import type { WorkflowRunNowRequest } from '../run/useWorkflowRunNowController';
 import {
     buildTriggerDefinition,
@@ -63,18 +63,21 @@ function readPromptStep(definition: WorkflowDefinitionV1) {
 }
 
 /** What the steps of one turn saved, as the held conversation shows it. */
-function readSavedInTurn(turn: SessionTurnV1, session: RepeatResultSession): readonly AnswerResult[] {
+function readSavedInTurn(
+    turn: SessionTurnV1, session: RepeatResultSession, approvals: ReturnType<typeof readAnswerApprovalSaves>,
+): readonly AnswerResult[] {
     const { startSeqInclusive: start, endSeqInclusive: end } = turn.transcriptAnchors ?? {};
     if (start === undefined) return [];
     return session.messages.flatMap(message => typeof message.seq === 'number' && message.seq >= start && (end == null || message.seq <= end)
-        ? readSavedResults(message) : []);
+        ? readSavedResults(message, approvals) : []);
 }
 
 /** The turn whose own step saved this version. A result the held conversation doesn't show being saved has none; its time proves nothing. */
 export function findRepeatResultTurn(result: RepeatResultSubject, session?: RepeatResultSession): SessionTurnV1 | null {
     if (result.returned.by.kind !== 'session' || !session
         || result.serverId !== session.serverId || result.returned.by.id !== session.sessionId) return null;
-    return session.turns.find(turn => readSavedInTurn(turn, session)
+    const approvals = readAnswerApprovalSaves(session.messages);
+    return session.turns.find(turn => readSavedInTurn(turn, session, approvals)
         .some(saved => saved.artifactId === result.artifact.id && saved.bodyVersion === result.returnedVersion)) ?? null;
 }
 
