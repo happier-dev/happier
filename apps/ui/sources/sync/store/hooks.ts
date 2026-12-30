@@ -5208,13 +5208,20 @@ export function useArtifactRows(artifactIds: readonly string[]): readonly (Decry
   return useStorage(useShallow((state) => artifactIds.map(id => state.artifacts[id] ?? null)), scope);
 }
 
+const ARTIFACTS_SCOPE_SUBSCRIPTION: StorageSubscriptionScope = Object.freeze({ artifacts: true });
+
 export function useArtifactsCount(): number {
-  return useStorage(
-    useShallow((state) => {
-      // Count only non-draft artifacts
-      return Object.values(state.artifacts).filter((a) => !a.draft).length;
-    })
-  );
+  return useStorage((state) => {
+    // Count only non-draft artifacts without allocating intermediate arrays.
+    let count = 0;
+    const artifacts = state.artifacts;
+    for (const id in artifacts) {
+      if (!Object.hasOwn(artifacts, id)) continue;
+      const artifact = artifacts[id];
+      if (artifact && !artifact.draft) count += 1;
+    }
+    return count;
+  }, ARTIFACTS_SCOPE_SUBSCRIPTION);
 }
 
 
