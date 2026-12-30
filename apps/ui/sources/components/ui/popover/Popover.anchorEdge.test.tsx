@@ -30,8 +30,16 @@ type AnchorRect = Readonly<{ left: number; top: number; width: number; height: n
 
 // Collect the real owner graph before interaction deadlines begin.
 const { Popover } = await import('./Popover');
+const { PopoverAnchorPointContext } = await import('./popoverAnchorPoint');
 const { OverlayPortalProvider, OverlayPortalHost } = await import('./OverlayPortal');
 const { PopoverPortalTargetContextProvider } = await import('./PopoverPortalTarget');
+
+/** What a surface that points at its control reads (`PopoverAnchorPointContext`). */
+let anchorPoint: unknown;
+function Picker() {
+    anchorPoint = React.useContext(PopoverAnchorPointContext);
+    return null;
+}
 
 /** A fixed-width picker (520 wide) hung from a chip, as the composer's list pickers are. */
 async function renderPicker(anchor: AnchorRect, anchorAlign: 'start' | 'end' | 'auto', onAnchorHidden?: () => void,
@@ -57,7 +65,7 @@ async function renderPicker(anchor: AnchorRect, anchorAlign: 'start' | 'end' | '
                     maxWidthCap={520}
                     edgePadding={{ horizontal: horizontalGutter, vertical: 0 }}
                 >
-                    {() => React.createElement('Picker')}
+                    {() => <>{React.createElement('Picker')}<Picker /></>}
                 </Popover>
                 <OverlayPortalHost />
             </OverlayPortalProvider>
@@ -84,6 +92,13 @@ describe('Popover: a fixed-width popover hangs from its anchor edge', () => {
         const { left, width } = await renderPicker({ left: 600, top: 400, width: 100, height: 32 }, 'start');
         expect(width).toBe(520);
         expect(left + width).toBe(700);
+    });
+
+    it('tells its content where the control stands along the edge that faces it', async () => {
+        const { left } = await renderPicker({ left: 600, top: 400, width: 100, height: 32 }, 'start', undefined, undefined, 12);
+        expect(anchorPoint).toEqual({ side: 'top', x: 650 - left });
+        const near = await renderPicker({ left: 200, top: 100, width: 100, height: 32 }, 'start');
+        expect(anchorPoint).toEqual({ side: 'top', x: 250 - near.left });
     });
 
     it('stays on the start edge while that edge leaves the popover its full width', async () => {

@@ -41,6 +41,7 @@ import type {
     ResolvedPopoverPlacement,
 } from './_types';
 import { getFallbackBoundaryRect, measureDomRectInWindow, measureInWindow, measureLayoutRelativeTo } from './measure';
+import { PopoverAnchorPointContext, type PopoverAnchorPoint } from './popoverAnchorPoint';
 import { useReportOpenMenuRect } from '../overlays/openMenuRects';
 import { useWebPopoverContentMeasure } from './useWebPopoverContentMeasure';
 import { focusWithoutScrolling, useWebOpeningFocus, type FocusableForOpen } from './useWebOpeningFocus';
@@ -2248,6 +2249,24 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         }
     })();
 
+    // The placed surface's edge that faces the control, for a surface that points at it (`PopoverAnchorPointContext`).
+    const anchorPointX = shouldPortal && !sizeToContentOnPortal && anchorRectState && typeof placementStyle.left === 'number'
+        ? Math.round(anchorRectState.x + anchorRectState.width / 2 - placementStyle.left - nativePortalShadowOutset - horizontalGutter
+            - (placementStyle.position === 'absolute' ? webPortalOffsetX : 0))
+        : null;
+    const anchorPointSide = ((): PopoverAnchorPoint['side'] | null => {
+        if (!anchorRectState || anchorPointX === null || (shownPlacement !== 'top' && shownPlacement !== 'bottom')) return null;
+        if (typeof placementStyle.top !== 'number') return 'bottom';
+        const surfaceTop = placementStyle.top + nativePortalShadowOutset + (placementStyle.position === 'absolute' ? webPortalOffsetY : 0);
+        const anchorCenterY = anchorRectState.y + anchorRectState.height / 2;
+        if (shownPlacement === 'bottom') return surfaceTop >= anchorCenterY ? 'top' : null;
+        return surfaceTop + (measuredSurfaceHeight ?? computed.maxHeight) <= anchorCenterY ? 'bottom' : null;
+    })();
+    const anchorPoint = React.useMemo<PopoverAnchorPoint | null>(
+        () => anchorPointSide === null || anchorPointX === null ? null : { side: anchorPointSide, x: anchorPointX },
+        [anchorPointSide, anchorPointX],
+    );
+
     const portalOpacity = (() => {
         // Web portal popovers should not "jiggle" (render in one place then snap).
         // Hide them until we have enough layout info to position them correctly.
@@ -2522,6 +2541,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             </FloatingOverlayPhonePanelContext.Provider>
         </GlassOpenedLayer>;
     }, [renderBody, computed, bodyArgsForLayout, pushStack, spansPhone, shouldPortalWeb]);
+    const pointedChildren = <PopoverAnchorPointContext.Provider value={anchorPoint}>{renderedChildren}</PopoverAnchorPointContext.Provider>;
     const content = (
         <EscapeLayerProvider layer={escapeLayer}>
             <PopoverBackdrop
@@ -2639,7 +2659,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                                 style={shownPlacement === 'top' ? TOP_PLACED_CONTENT_STYLE : undefined}
                                 {...(props.passive ? { pointerEvents: 'none' as const } : {})}
                             >
-                                {renderedChildren}
+                                {pointedChildren}
                             </OverlayMotionFrame>
                         </ModalPortalTargetProvider>
                     </>
@@ -2654,7 +2674,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                         material
                         {...(props.passive ? { pointerEvents: 'none' as const } : {})}
                     >
-                        {renderedChildren}
+                        {pointedChildren}
                     </OverlayMotionFrame>
                 )}
             </ViewWithWheel>

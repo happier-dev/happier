@@ -213,8 +213,9 @@ export type CustomModalChromeCardConfig = Readonly<{
      * above only when that side has more room, and takes the room there with its list scrolling inside, so it never
      * covers the field. Without it an anchored card is a designed surface that keeps its size and slides inside the
      * window, over its trigger if it must (Share, Connect).
+     * `pointing`: that designed surface with a small arrow on the edge that faces its control (every share sheet).
      */
-    anchorRole?: 'picker';
+    anchorRole?: 'picker' | 'pointing';
 }>;
 
 export type CustomModalChromeStageConfig = Readonly<{

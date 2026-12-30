@@ -457,8 +457,18 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     </ListPresentationProvider>;
 });
 
+/** The floating surface's small arrow on its own, for a surface that is not a `FloatingOverlay` (the anchored share card). */
+export function FloatingSurfaceArrow(props: Readonly<{ side: 'top' | 'bottom'; x: number }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const backdropTone = useGlassSurfaceBackdropTone('floating', theme.colors.edge.floatingFill);
+    const fadeColor = useGlassSurfaceColor(theme.colors.edge.floatingFill, 'floating', false);
+    return renderFloatingOverlayArrow({ arrowSize: 14, arrowSide: props.side, centerX: props.x, fadeColor, backdropTone, theme });
+}
+
 function renderFloatingOverlayArrow(input: Readonly<{
     arrowSize: number;
+    /** Where a top or bottom arrow's tip stands along the edge; omitted, the edge's middle. */
+    centerX?: number;
     arrowSide: 'top' | 'bottom' | 'left' | 'right';
     fadeColor: string;
     backdropTone: ReturnType<typeof useGlassSurfaceBackdropTone>;
@@ -531,6 +541,8 @@ function renderFloatingOverlayArrow(input: Readonly<{
             });
             break;
     }
+
+    if (input.centerX !== undefined) Object.assign(arrowWrapperStyle, { left: input.centerX - arrowSize / 2, right: undefined, width: arrowSize });
 
     return (
         <View testID="floating-overlay-arrow" style={arrowWrapperStyle}>

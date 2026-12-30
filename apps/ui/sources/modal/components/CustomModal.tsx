@@ -1,6 +1,6 @@
 import React from 'react';
 import { Platform, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
 import { BaseModal } from './BaseModal';
@@ -14,6 +14,8 @@ import {
 import { ModalCardFrame } from './card/ModalCardFrame';
 import { useModalCardDimensions } from './card/useModalCardDimensions';
 import { Popover } from '@/components/ui/popover/Popover';
+import { PopoverAnchorPointContext } from '@/components/ui/popover/popoverAnchorPoint';
+import { FloatingSurfaceArrow } from '@/components/ui/overlays/FloatingOverlay';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -216,7 +218,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             if (presentation.anchor) {
                 return <AnchoredModalCard anchor={presentation.anchor} visible={visible && !suspended} onExited={suspended ? undefined : onExited} accessibilityLabel={accessibilityLabel} zIndexBase={zIndexBase ?? MODAL_Z_INDEX}
                     retainOnPageWithdrawal={routePresentation?.hasDeparture === true}
-                    dimensions={chrome?.dimensions} picker={presentation.card?.anchorRole === 'picker'} focusReturnRef={config.focusReturnRef} onRequestClose={sharedDismiss} onBack={onBack} frame={retainedFrame} />;
+                    dimensions={chrome?.dimensions} role={presentation.card?.anchorRole} focusReturnRef={config.focusReturnRef} onRequestClose={sharedDismiss} onBack={onBack} frame={retainedFrame} />;
             }
             return (
                 <BaseModal
@@ -262,6 +264,15 @@ const styles = StyleSheet.create(theme => ({
 /** The window gap an anchored card keeps, as the other anchored panels do. */
 const ANCHORED_CARD_EDGE_PADDING_PX = 8;
 
+/** The small arrow under the control; it stays clear of the card's rounded corners. */
+function AnchoredCardArrow(props: Readonly<{ width: number }>) {
+    const { theme } = useUnistyles();
+    const point = React.useContext(PopoverAnchorPointContext);
+    if (!point) return null;
+    const corner = theme.borderRadius.modalCard + theme.space.s8;
+    return <FloatingSurfaceArrow side={point.side} x={Math.min(props.width - corner, Math.max(corner, point.x))} />;
+}
+
 /**
  * The same card, hung from the control that opened it (a Share button, a ⋯): it opens below that control,
  * flips above when the room is there, and stays inside the window. No scrim; an outside press, Escape or its
@@ -274,8 +285,8 @@ function AnchoredModalCard(props: Readonly<{
     onExited: (() => void) | undefined;
     accessibilityLabel: string | undefined;
     dimensions: CustomModalChromeCardConfig['dimensions'];
-    /** A value picker (`anchorRole: 'picker'`): it takes the room on its field's side instead of sliding over it. */
-    picker: boolean;
+    /** `picker` takes the room on its field's side instead of sliding over it; `pointing` draws the arrow to its control. */
+    role: CustomModalChromeCardConfig['anchorRole'];
     focusReturnRef: CustomModalConfig['focusReturnRef'];
     onRequestClose: () => void;
     onBack?: () => void;
@@ -297,7 +308,7 @@ function AnchoredModalCard(props: Readonly<{
         // A designed card keeps its size: it opens below its control, above it when only that side holds it, and
         // otherwise slides inside the window rather than cramping into the leftover room and hiding its actions.
         // A picker is a list with nothing below it to hide: it takes the room on its field's side and scrolls there.
-        fit={props.picker ? 'shrink' : 'shift'}
+        fit={props.role === 'picker' ? 'shrink' : 'shift'}
         maxHeightCap={dimensions.maxHeight}
         maxWidthCap={dimensions.width + 2 * ANCHORED_CARD_EDGE_PADDING_PX}
         edgePadding={ANCHORED_CARD_EDGE_PADDING_PX}
@@ -312,7 +323,12 @@ function AnchoredModalCard(props: Readonly<{
         {({ maxHeight, maxWidth }) => (
             // What the card opens (a dropdown, a menu) stacks above the card itself.
             <ModalLayerZIndexProvider layerZIndex={props.zIndexBase + 1}>
-                {props.frame({ maxHeight, width: Math.min(dimensions.width, maxWidth), maxWidth }, false)}
+                {props.role === 'pointing'
+                    ? <View style={{ width: Math.min(dimensions.width, maxWidth) }}>
+                        <AnchoredCardArrow width={Math.min(dimensions.width, maxWidth)} />
+                        {props.frame({ maxHeight, width: Math.min(dimensions.width, maxWidth), maxWidth }, false)}
+                    </View>
+                    : props.frame({ maxHeight, width: Math.min(dimensions.width, maxWidth), maxWidth }, false)}
             </ModalLayerZIndexProvider>
         )}
     </Popover></ModalLayerZIndexProvider>;
