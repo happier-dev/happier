@@ -8036,6 +8036,21 @@ export type ActionDtoShape_1e9aaa67725b2763 = [
         once: number[];
     }
 ][0];
+export type ActionDtoShape_1ea14ac19b0ea15e = [
+    {
+        workspace: ActionDtoShape_eacbd2712dd8771d;
+        selection: ActionDtoShape_971899864edf95ec;
+        environmentBindings?: ActionDtoShape_161712a45994bb6d;
+        choice?: ActionDtoShape_b4fd80ccfa6fb9ac;
+        expectedEffectDigest?: string | undefined;
+        memoryDemand?: ActionDtoShape_bb415ea32b4e9a54;
+        successExitCodes?: number[] | undefined;
+        report?: undefined | {
+            kind: 'reading';
+        };
+        expectedReading?: ActionDtoShape_c846da909feffd1d;
+    }
+][0];
 export type ActionDtoShape_1ea90a765f1ab00e = [
     {
         required: (ActionDtoShape_d017af3eabd32e1f)[];
@@ -53108,6 +53123,9 @@ export type ActionDtoShape_c8406189ac6e4dfa = [
         externalRef: string;
     }
 ][0];
+export type ActionDtoShape_c846da909feffd1d = [
+    undefined | ActionDtoShape_eb26f129cd1c28aa
+][0];
 export type ActionDtoShape_c859b0c75a38dfeb = [
     {
         score: number;
@@ -57340,20 +57358,6 @@ export type ActionDtoShape_d89e9a50f9e7f9fd = [
         title?: ActionDtoShape_ec3d938d82ac1079;
         operationRestriction?: ActionDtoShape_01a4137422b7ccfe;
         materializationKinds?: ('environment' | 'files' | 'httpHeaders')[] | undefined;
-    }
-][0];
-export type ActionDtoShape_d8a3788ee135909a = [
-    {
-        workspace: ActionDtoShape_eacbd2712dd8771d;
-        selection: ActionDtoShape_971899864edf95ec;
-        environmentBindings?: ActionDtoShape_161712a45994bb6d;
-        choice?: ActionDtoShape_b4fd80ccfa6fb9ac;
-        expectedEffectDigest?: string | undefined;
-        memoryDemand?: ActionDtoShape_bb415ea32b4e9a54;
-        successExitCodes?: number[] | undefined;
-        report?: undefined | {
-            kind: 'reading';
-        };
     }
 ][0];
 export type ActionDtoShape_d8a7158c20de997e = [
@@ -62092,6 +62096,13 @@ export type ActionDtoShape_eb20e47f961fed47 = [
     {
         action: 'install';
         inputs: unknown;
+    }
+][0];
+export type ActionDtoShape_eb26f129cd1c28aa = [
+    {
+        measure: string;
+        unit: string;
+        subject: string;
     }
 ][0];
 export type ActionDtoShape_eb2d1e1484969538 = [
