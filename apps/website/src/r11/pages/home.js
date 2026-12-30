@@ -156,16 +156,11 @@ const stage = createStage($('#stage'), { ...PLANET(), atmosphere: 0.62, comp: 'r
 const low = (W, H) => { const R = Math.max(W * (W < 700 ? 0.95 : 0.62), H * 0.85); return { cx: W / 2, cy: H * (W < 700 ? 0.86 : 0.84) + R, R }; };
 const dusk = createStage($('#duskStage'), { ...PLANET(), geo: low, comp: 'horizon', light: 'off', sun: HERO_PLANET.sun, surface: [3.3, 3.2, 0.3], haloPack: HERO_PLANET.haloPack, reach: HERO_PLANET.reach, productInk: true, paperBloom: 0.5, theme: theme(), motion: motionOn(), atmosphere: 0.55 });
 // The first-visit intro. Whether it plays was decided before first paint by the inline script in /'s head
-// (html[data-intro="pending"] hides the words); from here this module owns it. ?intro=1 forces, ?intro=0 disables.
+// (html[data-intro="pending"] hides the page) and is never decided again here: that would hide a page already on screen. ?intro=1 forces, ?intro=0 disables.
 const INTRO_Q = new URLSearchParams(location.search);
 // While it runs, it owns the planet's pose and the words' fade; paintHero asks it first.
 const introOpts = () => ({ text: `${HEADS[headMode].phrases[0].lead}|${HEADS[headMode].phrases[0].vary}`, line: Math.min(2, Math.max(0, (parseInt(INTRO_Q.get('line'), 10) || 1) - 1)), via: INTRO_Q.get('via') === 'mark' ? 'mark' : 'direct', style: ['type', 'digits'].includes(INTRO_Q.get('introstyle')) ? INTRO_Q.get('introstyle') : 'overlay', tail: INTRO_Q.get('introtail') === 'carry' ? 'carry' : 'none', keep: headMode === 'era' });
 const intro = createIntro({ frame, stage, theme, copy: { h1: $('#hero-h'), box: heroCopy, hl: $('#hl'), line1: () => (headMode === 'era' ? [...document.querySelectorAll('#hl .hl__era')] : [$('#hlRun'), $('#hlName')]), line2: $('#hero-h .hl2'), rest: [$('.eyebrow'), $('.hero__sub'), $('#install')], items: [$('#hero-h'), $('.eyebrow'), $('.hero__sub'), $('#install')] }, hooks: { frame: () => paintHero(heroP ?? 0), settled: () => layoutHero(), hold: (on) => { const m = !on && motionOn(); field.set({ motion: m }); sky.set({ motion: m }); } } }); // hold: the field and sky stand still under the glass
-// A return from the Discord join (?alpha=) opens straight on its result, never behind the first-visit intro.
-if (INTRO_Q.get('intro') === '1' || (INTRO_Q.get('intro') !== '0' && !INTRO_Q.has('alpha') && !reduced() && !sessionStorage.getItem('happier-r11-intro-seen'))) {
-  root.dataset.intro = 'pending';
-  try { sessionStorage.setItem('happier-r11-intro-seen', '1'); } catch {}
-}
 if (root.dataset.intro === 'pending') intro.prepare(); // the planet waits below the frame from its very first sample
 
 let marks = null;
