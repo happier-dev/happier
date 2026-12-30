@@ -235,6 +235,8 @@ export type TriageBulkSessionsRequestV1 = Readonly<{
     entries: readonly (TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'>)[];
     /** Selected keys the window could not answer for; reported, never hidden. */
     unavailableKeys?: readonly string[];
+    /** The Machine explicitly chosen for this press. */
+    selectedMachine?: TriageActionExecutionPlacementV1['executionTarget'];
 }>;
 
 const IDLE: TriageBulkSessionsPhaseV1 = Object.freeze({ kind: 'idle' });
@@ -558,6 +560,7 @@ export function resolveTriageBulkSeedPlacementV1(input: Readonly<{
     entries: readonly (Pick<TriageBulkSelectedEntryV1, 'repository'> & { checkingMachine?: TriageCheckingMachineV1 })[];
     projects: Parameters<typeof resolveTriageActionPlacementV1>[0]['projects'];
     registryComplete: boolean;
+    selectedMachine?: TriageBulkSessionsRequestV1['selectedMachine'];
 }>): TriageBulkSeedPlacementV1 {
     let agreed: TriageActionExecutionPlacementV1 | null = null;
     let choosing = false;
@@ -568,6 +571,7 @@ export function resolveTriageBulkSeedPlacementV1(input: Readonly<{
             ...(input.preferences === undefined ? {} : { profile: input.preferences }),
             ...(entry.repository === undefined ? {} : { forge: entry.repository }),
             checkingMachine: entry.checkingMachine,
+            ...(input.selectedMachine === undefined ? {} : { selectedMachine: input.selectedMachine }),
             projects: input.projects,
             registryComplete: input.registryComplete,
         });
@@ -849,6 +853,7 @@ export function createTriageBulkEntrySessionsController(
                         // An apparent exact match in part of the registry remains
                         // ambiguous; every unit consumes the same completeness fact.
                         registryComplete: registry.status === 'read' && registry.complete,
+                        ...(request.selectedMachine === undefined ? {} : { selectedMachine: request.selectedMachine }),
                     });
 
                 if (plan.status === 'seedNewSession') {

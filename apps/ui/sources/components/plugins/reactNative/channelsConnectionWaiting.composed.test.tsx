@@ -360,6 +360,49 @@ describe('a messaging connection whose machine is off', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toBe('answers'));
     });
 
+    it('answers before a start whether the page’s computer or a chosen one takes a Session, and wakes one that sleeps', async () => {
+        const provider = { pluginId: 'happier.machine.coder', localId: 'coder' };
+        const managed = ManagedMachineV1Schema.parse({ id: 'start-managed', homeId: HOME_ID, custodianAccountId: 'owner',
+            launch: { provider, schemaVersion: 1, name: 'Build box', choices: { existingWorkspaceId: 'native-id' } },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { workspaceId: 'native-id' } },
+            controller: CONTROLLER, enrolledMachineId: 'start-guest', allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now',
+            intentRevision: 3, retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained' } });
+        home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [managed] } });
+        home.answer(serverId, '/v1/machines/managed/actions/get', { body: managed });
+        const accepted = await answerExternalActionAccountForHome(home, serverId, { ...CONTROLLER,
+            actionId: 'machines.managed.power.set', tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: async () => ({ kind: 'refused', code: 'controller_unavailable' }) });
+        home.answer(serverId, '/v1/machines', { body: [accepted.machine] });
+        const base = createHydratedPlainMachineFixture({ id: 'start-own', accountId: 'owner', machine: { active: false, activeAt: 0 } });
+        const own = (active: boolean) => ({ ...base, active, activeAt: active ? Date.now() : 0, metadata: { ...base.metadata!, displayName: 'Studio Mac' } });
+        const controller = createManagedControllerMachineFixture({ id: CONTROLLER.machineId, installationId: CONTROLLER.installationId, activeAt: Date.now() });
+        const guest = createMachineFixture({ id: 'start-guest', active: false, activeAt: 0 });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [controller, guest, own(false)]);
+        const seen: Record<string, ReturnType<ReturnType<typeof createMountedPluginUiPresentationHost>['useSessionStartReadiness']>> = {};
+        function Page() {
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            const host = React.useMemo(() => createMountedPluginUiPresentationHost({ displayName: 'Tasks' }, {
+                pluginId: 'happier.triage',
+                automations: { accountLifetime: binding ?? undefined, target: { kind: 'app' }, isCurrent: () => true,
+                    context: { externalActionTarget: { kind: 'machine', machineId: 'start-own' } } },
+            }), [binding]);
+            const chosen = React.useMemo(() => ({ serverId, machineId: 'start-guest' }), []);
+            seen.page = host.useSessionStartReadiness('page');
+            seen.chosen = host.useSessionStartReadiness(chosen);
+            return null;
+        }
+        await renderScreen(<Page />);
+        // A computer of one's own can't be started from here, and nothing pretends it can.
+        await waitForHomeGovernance(() => expect(seen.page).toEqual({ status: 'offline', machineName: 'Studio Mac' }));
+        await waitForHomeGovernance(() => expect(seen.chosen).toMatchObject({ status: 'asleep', wake: { starts: true } }));
+        await act(async () => { seen.chosen!.wake!.onPress(); });
+        await waitForHomeGovernance(() => expect(home.requestsFor('/v1/actions/machines.managed.power.set')).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(seen.chosen?.reason).toBeTruthy());
+        await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [controller, guest, own(true)]); });
+        await waitForHomeGovernance(() => expect(seen.page?.status).toBe('ready'));
+    });
+
     it.each([['durablePush'], ['checkpointedPull']] as const)('says that a machine without Work intake answers nobody, also with nothing waiting, and turns it on (%s)', async transport => {
         const machineId = `sessions-only-${transport}`;
         home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });

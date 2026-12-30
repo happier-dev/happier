@@ -77,3 +77,54 @@ it('launches only startable pieces using their own versions and reports the conc
     await act(async () => { await fixture.dispose(); });
   }
 });
+
+it('starts on the other computer the person chose while the page’s own is offline', async () => {
+  const task = { id: 'phase', title: 'Phase', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } as const;
+  const list: TaskList = { status: 'ok', scope: { accountId: 'owner', serverId: 'server-a' },
+    todos: [{ ...task, group: true }, { ...task, id: 'piece', parentId: task.id, readiness: { ready: true }, version: 3 }],
+    undoneOrder: [], completedOrder: [] };
+  const model = buildTriageJob(list, internalTaskRef(task.id, 'owner', 'owner'));
+  const catalog = createTestkitAccountKv();
+  const seeds: unknown[] = [];
+  let start!: ReturnType<typeof useTriageJobStart>;
+  function Probe() {
+    const configuredActions = useTriageActions();
+    start = useTriageJobStart({ model, sourceInstanceId: '11111111-1111-4111-8111-111111111111', canStart: true, configuredActions });
+    return null;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job-start-elsewhere', mountNonce: 'job-start-elsewhere-mount' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(Probe),
+    surfaceContext: createSurfaceContextFixture({ targetedContributions: {
+      target: { pluginId: 'happier.triage', occurrenceId: 'triage-generation',
+        sourceCustody: { kind: 'development', registeredRootId: 'triage-root' } }, points: [],
+    } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ sessionStartReadiness: machine => machine === null ? null
+      : machine === 'page' ? { status: 'offline', machineName: 'Shop computer' } : { status: 'ready', machineName: 'Laptop' } }),
+    handlers: {
+      async executeAction({ action }) {
+        const id = testkitTriageActionId(action);
+        if (id === 'actions/read-v1') return readTriageActionsForSurface({ v: 1 }, { catalog: catalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) });
+        return id === 'projects.list' ? { items: [], truncated: false } : list;
+      },
+      async selectActionInput({ request }) {
+        if ('hostAction' in request && request.hostAction.projection === 'machineTarget') {
+          return { kind: 'machineTarget', target: { serverId: 'server-a', machineId: 'laptop' }, machineDisplayName: 'Laptop' };
+        }
+        if ('draft' in request) seeds.push(request.draft);
+        return { kind: 'cancelled' };
+      },
+    },
+  }); });
+  try {
+    expect(start?.computer?.status).toBe('offline');
+    await act(async () => { await start?.chooseComputer?.(); });
+    expect(start?.computer).toBeNull();
+    await act(async () => { start?.start(start.actions.find(action => action.actionId === 'fix')!); });
+    expect(seeds).toEqual([expect.objectContaining({ executionTarget: { serverId: 'server-a', machineId: 'laptop' } })]);
+  } finally {
+    await act(async () => { await fixture.dispose(); });
+  }
+});

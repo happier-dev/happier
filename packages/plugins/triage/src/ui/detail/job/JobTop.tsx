@@ -6,6 +6,7 @@ import type { TriageJobEditing } from './JobEditing.js';
 import { isShortTriageJob, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { TriageJobPicture } from './JobPicture.js';
 import { TriageJobRows } from './JobRows.js';
+import { TriageJobMissing } from './JobMissing.js';
 import { TriageJobStartResults } from './JobStart.js';
 import type { useTriageJobStart } from './useTriageJobStart.js';
 import { triageJobPhaseTally, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
@@ -139,6 +140,8 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
       {/* On a phone an opened phase stands alone in its picture, and an empty one would be a gap. */}
       {narrow && empty ? null : <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head}
         {...(around == null ? {} : { openPhaseKey: model.root.key })} onOpen={props.onOpen} />}
+      {props.start?.computer == null || (!phase && !isShortTriageJob(model)) ? null
+        : <TriageJobMissing computer={props.start.computer} chooseComputer={props.start.chooseComputer} words={words} narrow={narrow} />}
       {back === undefined ? null : <Returned {...props} piece={back} last={model.complete && total - done === 1} />}
       {asks.length === 0 && next === null ? null : (
         <Row align="flex-start" wrap style={COLUMNS}>

@@ -3,6 +3,7 @@ import { Button, Item, ItemGroup, Menu, Row, Stack, usePluginHostApi, usePluginT
 import { HappierChevron, PinnedLeadAction } from '@happier-dev/plugin-ui/components';
 import { readTriageActionTitleKeyV1 } from '../../../settings/actions.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
+import { triageJobMissingComputerTitle } from './JobMissing.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
 import { useTriageJobWords, type TriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
@@ -70,10 +71,11 @@ export function TriageJobStartButton(props: Readonly<{ start: Start; words: Tria
       title={text('plugins.triage.surface.actions.start', 'Start')} disabled disabledReason={start.disabledReason} onPress={() => {}} />;
   }
   if (action === undefined || start.count === 0) return null;
+  const missing = start.computer === null ? undefined : triageJobMissingComputerTitle(start.computer, text);
   return (
     <Row gap="none" align="center" style={SPLIT}>
       <Stack style={SPLIT_MAIN}><Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary" size="small" singleLine {...(start.actions.length < 2 ? {} : { joinedEdge: 'end' as const })}
-        onPress={() => start.start(action)}
+        {...(missing === undefined ? {} : { disabled: true, disabledReason: missing })} onPress={() => start.start(action)}
         title={count('tasks.job.startTasks', start.count, { one: 'Start {count} Task', other: 'Start {count} Tasks' })} /></Stack>
       {start.actions.length < 2 ? null : (
         <PinnedLeadAction fills={false}><Menu open={choosing} onOpenChange={setChoosing} trigger={actionLabel} triggerAccessibilityLabel={actionLabel} sheet={{ title: actionLabel }}

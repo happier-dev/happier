@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { usePluginTranslation } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { useHostSessionStartReadiness } from '@happier-dev/plugin-ui/hostApi';
 import { buildTriageEntryAttachmentPresentation } from '../../../composer/mutationPlan.js';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../../internalTasks/contribution.js';
 import { projectInternalTaskSessionDisplayV1 } from '../../../internalTasks/source.js';
@@ -7,6 +8,7 @@ import { projectTriageEntrySessionLinkDisplay } from '../../../sessions/entrySes
 import type { TriageActionV1 } from '../../../settings/actions.js';
 import type { TriageMountedActionsV1 } from '../../actions/useTriageActions.js';
 import { describeTriageEntrySessionPhaseV1 } from '../../header/sessionStartOutcome.js';
+import { presentTriageMountedUiActionFailure } from '../../mountedActions.js';
 import { planTriageBulkOfferedActionsV1, useTriageBulkCounts } from '../../list/BulkActionBar.js';
 import {
   isTriageBulkEntryOutcomeIncompleteV1, TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1,
@@ -28,6 +30,7 @@ type JobStartPress = Readonly<{
   rootKey: string;
   configuration?: 'preparing' | 'unavailable' | 'missing';
 }>;
+type JobStartMachine = NonNullable<TriageBulkSessionsRequestV1['selectedMachine']>;
 const DESTINATION = 'oneSessionPerEntry';
 
 export function useTriageJobStart(input: Readonly<{
@@ -38,10 +41,12 @@ export function useTriageJobStart(input: Readonly<{
   configuredActions: Pick<TriageMountedActionsV1, 'actions' | 'resolveForExecution'>;
 }>) {
   const { model, sourceInstanceId, canStart, configuredActions, disabledReason } = input;
+  const host = usePluginHostApi();
   const bulk = useTriageBulkEntrySessions();
   const text = usePluginTranslation();
   const counts = useTriageBulkCounts();
   const [press, setPress] = React.useState<JobStartPress | null>(null);
+  const [choice, setChoice] = React.useState<Readonly<{ rootKey: string; machine: JobStartMachine }> | null>(null);
   const configuring = React.useRef<JobStartPress | null>(null);
   const entries = React.useMemo<TriageBulkSessionsRequestV1['entries']>(() => {
     if (!canStart || model === null || disabledReason !== undefined) return [];
@@ -65,6 +70,9 @@ export function useTriageJobStart(input: Readonly<{
     : planTriageBulkOfferedActionsV1(configuredActions.actions, readTriageBulkWorkflowSubjectsV1(entries))
       .filter(action => readTriageBulkDestinationUnavailableReasonV1({ action, destination: DESTINATION, entries }) === null),
   [configuredActions.actions, entries]);
+  const chosen = choice !== null && choice.rootKey === model?.root.key ? choice.machine : null;
+  // An action with a Launch Profile may run elsewhere, which only its press reads.
+  const computer = useHostSessionStartReadiness(actions[0]?.profileId === null ? chosen ?? 'page' : null);
   if (!canStart || model === null) return null;
 
   const { phase } = bulk;
@@ -117,6 +125,17 @@ export function useTriageJobStart(input: Readonly<{
   return {
     actions,
     disabledReason,
+    /** The computer the work would run on, while the start window would refuse it. */
+    computer: computer === null || computer.status === 'ready' || computer.status === 'unknown' || running !== null ? null : computer,
+    /** The host's own computer picker; its choice is the one every start from here uses. */
+    chooseComputer: !host.version().methods.includes('selectActionInput') ? null : async () => {
+      try {
+        const selected = await host.selectActionInput({ hostAction: { action: 'externalActionTarget', projection: 'machineTarget' } });
+        if (selected.kind === 'machineTarget') setChoice({ rootKey: model.root.key, machine: selected.target });
+      } catch (error) {
+        await presentTriageMountedUiActionFailure(host, error, text);
+      }
+    },
     /** What this person can start now. */
     count: entries.length,
     start(action: TriageActionV1) {
@@ -128,7 +147,8 @@ export function useTriageJobStart(input: Readonly<{
       void runTriageConfiguredBulkStartV1({
         configuredActions, bulk, action, destination: DESTINATION,
         subjects: readTriageBulkWorkflowSubjectsV1(entries),
-        readSelection: () => configuring.current === submitted ? { entries } : null,
+        readSelection: () => configuring.current === submitted
+          ? { entries, ...(chosen === null ? {} : { selectedMachine: chosen }) } : null,
       }).then(status => {
         if (configuring.current !== submitted || status === 'cancelled') return;
         configuring.current = null;

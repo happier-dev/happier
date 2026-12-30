@@ -1,0 +1,24 @@
+import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
+
+/** The Machine a Session would start on: the one this page runs on, or one chosen for the start. */
+export type HostSessionStartMachine = 'page' | Readonly<{ serverId: string; machineId: string }> | null;
+
+/** What the host's start window says about that Machine now. */
+export type HostSessionStartReadiness = Readonly<{
+  /** `unknown` while the host doesn't know it yet; `unavailable` for every other refusal, with its `reason`. */
+  status: 'ready' | 'unknown' | 'asleep' | 'waking' | 'offline' | 'unavailable';
+  machineName: string;
+  /** Why, in the app's words, when that is known. */
+  reason?: string;
+  /** The next step for a Machine that sleeps; `starts` when the press starts it, absent when it opens a page. */
+  wake?: Readonly<{ label: string; onPress(): void; starts?: true }>;
+}>;
+
+/**
+ * Whether a Session could start on this Machine, as the start window itself decides it, before anybody presses Start.
+ * `null` asks nothing; absent/older hosts return null, and the start window then says it after the press. A hook: call
+ * it unconditionally from a component.
+ */
+export function useHostSessionStartReadiness(machine: HostSessionStartMachine): HostSessionStartReadiness | null {
+  return useOptionalPluginUiPresentationHost()?.useSessionStartReadiness?.(machine) ?? null;
+}

@@ -1,8 +1,4 @@
 import * as React from 'react';
-import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -11,7 +7,7 @@ import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection 
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 
 import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useSessionStartMachineReadiness } from './useSessionStartMachineReadiness';
 import { useSessionPlacementCandidateRows } from './useSessionPlacementCandidateRows';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { findSessionAuthoringAgentTargetOption, type SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
@@ -85,15 +81,8 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const selectedTarget = React.useMemo(() => selectedPlacementCandidate ? {
         serverId: selectedPlacementCandidate.serverId, machineId: selectedPlacementCandidate.machineId,
     } : props.target, [props.target, selectedPlacementCandidate]);
-    const { binding } = useServerCredentialAccountScopeBinding(selectedTarget.serverId);
-    const accountScope = binding?.isCurrent() ? binding.scope : null;
-    useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined, selectedTarget.machineId);
-    const machine = useServerScopedMachine(selectedTarget.serverId, selectedTarget.machineId);
-    const machineReady = resolveMachineSpawnReadiness({
-        machine,
-        selectedMachineId: selectedTarget.machineId,
-        scope: selectActiveServerAccountScopeForServer(accountScope, selectedTarget.serverId),
-    }).status === 'ready';
+    const { machine, readiness } = useSessionStartMachineReadiness(selectedTarget.serverId, selectedTarget.machineId);
+    const machineReady = readiness.status === 'ready';
     const [directoryChoice, setDirectoryChoice] = React.useState<SessionDirectoryIntentV1>();
     const ownIsolation = useMachineOwnIsolationStatus({
         machineId: selectedTarget.machineId, machine, serverId: selectedTarget.serverId,

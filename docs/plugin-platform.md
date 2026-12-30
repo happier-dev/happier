@@ -12521,6 +12521,12 @@ private New Session composer in a fresh draft with the title and notes as plain 
 The composer receives no Task reference, and a note that isn't posted neither holds it back nor is dropped. Triage offers it to the person
 Responsible for somebody else's Task.
 
+In 0.3 development source, `useHostSessionStartReadiness(machine)` from the same entry returns what the App's
+start window says about a Machine before anybody presses Start: ready, asleep, waking, offline or
+unavailable, with the reason and, for a Machine that can be woken, the next step. The start window and
+this hook read the same decision. It returns `null` on a host without it, and the start window then
+says it after the press.
+
 In 0.3 development source, public `SelectionTiles` also exposes operation tiles
 through `variant: 'action'` and `onPress`. `HappierSelectionTiles` owns their
 measured narrow-page recomposition into one contained sheet of rows; the app

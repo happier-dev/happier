@@ -42,6 +42,7 @@ export function useScmIncludeCoAuthoredBy(): boolean {
 }
 export { useHostTaskShareSheet, type HostTaskShareRef, type HostTaskShareSheet } from './taskShareSheet.public.js';
 export { useHostTaskOwnWork, type HostTaskOwnWork } from './taskOwnWork.public.js';
+export { useHostSessionStartReadiness, type HostSessionStartMachine, type HostSessionStartReadiness } from './sessionStartReadiness.public.js';
 export { useHostPeopleDirectory, type HostPeopleDirectory, type HostPeopleDirectoryRequest, type HostPerson } from './peopleDirectory.public.js';
 export { useHostChangedFilesDisplay, type HostChangedFilesDisplay, type HostChangedFilesTreeRow } from './changedFilesDisplay.public.js';
 export { useFindSurfaceRegistration, type FindSurfaceRegistration } from './find.public.js';

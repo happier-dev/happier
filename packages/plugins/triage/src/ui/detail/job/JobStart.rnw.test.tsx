@@ -3,11 +3,12 @@ import * as React from 'react';
 import { act } from 'react';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
+import type { HostSessionStartMachine, HostSessionStartReadiness } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { appendMissingTriageDefaultActionsV1 } from '../../../settings/actions.js';
-import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope } from './JobStart.js';
+import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope, useTriageJobStartHere } from './JobStart.js';
 import { TriageJobTop } from './JobTop.js';
 import { buildTriageJob } from './jobModel.js';
 import { useTriageJobWords } from './jobWords.js';
@@ -29,12 +30,13 @@ type Start = NonNullable<ReturnType<typeof useTriageJobStart>>;
 let fixture: PluginUiTestkit;
 afterEach(async () => { await act(async () => { await fixture?.dispose(); }); });
 
-async function mount(Surface: () => React.ReactElement, handlers: Parameters<typeof createPluginUiTestkit>[0]['handlers'] = {}) {
+async function mount(Surface: () => React.ReactElement, handlers: Parameters<typeof createPluginUiTestkit>[0]['handlers'] = {},
+  sessionStartReadiness?: (machine: HostSessionStartMachine) => HostSessionStartReadiness | null) {
   await act(async () => { fixture = await createPluginUiTestkit({
     identity: { instanceId: 'job-start-view', mountNonce: 'job-start-view' },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(Surface), surfaceContext: createSurfaceContextFixture(),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), handlers,
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ...(sessionStartReadiness === undefined ? {} : { sessionStartReadiness }) }), handlers,
   }); });
 }
 
@@ -49,7 +51,7 @@ it('offers the counted Tasks, starts with the chosen action and shows progress w
     const words = useTriageJobWords(model);
     const [running, setRunning] = React.useState<Start['running']>(null);
     return <TriageJobStartButton words={words} start={{
-      actions, count: model.pieces.length, results: {}, retry: null, running,
+      actions, count: model.pieces.length, results: {}, retry: null, running, computer: null, chooseComputer: null,
       start(action) { start(action); setRunning({ started: 1, total: model.pieces.length }); }, cancel: stop,
     }} />;
   });
@@ -126,7 +128,7 @@ it('shows only the refused Task with its reason and offers the supplied retry', 
   await mount(function Surface() {
     const words = useTriageJobWords(model);
     return <TriageJobStartResults model={model} words={words} onOpen={() => undefined} start={{
-      actions, count: 2, running: null, start: vi.fn(), cancel: vi.fn(), retry,
+      actions, count: 2, running: null, computer: null, chooseComputer: null, start: vi.fn(), cancel: vi.fn(), retry,
       results: {
         [started!.key]: { status: 'started', sentence: 'Started' },
         [refused!.key]: { status: 'notStarted', sentence: 'The review workspace could not be prepared just now. Nothing was created.' },
@@ -154,4 +156,41 @@ it('shows the job to a viewer without offering to start its Tasks', async () => 
   expect(document.body.textContent).toContain('0 of 2 done');
   expect(await fixture.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
   expect(resolveForExecution).not.toHaveBeenCalled();
+});
+
+function PhasePage({ whole = model }: Readonly<{ whole?: typeof model }>) {
+  const words = useTriageJobWords(whole);
+  const start = useTriageJobStartHere();
+  return <>
+    <TriageJobLead model={whole} isPhase />
+    <TriageJobTop model={whole} words={words} around={whole} start={start} onOpen={() => undefined}
+      onSeeCanStart={() => undefined} renderWho={() => null} />
+  </>;
+}
+const Phase = () => <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart
+  configuredActions={{ actions, resolveForExecution: vi.fn() }}><PhasePage /></TriageJobStartScope>;
+const startButton = () => document.querySelector('[data-testid="triage-job-start"]')!;
+
+it('says before the press that the computer sleeps, holds Start back and wakes it from there', async () => {
+  let answer: HostSessionStartReadiness = { status: 'asleep', machineName: 'Shop computer' };
+  let redraw = () => undefined as void;
+  const wake = vi.fn(() => { answer = { status: 'waking', machineName: 'Shop computer' }; redraw(); });
+  answer = { ...answer, wake: { label: 'Start', onPress: wake, starts: true } };
+  await mount(Phase, {}, () => { const [, change] = React.useState(0); redraw = () => change(value => value + 1); return answer; });
+  expect(document.body.textContent).toContain('One thing is missing');
+  expect(document.body.textContent).toContain('Shop computer is asleep');
+  expect(startButton().getAttribute('aria-disabled')).toBe('true');
+  await pressButton('Wake it');
+  expect(wake).toHaveBeenCalledOnce();
+  expect(document.body.textContent).toContain('Wakes up');
+  expect(await fixture.queryByRole('button', { name: 'Wake it' })).toBeUndefined();
+  await act(async () => { answer = { status: 'ready', machineName: 'Shop computer' }; redraw(); });
+  expect(document.body.textContent).not.toContain('One thing is missing');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+});
+
+it.each([['unknown'], ['older App']] as const)('claims nothing about the computer while it knows nothing (%s)', async state => {
+  await mount(Phase, {}, state === 'unknown' ? () => ({ status: 'unknown', machineName: 'Shop computer' }) : undefined);
+  expect(document.body.textContent).not.toContain('One thing is missing');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
 });

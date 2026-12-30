@@ -40,6 +40,7 @@ import type { HappierStoredImageHost } from '../presentation/content/StoredImage
 import type { DragSourceProps, DropTargetProps } from '../components/EntityDragDrop.js';
 import type { EntityFlatReorderListProps } from '../components/EntityFlatReorderList.js';
 import type { PluginUiWidgetAreaPortV1 } from '../hostApi/widgetArea.public.js';
+import type { HostSessionStartMachine, HostSessionStartReadiness } from '../hostApi/sessionStartReadiness.public.js';
 import type { HostTaskOwnWork } from '../hostApi/taskOwnWork.public.js';
 import type { HostTaskShareSheet } from '../hostApi/taskShareSheet.public.js';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
@@ -362,6 +363,8 @@ export type PluginUiPresentationHost = Readonly<{
   taskOwnWork?: HostTaskOwnWork;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
   useWaitingMachine?(machine: PluginUiMachineTarget): PluginUiWaitingMachine | null;
+  /** Same-realm hook: what the start window says about a Machine now. */
+  useSessionStartReadiness?(machine: HostSessionStartMachine): HostSessionStartReadiness | null;
   artifactCovers?: ArtifactCoverPresenter;
   /** Renders the Home’s wake steps for the opened connection. */
   renderChannelWake?(input: Readonly<{

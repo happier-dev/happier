@@ -3,6 +3,7 @@ import { View, type ViewStyle } from 'react-native';
 import { Button as PluginButton } from '@happier-dev/plugin-ui';
 import type { PluginUiMachineTarget, PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/components';
+import type { HostSessionStartMachine } from '@happier-dev/plugin-ui/hostApi';
 
 import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
@@ -18,6 +19,7 @@ import { createNativeArtifactCoverPresenter } from '../hostedWeb/NativeArtifactC
 import { ChannelWake } from './ChannelWake';
 import { ChannelEmailConsent } from './ChannelEmailConsent';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
+import { useMountedSessionStartReadiness } from './useMountedSessionStartReadiness';
 import {
     createPluginUiPrivatePresentationHost,
     type PluginUiPresentationBrand,
@@ -76,6 +78,12 @@ export function createMountedPluginUiPresentationHost(
             const page = automations?.context?.externalActionTarget;
             return useWaitingMachine(automations?.accountLifetime?.scope.serverId ?? null,
                 machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : null);
+        },
+        useSessionStartReadiness(machine: HostSessionStartMachine) {
+            const page = automations?.context?.externalActionTarget;
+            return useMountedSessionStartReadiness(
+                machine !== null && machine !== 'page' ? machine.serverId : automations?.accountLifetime?.scope.serverId ?? null,
+                machine !== 'page' ? machine?.machineId ?? null : page?.kind === 'machine' ? page.machineId : null);
         },
         ...(automations ? {
             databaseWorkbench: {
