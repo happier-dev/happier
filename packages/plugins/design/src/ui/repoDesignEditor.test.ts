@@ -6,6 +6,7 @@ import {
   DESIGN_REPO_DIRECTORY,
   type DesignRepoRef,
 } from '../actions/designRepoContracts.js';
+import { editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
 import { mergeCheckoutDraft, readRepoDesignEditor } from './repoDesignEditor.js';
@@ -52,6 +53,32 @@ describe('mergeCheckoutDraft', () => {
     const merged = mergeCheckoutDraft(previous, draft, outside).frames[frameId]!.layerTree;
     expect(merged.roots).toEqual(['beside']);
     expect(merged.nodes['beside-text']).toEqual(text('Written by a colleague'));
+  });
+
+  it('refuses deletion over reordered CSS in the group and keeps reordered CSS on its surviving sibling', () => {
+    const work = createPricingWork();
+    const [frameId, frame] = Object.entries(work.frames)[0]!;
+    const original = { margin: '1px', 'margin-left': '4px' };
+    const reordered = { 'margin-left': '4px', margin: '1px' };
+    const element = (children: string[], styles: Record<string, string>) =>
+      ({ kind: 'element' as const, namespace: 'html' as const, tag: 'div', attributes: {}, styles, children });
+    const withPeerStyles = (groupStyles: Record<string, string>, siblingStyles: Record<string, string>) => ({
+      ...work,
+      frames: { ...work.frames, [frameId]: { ...frame, layerTree: {
+        roots: ['group', 'sibling'],
+        nodes: { group: element(['text'], groupStyles), text: { kind: 'text' as const, text: 'Inside' }, sibling: element([], siblingStyles) },
+      } } },
+    });
+    const previous = withPeerStyles(original, original);
+    const { work: draft } = editDesignWorkLayers(previous, frameId, [{ op: 'delete', nodeId: 'group' }], frame.frameRevision + 1);
+
+    const merged = mergeCheckoutDraft(previous, draft, withPeerStyles(original, reordered)).frames[frameId]!.layerTree;
+    expect(merged.roots).toEqual(['sibling']);
+    const sibling = merged.nodes.sibling;
+    expect(sibling?.kind === 'element' && Object.entries(sibling.styles)).toEqual(Object.entries(reordered));
+
+    expect(() => mergeCheckoutDraft(previous, draft, withPeerStyles(reordered, original)))
+      .toThrow(expect.objectContaining({ code: 'design_invalid_edit' }));
   });
 });
 

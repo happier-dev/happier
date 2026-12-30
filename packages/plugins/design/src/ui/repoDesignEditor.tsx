@@ -8,7 +8,7 @@ import {
   resolveDesignRepoActionMedia, type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
 } from '../actions/designRepoContracts.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
-import { isDesignRepoPlaceId, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
+import { isDesignRepoPlaceId, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree, type DesignLayerTreeV1, type DesignLayerV1 } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
 import { designCheckoutOfflineMessage, isDesignCheckoutOffline, readableDesignMessage } from './designMessages.js';
@@ -117,7 +117,14 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
   }
   if (pluginJsonValuesEqual(previous, draft)) return refreshed;
   // A removal takes everything inside with it, so it may only remove what the draft had seen.
-  if (draft === undefined && isRecord(previous) && refreshed !== undefined && !pluginJsonValuesEqual(previous, refreshed)) checkoutDraftOverlap();
+  if (draft === undefined && isRecord(previous) && refreshed !== undefined) {
+    // At a node path the merge inputs are layers, whose declaration order matters.
+    const isLayerNode = path.length === 5 && path[0] === 'frames' && path[2] === 'layerTree' && path[3] === 'nodes';
+    const unchanged = isLayerNode
+      ? sameDesignLayer(previous as DesignLayerV1, refreshed as DesignLayerV1)
+      : pluginJsonValuesEqual(previous, refreshed);
+    if (!unchanged) checkoutDraftOverlap();
+  }
   if ((Array.isArray(previous) || Array.isArray(draft) || Array.isArray(refreshed))
     && !pluginJsonValuesEqual(previous, refreshed) && !pluginJsonValuesEqual(draft, refreshed)) checkoutDraftOverlap();
   return draft;
