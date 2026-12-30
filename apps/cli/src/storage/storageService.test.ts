@@ -398,7 +398,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         function arm(signal: AbortSignal, sinceRevision?: number) {
             const response = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!(
                 { machineId: target.machineId, agentSessions: true, sinceRevision }, { ...context, signal },
-            ).then(value => MachineStorageWatchResultV1Schema.parse(value));
+            ).then((value: unknown) => MachineStorageWatchResultV1Schema.parse(value));
             watches.push(response);
             return response;
         }
