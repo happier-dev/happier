@@ -149,7 +149,7 @@ describe('metadata schema consumer contracts', () => {
       summary: 'Summary', backendId: 'agent', agentId: 'agent', vendorRef: 'vendor-1', order: 0,
       parentId: 'todo:parent', priority: 'high', progress: 1, statusReason: 'interrupted',
       goalCapabilities: { canEdit: true, canStop: true, canClear: true }, tokenBudget: 10, tokensUsed: 2,
-      timeUsedSeconds: 3, createdAt: 1, startedAt: 2, completedAt: 3, startedSeq: 4, completedSeq: 9, updatedAt: 3,
+      timeUsedSeconds: 3, createdAt: 1, startedAt: 2, completedAt: 3, startedSeq: 4, completedSeq: 9, updatedAt: 3, revision: 'goal-revision',
     };
     const shapeKeys = Object.keys(SessionWorkStateItemV1Schema.shape).sort();
     expect(Object.keys(item).sort()).toEqual(shapeKeys);
