@@ -283,7 +283,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                 endpoint: (() => {
                   const endpoint = readReplayConnectionEndpoint(preparedAdmission.pcm.endpoint);
                   return endpoint && settings.providerConnectionId
-                    ? JSON.stringify([settings.providerConnectionId, endpoint]) : null;
+                    ? JSON.stringify([settings.providerConnectionId, endpoint]) : '';
                 })(),
                 account: 'provider_connection',
               },
