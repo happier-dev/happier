@@ -5485,6 +5485,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.isPrepared'
     | 'plugins.documentPreviews.officePage.keep'
     | 'plugins.documentPreviews.officePage.keepAll'
+    | 'plugins.documentPreviews.officePage.kept'
     | 'plugins.documentPreviews.officePage.leaveIt'
     | 'plugins.documentPreviews.officePage.moreRows'
     | 'plugins.documentPreviews.officePage.newWords'
@@ -11888,6 +11889,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.countWorking.other'
     | 'plugins.triage.tasks.job.daySet'
     | 'plugins.triage.tasks.job.delete'
+    | 'plugins.triage.tasks.job.deleteJob'
     | 'plugins.triage.tasks.job.deletePhase'
     | 'plugins.triage.tasks.job.deleted'
     | 'plugins.triage.tasks.job.deletedTasks.one'
@@ -11924,7 +11926,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.newName'
     | 'plugins.triage.tasks.job.noneFound'
     | 'plugins.triage.tasks.job.noneLike'
+    | 'plugins.triage.tasks.job.notMoved'
     | 'plugins.triage.tasks.job.notStarted'
+    | 'plugins.triage.tasks.job.nothingChanged'
     | 'plugins.triage.tasks.job.nothingFree'
     | 'plugins.triage.tasks.job.nothingHere'
     | 'plugins.triage.tasks.job.onlyPlace'
@@ -11942,6 +11946,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.rename'
     | 'plugins.triage.tasks.job.seeAll'
     | 'plugins.triage.tasks.job.showAll'
+    | 'plugins.triage.tasks.job.standsHere'
     | 'plugins.triage.tasks.job.startPhase'
     | 'plugins.triage.tasks.job.startTasks.one'
     | 'plugins.triage.tasks.job.startTasks.other'
@@ -11949,6 +11954,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.stepLater'
     | 'plugins.triage.tasks.job.stepNow'
     | 'plugins.triage.tasks.job.stepThen'
+    | 'plugins.triage.tasks.job.stillThere'
     | 'plugins.triage.tasks.job.stopped'
     | 'plugins.triage.tasks.job.tally'
     | 'plugins.triage.tasks.job.task'
@@ -11956,6 +11962,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.tasksStay'
     | 'plugins.triage.tasks.job.then'
     | 'plugins.triage.tasks.job.thenNothing'
+    | 'plugins.triage.tasks.job.tryAgain'
     | 'plugins.triage.tasks.job.undo'
     | 'plugins.triage.tasks.job.view'
     | 'plugins.triage.tasks.job.viewBoard'
@@ -17865,6 +17872,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.isPrepared",
   "plugins.documentPreviews.officePage.keep",
   "plugins.documentPreviews.officePage.keepAll",
+  "plugins.documentPreviews.officePage.kept",
   "plugins.documentPreviews.officePage.leaveIt",
   "plugins.documentPreviews.officePage.moreRows",
   "plugins.documentPreviews.officePage.newWords",
@@ -24268,6 +24276,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.countWorking.other",
   "plugins.triage.tasks.job.daySet",
   "plugins.triage.tasks.job.delete",
+  "plugins.triage.tasks.job.deleteJob",
   "plugins.triage.tasks.job.deletePhase",
   "plugins.triage.tasks.job.deleted",
   "plugins.triage.tasks.job.deletedTasks.one",
@@ -24304,7 +24313,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.newName",
   "plugins.triage.tasks.job.noneFound",
   "plugins.triage.tasks.job.noneLike",
+  "plugins.triage.tasks.job.notMoved",
   "plugins.triage.tasks.job.notStarted",
+  "plugins.triage.tasks.job.nothingChanged",
   "plugins.triage.tasks.job.nothingFree",
   "plugins.triage.tasks.job.nothingHere",
   "plugins.triage.tasks.job.onlyPlace",
@@ -24322,6 +24333,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.rename",
   "plugins.triage.tasks.job.seeAll",
   "plugins.triage.tasks.job.showAll",
+  "plugins.triage.tasks.job.standsHere",
   "plugins.triage.tasks.job.startPhase",
   "plugins.triage.tasks.job.startTasks.one",
   "plugins.triage.tasks.job.startTasks.other",
@@ -24329,6 +24341,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.stepLater",
   "plugins.triage.tasks.job.stepNow",
   "plugins.triage.tasks.job.stepThen",
+  "plugins.triage.tasks.job.stillThere",
   "plugins.triage.tasks.job.stopped",
   "plugins.triage.tasks.job.tally",
   "plugins.triage.tasks.job.task",
@@ -24336,6 +24349,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.tasksStay",
   "plugins.triage.tasks.job.then",
   "plugins.triage.tasks.job.thenNothing",
+  "plugins.triage.tasks.job.tryAgain",
   "plugins.triage.tasks.job.undo",
   "plugins.triage.tasks.job.view",
   "plugins.triage.tasks.job.viewBoard",

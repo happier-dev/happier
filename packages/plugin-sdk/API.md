@@ -9,6 +9,7 @@
 |---|---|---|---|
 | `.` | `ActionConfirmationWhen` | type | any |
 | `.` | `ActionOperationDeclarationV1` | type | any |
+| `.` | `ArtifactDesignBuildsService` | type | any |
 | `.` | `BackupDestinationContributionV1` | type | any |
 | `.` | `BackupDestinationCredentialBindingV1ProtocolSchema` | value | any |
 | `.` | `BackupDestinationOpenInputV1` | type | any |
