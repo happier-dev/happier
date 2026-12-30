@@ -201,7 +201,7 @@ export function useDeploymentBackupOperations(props: Readonly<{
 export type DeploymentBackupOperations = ReturnType<typeof useDeploymentBackupOperations>;
 
 /** The running operation's own Stop, as Activity offers it. Mounted only while one runs, and only that operation redraws it. */
-function DeploymentBackupStop({ running, stopTestID }: Readonly<{ running: BackupInvocation; stopTestID: string }>) {
+export function DeploymentBackupStop({ running, stopTestID }: Readonly<{ running: BackupInvocation; stopTestID: string }>) {
   const operation = useActionOperation(null, running);
   const stop = useActionOperationStopControl(operation);
   if (!operation || !canRequestActionOperationStop(operation.snapshot, operation.observation)) return null;

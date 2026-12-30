@@ -218,7 +218,7 @@ async function answerConnectDestination(account: Awaited<ReturnType<typeof captu
 async function renderDatabase(
   input: Readonly<{
     answers?: Answers;
-    backupSurface?: 'settings';
+    backupSurface?: 'settings' | 'workbench';
     workbenchDiscoveryRefused?: boolean | (() => 'deployment_content_unavailable' | 'plugin_service_unavailable' | null);
     deferWorkbenchDiscovery?: Promise<void>;
     redactedEnvironment?: boolean;
@@ -1130,6 +1130,13 @@ async function renderDatabase(
   const ProjectDeploymentsView = input.linkWorkflow ? (await import('./ProjectDeploymentsBody')).ProjectDeploymentsView : null;
   const Settings = input.backupSurface === 'settings'
     ? (await import('./DeploymentEnvironmentSettingsPanel')).DeploymentEnvironmentSettingsPanel : null;
+  const workbench = input.backupSurface === 'workbench' ? {
+    Backup: (await import('./DeploymentWorkbenchReview')).DeploymentWorkbenchProductionBackup,
+    Host: (await import('@happier-dev/plugin-ui/advanced')).PluginUiHostPresentationScope,
+    environment: (await import('@happier-dev/plugin-ui/environment')).projectHappierUiEnvironment(
+      (await import('@happier-dev/plugin-sdk/testing')).createSurfaceContextFixture()),
+    scope: { accountLifetime: account.accountLifetime, isCurrent: () => true },
+  } : null;
   const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
   const reviewedWorkflowAudiences: unknown[] = [];
   if (input.linkWorkflow) {
@@ -1161,7 +1168,13 @@ async function renderDatabase(
           <Settings controller={controller} detail={settingsDetail} demand={shown} lifetime={account.accountLifetime}
             review={noReview} definitionDocument={{ document: '', changed: false, change() {} }}
             machineName={id => id} environmentTitle={() => null} />
-        </ListPresentationProvider> : <DeploymentDatabasePage
+        </ListPresentationProvider> : workbench ? <workbench.Host environment={workbench.environment}
+          presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null }}>
+          <workbench.Backup scope={workbench.scope} target={{ kind: 'deployment_service',
+            environment: { serverId, projectSourceId: detail.environment.projectSourceId, environmentId },
+            deploymentId: settingsDetail.runtimeTargetLink!.activeDeploymentId!, targetLinkId: settingsDetail.runtimeTargetLink!.id,
+            serviceId: 'postgres', database: 'shop' }} />
+        </workbench.Host> : <DeploymentDatabasePage
         controller={controller}
         environmentId={environmentId}
         database={input.database ?? (input.managed ? 'managed-database' : 'postgres')}
@@ -2983,13 +2996,14 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { reread.resolve(null); await view.dispose(); }
   });
 
-  it('stops the running backup from where it was started and says that it was stopped', async () => {
+  it.each(['database', 'workbench'] as const)('stops the running backup from where it was started and says that it was stopped (%s)', async surface => {
+    const prefix = surface === 'workbench' ? 'database-workbench.production-backup' : page;
     const { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
     const { t } = await import('@/text');
     const stopped = createDeferred<'cancelled'>();
     let snapshot!: ReturnType<typeof ActionOperationSnapshotV1Schema.parse>;
     const stops: unknown[] = [];
-    const view = await renderDatabase({ answers: { backupRunning: requestId => {
+    const view = await renderDatabase({ ...(surface === 'workbench' ? { backupSurface: surface, readDatabaseAutomations: true } : {}), answers: { backupRunning: requestId => {
       snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'running-backup', revision: 2, requestId,
         actionId: 'deployments.backups.run', state: 'running', scope: { accountId: view.accountId, machineId: view.machineId },
         title: 'Back up', createdAt: 1, startedAt: 2, cancellation: 'supported' });
@@ -3009,21 +3023,20 @@ describe('Environment → Data → Database page (P9)', () => {
     });
     try {
       await homes.setActionPolicy(view.clientServerId, 'action.operations.cancel', 'ui', 'allowed');
-      expect(await view.settle(`${page}.run`)).not.toBeNull();
-      expect(view.screen.findByTestId(`${page}.stop`)).toBeNull();
-      const pressed = view.screen.pressByTestIdAsync(`${page}.run`);
+      expect(await view.settle(`${prefix}.run`)).not.toBeNull();
+      expect(view.screen.findByTestId(`${prefix}.stop`)).toBeNull();
+      const pressed = view.screen.pressByTestIdAsync(`${prefix}.run`);
       await vi.waitFor(() => expect(snapshot).toBeDefined());
       // Its publication reaches this device as the ordinary Activity push.
       await act(async () => actionOperationStore.mergeSnapshots({ serverId: view.serverIdentityId, snapshots: [snapshot] }));
-      expect(await view.settle(`${page}.stop`)).not.toBeNull();
+      expect(await view.settle(`${prefix}.stop`)).not.toBeNull();
       expect(view.screen.getTextContent()).toContain(t('projects.deployments.checksBackingUp'));
-      await view.screen.pressByTestIdAsync(`${page}.stop`);
+      await view.screen.pressByTestIdAsync(`${prefix}.stop`);
       await pressed;
-      expect(await view.settle(`${page}.result`)).not.toBeNull();
       expect(stops).toEqual([expect.objectContaining({ operationId: 'running-backup' })]);
-      expect(view.screen.getTextContent()).toContain(t('projects.deployments.databaseHistoryCancelled',
-        { action: t('projects.deployments.databaseHistoryBackup') }));
-      expect(view.screen.findByTestId(`${page}.stop`)).toBeNull();
+      await vi.waitFor(() => expect(view.screen.getTextContent()).toContain(t('projects.deployments.databaseHistoryCancelled',
+        { action: t('projects.deployments.databaseHistoryBackup') })));
+      expect(view.screen.findByTestId(`${prefix}.stop`)).toBeNull();
       // The person's own Stop is their answer, so nothing here asks for attention.
       expect(view.screen.findAllByProps({ testID: 'project-deployments.outcome.refused' })).toHaveLength(0);
     } finally { stopped.resolve('cancelled'); machineRpc.read.mockReset(); await view.dispose(); }

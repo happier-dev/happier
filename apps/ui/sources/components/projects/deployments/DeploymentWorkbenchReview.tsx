@@ -13,6 +13,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
+    DeploymentBackupStop,
     deploymentBackupAttention,
     readCurrentDeploymentBackupInput,
     useDeploymentBackupFacts,
@@ -89,6 +90,9 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
                 ? `${t(`${backupCopy}.action`)} ${formatAsOfTime(lastGood.completedAt)}`
                 : backup.facts?.status === 'loading' ? t('common.loading')
                 : backup.facts?.status === 'unavailable' ? unavailable : t(`${backupCopy}.empty`)} />
+            {/* Stop comes before the pressed button, as on the Database page and in Settings › Backups. */}
+            {operations.backingUp && operations.running ? <DeploymentBackupStop running={operations.running}
+                stopTestID="database-workbench.production-backup.stop" /> : null}
             {operations.run ? <Button testID="database-workbench.production-backup.run" variant="secondary" size="small"
                 title={operations.backingUp ? t('projects.deployments.checksBackingUp') : t('projects.deployments.backupRun')}
                 disabled={operations.change.running} onPress={operations.run} /> : null}
