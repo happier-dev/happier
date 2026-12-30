@@ -25,7 +25,7 @@ export type FollowEventMapV1 = Partial<Record<Exclude<FollowEventKindV1, 'needs_
   needs_you?: Partial<Record<'decision' | 'approval' | 'blocked', FollowEventDeliveryV1>>;
 };
 export type FollowPolicyV1 =
-  | { preset: 'everything' | 'important' | 'quiet'; voice?: boolean }
+  | { preset: 'everything' | 'important' | 'quiet'; voice?: boolean; suppressRoutineStepReports?: true }
   | { preset: 'custom'; events: FollowEventMapV1 };
 const FollowEventDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
   delivery: z.enum(['off', 'quiet', 'interrupt']),
@@ -48,7 +48,11 @@ const FollowEventMapV1Schema = lazyZodSchema(() => z.strictObject({
 
 /** Closed mutation policy. Unselected Custom events are off. */
 export const FollowPolicyV1Schema: z.ZodMiniType<FollowPolicyV1, FollowPolicyV1> = lazyZodSchema(() => z.discriminatedUnion('preset', [
-  z.strictObject({ preset: z.enum(FOLLOW_POLICY_PRESET_KINDS_V1), voice: z.optional(z.boolean()) }),
+  z.strictObject({
+    preset: z.enum(FOLLOW_POLICY_PRESET_KINDS_V1),
+    voice: z.optional(z.boolean()),
+    suppressRoutineStepReports: z.optional(z.literal(true)),
+  }),
   z.strictObject({ preset: z.literal('custom'), events: FollowEventMapV1Schema }),
 ]));
 defineStoredReadProjection(FollowPolicyV1Schema, () => FollowPolicyV1Schema);
@@ -140,6 +144,7 @@ function resolveRoute(policy: FollowPolicyV1, event: FollowEventV1) {
       ? policy.events.needs_you?.[event.type]
       : policy.events[event.kind];
   }
+  if (policy.suppressRoutineStepReports && (event.kind === 'finished' || event.kind === 'update_posted')) return undefined;
   if (event.kind === 'message' && policy.preset !== 'everything') return { delivery: 'off' as const, voice: policy.voice };
   const urgent = event.kind === 'failed_or_stopped' || event.kind === 'stalled'
     || event.kind === 'needs_you' && event.mode !== 'continue';

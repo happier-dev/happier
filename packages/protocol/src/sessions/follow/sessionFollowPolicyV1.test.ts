@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { narrowWorkflowStepFollowPolicyV1 } from './followPolicyEditorV1.js';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '../userActionRequiredOccurrenceV1.js';
 
 import {
@@ -203,6 +204,32 @@ describe('Follow policy receiver projections', () => {
     for (const delivery of ['off', 'quiet', 'interrupt'] as const) {
       const policy: FollowPolicyV1 = { preset: 'custom', events: { needs_you: { decision: { delivery } } } };
       expect(route(policy, blocking)).toEqual(route(policy, nonblocking));
+    }
+  });
+
+  it.each([
+    { policy: { preset: 'important', voice: true }, optional: 'next_turn', waiting: 'wake', failure: 'wake', stalled: 'wake' },
+    { policy: { preset: 'everything', voice: true }, optional: 'wake', waiting: 'wake', failure: 'wake', stalled: 'wake' },
+    { policy: { preset: 'custom', events: {
+      needs_you: { decision: { delivery: 'quiet' } },
+      failed_or_stopped: { delivery: 'quiet' },
+      finished: { delivery: 'interrupt' },
+      update_posted: { delivery: 'quiet', voice: true },
+    } }, optional: 'next_turn', waiting: 'next_turn', failure: 'next_turn', stalled: null },
+  ] as const)('narrows Workflow step reports while keeping $policy.preset question and failure delivery', ({
+    policy, optional, waiting, failure, stalled,
+  }) => {
+    const narrowed = FollowPolicyV1Schema.parse(narrowWorkflowStepFollowPolicyV1(policy));
+    const delivery = (event: FollowEventV1) => resolveFollowDeliveryV1({ policies: [narrowed], event, ownWorker: true });
+    const check = (event: FollowEventV1, selected: 'wake' | 'next_turn' | null) =>
+      expect.soft(delivery(event).session, JSON.stringify(event)).toEqual({ nextTurn: selected === 'next_turn', wake: selected === 'wake' });
+    check({ kind: 'needs_you', type: 'decision', mode: 'continue' }, optional);
+    check({ kind: 'needs_you', type: 'decision', mode: 'wait' }, waiting);
+    check({ kind: 'failed_or_stopped' }, failure);
+    check({ kind: 'stalled' }, stalled);
+    for (const kind of ['finished', 'update_posted'] as const) {
+      check({ kind }, null);
+      expect.soft(delivery({ kind }).person).toEqual({ inbox: false, push: false, voice: false });
     }
   });
 

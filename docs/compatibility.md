@@ -15092,6 +15092,15 @@ original can carry optional `quietV1` durations and a command label in the
 transcript content. The App says those facts in the reader's language. A
 report without them shows its original result.
 
+In unreleased 0.3, Home can store `suppressRoutineStepReports: true` on
+the closed V1 Follow preset for a fresh Workflow step attached to its origin
+Session. Important and Everything omit Finished and Update posted, and the
+Run reports its own outcome. Important queues a question that lets the step
+continue for the next turn and wakes the origin for a waiting question.
+Current readers accept existing presets and stored Custom policies. Earlier
+strict development readers reject the optional field, so use matching Home,
+daemon, App and SDK builds for records that carry it.
+
 In unreleased 0.3, the Plugin UI Host API 1.12 adds `watchOpenableContent`
 for the file bound to a viewer. The App negotiates the method on eligible
 mounts. Older hosts still serve `statOpenableContent` and `readOpenableContent`.

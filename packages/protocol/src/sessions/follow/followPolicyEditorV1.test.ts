@@ -24,4 +24,25 @@ describe('shared Follow policy editor', () => {
     expect(important).toEqual({ preset: 'important', voice: true });
     expect(follow.editFollowPolicyV1(custom, { kind: 'preset', preset: 'quiet' })).toEqual({ preset: 'quiet', voice: true });
   });
+
+  it('retains a Workflow step preset through Voice edits and keeps suppressed events off in Custom', () => {
+    const policy = follow.narrowWorkflowStepFollowPolicyV1({ preset: 'important' });
+    const voiced = follow.editFollowPolicyV1(policy, { kind: 'voice', enabled: true });
+    const event = { kind: 'needs_you', type: 'decision', mode: 'continue' } as const;
+    expect.soft(follow.resolveFollowDeliveryV1({ policies: [voiced], event })).toMatchObject({
+      session: { nextTurn: true, wake: false }, person: { voice: true },
+    });
+    const custom = follow.editFollowPolicyV1(voiced, { kind: 'event', event: { kind: 'stalled' }, delivery: 'quiet' });
+    expect(custom).toMatchObject({ preset: 'custom', events: {
+      finished: { delivery: 'off', voice: false },
+      update_posted: { delivery: 'off', voice: false },
+      stalled: { delivery: 'quiet', voice: true },
+    } });
+    const reselected = follow.editFollowPolicyV1(voiced, { kind: 'preset', preset: 'important' });
+    expect.soft(follow.resolveFollowDeliveryV1({ policies: [reselected], event: { kind: 'finished' } }))
+      .toMatchObject({ selected: false, person: { voice: false } });
+    const everything = follow.editFollowPolicyV1(reselected, { kind: 'preset', preset: 'everything' });
+    expect(follow.resolveFollowDeliveryV1({ policies: [everything], event: { kind: 'finished' } }))
+      .toMatchObject({ session: { wake: true }, person: { voice: true } });
+  });
 });

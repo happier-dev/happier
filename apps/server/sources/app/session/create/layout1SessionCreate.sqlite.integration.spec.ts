@@ -836,14 +836,14 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
     });
 
-    it.each(["important", "quiet", "explicit-custom"] as const)(
+    it.each(["important", "everything", "quiet", "explicit-custom"] as const)(
         "limits a fresh Workflow step's reporting to its admitted origin under %s Follow", async choice => {
         const owner = await createPlainAccount("pk-admitted-workflow-owner");
         const other = await createPlainAccount("pk-admitted-workflow-other");
         const lead = await inTx(tx => createOrRejoinLayout1SessionByTagInTx(tx,
             prepared({ accountId: owner.id, tag: "workflow-lead" })));
         if (lead.kind !== "created") throw new Error("Workflow lead was not created");
-        const accountPolicy = { preset: choice === "important" ? "important" : "quiet" } as const;
+        const accountPolicy = { preset: choice === "explicit-custom" ? "quiet" : choice } as const;
         await inTx(tx => updateAccountFollowCreationPreferencesInTx(tx, {
             accountId: owner.id, patch: { managerPolicy: accountPolicy },
         }));
@@ -899,14 +899,17 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         } else {
             expect.soft(delivery(report), "routine step report").toBeNull();
             expect.soft(delivery(success), "routine step success").toBeNull();
-            if (choice === "important") {
+            if (choice === "important" || choice === "everything") {
                 expect(delivery(failure)).toBe("wake");
+                expect(delivery({ kind: "stalled" })).toBe("wake");
                 expect(delivery(question)).toBe("wake");
-                expect(delivery({ ...question, mode: "continue" })).toBe("wake");
+                expect(delivery({ ...question, mode: "continue" })).toBe(choice === "important" ? "next_turn" : "wake");
                 expect(delivery(approval)).toBe("wake");
             } else {
                 expect(delivery(failure)).toBe("next_turn");
                 expect(delivery(question)).toBeNull();
+                expect(delivery({ ...question, mode: "continue" })).toBeNull();
+                expect(delivery({ kind: "stalled" })).toBeNull();
                 expect(delivery(approval)).toBe("wake");
                 expect(policy).toEqual({ preset: "custom", events: {
                     failed_or_stopped: { delivery: "quiet", voice: true },
