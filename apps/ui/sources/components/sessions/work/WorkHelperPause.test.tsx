@@ -7,6 +7,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 
 import type { SessionWorkSources } from './sessionWorkSources';
+import type { WorkItem } from './workProjection';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 // The call that leaves for the Home.
@@ -97,6 +98,34 @@ it('shows the reason of somebody else without a field, and keeps the way back af
     await screen.pressByTestIdAsync('session-work-allow:agent:writer');
     expect(screen.getTextContent()).not.toBe(before);
     expect(screen.findHostByTestId('session-work-allow:agent:writer')).not.toBeNull();
+});
+
+it('leaves the pause of a running Workflow to that Workflow, so its menu holds one', async () => {
+    const { projectWork } = await import('./workProjection');
+    const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
+    const { useWorkHelperPause } = await import('./WorkHelperPause');
+    const projection = projectWork({
+        sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+        agentEntries: [], pieceSources: [], describeAgentStatus: entry => entry.status, describeProgress: () => '',
+    });
+    const sources = { sessionId: 'lead', serverId: 'home', projection, agentActivity: { subagents: [] },
+        operationBinding: { scope: { serverId: 'home', accountId: 'nora' }, isCurrent: () => true } } as unknown as SessionWorkSources;
+    const target = { key: 'run:1', serverId: 'home', expectedAccountId: 'nora', kind: 'workflow_run', runId: 'run-1', expectedRevision: 7 } as const;
+    const workflow: WorkItem = {
+        key: 'run:1', kind: 'workflow_run', title: 'Photos', agentId: null, facts: [], parentKey: null, level: 0, progress: null,
+        status: { state: 'running', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+        open: { kind: 'workflow_run', runId: 'run-1' }, stopAddress: { leadSessionId: 'lead', target },
+    };
+    const actions = new Map<string, readonly string[]>();
+    function Row({ item, name }: { item: WorkItem; name: string }) {
+        actions.set(name, useWorkHelperPause(item, { name, onOpen }).actions.map(({ id }) => id));
+        return null;
+    }
+    await renderScreen(<SessionWorkSourcesProvider value={sources}>
+        <Row name="with" item={{ ...workflow, workflowPause: { action: 'pause', runId: 'run-1', expectedRevision: 7, workingWithinCount: 1, workingBesideCount: 0 } }} />
+        <Row name="without" item={workflow} />
+    </SessionWorkSourcesProvider>);
+    expect(Object.fromEntries(actions)).toEqual({ with: [], without: ['pause-new'] });
 });
 
 it('leaves a pause of the whole job to the job', async () => {

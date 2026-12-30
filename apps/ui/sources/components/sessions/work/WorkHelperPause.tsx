@@ -32,6 +32,7 @@ export type WorkHelperPause = Readonly<{
 /**
  * New work of one helper, held and allowed again from its row: the Tasks that wait for it are held, the one it is on
  * goes through. A helper that works by itself has no next Task to hold: its row says so and offers what does work.
+ * A running Workflow has a pause of its own (`useWorkflowPauseControl`).
  */
 export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: string; onOpen: () => void; inset?: false }>): WorkHelperPause {
     const { inset } = props;
@@ -51,7 +52,7 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
     const paused = held.length > 0;
     const frame = [styles.line, inset === false ? null : styles.inset];
     if (waiting.length === 0) {
-        if (pieces.length > 0 || !stopTarget || item.status.bucket !== 'working') return NO_PAUSE;
+        if (pieces.length > 0 || item.workflowPause || !stopTarget || item.status.bucket !== 'working') return NO_PAUSE;
         const answer = (then: () => void) => () => { setAsked(false); then(); };
         return {
             paused: false, text: null,
@@ -74,7 +75,7 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
     return {
         paused,
         text: !paused ? null : item.status.bucket === 'working' ? t('stepIn.pause.completes') : t('stepIn.pause.waits', { count: held.length }),
-        actions: held.length === waiting.length ? NO_ACTIONS : [{
+        actions: held.length === waiting.length || item.workflowPause ? NO_ACTIONS : [{
             id: 'pause-new', testID: `session-work-pause:${item.key}`, title: t('stayInCharge.pauseNew'), subtitle: t('stepIn.pause.what'),
             icon: <Icon name="pause" size={18} color={theme.colors.text.primary} />, disabled: busy,
             onSelect: () => hold(tasksOf(waiting), {}),
