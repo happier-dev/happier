@@ -10,9 +10,9 @@ import { REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1 } from './actionIdsBrowser.js';
 import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
-import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, getBuiltInApprovalProfileV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
-import { canCredentialAnswerDetachedRunV1, isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
+import { canCredentialAnswerDetachedRunV1, isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1, requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
 import { allowsBrowserStepsV1, isBrowserStepActionIdV1, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 
 const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
@@ -156,6 +156,17 @@ export function readPersonsYesV1(ctx: ApprovalInvocationContext | null | undefin
 
 function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx: ApprovalInvocationContext | null | undefined, input: unknown): boolean {
   if (ctx?.surface !== 'plugin' || ctx.mountedHostedUiEffect !== true || ctx.callerSurface === 'foreign_session_html') return false;
+  if (spec.id === WORKFLOW_TRIGGER_ADD_ACTION_ID) {
+    // The person's mounted press answers the timer's default Ask. Arming and credential review keep their own question.
+    return readRecord(readRecord(input).trigger).kind === 'schedule'
+      && !requiresPresentUserExecutionAuthorityForActionInputV1(spec, input);
+  }
+  if (spec.id === WORKFLOW_TRIGGER_REMOVE_ACTION_ID) {
+    const admission = ctx.workflowTriggerMutationAdmission;
+    const removal = admission?.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID ? admission.preparedScheduleRemoval : undefined;
+    return removal !== undefined && !removal.openedForBroker?.context.brokerGscSchedule
+      && !removal.openedForBroker?.context.privateProvisionArm;
+  }
   const direct = spec.approvalPolicy?.mountedHostedUiDirect;
   return direct === true || direct?.(input) === true;
 }

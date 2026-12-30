@@ -1981,6 +1981,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // Move the mutation's authorized row read before routing; dispatch keeps its snapshot and normal CAS.
       const row = update ? await readRetainedUpdate(update, args.context) : input.triggerId === undefined
         ? await readRemovalSet(input.automationId, args.context) : await readRetained(input.automationId, args.context);
+      const selectedForRemoval = args.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID
+        && args.context.mountedHostedUiEffect && !row.scopeSessionId && input.triggerId !== undefined
+        ? selectTriggerForRemoval(row, input) : undefined;
+      const preparedScheduleRemoval = selectedForRemoval?.kind === 'schedule'
+        ? { trigger: selectedForRemoval, openedForBroker: await openedForBroker(row, args.context, { includeSearchConsole: true }) }
+        : undefined;
       const incumbentProfile = row.triggers.some(trigger => (input.triggerId === undefined || trigger.id === input.triggerId)
         && 'subjectKind' in trigger && trigger.subjectKind === 'approvalProfile');
       const next = update?.patch.trigger;
@@ -1993,6 +1999,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         && firing.sessionId === row.scopeSessionId
         ? { automationId: row.id, triggerId: firing.triggerId, lifetimeSessionId: firing.sessionId } : undefined;
       return { workflowTriggerMutationAdmission: { actionId: args.actionId, row,
+        ...(preparedScheduleRemoval === undefined ? {} : { preparedScheduleRemoval }),
         ...(exactFiringCleanup === undefined ? {} : { exactFiringCleanup }), changesProfile: incumbentProfile
         || update?.patch.approvalProfileChoice !== undefined
         || next !== undefined && 'subject' in next && next.subject?.kind === 'approvalProfile'
@@ -3081,9 +3088,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     remove: async (raw: WorkflowTriggerRemoveRequestV1 & { triggerId: string }, sessionId?: string, caller?: Caller) => {
       const input = WorkflowTriggerRemoveRequestV1Schema.parse(raw);
       const row = await read(input.automationId, sessionId, caller);
-      const trigger = selectTriggerForRemoval(row, input);
+      const admission = caller?.workflowTriggerMutationAdmission;
+      const preparedRemoval = admission?.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && admission.row.id === row.id
+        && admission.preparedScheduleRemoval?.trigger.id === input.triggerId ? admission.preparedScheduleRemoval : undefined;
+      const trigger = preparedRemoval?.trigger ?? selectTriggerForRemoval(row, input);
       if (!trigger) return writeResult(row, input.triggerId);
-      const current = await openedForBroker(row, caller, { includeSearchConsole: true });
+      const current = preparedRemoval ? preparedRemoval.openedForBroker : await openedForBroker(row, caller, { includeSearchConsole: true });
       if (current) {
         const { privateProvisionArm, brokerGscSchedule } = current.context;
         await withdrawPrivateGscSchedule(brokerGscSchedule, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);

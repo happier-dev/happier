@@ -1628,6 +1628,15 @@ export type ActionExecutorContext = Readonly<{
       changesProfile: boolean;
       /** The trigger owner matched this Run's retained firing origin before approval routing. */
       exactFiringCleanup?: Readonly<{ automationId: string; triggerId: string; lifetimeSessionId: string }>;
+      /** Content opened by the trigger owner for a person's mounted request to remove one Account schedule. */
+      preparedScheduleRemoval?: Readonly<{
+        trigger: Extract<import('../../automations/automationTriggerProjectionV1.js').AutomationTriggerDetail, { kind: 'schedule' }>;
+        openedForBroker: Readonly<{
+          target: import('../../workflows/triggers/triggerTargetV1.js').TriggerTargetV1;
+          context: import('../../automations/automationWorkflowRecipeSchemaV2.js').WorkflowTriggerContextV1;
+          storedContext?: unknown;
+        }> | null;
+      }>;
       row: import('../../automations/automationApiV3.js').AutomationDefinitionDetail }>;
 
   /** Host-only diagnostic correlation, separate from retry and approval identity. Never wire input. */

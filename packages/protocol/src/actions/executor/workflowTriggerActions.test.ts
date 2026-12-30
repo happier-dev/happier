@@ -1284,6 +1284,39 @@ it.each([true, false])('allows a legacy Search Console schedule again when its e
 });
 
 
+it.each(['ordinary', 'private Broker'] as const)('handles a mounted app removing its %s schedule', async kind => {
+  const f = fixture();
+  const broker = { brokerId: 'broker', permission: { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d',
+    permissionDigest: 'A'.repeat(43) }, stop: { t: 'encrypted' as const, c: 'private-stop' } };
+  const withdrawPrivateGscSchedule = vi.fn(async () => {});
+  const actions = createWorkflowTriggerActions({ ...f.deps, withdrawPrivateGscSchedule,
+    preparePrivateGscSchedule: async () => ({ startsAt: Date.now() + trigger.schedule.everyMs, broker }) });
+  const added = await actions.add({ target: { kind: 'inline', definition }, project, trigger,
+    ...(kind === 'private Broker' ? { cloudGrowth: {
+      siteId: 'site-one', jobKind: 'gsc_sync' as const, gscProperty: 'sc-domain:example.com', connectedAccountId: 'gsc-one',
+    } } : {}),
+  }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner' });
+  const input = { automationId: added.set.automationId, triggerId: added.set.triggers[0]!.id };
+  const context = { surface: 'plugin', authority: 'account_automation', mountedHostedUiEffect: true,
+    runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+    actionCaller: { kind: 'plugin', pluginId: 'example.scheduler', contributionLocalId: 'save', originSurface: 'ui',
+      sourceCustody: { kind: 'development', registeredRootId: 'scheduler-root' } } } as const;
+  const approvalsCreate = vi.fn(async () => ({ artifactId: 'schedule-approval' }));
+  const executor = f.executor(actions, { actionAutomations: createEmptyActionAutomationPortV1('owner'), approvalsCreate });
+  const result = await executor.execute(WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, context);
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  if (kind === 'private Broker') {
+    expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: WORKFLOW_TRIGGER_REMOVE_ACTION_ID } });
+    expect(approvalsCreate).toHaveBeenCalledOnce();
+    expect(withdrawPrivateGscSchedule).not.toHaveBeenCalled();
+    expect(f.rows.get(input.automationId)?.triggers).toHaveLength(1);
+  } else {
+    expect(result).toMatchObject({ ok: true, result: { set: { automationId: input.automationId, triggers: [] } } });
+    expect(approvalsCreate).not.toHaveBeenCalled();
+    expect(f.rows.get(input.automationId)?.triggers).toHaveLength(0);
+  }
+});
+
 it.each(['committed', 'refused', 'unconfirmed'] as const)(
   'settles a Search Console replacement after a %s Home write', async outcome => {
     const f = fixture();
