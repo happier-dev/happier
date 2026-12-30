@@ -26945,6 +26945,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
         usageLimitWait: 'Attendi che il limite di utilizzo del fornitore si reimposti, poi riprova.',
         attentionStepNoAnswer: 'Questo passaggio non ha restituito una risposta alla richiesta della sessione.',
         stepTimedOut: 'Questo passaggio ha superato il tempo limite.',
+        codeTimedOutBeforeAnswer: 'Il tempo di questo passaggio è scaduto prima che potesse rispondere a qualcosa. Riprova, oppure imposta un limite di tempo più lungo ed esegui di nuovo il flusso di lavoro.',
+        answerCameTooLate: 'Questa risposta è arrivata troppo tardi ed è stata saltata: la sua domanda non era più aperta. Se una nuova domanda l’ha sostituita, quella attende ancora una risposta.',
         stepAnswerWrongFormat: 'La risposta dell’agente non era nel formato richiesto da questo passaggio.',
         selfTarget: 'Questo flusso di lavoro continuerebbe la sessione che lo ha avviato e potrebbe quindi riavviarsi da solo.',
         starterAccessEnded: 'L’accesso o il token API che ha avviato questa esecuzione non può eseguire questo passaggio. Avvia l’esecuzione con uno che può farlo oppure modifica il passaggio.',

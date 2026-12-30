@@ -416,6 +416,16 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(unanswered.getTextContent()).toContain('Does #1482 fix the crash?');
         expect(unanswered.findByTestId('workflow-run-invocation-unanswered')).not.toBeNull();
     });
+    it('says once, in the App’s own words, that an answer came too late', async () => {
+        const recorded = 'Session attention request already resolved before automation ran';
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'answer', scope: [] }, attempt: '0', logicalInvocationRecordId: 'answer',
+            execution: { kind: 'action', actionId: 'session.user_action.answer', localInputId: 'answer-input', actionRequestId: 'answer-request', input: {} },
+            reason: { code: 'stale', message: recorded } };
+        const screen = await renderDetail({ progress, lifecycle: 'skipped', cause: 'workflows.recovery.answerCameTooLate' });
+        expect(screen.getTextContent()).toContain('workflows.recovery.answerCameTooLate');
+        expect(screen.getTextContent()).not.toContain(recorded);
+    });
     it('shows what a Review step used', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'review',

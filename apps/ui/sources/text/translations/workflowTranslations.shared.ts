@@ -1202,6 +1202,8 @@ export const en = {
         usageLimitWait: 'Wait for the provider’s usage limit to reset, then try again.',
         attentionStepNoAnswer: 'This step didn’t return an answer to the Session request.',
         stepTimedOut: 'This step exceeded its time limit.',
+        codeTimedOutBeforeAnswer: 'This step ran out of time before it could answer anything. Try again, or set a longer time limit and run the workflow again.',
+        answerCameTooLate: 'This answer came too late and was skipped: its question was no longer open. If a new question replaced it, that one is still waiting for an answer.',
         stepAnswerWrongFormat: 'The Agent’s answer wasn’t in the format this step asks for.',
         selfTarget: 'This Workflow would continue the Session that started it, so it could start itself again.',
         starterAccessEnded: 'The sign-in or API token that started this Run isn’t allowed to do this step. Start the Run with one that is, or change the step.',

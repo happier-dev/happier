@@ -1221,6 +1221,50 @@ it('shows a linked quiet occurrence once and keeps a quiet Run without a disposi
   ]);
 });
 
+it('says on the step that a late answer was skipped because its question was no longer open', async () => {
+  const id = 'session-work-trigger-history:hourly-disposition:late';
+  const run = createWorkflowRunSummaryFixture({
+    id: 'run-late', ownerAccountId: 'account-a', state: 'skipped', skippedReason: 'stale',
+    origin: { kind: 'automation', automationId: 'hourly' },
+  });
+  const stored = await createWorkflowRunListStorageFixture({
+    runs: [run], definition: createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'wait', id: 'answer', document: { text: 'Answer', references: [], attachments: [] } }],
+    }),
+  });
+  const recorded = 'Session attention request already resolved before automation ran';
+  const index = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'skipped' });
+  const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+    mode: 'plain',
+    binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
+      recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+      memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+    progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: 'answer', scope: [] },
+      attempt: index.attempt, logicalInvocationRecordId: index.id, reason: { code: 'stale', message: recorded },
+      execution: { kind: 'action', actionId: 'session.user_action.answer', localInputId: 'answer-input', actionRequestId: 'answer-request', input: {} } },
+  }));
+  home.answer(serverId, route, { select: input => {
+    const request = input as Record<string, unknown>;
+    if (request.operation === 'get') return { body: runDetailBody(run, stored) };
+    if (request.operation === 'invocations.list') {
+      return { body: { invocations: [index], parentRevision: run.revision,
+        keyCensus: stored.keyCensusByRunId[run.id],
+        progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } } };
+    }
+  }, body: {
+    ...stored, runs: [run],
+    triggerDispositions: [{
+      v: 1, id: 'late', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
+      observedAt: 10_000, runId: run.id, contentLocked: true, reasonCode: 'stale',
+    }],
+  } });
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() => expect(screen.findByTestId(id)).not.toBeNull());
+  await screen.pressByTestIdAsync(`${id}-toggle`);
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.recovery.answerCameTooLate')));
+  expect(screen.getTextContent()).not.toContain(recorded);
+});
+
 it('presents quiet Run dispositions even when private event content is locked', async () => {
   const reasons = ['unchanged', 'stale', 'abstain'] as const;
   answerDispositions(reasons.map(reason => ({

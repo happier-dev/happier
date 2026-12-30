@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1, WORKFLOW_CODE_TIMEOUT_PHASE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { createWorkflowRunReleaseScene } from '@/dev/testkit/render/workflowRunDesignScene';
@@ -163,6 +163,33 @@ describe('managed workflow Run presentation', () => {
         const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: t('session.machineNoLongerAvailable') });
         expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('session.machineNoLongerAvailable'));
+    });
+
+    it.each([
+        { answered: false, headline: 'workflows.recovery.codeTimedOutBeforeAnswer' },
+        { answered: true, headline: 'workflows.recovery.stepTimedOut' },
+    ] as const)('says whether a Code step ran out of time before it could answer anything (may have answered: $answered)', ({ answered, headline }) => {
+        const code = 'code_step_timeout';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'code', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'check', scope: [] }, reason: { code, message: 'Code step timed out after 60000ms.',
+                failureCause: { phase: WORKFLOW_CODE_TIMEOUT_PHASE_V1, errorClass: 'Error', errorCode: code, httpStatus: null,
+                    ...(answered ? {} : { nativeErrorReason: WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1 }) } } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: t(headline) });
+        // The Run's own line has only the code.
+        expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('workflows.recovery.stepTimedOut'));
+    });
+
+    it.each([
+        { actionId: 'session.user_action.answer', cause: 'workflows.recovery.answerCameTooLate' },
+        { actionId: 'session.permission.respond', cause: 'workflows.recovery.answerCameTooLate' },
+        { actionId: 'session.status.get', cause: null },
+    ] as const)('says that a late answer was skipped, only on the step that answers ($actionId)', ({ actionId, cause }) => {
+        expect(describeWorkflowInvocationCause({ lifecycle: 'skipped', reasonCode: 'stale', blockLabel: 'Answer', blockKind: 'action',
+            execution: { kind: 'action', actionId } as WorkflowProgressEnvelopeV1['execution'] })).toBe(cause === null ? null : t(cause));
     });
 
     it('explains the recorded step deadline without requiring an invented failure message', () => {

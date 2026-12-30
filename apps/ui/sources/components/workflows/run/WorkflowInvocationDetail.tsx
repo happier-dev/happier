@@ -33,6 +33,7 @@ import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/s
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 
 import { describeWorkflowInvocationAttempt, formatWorkflowFailureRemedyLabel, type WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { describeWorkflowStepEnding } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -537,8 +538,9 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     {props.cause}
                 </Text>
             )}
-            {/* An unavailable tool approval can accompany a completed step's answer. */}
+            {/* An unavailable tool approval can accompany a completed step's answer. A record the cause already says in words stays out. */}
             {showRecoveryCard || locatorRepair !== null || props.progress?.reason?.message === undefined
+                || (props.cause != null && describeWorkflowStepEnding(props.progress) !== null)
                 || (props.lifecycle === 'completed' && props.progress.reason.code !== 'execution_run_interaction_unavailable') ? null : (
                 <Text style={styles.provenance}>{props.progress.reason.message}</Text>
             )}

@@ -26881,6 +26881,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         usageLimitWait: 'プロバイダーの使用制限がリセットされてから、もう一度試してください。',
         attentionStepNoAnswer: 'このステップからセッションのリクエストへの回答は返されませんでした。',
         stepTimedOut: 'このステップは制限時間を超えました。',
+        codeTimedOutBeforeAnswer: 'このステップは、何かに回答する前に制限時間に達しました。もう一度試すか、制限時間を長くしてワークフローを再実行してください。',
+        answerCameTooLate: 'この回答は遅れて届いたためスキップされました。対象の質問はすでに受付を終えていました。新しい質問に置き換わっている場合、その質問はまだ回答待ちです。',
         stepAnswerWrongFormat: 'エージェントの回答が、このステップで求められている形式と異なっていました。',
         selfTarget: 'このワークフローは、起動元のセッションを続行すると、自分自身を再び起動する可能性があります。',
         starterAccessEnded: 'この実行を開始したサインインまたは API トークンには、このステップを実行する権限がありません。権限のあるもので実行を開始するか、ステップを変更してください。',

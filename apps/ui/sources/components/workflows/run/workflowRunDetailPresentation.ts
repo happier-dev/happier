@@ -19,7 +19,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowStepEnding, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, readWorkflowOperationProblemCopyV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -380,6 +380,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
                 && (params.progress.reason.message ?? ANSWERS_GONE_MESSAGE) === ANSWERS_GONE_MESSAGE
                 ? t('workflowSuites.answersGone') : null)
             ?? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
+            ?? describeWorkflowStepEnding(params.progress)
             ?? describeWorkflowResultContractFailure(params.progress.reason.code)
             ?? readOtherPersonRefusalForViewV1(params.progress.reason.message)
             ?? describeWorkflowStepSignInRefusal(params.progress.reason.code, params.progress.reason.message)
@@ -1042,6 +1043,7 @@ export function describeWorkflowInvocationCause(params: Readonly<{
     blockLabel: string | null;
     /** An uncertain step is said by its kind: an Agent step or an Action (07 §6.2). */
     blockKind?: WorkflowProgressEnvelopeV1['blockKind'] | undefined;
+    execution?: WorkflowProgressEnvelopeV1['execution'] | undefined;
 }>): string | null {
     if (params.lifecycle === 'waiting_for_capacity') return t('workflows.run.capacityOccupied');
     if (params.lifecycle === 'outcome_uncertain' && params.blockLabel !== null) {
@@ -1050,6 +1052,10 @@ export function describeWorkflowInvocationCause(params: Readonly<{
     }
     if (params.reasonDetails && (params.reasonDetails.code === params.reasonCode || params.reasonCode === 'conversation_workspace_mismatch')) {
         return formatWorkflowReasonDetails(params.reasonDetails);
+    }
+    if (params.lifecycle === 'skipped' && params.reasonCode !== null) {
+        const ending = describeWorkflowStepEnding({ reason: { code: params.reasonCode }, execution: params.execution });
+        if (ending !== null) return ending;
     }
     if (params.lifecycle === 'skipped' && params.reasonCode === 'no_changes_in_scope') return t('reviewWalkthrough.detail.noChangesToReview');
     if (params.lifecycle === 'skipped' && params.reasonCode === 'condition_false' && params.blockLabel !== null) {

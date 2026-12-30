@@ -26973,6 +26973,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         usageLimitWait: 'Poczekaj na zresetowanie limitu użycia dostawcy, a następnie spróbuj ponownie.',
         attentionStepNoAnswer: 'Ten krok nie zwrócił odpowiedzi na prośbę z sesji.',
         stepTimedOut: 'Ten krok przekroczył limit czasu.',
+        codeTimedOutBeforeAnswer: 'Czas tego kroku minął, zanim zdążył na cokolwiek odpowiedzieć. Spróbuj ponownie albo ustaw dłuższy limit czasu i uruchom przepływ pracy jeszcze raz.',
+        answerCameTooLate: 'Ta odpowiedź przyszła za późno i została pominięta: jej pytanie nie było już otwarte. Jeśli zastąpiło je nowe pytanie, nadal czeka ono na odpowiedź.',
         stepAnswerWrongFormat: 'Odpowiedź agenta nie była w formacie wymaganym w tym kroku.',
         selfTarget: 'Ten przepływ pracy kontynuowałby sesję, która go uruchomiła, więc mógłby sam uruchomić się ponownie.',
         starterAccessEnded: 'Logowanie lub token API, który uruchomił to wykonanie, nie ma uprawnień do tego kroku. Uruchom wykonanie z takim, który je ma, albo zmień krok.',

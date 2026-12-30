@@ -26962,6 +26962,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         usageLimitWait: 'Espera que es restableixi el límit d’ús del proveïdor i torna-ho a provar.',
         attentionStepNoAnswer: 'Aquest pas no ha retornat cap resposta a la sol·licitud de la sessió.',
         stepTimedOut: 'Aquest pas ha superat el temps límit.',
+        codeTimedOutBeforeAnswer: 'Aquest pas s’ha quedat sense temps abans de poder respondre res. Torna-ho a provar o defineix un límit de temps més llarg i torna a executar el flux de treball.',
+        answerCameTooLate: 'Aquesta resposta ha arribat massa tard i s’ha omès: la seva pregunta ja no estava oberta. Si una pregunta nova l’ha substituïda, aquesta encara espera una resposta.',
         stepAnswerWrongFormat: 'La resposta de l’agent no tenia el format que demana aquest pas.',
         selfTarget: 'Aquest flux de treball continuaria la sessió que el va iniciar i, per tant, es podria tornar a iniciar tot sol.',
         starterAccessEnded: 'L’inici de sessió o el token d’API que va iniciar aquesta execució no té permís per a aquest pas. Inicia l’execució amb un que en tingui o canvia el pas.',

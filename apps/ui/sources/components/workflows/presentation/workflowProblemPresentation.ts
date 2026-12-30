@@ -8,6 +8,8 @@ import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
 import {
     readWorkflowOperationProblemCopyV1,
+    WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1,
+    WORKFLOW_CODE_TIMEOUT_PHASE_V1,
     WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1,
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
     WORKFLOW_TESTS_FAILED,
@@ -47,6 +49,7 @@ import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
@@ -787,6 +790,9 @@ export function describeKnownWorkflowRunFailure(
     });
     const resultContractFailure = describeWorkflowResultContractFailure(code);
     if (resultContractFailure !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: resultContractFailure };
+    if (code === 'code_step_timeout') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.stepTimedOut',
+    });
     if (code === 'self_target') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.selfTarget',
     });
@@ -890,6 +896,22 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
     return details.code === 'provider_secret_missing'
         ? presentMissingPresetSecret(details.missingPresetSecret)
         : t(`workflows.problem.conversationChecks.${details.reason}`);
+}
+
+/**
+ * What a step's own record says beyond its code: a Code step that ran out of time before it could answer anything, and
+ * an answer whose question was closed or replaced before the answer arrived.
+ */
+export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution'>): string | null {
+    const { reason, execution } = progress;
+    if (reason?.code === 'code_step_timeout') {
+        const cause = reason.failureCause;
+        return cause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1 && 'nativeErrorReason' in cause
+            && cause.nativeErrorReason === WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1
+            ? t('workflows.recovery.codeTimedOutBeforeAnswer') : t('workflows.recovery.stepTimedOut');
+    }
+    return reason?.code === 'stale' && execution?.kind === 'action' && isSessionAttentionResponseActionId(execution.actionId)
+        ? t('workflows.recovery.answerCameTooLate') : null;
 }
 
 export function describeWorkflowActionInputFailure(progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'reason' | 'validationIssues'>): string | null {

@@ -41,7 +41,7 @@ import { useMcpServerCatalogForServer, useOtherMcpHomeId } from '@/components/se
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { createWorkflowFailedStepEditRoute, createWorkflowRunAgainRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
-import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowStepEnding, formatWorkflowRunMissedCause, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowSkippedReasonV1Schema, type WorkflowInvocationDetailV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { useWorkflowInlineRunInvocations } from '../run/useWorkflowInlineRunControls';
@@ -552,7 +552,8 @@ function DispositionInvocationOutcome({ invocation, definition }: Readonly<{
     const lifecycle = describeWorkflowInvocationLifecycle(index.lifecycle, { blockKind: progress.blockKind });
     const branch = progress.container?.kind === 'if' ? progress.container.selected : null;
     const note = progress.reason
-        ? describeKnownWorkflowRunFailure(progress.reason.code, progress.reason.message)?.message ?? progress.reason.message : null;
+        ? describeWorkflowStepEnding(progress)
+            ?? describeKnownWorkflowRunFailure(progress.reason.code, progress.reason.message)?.message ?? progress.reason.message : null;
     return <View style={dispositionStyles.invocationOutcome}>
         <Text style={dispositionStyles.subjectText}>
             {label}

@@ -26842,6 +26842,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         usageLimitWait: '等待供應商的使用額度重設後再試。',
         attentionStepNoAnswer: '此步驟未傳回工作階段請求的答覆。',
         stepTimedOut: '此步驟已逾時。',
+        codeTimedOutBeforeAnswer: '此步驟在能夠回答任何內容之前就已逾時。請重試，或設定更長的時間限制後重新執行工作流程。',
+        answerCameTooLate: '這個回答來得太晚，已被略過：對應的問題已不再開放。如果有新問題取代了它，新問題仍在等待回答。',
         stepAnswerWrongFormat: '代理程式的回答不符合此步驟要求的格式。',
         selfTarget: '此工作流程會繼續啟動它的工作階段，因此可能再次觸發自身。',
         starterAccessEnded: '啟動此次執行的登入或 API 權杖無權執行此步驟。請使用有權限的登入或權杖啟動執行，或變更此步驟。',

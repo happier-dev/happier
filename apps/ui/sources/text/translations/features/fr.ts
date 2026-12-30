@@ -27022,6 +27022,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         usageLimitWait: 'Attends la réinitialisation de la limite d’utilisation du fournisseur, puis réessaie.',
         attentionStepNoAnswer: 'Cette étape n’a renvoyé aucune réponse à la demande de la session.',
         stepTimedOut: 'Cette étape a dépassé le délai imparti.',
+        codeTimedOutBeforeAnswer: 'Le temps imparti à cette étape s’est écoulé avant qu’elle puisse répondre à quoi que ce soit. Réessayez, ou définissez une limite de temps plus longue et relancez le workflow.',
+        answerCameTooLate: 'Cette réponse est arrivée trop tard et a été ignorée : sa question n’était plus ouverte. Si une nouvelle question l’a remplacée, celle-ci attend toujours une réponse.',
         stepAnswerWrongFormat: 'La réponse de l’agent n’était pas dans le format attendu pour cette étape.',
         selfTarget: 'Ce workflow continuerait la session qui l’a lancé et pourrait ainsi se relancer tout seul.',
         starterAccessEnded: 'La connexion ou le jeton d’API qui a lancé cette exécution n’a pas le droit d’effectuer cette étape. Lance l’exécution avec un accès qui l’autorise ou modifie l’étape.',

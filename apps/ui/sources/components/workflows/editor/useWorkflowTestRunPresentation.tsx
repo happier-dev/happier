@@ -24,7 +24,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readWorkflowRunInvocationProgress } from '@/sync/domains/workflows/workflowInvocationReads';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { describeWorkflowActionInputFailure, describeWorkflowResultContractFailure, formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowActionInputFailure, describeWorkflowStepEnding, describeWorkflowResultContractFailure, formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { WorkflowRunInvocationFact, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { t } from '@/text';
@@ -222,7 +222,7 @@ function WorkflowTestStepOutput(props: StepProps & Readonly<{ serverId: string |
     if (!fact?.opened || fact.opened.index.contentRevision !== fact.contentRevision) return null;
     const progress = fact.opened.progress;
     const output = progress.result === undefined
-        ? describeWorkflowResultContractFailure(progress.reason?.code) ?? describeWorkflowActionInputFailure(progress) ?? progress.reason?.message
+        ? describeWorkflowResultContractFailure(progress.reason?.code) ?? describeWorkflowActionInputFailure(progress) ?? describeWorkflowStepEnding(progress) ?? progress.reason?.message
         : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result);
     // The invocation index records creation and last update, not worker CPU
     // time. Say what is measured, including admission/waiting, without inventing
@@ -283,7 +283,7 @@ export function projectWorkflowRunStepOutput(input: Readonly<{
         : null;
     if (progress !== null) {
         const resultContract = progress.resultContract === undefined ? undefined : WorkflowResultContractSchema.safeParse(progress.resultContract);
-        const actionInputFailure = describeWorkflowActionInputFailure(progress);
+        const actionInputFailure = describeWorkflowActionInputFailure(progress) ?? describeWorkflowStepEnding(progress);
         const text = progress.result === undefined ? progress.reason?.message
             : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result, null, 2);
         const createdMs = fact?.createdAt ? Date.parse(fact.createdAt) : Number.NaN;

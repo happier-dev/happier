@@ -1492,6 +1492,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         reasonDetails: props.selectedInvocationProgress?.reason?.details,
         blockLabel: selectedNodeId === null ? null : flowProjection?.nodesById.get(selectedNodeId)?.label ?? null,
         blockKind: props.selectedInvocationProgress?.blockKind,
+        execution: props.selectedInvocationProgress?.execution,
     });
     const workspaceSourceLabel = workspaceSourceBlockLabel === null
         ? null
