@@ -7,7 +7,10 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
 import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/projects/deployments/versions/useDeploymentVersions';
+import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { useProjectPageBack } from '@/components/projects/detail/projectPageBack';
+import { useSideChatLauncherAway } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -101,9 +104,14 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     const back = () => { close(); if (mode === 'look' && request.key) openFlag(request.key); };
     // One bar on a phone: this one. Every Back, the system's too, leaves the editor before it leaves the page.
     const ownsBar = useRetainedPresentationSlotVisible() && compact;
-    useProjectPageBack(ownsBar, back, 'bar');
+    const alone = useProjectPageBack(ownsBar, back, 'bar') && ownsBar;
+    // It reaches to the screen's edges: the Project's own bars and the Side Chat button step aside with that bar.
+    useClaimPhoneBottomForPageBar(ownsBar);
+    useSideChatLauncherAway(alone);
+    const above = useChromeSafeAreaInsets().top;
     useNativeBackLayerBackHandler(ownsBar, () => { back(); return true; });
-    if (mode === 'look') return request.look ? <PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /> : null;
+    const top = alone && above > 0 ? <View style={[styles.edge, { height: above }]} /> : null;
+    if (mode === 'look') return request.look ? <>{top}<PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /></> : null;
     const publish = () => void openPagePublish({
         editor, path, name: title?.trim() || path, flag: false,
         pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),
@@ -111,6 +119,7 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
         onPublished: openFlag,
     });
     return <>
+        {top}
         {compact ? <PageEditorPhoneBar editor={editor} mode={mode} address={address} onPublish={publish} onClose={close} />
             : <PageEditorRow editor={editor} mode={mode} onPublish={publish} onClose={close} />}
         {comparison ? <StartComparison lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} pageAddress={request.address} comparison={comparison} onOpenApproval={openApproval} onSettled={() => setComparison(null)} /> : null}
@@ -212,12 +221,15 @@ export function PageEditorSide({ slot }: Readonly<{ slot: PageEditorSlot }>) {
 /** Below the page on a phone: the words and the versions, with the pressed part, the changes and the code in a sheet over them. */
 export function PageEditorBelow({ slot }: Readonly<{ slot: PageEditorSlot }>) {
     const editing = useEditing(slot);
+    const below = useChromeSafeAreaInsets().bottom;
     if (!editing || !editing.compact || editing.active.editor.availability.kind !== 'ready') return null;
     const { mode, editor, request } = editing.active;
-    if (mode === 'look') return request.look ? <PageLookFoot editor={editor} look={request.look} /> : null;
+    const edge = below > 0 ? <View style={[styles.edge, { height: below }]} /> : null;
+    if (mode === 'look') return request.look ? <><PageLookFoot editor={editor} look={request.look} />{edge}</> : null;
     return <>
         {mode === 'count' ? null : <FootWithWords {...editing} />}
         <Panel {...editing} />
+        {edge}
     </>;
 }
 
@@ -226,11 +238,10 @@ function FootWithWords(words: Words) {
 }
 
 function Panel({ active, screen, lifetime, compact }: Editing) {
+    if (active.mode !== 'count') return <PageEditorPanel screen={screen} phone={compact} serverId={lifetime.scope.serverId} />;
     return (
-        <PageEditorPanel screen={screen} phone={compact} serverId={lifetime.scope.serverId}>
-            {active.mode === 'count' ? <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} counted={active.counted} event={active.request.event} onFind={active.findPart}
-                onCancel={active.close} onPublish={async (name) => { const result = await active.publishEvent(name); if (result.kind === 'ok') active.close(); return result; }} /> : null}
-        </PageEditorPanel>
+        <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} counted={active.counted} event={active.request.event} onFind={active.findPart}
+            onCancel={active.close} onPublish={async (name) => { const result = await active.publishEvent(name); if (result.kind === 'ok') active.close(); return result; }} />
     );
 }
 
@@ -245,6 +256,8 @@ function readPath(address: string): string {
     try { return new URL(address).pathname; } catch { return address; }
 }
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
+    /** Behind the phone's own clock and battery, and its home bar. */
+    edge: { backgroundColor: theme.colors.surface.base },
     side: { position: 'absolute', top: 0, right: 0, bottom: 0, flexDirection: 'row' },
 }));

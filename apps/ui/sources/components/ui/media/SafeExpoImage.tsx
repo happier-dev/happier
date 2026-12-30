@@ -17,8 +17,8 @@ export type SafeExpoImageProps = Readonly<
     Omit<ReactNativeImageProps, 'resizeMode' | 'source'> & {
         source?: ReactNativeImageProps['source'] | SafeExpoImageUriSource | SafeExpoImageUriSource[];
         contentFit?: SafeExpoImageContentFit;
-        /** Which edge stays in sight when `cover` cuts the picture. */
-        contentPosition?: 'center' | 'top';
+        /** Which edge or corner stays in sight when `cover` cuts the picture. */
+        contentPosition?: 'center' | 'top' | 'top left';
         resizeMode?: ReactNativeImageProps['resizeMode'];
         placeholder?: Readonly<{ thumbhash: string }> | null;
         tintColor?: string;

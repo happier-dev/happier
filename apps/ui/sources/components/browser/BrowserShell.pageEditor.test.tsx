@@ -15,6 +15,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { BrowserStreamedSurfaceRuntime } from './adapters/BrowserStreamedTarget';
 import { BrowserShell } from './BrowserShell';
 import { BrowserViewHost } from './BrowserViewHost';
+import { usePageBarFoldsChrome } from '@/components/navigation/mobile/chrome/pageBarChromeFold';
+import { SideChatInFlowLauncherContext, useSideChatTitleRowClaims } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { ProjectPageBackProvider, useProjectPageBack, useProjectPageBackRegistration } from '@/components/projects/detail/projectPageBack';
 import { createBrowserDiagnosticsUiStore } from '@/sync/domains/browser/diagnostics/store';
 import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
@@ -126,34 +128,39 @@ describe('changing a page in the Browser', () => {
         expect(Boolean(screen.findByTestId('browser-shell-bottom-bar'))).toBe(width === 390);
     });
 
-    it('has the one bar on a phone, and Back leaves the editor before it leaves the page', async () => {
+    it('has the phone to itself, and Back leaves the editor before it leaves the page', async () => {
         windowSize.width = 390;
         const leavePage = vi.fn();
         function Details() { useProjectPageBack(true, leavePage, 'details'); return null; }
         function Project({ page }: Readonly<{ page: boolean }>) {
             const { onBack, ownBar, register } = useProjectPageBackRegistration();
-            return <ProjectPageBackProvider value={register}>
+            const sideChat = useSideChatTitleRowClaims(true);
+            const dockFolds = usePageBarFoldsChrome();
+            return <SideChatInFlowLauncherContext.Provider value={{ ...sideChat, launcher: null }}><ProjectPageBackProvider value={register}>
                 <View testID="back" {...{ onBack }} />
                 {ownBar ? null : <View testID="project-bar" />}
+                {dockFolds ? null : <View testID="project-dock" />}
+                {sideChat.claimant ? null : <View testID="side-chat-button" />}
                 <Details />{page ? <Browser /> : null}
-            </ProjectPageBackProvider>;
+            </ProjectPageBackProvider></SideChatInFlowLauncherContext.Provider>;
         }
         const screen = await renderScreen(<Project page />);
         const goBack = () => act(async () => { screen.findByTestId('back')!.props.onBack(); });
-        expect(screen.findByTestId('project-bar')).toBeTruthy();
+        const around = () => ['project-bar', 'project-dock', 'side-chat-button'].map(id => Boolean(screen.findByTestId(id)));
+        expect(around()).toEqual([true, true, true]);
         await openEditor();
-        expect(screen.findByTestId('project-bar')).toBeFalsy();
+        expect(around()).toEqual([false, false, false]);
         await goBack();
         expect(screen.findByTestId('page-editor.row')).toBeFalsy();
-        expect(screen.findByTestId('project-bar')).toBeTruthy();
+        expect(around()).toEqual([true, true, true]);
         expect(leavePage).not.toHaveBeenCalled();
         await goBack();
         expect(leavePage).toHaveBeenCalledOnce();
 
         await openEditor();
-        expect(screen.findByTestId('project-bar')).toBeFalsy();
+        expect(around()).toEqual([false, false, false]);
         await act(async () => { screen.update(<Project page={false} />); });
-        expect(screen.findByTestId('project-bar')).toBeTruthy();
+        expect(around()).toEqual([true, true, true]);
     });
 
     it.each([390, 1440])('only shows who gets which page and leaves the page under the pointer at width %i', async (width) => {

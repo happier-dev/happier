@@ -15,10 +15,10 @@ const { createTestPage, pagePart } = await import('./pageEditorTestEditor.testHe
 
 afterEach(standardCleanup);
 
-function open(page: ReturnType<typeof createTestPage>, onPublish: (name: string) => Promise<PageEditorOperationResult> = async () => ({ kind: 'ok' }), counted: React.ComponentProps<typeof PageEventPanel>['counted'] = () => null, event?: React.ComponentProps<typeof PageEventPanel>['event'], onFind?: React.ComponentProps<typeof PageEventPanel>['onFind']) {
+function open(page: ReturnType<typeof createTestPage>, onPublish: (name: string) => Promise<PageEditorOperationResult> = async () => ({ kind: 'ok' }), counted: React.ComponentProps<typeof PageEventPanel>['counted'] = () => null, event?: React.ComponentProps<typeof PageEventPanel>['event'], onFind?: React.ComponentProps<typeof PageEventPanel>['onFind'], phone = false) {
     function Panel() {
         const screen = usePageEditorScreen(page.useEditor());
-        return <PageEventPanel screen={screen} path="/shop/teapot" counted={counted} event={event} onFind={onFind} onCancel={() => {}} onPublish={onPublish} />;
+        return <PageEventPanel screen={screen} phone={phone} path="/shop/teapot" counted={counted} event={event} onFind={onFind} onCancel={() => {}} onPublish={onPublish} />;
     }
     return renderScreen(<Panel />);
 }
@@ -137,6 +137,14 @@ describe('pointing at what is counted', () => {
         expect(screen.findByTestId('page-event.counted')).not.toBeNull();
         expect(rules(page)).toEqual([]);
         expect(screen.findByTestId('page-event.confirm')).toBeNull();
+    });
+
+    it('lets a phone go to the other version from a part that is counted already', async () => {
+        const page = createTestPage();
+        const screen = await open(page, undefined, () => ({ name: 'basket_added', perWeek: 382 }), undefined, undefined, true);
+        await act(async () => page.press(pagePart('.buy')));
+        expect(screen.findByTestId('page-event.counted')).not.toBeNull();
+        expect(screen.findByTestId('page-editor.version:today')).not.toBeNull();
     });
 
     it('stays open and says why when publishing was refused', async () => {

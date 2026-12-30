@@ -21,10 +21,10 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/hooks/server/useFeatureDecision', () => ({ useFeatureDecision: () => ({ state: 'enabled' }) }));
 
-function Probe(props: { onOptions: (options: Readonly<Record<string, unknown>>) => void; onOpenBrowser?: () => void }) {
+function Probe(props: { onOptions: (options: Readonly<Record<string, unknown>>) => void; onOpenBrowser?: () => void; ownBar?: boolean }) {
     const options = useProjectRouteHeaderOptions({
         workspaceRef: null, testIdPrefix: 'project-header', showWorktreesButton: true,
-        onToggleWorktrees: () => {}, onOpenTerminal: () => {}, onOpenBrowser: props.onOpenBrowser ?? (() => {}),
+        onToggleWorktrees: () => {}, onOpenTerminal: () => {}, onOpenBrowser: props.onOpenBrowser ?? (() => {}), ownBar: props.ownBar,
     });
     props.onOptions(options);
     return null;
@@ -75,6 +75,20 @@ describe('Project route header options', () => {
             // lending the phone bar's controls would draw a second Back/branch/terminal row beside a page title.
             expect(typeof seen!.headerLeft === 'function').toBe(published);
             expect(typeof seen!.headerRight === 'function').toBe(published);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('leaves no control behind while the page draws the whole bar itself', async () => {
+        windowSize.width = 390;
+        windowSize.height = 844;
+        let seen: Readonly<Record<string, unknown>> | null = null;
+        const screen = await renderScreen(<Probe ownBar onOptions={(options) => { seen = options; }} />);
+        try {
+            expect(seen!.headerShown).toBe(false);
+            expect(seen!.headerLeft).toBeUndefined();
+            expect(seen!.headerRight).toBeUndefined();
         } finally {
             await screen.unmount();
         }

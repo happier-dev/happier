@@ -122,10 +122,9 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     const say = counting ? null : { agentId: 'claude', agentName: 'Claude', files, send: async () => true, stop: () => {}, openSession: () => {} };
     const counted = (pressed: PageEditorPart) => pressed.kind === 'button' ? { name: 'basket_added', perWeek: 382 } : null;
     const panel = (
-        <PageEditorPanel screen={screen} phone={phone} serverId="home-little-kiln">
-            {counting ? <PageEventPanel screen={screen} path="/shop/teapot" phone={phone} counted={counted}
-                {...(state === 'count-find' || state === 'count-found' || state === 'count-none' ? { event: { name: 'When somebody asks about a piece' }, onFind: () => state === 'count-find' ? new Promise<never>(() => {}) : Promise.resolve(state === 'count-found' ? { kind: 'part' as const, listed: 0, seen: false, agent: 'Claude' } : { kind: 'notFound' as const }) } : {})} onCancel={() => select(null)} onPublish={async () => ({ kind: 'ok' })} /> : null}
-        </PageEditorPanel>
+        counting ? <PageEventPanel screen={screen} path="/shop/teapot" phone={phone} counted={counted}
+                {...(state === 'count-find' || state === 'count-found' || state === 'count-none' ? { event: { name: 'When somebody asks about a piece' }, onFind: () => state === 'count-find' ? new Promise<never>(() => {}) : Promise.resolve(state === 'count-found' ? { kind: 'part' as const, listed: 0, seen: false, agent: 'Claude' } : { kind: 'notFound' as const }) } : {})} onCancel={() => select(null)} onPublish={async () => ({ kind: 'ok' })} />
+            : <PageEditorPanel screen={screen} phone={phone} serverId="home-little-kiln" />
     );
     const address = <View style={styles.address}><Text variant="body" numberOfLines={1}>littlekiln.example/shop/teapot</Text></View>;
     return (

@@ -49,7 +49,8 @@ export function createPageSelectionRect(document: Document, onClear: () => void)
                     const previous = selection.rect;
                     const wasVisible = previous.y < previousHeight && previous.y + previous.height > 0;
                     if (viewportHeight < previousHeight && wasVisible && (bounds.top < 0 || bounds.bottom > viewportHeight)) {
-                        element.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+                        // The sheet that made the page shorter lies over its last strip with round corners.
+                        element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
                         bounds = element.getBoundingClientRect();
                     }
                 }

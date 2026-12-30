@@ -17,7 +17,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 
 import type { FoundPagePart } from './findPagePart';
 import { eventTries, partKindWords, partSelector, partWords, type PageEditorScreen } from './pageEditorScreen';
-import { PanelNote, PanelSection } from './PageEditorPanel';
+import { PageCountFrame, PanelNote, PanelSection } from './PageEditorPanel';
 import { PageEditorVersions } from './PageEditorRow';
 
 type What = PageEditorEventRule['kind'];
@@ -137,18 +137,19 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
         } else if (now.entryId) now.screen.editor.change({ kind: 'remove', id: now.entryId });
     }, [ruleKey]);
 
+    const versions = phone && editor.versions.length > 0 ? <View style={styles.versions}><PageEditorVersions editor={editor} fixed /></View> : null;
     if (!what || already) {
         const press = t(finding === 'looking' ? 'pageEditor.lookingFor' : finding === 'notFound' ? 'pageEditor.noneFits' : finding === 'failed' ? 'pageEditor.notDone' : 'pageEditor.countTitle');
         const looking = finding === 'looking' ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : null;
         return (
-            <ScrollView style={phone ? styles.fits : styles.fill}>
+            <PageCountFrame phone={phone} sheet={already !== null}><ScrollView style={phone && !already ? styles.fits : styles.fill}>
                 {already ? (
-                    <View testID="page-event.counted"><PanelNote icon="check" title={t('pageEditor.countedAlready')} body={t('pageEditor.countedAs', { name: already.name, count: already.perWeek, times: formatWithCachedNumberFormatter(already.perWeek) })} /></View>
+                    <View testID="page-event.counted">{versions}<PanelNote icon="check" title={t('pageEditor.countedAlready')} code={already.name} body={t('pageEditor.countedAs', { name: already.name, count: already.perWeek, times: formatWithCachedNumberFormatter(already.perWeek) })} /></View>
                 ) : phone ? <View testID="page-event.point" accessibilityLiveRegion="polite" style={styles.next}>{looking ?? <Icon name="cursor" size={16} color={theme.colors.text.primary} />}<Text variant="body" emphasis="medium" style={styles.title}>{finding && !looking ? t('pageEditor.noneFitsBody') : press}</Text></View>
                     : <View testID="page-event.point" accessibilityLiveRegion="polite">
                         <PanelNote icon={looking ? 'magnifying-glass' : 'cursor'} title={press} body={looking && sentence ? t('pageEditor.lookingForBody', { sentence }) : t(finding ? 'pageEditor.noneFitsBody' : 'pageEditor.countBody')}>{looking ? <View style={styles.looking}>{looking}</View> : null}</PanelNote>
                     </View>}
-            </ScrollView>
+            </ScrollView></PageCountFrame>
         );
     }
     const publish = async () => {
@@ -167,9 +168,9 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
         { id: 'pageOpen', title: t('pageEditor.opened') },
     ];
     return (
-        <View testID="page-event.new" style={phone ? styles.fits : styles.fill}>
-            {phone && editor.versions.length > 0 ? <View style={styles.versions}><PageEditorVersions editor={editor} fixed /></View> : null}
-            <ScrollView style={phone ? styles.fits : styles.fill} keyboardShouldPersistTaps="handled">
+        <PageCountFrame phone={phone} sheet><View testID="page-event.new" style={styles.fill}>
+            {versions}
+            <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
                 <PanelSection first title={t('pageEditor.whatCounts')}>
                     <View accessibilityRole="radiogroup" accessibilityLabel={t('pageEditor.whatCounts')} style={styles.choices}>
                         {choices.map((choice) => (
@@ -217,7 +218,7 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
                     <View style={phone ? styles.half : null}><RoundButton testID="page-event.publish" size={phone ? 'sheet' : 'normal'} title={t('pageEditor.publish')} disabled={!rule || !shownName.trim()} loading={busy} onPress={() => void publish()} /></View>
                 </View>
             </View>
-        </View>
+        </View></PageCountFrame>
     );
 });
 
@@ -280,7 +281,7 @@ function PlaceRow({ words, where, onRemove }: Readonly<{ words: string; where?: 
 
 const styles = StyleSheet.create((theme) => ({
     fill: { flex: 1 },
-    // A phone's sheet is as high as what it says, and what is longer scrolls.
+    // A phone's line is as high as what it says.
     fits: { flexGrow: 0, flexShrink: 1 },
     title: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
