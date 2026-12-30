@@ -9,7 +9,9 @@ import { hasProjectedActiveTurnV1 } from '@happier-dev/protocol/sessions/awarene
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { Typography } from '@/constants/Typography';
+import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionWorkStateSource, readSessionWorkStateSourceForDisplay } from '@/sync/domains/session/workState/readSessionWorkState';
@@ -58,7 +60,11 @@ export const SessionGoalOpeningLine = React.memo(function SessionGoalOpeningLine
 /** The end of a conversation whose Goal has conditions: what is true, and what isn't known. */
 export const SessionGoalCard = React.memo(function SessionGoalCard(props: Address) {
     const goal = useSessionGoal(props);
-    return goal?.conditions?.length ? <SessionGoalCardContent {...props} goal={goal} /> : null;
+    // The Agent's plan that waits right above says the same lines. Once one was answered, this is where people read it.
+    const unanswered = Boolean(goal?.conditions?.length) && !goal?.conditionAnswers?.length;
+    const saidByPlan = useSessionSelector(props.sessionId, props.serverId, session => unanswered && session
+        ? listPendingSessionRequests(session, []).some(request => !request.inSidechain && normalizeToolNameForView(request.tool) === 'ExitPlanMode') : false);
+    return goal?.conditions?.length && !saidByPlan ? <SessionGoalCardContent {...props} goal={goal} /> : null;
 });
 
 /** The Goal's lines and what the person may do with them, wherever a conversation shows them. */
@@ -98,7 +104,7 @@ const SessionGoalCardContent = React.memo(function SessionGoalCardContent(props:
 
 export type SessionGoalPlanSection = Readonly<{
     /** The Goal's lines. A press on one changes it in the card where the card is being decided, else in the Goal control. */
-    renderLines: (onEdit: ((conditionId: string) => void) | null) => React.ReactNode;
+    renderLines: (onEdit: ((conditionId: string) => void) | null, notStarted: boolean) => React.ReactNode;
     /** The same lines as fields, while the plan is edited; null for somebody who can only read the Goal. */
     editor: React.ReactNode;
     ready: boolean;
@@ -119,9 +125,10 @@ export function useSessionGoalPlanSection(session: Address): SessionGoalPlanSect
     const write = (patch: Readonly<{ drafts: readonly SessionGoalConditionDraft[] } | { reason: string }>) =>
         setEdit(before => ({ ...(before ?? { goal }), ...patch }));
     return {
-        renderLines: onEdit => (
+        renderLines: (onEdit, notStarted) => (
             <SessionGoalConditions
                 id="plan-goal"
+                notStarted={notStarted}
                 conditions={lines.items}
                 past={lines.past}
                 onEdit={open ? onEdit ?? (() => entry.open()) : null}

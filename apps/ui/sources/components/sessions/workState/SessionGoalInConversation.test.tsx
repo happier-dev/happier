@@ -162,6 +162,50 @@ describe('a Goal in its conversation', () => {
         } finally { await act(async () => release()); }
     });
 
+    it('leaves its lines to the plan that waits for an answer, until it is answered or something is known', async () => {
+        const asks = { requests: { 'plan-1': { tool: 'ExitPlanMode', arguments: { plan: 'Look at the tests' }, createdAt: 60, turnId: 'turn-1' } } };
+        const card = (screen: Awaited<ReturnType<typeof renderEnds>>) => screen.findByTestId('transcript-session-goal-card');
+        const value = session();
+        const waiting = (goal?: Record<string, unknown>) => session(goal, { agentState: { ...value.agentState, ...asks }, latestTurnId: 'turn-1', latestTurnStatus: 'in_progress' });
+        const screen = await renderEnds(waiting());
+        expect(card(screen)).toBeNull();
+        expect(screen.findByTestId('transcript-session-goal')).not.toBeNull();
+
+        await act(async () => apply(waiting({ conditionAnswers: [{ conditionId: 'phone', revision: 'r1', verdict: 'not_met',
+            person: { accountId: 'account-a', answeredAt: 60, answer: 'no' }, condition: { kind: 'qualitative', name: PHONE.name, words: PHONE.words } }] })));
+        expect(card(screen)).not.toBeNull();
+
+        await act(async () => apply(waiting()));
+        expect(card(screen)).toBeNull();
+        await act(async () => apply(value));
+        expect(card(screen)).not.toBeNull();
+    });
+
+    it('only says what will be looked at while the plan waits, and what was found once something was', async () => {
+        const plan = (value: Session) => <PlanCard
+            model={{ lead: null, primary: 'start', startSaves: false, content: { text: '', steps: [{ id: 's1', title: 'Look at the tests' }], groups: [], watchOut: [], checks: [] }, options: [], state: { kind: 'waiting' } }}
+            goalSession={{ sessionId: value.id, serverId: value.serverId! }}
+        />;
+        const value = session();
+        apply(value);
+        const release = offerGoalControl(value);
+        try {
+            const screen = await renderScreen(plan(value));
+            expect(screen.findByTestId('plan-goal-condition-phone')).not.toBeNull();
+            expect(screen.findByTestId('plan-goal-condition-phone-state')).toBeNull();
+            expect(screen.findByTestId('plan-goal-condition-phone-looked')).toBeNull();
+
+            // A plan for work that is already underway doesn't hide what is known.
+            const snapshot = { kind: 'qualitative', name: PHONE.name, words: PHONE.words };
+            await act(async () => apply(session({ conditionAnswers: [
+                { conditionId: 'phone', revision: 'r1', verdict: 'met', person: { accountId: 'account-a', answeredAt: 60, answer: 'yes' }, condition: snapshot },
+            ] })));
+            expect(screen.findByTestId('plan-goal-condition-phone-state')).not.toBeNull();
+            expect(screen.findByTestId('plan-goal-condition-phone-not-yet')).not.toBeNull();
+            expect(screen.findByTestId('plan-goal-condition-tests-state')).toBeNull();
+        } finally { await act(async () => release()); }
+    });
+
     it('stays still while the Session changes and its Goal does not', async () => {
         const value = session();
         apply(value);

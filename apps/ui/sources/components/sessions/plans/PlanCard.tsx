@@ -186,7 +186,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
             </View>}
 
             {editing && draft ? (
-                <PlanCardEditor draft={draft} onChange={update => setDraft(current => current && update(current))} testID={testID} goalEditor={goal ? goal.editor ?? goal.renderLines(null) : null} />
+                <PlanCardEditor draft={draft} onChange={update => setDraft(current => current && update(current))} testID={testID} goalEditor={goal ? goal.editor ?? goal.renderLines(null, open) : null} />
             ) : (
                 <>
                     {content.text ? text(content.text) : null}
@@ -203,7 +203,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                             {field(`risk:${index}`, line, { selectable: true, style: [styles.quiet, styles.grow] })}
                         </View>
                     ))}
-                    {goal ? <PlanCardRule style={styles.section}>{goal.renderLines(startEditing ? id => startEditing(id) : null)}</PlanCardRule>
+                    {goal ? <PlanCardRule style={styles.section}>{goal.renderLines(startEditing ? id => startEditing(id) : null, open)}</PlanCardRule>
                         : content.checks.length > 0 ? <PlanChecks checks={content.checks} renderField={field} /> : null}
                 </>
             )}

@@ -32,6 +32,8 @@ export type SessionGoalConditionView = Readonly<{
      * before another condition was changed, and only the next check settles it.
      */
     open?: 'missing' | 'checkedAgain';
+    /** Nothing has been said about it, now or before. */
+    unanswered?: true;
     /** It was looked at and nobody could say: the person may leave it out. */
     stuck?: true;
 }>;
@@ -104,12 +106,17 @@ export function SessionGoalConditions(props: Readonly<{
     onLeaveOut?: ((conditionId: string, reason?: string) => void) | null;
     onAnswer?: ((conditionId: string, answer: GoalPersonAnswer) => void) | null;
     disabled?: boolean;
+    /** Before the plan's work starts, a line nobody has answered only says what will be looked at. */
+    notStarted?: boolean;
     /** At the end of the conversation: marks first, the ways beside them, no heading and no history. */
     card?: Readonly<{ working: boolean }>;
 }>) {
     const { card, onAnswer, onEdit, onLeaveOut } = props;
     // Both can be on screen at once.
     const id = props.id ?? (card ? 'transcript-goal' : 'session-goal');
+    const plan = id === 'plan-goal';
+    const ruled = plan ? null : styles.ruled;
+    const agreedOnly = (condition: SessionGoalConditionView) => props.notStarted === true && condition.unanswered === true;
     const [pastOpen, setPastOpen] = React.useState(false);
     const [asked, setAsked] = React.useState<string | null>(null);
     // Kept while the question is closed: a refused change doesn't cost the person their words.
@@ -178,26 +185,26 @@ export function SessionGoalConditions(props: Readonly<{
     );
     return (
         <View testID={`${id}-conditions`} style={styles.root}>
-            {card ? null : <Heading />}
-            <View style={card ? null : styles.lines}>
+            {card ? null : <Heading plan={plan} />}
+            <View style={card ? null : plan ? styles.planLines : styles.lines}>
                 {props.conditions.map((condition, index) => (
-                    <View key={condition.id} style={[card ? styles.cardRow : null, index > 0 ? styles.ruled : null]}>
+                    <View key={condition.id} style={[card ? styles.cardRow : null, index > 0 ? ruled : null]}>
                         <GoalConditionLine
                             testID={`${id}-condition-${condition.id}`}
                             name={condition.name}
                             target={condition.target}
-                            state={condition.state}
+                            state={agreedOnly(condition) ? undefined : condition.state}
                             card={card !== undefined}
                             working={card?.working}
                             onEdit={onEdit ? () => onEdit(condition.id) : undefined}
                             onOpen={condition.onOpen}
                         />
-                        {asked === condition.id ? null : ways(condition)}
+                        {asked === condition.id || agreedOnly(condition) ? null : ways(condition)}
                         {onLeaveOut && asked === condition.id ? question(condition) : null}
                     </View>
                 ))}
                 {leftOut.map((answer, index) => (
-                    <View key={answer.id} style={[card ? styles.cardRow : null, index > 0 || props.conditions.length > 0 ? styles.ruled : null]}>
+                    <View key={answer.id} style={[card ? styles.cardRow : null, index > 0 || props.conditions.length > 0 ? ruled : null]}>
                         <GoalConditionLine
                             testID={`${id}-left-out-${answer.id}`}
                             leftOut
@@ -207,7 +214,7 @@ export function SessionGoalConditions(props: Readonly<{
                             state={{ kind: 'notKnown', label: [answer.changed, answer.state?.label].filter(Boolean).join('. ') }}
                             onOpen={answer.onOpen}
                         />
-                        {answer.reason ? <Text testID={`${id}-left-out-${answer.id}-reason`} style={styles.quiet}>{answer.reason}</Text> : null}
+                        {answer.reason ? <Text testID={`${id}-left-out-${answer.id}-reason`} style={[styles.quiet, card ? styles.cardReason : null]}>{answer.reason}</Text> : null}
                     </View>
                 ))}
             </View>
@@ -222,7 +229,7 @@ export function SessionGoalConditions(props: Readonly<{
                 </View>
             ) : null}
             {pastOpen ? past.map(answer => (
-                <View key={answer.id} style={styles.lines}>
+                <View key={answer.id} style={plan ? styles.planLines : styles.lines}>
                     <GoalConditionLine
                         testID={`${id}-past-${answer.id}`}
                         name={answer.name}
@@ -288,8 +295,8 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     };
     return (
         <View testID="session-goal-conditions-editor" style={styles.root}>
-            {drafts.length > 0 ? <Heading /> : null}
-            {drafts.length > 0 ? <View style={styles.drafts}>
+            {drafts.length > 0 ? <Heading plan={props.plain === true} /> : null}
+            {drafts.length > 0 ? <View style={props.plain ? styles.planDrafts : styles.drafts}>
                 {drafts.map(draft => (
                     <ConditionDraft
                         key={draft.id}
@@ -417,11 +424,11 @@ function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, renderRead
     );
 }
 
-function Heading() {
+function Heading({ plan }: Readonly<{ plan: boolean }>) {
     const { theme } = useUnistyles();
     return (
-        <View style={styles.heading}>
-            <Icon name="target" size={14} color={theme.colors.text.secondary} />
+        <View style={[styles.heading, plan ? styles.planHeading : null]}>
+            <Icon name="target" size={plan ? 16 : 14} color={theme.colors.text.secondary} />
             <Text accessibilityRole="header" style={styles.quiet}>{t('session.planOutput.howWeKnow')}</Text>
         </View>
     );
@@ -432,6 +439,10 @@ const styles = StyleSheet.create((theme) => ({
     heading: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     // On the edge the heading's and the goal's words stand on.
     lines: { paddingLeft: 14 + theme.space.s8 },
+    // The plan card's own column of marks.
+    planHeading: { gap: theme.space.s10 },
+    planLines: { paddingLeft: 16 + theme.space.s10 },
+    planDrafts: { gap: theme.space.s6 },
     ways: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8, paddingBottom: theme.space.s8 },
     ask: { marginHorizontal: -theme.space.s8, marginBottom: theme.space.s8, paddingVertical: 12, paddingHorizontal: 14, borderRadius: 11, backgroundColor: theme.colors.surface.inset, gap: 2 },
     askTitle: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
@@ -440,6 +451,8 @@ const styles = StyleSheet.create((theme) => ({
     reason: { gap: theme.space.s4 },
     askWays: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8, paddingTop: theme.space.s8 },
     cardRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 11, rowGap: 10, paddingVertical: 10 },
+    // Below the words it belongs to, not below their mark.
+    cardReason: { flexBasis: '100%', marginTop: -10, paddingLeft: 16 + 11 },
     cardWays: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
     cardAsk: { flexGrow: 1, flexBasis: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 11, marginBottom: 0 },
     cardAskWords: { flexGrow: 1, flexShrink: 1, flexBasis: 280, gap: 2 },

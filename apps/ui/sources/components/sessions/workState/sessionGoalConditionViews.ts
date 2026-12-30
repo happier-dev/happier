@@ -222,6 +222,7 @@ export function buildSessionGoalConditionViews(
             id: condition.id, name: condition.name, target: describeGoalConditionTarget(condition),
             state: state.kind === 'met' && open === 'missing' && !said ? { ...state, needsYou: true } : state,
             ...(open ? { open } : {}),
+            ...(answer ? {} : { unanswered: true as const }),
             ...(condition.caseIds?.length ? { needsReason: true as const } : {}),
             ...goalAnswerLink(answer, openInvocation, openReview),
             // A reached Goal has nothing left to confirm, but a yes too many can still be taken back.
