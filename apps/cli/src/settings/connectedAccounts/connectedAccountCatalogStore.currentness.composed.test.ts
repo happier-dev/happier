@@ -230,7 +230,10 @@ it.each([
     else expect(f.channel.clients.every(client => client.connected)).toBe(true);
     f.releaseRow.resolve();
     const result = await settled;
-    if (lost) return expect(result).toMatchObject({ error: { code: 'account_encryption_currentness_unavailable' } });
+    if (lost) {
+      expect(result).toEqual({ value: { status: 'unavailable', reason: 'unreachable' } });
+      return;
+    }
     // The row was read and opened under the mode admitted when the read began.
     expect(result).toMatchObject({ value: { status: 'ready', record: f.record } });
 
