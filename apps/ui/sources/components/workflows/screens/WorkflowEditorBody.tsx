@@ -1940,9 +1940,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             text={onlyIssueText !== null && !toolBand ? onlyIssueText : t('workflows.page.issuesToFix', { count: errorCount, saveBlocked: onSave !== undefined && commandFacts.saveBlockedReason !== null })}
             onPress={errorCount === 1 ? focusFirstIssue : openIssueList} />
     );
-    // A phone has no line under a band, so its save line itself says a name is missing.
-    const saveReadout = phoneNavigation && nameRequiredReason !== null ? (
-        <WorkflowStatusReadout testID={`${testIDPrefix}-name-required`} text={nameRequiredReason} onPress={() => nameInputRef.current?.focus()} />
+    // A phone and a suite's page have no line under a band, so their save line itself says a name is missing.
+    const saveReadout = (phoneNavigation || !toolBand) && nameRequiredReason !== null ? (
+        <WorkflowStatusReadout testID={`${testIDPrefix}-name-required`} text={suitePage ? t('workflowSuites.page.name') : nameRequiredReason} onPress={() => nameInputRef.current?.focus()} />
     ) : validityNode;
     // Run now is the page's one primary and Save is the status line's own action (07 §3 "One primary per view",
     // lab `editor-E1`), at every width. A phone has no bar of its own: the shell's tab bar keeps the bottom (owner 25).

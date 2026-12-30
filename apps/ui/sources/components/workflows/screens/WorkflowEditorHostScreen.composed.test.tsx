@@ -1721,7 +1721,11 @@ describe('WorkflowEditorHostScreen composition', () => {
         // The one primary control creates; nothing can run yet.
         expect(screen.findByTestId('workflow-editor-save')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-run')).toBeNull();
+        // Pressed too early, it says what is missing instead of doing nothing.
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        expect(screen.findByTestId('workflow-editor-name-required')).not.toBeNull();
         await nameSuite(screen, 'Nightly');
+        expect(screen.findByTestId('workflow-editor-name-required')).toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-suite-tests-add');
         await settlePopoverLayout(screen);
         const choice = `selection-list:test-root:option:workflow-editor-suite-tests-add-workflow:${SAVED_TRIGGER_WORKFLOW_ID}`;
