@@ -4,6 +4,7 @@ import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierProgress } from '../content/Foundation.js';
 import { HappierText } from '../text/Text.js';
 import { formatHappierDataShare, formatHappierDataValue } from './dataModel.js';
+import { HAPPIER_DATA_METRICS } from './dataMetrics.js';
 import { useHappierDataTextStyles } from './dataText.js';
 import { Heatmap } from './Heatmap.js';
 import { HappierDataHatch } from '../content/Hatch.js';
@@ -36,6 +37,9 @@ export type CompositionStripProps = Readonly<{
      */
     layout?: 'flow' | 'key' }>;
 }>;
+/** The one legend mark, as a chart's legend draws it. */
+const LEGEND_MARK = Object.freeze({ width: HAPPIER_DATA_METRICS.legendSwatchPx, height: HAPPIER_DATA_METRICS.legendSwatchPx,
+  borderRadius: HAPPIER_DATA_METRICS.legendSwatchRadiusPx });
 /** A supplied whole, never an inferred sum: overlapping categories remain exact rows. */
 export function CompositionStrip(props: CompositionStripProps) {
   const text = useHappierDataTextStyles(props.theme);
@@ -80,16 +84,16 @@ export function CompositionStrip(props: CompositionStripProps) {
       segments={props.segments.map((segment, index) => ({ value: shares[index] ?? 0,
         color: segment.pattern === 'hatched' ? 'transparent' : segment.color ?? props.theme.colors.accent }))} /> : null}
     {props.variant === 'bar' ? null : <View role="list" style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: props.theme.spacing.small,
-      columnGap: props.appearance ? props.theme.spacing.small : undefined }}>
+      columnGap: props.appearance ? HAPPIER_DATA_METRICS.blockGapPx : undefined }}>
       {props.segments.map((segment, index) => {
         const share = shares[index] ?? null;
         const exact = segment.value === null || !Number.isFinite(segment.value) ? props.unknownLabel ?? 'Unknown' : formatHappierDataValue(segment.value, text.locale);
         const spokenShare = share === null ? undefined : props.shareFormatter?.(share) ?? formatHappierDataShare(share, text.locale);
         const spoken = props.valueKind === 'share' ? [segment.label, spokenShare ?? exact] : [segment.label, exact, props.basis, spokenShare];
         const swatchColor = segment.color ?? props.theme.colors.accent;
-        const swatch = segment.pattern === 'hatched' ? <View style={{ width: 8, height: 8, borderRadius: props.theme.radii.small, overflow: 'hidden', borderWidth: 1,
+        const swatch = segment.pattern === 'hatched' ? <View style={{ ...LEGEND_MARK, overflow: 'hidden', borderWidth: 1,
           borderColor: swatchColor }}><HappierDataHatch theme={props.theme} color={swatchColor} /></View>
-          : <View style={{ width: 8, height: 8, borderRadius: props.theme.radii.small, backgroundColor: swatchColor }} />;
+          : <View style={{ ...LEGEND_MARK, backgroundColor: swatchColor }} />;
         const mark = segment.mark ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{segment.mark}</View> : null;
         const label = segment.label ? <HappierText allowFontScaling={props.appearance?.allowFontScaling} style={{ ...text.caption, ...props.appearance?.textStyle, flexShrink: 1 }}>{segment.label}</HappierText> : null;
         const figure = props.appearance?.figure === 'value' ? segment.value === null || !Number.isFinite(segment.value) ? null
