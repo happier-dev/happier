@@ -98,6 +98,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'wakes an idle encrypted Session for a guest’s new Run open request', source: 'guest-open' },
     { name: 'wakes an idle encrypted Session for a guest’s attached Run input', source: 'guest-run' },
     { name: 'does not wake an explicitly stopped Session for an attached Run', source: 'stopped-run' },
+    { name: 'does not wake an explicitly stopped Session for Run recovery', source: 'stopped-run', recoversRun: true },
     { name: 'leaves a message queued that asked for no start', source: 'queue-only' },
     { name: 'holds the unreadable queued message for an own stopped encrypted Session on reconnect', source: 'unreadable' },
     { name: 'wakes a migrated Session under an older key kind via the sender Account proof', source: 'proof' },
@@ -183,7 +184,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           host: 'own-host', platform: 'linux', happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory,
         }), 'base64'),
         dataEncryptionKey: machineKey.dataEncryptionKey,
-        operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+        operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: 'recoversRun' in row ? [1, 2, 3] : [1, 2] } },
         operationProtocolCapabilitiesRevision: 1,
       } });
       // An updated computer registers with its second key before it says what it can do.
@@ -308,7 +309,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const stored = plain ? { content: { t: 'plain' as const, v: source === 'plain-text'
         ? { ...proved, content: { type: 'text', text: 'Delete the folder.' } } : proved } }
         : { ciphertext: encodeBase64(encrypt(messageKey, 'dataKey', proved), 'base64') };
-      const requestedAction = { v: 1, kind: source === 'away' || source === 'queue-only' || computerIsStarting ? 'enqueue' : 'send_now' } as const;
+      const requestedAction = 'recoversRun' in row ? { v: 2, kind: 'recover_execution_run' } as const
+        : { v: 1, kind: source === 'away' || source === 'queue-only' || computerIsStarting ? 'enqueue' : 'send_now' } as const;
       if (creation) {
         const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/template-onboarding`,
           headers: { authorization: `Bearer ${token}` },

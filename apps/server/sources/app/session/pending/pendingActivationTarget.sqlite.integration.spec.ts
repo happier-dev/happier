@@ -50,7 +50,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
                 ...(owned ? { active: true, lastActiveAt: new Date() } : {}),
                 metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                 dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } }, operationProtocolCapabilitiesRevision: 1 } });
             if (!owned) expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: row.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
             expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: requester.id, sessionId: session.id, machineId: row.id, data: 'private-key-ciphertext' }))).toMatchObject({ ok: true });
@@ -139,7 +139,10 @@ describe('exact requester pending activation target (real SQLite)', () => {
         } finally { for (const connection of connections) eventRouter.removeConnection(connection.userId, connection); }
     });
 
-    it('publishes the retained runner wake for attached Run inputs without enqueuing a foreground turn', async () => {
+    it.each([
+        { v: 1, kind: 'send_now' },
+        { v: 2, kind: 'recover_execution_run' },
+    ] as const)('publishes the retained runner wake for $kind without enqueuing a foreground turn', async requestedAction => {
         const f = await fixture();
         const runId = 'resting-delegate';
         const localIds = [randomUUID(), randomUUID()];
@@ -155,7 +158,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
                 for (const localId of localIds) {
                     const response = await app.inject({ method: 'POST', url: runPath, headers, payload: { v: 1, localId,
                         messageRole: 'user', targetMachineId: f.selectedMachine.id, content: f.input.content,
-                        requestedAction: { v: 1, kind: 'send_now' } } });
+                        requestedAction } });
                     expect(response.statusCode).toBe(200);
                     expect(response.json()).toMatchObject({ didWrite: true });
                 }
@@ -175,7 +178,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
                 await db.session.update({ where: { id: f.session.id }, data: { archivedAt: new Date() } });
                 const refused = await app.inject({ method: 'POST', url: runPath, headers, payload: { v: 1, localId: randomUUID(),
                     messageRole: 'user', targetMachineId: f.selectedMachine.id, content: f.input.content,
-                    requestedAction: { v: 1, kind: 'send_now' } } });
+                    requestedAction } });
                 expect(refused.statusCode).toBe(400);
                 expect(refused.json()).toMatchObject({ code: 'session_input_archived' });
             });

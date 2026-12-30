@@ -342,7 +342,6 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     ) return undefined;
     const requestedAction = parseStoredPendingRequestedActionFast(eligible.requestedAction);
     if (!requestedAction) return undefined;
-    if (targetExecutionRunId !== null && requestedAction.kind === 'recover_execution_run') return undefined;
     const resumeRequested = shouldArmPendingActivationAuthorization({
         requestedAction,
         resumeWhenAvailable: params.resumeWhenAvailable ?? (targetExecutionRunId !== null

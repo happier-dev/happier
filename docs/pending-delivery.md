@@ -1674,13 +1674,16 @@ Classification is driven by the parent Session's existing durable pending-versio
 - **Resumable-but-unloaded stays queued.** A retained running run for this Session with no live controller is restored through the canonical host-only `ensure({ resume: 'if_running' })` owner while its rows remain queued and visible. This does not authorize terminal recovery.
 - **Positively unavailable ordinary input is blocked.** Proof that the target belongs to another Session, is terminal, is bounded with a profile that takes no follow-up, has a cancelled or non-interactive controller, lacks its matching resume handle, or that the canonical ensure/resume owner returns its typed `permanent` classification for unsupported resume moves each ordinary queued row into the existing Pending `blocked` lifecycle with reason `session_input_target_unavailable`. Live retained interaction does not require resumable retention or streaming IO. The broad transport code `execution_run_not_allowed` is not itself terminal proof.
 
-In 0.3 development, explicit recovery of a failed Session-owned bounded Run uses
+In 0.3 development, explicit recovery of a recoverable Session-owned bounded Run uses
 `session.message.send` with the exact Run recipient and
 `requestedAction: { v: 2, kind: 'recover_execution_run' }`, a fresh `localId` and
 a message. The closed new intent is retained in the existing Pending JSON field;
 ordinary V1 intents remain readable and unchanged. Only this intent requires
 the target Machine's input-admission epoch 3. A daemon advertising only 1 or 2
 receives `session_input_target_update_required` before admission, with no row.
+If the parent Session is asleep, the admitted input can wake it through the
+same activation as other inputs to that Run. The daemon holds activation after
+an explicit Session Stop, and Home refuses archived Sessions before admission.
 The bridge binds the one explicit recovery input to the existing target consumer
 and calls its canonical `send(resume: true)` owner. Native acceptance commits
 the exact user anchor before output is released. A current delivering claim
