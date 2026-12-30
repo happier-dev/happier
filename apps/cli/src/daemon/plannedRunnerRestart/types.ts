@@ -51,6 +51,7 @@ export type PlannedRunnerRestartSignalGateResult =
 
 /** The Run gate acquires and rechecks under the receiving admission only at an idle boundary. */
 export type PlannedRunnerRestartSignalAdmission = Readonly<{
+  holdsForegroundInput: () => boolean;
   prepare: () => Promise<boolean>;
   release: () => Promise<void>;
 }>;

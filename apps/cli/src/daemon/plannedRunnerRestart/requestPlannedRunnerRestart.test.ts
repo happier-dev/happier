@@ -22,6 +22,9 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { adoptTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { applyTrackedSessionTurnLifecycle } from '../sessions/applyTrackedSessionTurnLifecycle';
+import { resolveTrackedSessionRunnerActivity } from '../sessionRunnerRuntime/resolveRuntimeState';
+import { waitForSessionRunnerChildTurns } from './waitForSessionRunnerChildTurns';
 
 function makeTracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
   return {
@@ -798,6 +801,117 @@ describe('requestPlannedRunnerRestart', () => {
       expect(requestSignal).toHaveBeenCalledTimes(2);
     },
   );
+
+
+  it.each([
+    { queued: 0, terminal: 'assistant_message_end' },
+    { queued: 2, terminal: 'assistant_message_end' },
+    { queued: 2, terminal: 'turn_cancelled' },
+  ] as const)('waits for a late manual switch boundary ($terminal, $queued waiting messages)', async ({ queued, terminal }) => {
+    const sessionId = 'sess-1';
+    const turnId = 'late-turn';
+    const tracked = makeTracked({ pid: process.pid });
+    const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    const messageQueue = new MessageQueue2<string, string>(mode => mode);
+    const pending = ['resumed message'];
+    const waiting = Array.from({ length: queued }, (_, i) => `waiting ${i + 1}`);
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue,
+      session: {
+        waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+        hasPendingProviderInput: () => pending.length > 0,
+        materializeNextPendingMessageSafely: async () => {
+          const message = pending.shift();
+          if (!message) return { type: 'no_pending' };
+          messageQueue.pushImmediate(message, 'original account');
+          return { type: 'materialized', localId: message, seq: 1, content: null };
+        },
+      },
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const receiveAdmission = createSessionRunnerRestartAdmission(() => rpc, {
+      observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+    });
+    const session = new AbortController();
+    const marker = Promise.withResolvers<boolean>();
+    const receivingBusy = Promise.withResolvers<'waiting'>();
+    const readForegroundActivity = (foregroundInputHeld?: boolean) =>
+      resolveTrackedSessionRunnerActivity(tracked, [], undefined, foregroundInputHeld)?.reasonCode ?? null;
+    const signalProcess = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    let begin: Promise<void> | undefined;
+    const startTurn = async () => {
+      await expect(consumer.waitForNextInput({ abortSignal: session.signal }))
+        .resolves.toMatchObject({ message: 'resumed message' });
+      pending.push(...waiting);
+      begin = applyTrackedSessionTurnLifecycle({
+        trackedSessions: [tracked], sessionId, turnId, event: 'task_started',
+        updateSessionMarkerActiveTurn: () => marker.promise,
+      }).then(result => {
+        if (result.status === 'recorded') return turnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+      });
+    };
+    const restart = requestPlannedRunnerRestart({
+      sessionId, tracked,
+      deferral: {
+        kind: 'connected_service_switch', source: 'manual', policy: 'defer_until_turn_boundary',
+        target: { serviceId: 'happier.agent.claude/anthropic', profileId: 'backup', groupId: '', generation: 0 },
+        signal: session.signal, turnDeferralQueue,
+      },
+      restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+      isProcessSafeToSignal: async () => true,
+      canSignal: (_signal, _acknowledgeBoundary, foregroundInputHeld) => readForegroundActivity(foregroundInputHeld) ?? true,
+      waitForChildTurns: (signal, admission, acknowledgeBoundary) => waitForSessionRunnerChildTurns({
+        signal, admission, acknowledgeBoundary,
+        readForegroundActivity: () => readForegroundActivity(admission.holdsForegroundInput()),
+        readRuns: async () => ({ runs: [] }), assertSessionProcessCurrent: async () => {},
+      }),
+      prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerRestartAdmission({
+        expectedPid: tracked.pid, signal, acknowledgeForegroundWait,
+        callRpc: async (request, requestSignal) => {
+          const transportSignal = requestSignal ? AbortSignal.any([requestSignal, session.signal]) : session.signal;
+          if (request.action === 'restart_prepare_at_boundary') receivingBusy.resolve('waiting');
+          return await receiveAdmission(request, transportSignal);
+        },
+      }),
+      requestSignal: async request => {
+        if (!begin) await startTurn();
+        return await requestConnectedServiceSessionRestartSignal({ pid: tracked.pid, delayMs: 0,
+          shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure });
+      },
+    });
+    try {
+      expect(await Promise.race([receivingBusy.promise, restart])).toBe('waiting');
+      expect(turnDeferralQueue.isTurnInFlight(sessionId)).toBe(false);
+      expect(signalProcess).not.toHaveBeenCalled();
+      if (terminal === 'turn_cancelled') turnDeferralQueue.recordForegroundStop(sessionId);
+      consumer.releaseInputBatch();
+
+      await expect(restart).resolves.toEqual({ signaled: true });
+      // The runner reached the boundary while the daemon was still writing the begin marker.
+      expect(tracked.activeTurnId).toBe(turnId);
+      expect(signalProcess).toHaveBeenCalledExactlyOnceWith(tracked.pid, 'SIGTERM');
+      expect(pending).toEqual(waiting);
+    } finally {
+      marker.resolve(true);
+      consumer.releaseInputBatch();
+      session.abort();
+      try {
+        await begin;
+        if (begin) {
+          const ended = await applyTrackedSessionTurnLifecycle({
+            trackedSessions: [tracked], sessionId, turnId, event: terminal,
+            updateSessionMarkerActiveTurn: async () => true,
+          });
+          if (ended.status === 'recorded') {
+            await turnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: terminal });
+          }
+        }
+        await restart;
+      } finally {
+        signalProcess.mockRestore();
+      }
+    }
+  });
 
   it('returns no signal for superseded deferred switches', async () => {
     const tracked = makeTracked();

@@ -32,6 +32,7 @@ export function resolveTrackedSessionRunnerActivity(
   tracked: TrackedSession | null | undefined,
   activeRpcOperations: readonly RpcHandlerActiveExecution[] = [],
   observingActionId: string = SESSION_RUNTIME_REFRESH_ACTION_ID_V1,
+  foregroundInputHeld = false,
 ): SessionRunnerActivityRefusal | null {
   const effect = activeRpcOperations.find(operation => operation.sessionEffect && operation.sessionEffect.sessionId === tracked?.happySessionId
     // Restart-owning Actions stay in flight until replacement completes. Counting
@@ -40,6 +41,7 @@ export function resolveTrackedSessionRunnerActivity(
   if (effect?.sessionEffect) return { reasonCode: 'turn_in_progress', diagnostics: {
     busySource: 'session_action', actionId: effect.sessionEffect.actionId,
   } };
+  if (foregroundInputHeld) return null;
   const turnId = normalizeString(tracked?.activeTurnId)
     || normalizeString(tracked?.reattachedInterruptedTurnId);
   return turnId ? { reasonCode: 'turn_in_progress', diagnostics: {

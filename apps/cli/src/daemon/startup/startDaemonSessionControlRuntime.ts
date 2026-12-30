@@ -6451,28 +6451,33 @@ export async function startDaemonSessionControlRuntime(
   const resolveSessionRunnerActivity = (
     sessionId: string,
     observingActionId?: string,
+    foregroundInputHeld = false,
   ) => {
     const busy = (busySource: string, details: Record<string, unknown> = {}) => ({
       reasonCode: 'turn_in_progress' as const, diagnostics: { busySource, ...details },
     });
-    for (const begin of pendingTurnBegins) {
-      if (begin.sessionId === sessionId) return busy('pending_foreground_begin');
+    if (!foregroundInputHeld) {
+      for (const begin of pendingTurnBegins) {
+        if (begin.sessionId === sessionId) return busy('pending_foreground_begin');
+      }
     }
     const tracked = findTrackedSessionByHappySessionId(
       params.trackedSessionsByKey.values(),
       sessionId,
     );
     const trackedActivity = resolveTrackedSessionRunnerActivity(tracked,
-      params.getApiMachineForSessions()?.getActiveRpcHandlerExecutions() ?? [], observingActionId);
+      params.getApiMachineForSessions()?.getActiveRpcHandlerExecutions() ?? [], observingActionId, foregroundInputHeld);
     if (trackedActivity) return trackedActivity;
-    return connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId)
+    return !foregroundInputHeld && connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId)
       ? busy('foreground_turn_queue')
       : null;
   };
   const resolveSessionRunnerActivityDisabledReason = (
     sessionId: string,
     observingActionId?: string,
-  ): SessionRunnerRestartDisabledReason | null => resolveSessionRunnerActivity(sessionId, observingActionId)?.reasonCode ?? null;
+    foregroundInputHeld?: boolean,
+  ): SessionRunnerRestartDisabledReason | null =>
+    resolveSessionRunnerActivity(sessionId, observingActionId, foregroundInputHeld)?.reasonCode ?? null;
   const waitForSessionRunnerChildTurns = async (
     sessionId: string,
     signal: AbortSignal,
@@ -6494,7 +6499,8 @@ export async function startDaemonSessionControlRuntime(
             readRuns: async request => await callSessionRpc({ token: credentials.token, sessionId,
               method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_LIST}`, request, timeoutMs: null, signal, ...encryption }),
             assertSessionProcessCurrent: async () => { await assertSessionProcessCurrent(sessionId, accountContext); },
-            readForegroundActivity: () => resolveSessionRunnerActivityDisabledReason(sessionId, options.observingActionId),
+            readForegroundActivity: () => resolveSessionRunnerActivityDisabledReason(
+              sessionId, options.observingActionId, options.admission?.holdsForegroundInput()),
             ...options,
           });
         }), undefined, signal);
@@ -6667,10 +6673,10 @@ export async function startDaemonSessionControlRuntime(
         isShuttingDown: isRuntimePublicationQuiescing,
         observeRunnerRetirement: observeSessionRunnerRetirement,
         captureRunnerRemainder: captureSessionRunnerRemainder,
-        canSignal: async () => {
+        canSignal: async (_signal, _acknowledgeBoundary, foregroundInputHeld) => {
           await assertSessionAccountCurrent(input.sessionId, accountContext);
           return resolveSessionRunnerActivityDisabledReason(input.sessionId,
-            input.source === 'manual' ? SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 : undefined) ?? true;
+            input.source === 'manual' ? SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 : undefined, foregroundInputHeld) ?? true;
         },
         waitForChildTurns: (signal, admission, acknowledgeBoundary) => waitForSessionRunnerChildTurns(input.sessionId,
           AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),

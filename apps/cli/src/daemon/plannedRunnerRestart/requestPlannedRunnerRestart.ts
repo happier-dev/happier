@@ -53,7 +53,7 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
   restartRequestedSessions: Set<SessionTrackingKey>;
   trackedSessionsByKey: ReadonlyTrackedSessionMap;
   requestSignal: (request: PlannedRunnerRestartSignalRequest) => Promise<PlannedRunnerRestartSignalResult>;
-  canSignal?: (signal: AbortSignal, acknowledgeBoundary?: () => void) =>
+  canSignal?: (signal: AbortSignal, acknowledgeBoundary?: () => void, foregroundInputHeld?: boolean) =>
     PlannedRunnerRestartSignalGateResult | Promise<PlannedRunnerRestartSignalGateResult>;
   waitForChildTurns?: (signal: AbortSignal, admission: PlannedRunnerRestartSignalAdmission, acknowledgeBoundary?: () => void) =>
     Promise<PlannedRunnerRestartSignalGateResult>;
@@ -289,6 +289,9 @@ export async function requestPlannedRunnerRestart(
       return true;
     };
     const admission: PlannedRunnerRestartSignalAdmission = {
+      // A ready receiving hold owns the foreground boundary for account switches.
+      holdsForegroundInput: () => params.deferral.kind === 'connected_service_switch'
+        && releaseSignalAdmission !== undefined && !releaseSignalAdmission.signal.aborted,
       prepare: async () => await prepareReceivingAdmission() && await captureRemainder(),
       release: async () => {
         const release = releaseSignalAdmission;
@@ -303,14 +306,14 @@ export async function requestPlannedRunnerRestart(
       return false;
     };
     const activityStillAllowsSignal = async (): Promise<boolean> =>
-      allowsSignal((await params.canSignal?.(signal, acknowledgeBoundary)) ?? true);
+      allowsSignal((await params.canSignal?.(signal, acknowledgeBoundary, admission.holdsForegroundInput())) ?? true);
     try {
       signalResult = await params.requestSignal({
         tracked: params.tracked,
         shouldSignal: async () => {
           if (!await exactProcessWitnessIsCurrent()) return false;
           if (params.waitForChildTurns) {
-            if (!await activityStillAllowsSignal()) return false;
+            if (params.deferral.kind === 'none' && !await activityStillAllowsSignal()) return false;
             if (!allowsSignal(await params.waitForChildTurns(signal, admission, acknowledgeBoundary))) return false;
             if (!await activityStillAllowsSignal()) return false;
           } else {
