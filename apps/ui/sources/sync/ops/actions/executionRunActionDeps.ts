@@ -42,7 +42,7 @@ import { withActionAccountRequestSignal, type LazyActionAccountContext } from '.
 import { createUiAccountActionTransport } from './accountActionTransport';
 import { confirmOwnUiRefusal, reissueConfirmedActionRequest } from './executeMachineActionAtDaemon';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
-import { isUiAccountActionForeignMachine } from './accountActionDeps';
+import { isUiAccountActionForeignMachine, isUiAccountActionForeignMachineRestricted } from './accountActionDeps';
 import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { storage } from '@/sync/domains/state/storage';
@@ -310,9 +310,13 @@ export function createUiExecutionRunActionDeps(
         return root !== undefined;
     };
     const openDetachedRun = async (actionId: DetachedRequestAction, method: string, request: object,
-        opts: NonNullable<ExecutionRunOptions>) => await holdsDetachedWorkKey(opts)
-        ? await requesterRunAction(actionId, { ...request, sessionId: null }, opts)
-        : await callDetachedExecutionRunRpc(method, request, opts);
+        opts: NonNullable<ExecutionRunOptions>) => {
+        const machineId = resolveExactExecutionRunMachineId(null, opts);
+        const restrictedGuest = account && machineId && isUiAccountActionForeignMachineRestricted(account, machineId);
+        return restrictedGuest || await holdsDetachedWorkKey(opts)
+            ? await requesterRunAction(actionId, { ...request, sessionId: null }, opts)
+            : await callDetachedExecutionRunRpc(method, request, opts);
+    };
     return {
         detachedSessionDelete: ({ input, context }) => withActionAccountRequestSignal(account, context.signal,
             async signal => {

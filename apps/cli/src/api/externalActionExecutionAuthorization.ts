@@ -2497,7 +2497,8 @@ async function prepareOriginalAccountAction(
     ? { ...runActionOrigin, reviewedChild: { actionId, role: actionId,
       inputDigest: computeActionInputApprovalDigestV1(actionId, input.input) } } : runActionOrigin;
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
-  const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedReview || encryptedScopedRun || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
+  const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedReview || encryptedScopedRun || foreign
+    && !(scopedDetachedRun && mode.mode === 'plain') && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
     ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
   let actionCrypto: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }> | undefined;
@@ -3017,11 +3018,13 @@ async function prepareOriginalAccountAction(
         ? refuseGuestAdmission('dispatch.machine_authorization') : fail('admission_unavailable', 'dispatch.machine_authorization');
     const writeRefusal = readRestrictedDeploymentDatabaseWriteRefusalV1(root);
     if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
-    if (resumesRun && root.restrictedTarget && !scopedDetachedRun) return refuseActionOnSessionWithoutRequesterSignInV1();
+    const admittedScopedDetachedRun = isScopedDetachedRunBindingV1(root);
+    const admittedPlainScopedDetachedRun = root.accountEncryptionMode === 'plain' && admittedScopedDetachedRun;
+    if (resumesRun && root.restrictedTarget && !scopedDetachedRun && !admittedPlainScopedDetachedRun) return refuseActionOnSessionWithoutRequesterSignInV1();
     const { installationRecipient, ...signedAuthorization } = minted.authorization;
-    if ((scopedDetachedRun && !isScopedDetachedRunBindingV1(root)) || (scopedReview && !isScopedReviewStartBindingV1(root))
+    if ((scopedDetachedRun && !admittedScopedDetachedRun) || (scopedReview && !isScopedReviewStartBindingV1(root))
       || (encryptedScopedRun || scopedReview && encryptedReview) && !installationRecipient
-      || scopedDetachedMachineAction && signedAuthorization.managedFiniteWake) {
+      || (scopedDetachedMachineAction || admittedPlainScopedDetachedRun) && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
     }
     if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
@@ -3399,7 +3402,7 @@ async function prepareOriginalAccountAction(
             ? { ...projected, requesterPolicy: { ...projected.requesterPolicy, approvalRequired: decided.approvalRequired,
               ...(decided.approvedAsk ? { approvedAsk: decided.approvedAsk } : {}) } } : projected;
         }
-        const controllerCodecMaterial = controllerMaterial
+        const controllerCodecMaterial = (admittedPlainScopedDetachedRun ? undefined : controllerMaterial)
           ?? (restrictedDeploymentCarrier || encryptedRestrictedWorkflow ? transportMaterial
             : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
         if (restrictedDeploymentCarrier && !controllerCodecMaterial) return fail('admission_unavailable', 'dispatch.controller_codec');
@@ -3489,7 +3492,7 @@ async function prepareOriginalAccountAction(
           if (!recipient) return fail('admission_unavailable', 'dispatch.requester_installation_key');
           authorization = sealExternalActionOwnInstallationInvocationV1({ authorization,
             invocationSecret: transportMaterial.machineKey, randomBytes, ...recipient });
-        } else if (!restrictedWorkflow && !restrictedSpawn && !scopedDetachedMachineAction
+        } else if (!restrictedWorkflow && !restrictedSpawn && !scopedDetachedMachineAction && !admittedPlainScopedDetachedRun
           && (signedForeign || input.invocation || sharedCopySource)) {
           const recipient = startRecipient ?? await readAuthorizationRecipientV1(minted.authorization);
           if (!recipient) return fail('admission_unavailable', 'dispatch.requester_installation_key');

@@ -1681,7 +1681,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         && isReviewCountInvocation(binding.actionId, params.input);
     const prepareManagedControllerCodec = prepareSessionShellCodec || prepareReviewCountCodec || encryptedRestrictedSpawn || encryptedReviewStart || encryptedScopedRunCandidate
         || restrictedWorkflowCandidate && custody.accountMode === 'e2ee' || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
-        managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) });
+        managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) })
+        && !(scopedDetachedRunCandidate && custody.accountMode === 'plain');
     if ((finite || params.invocation || retainedResource) && !custody && !telemetryRead && !deploymentReadCarrier) return failure('admission_unavailable');
     if (custody) {
         if (account.credentialAuthorityKind !== 'account' || !receivingMachineId || !('authentication' in binding)

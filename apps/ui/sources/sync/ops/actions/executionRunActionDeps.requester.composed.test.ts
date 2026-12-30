@@ -676,6 +676,42 @@ it.each(['named Provider', 'Session selection'] as const)('starts an attached Ru
     expect(homes.requestsFor('/v1/actions/execution.run.start/execution-authorization')).toHaveLength(1);
 });
 
+it.each(['get', 'list', 'wait'] as const)('reopens a plain Restricted guest Run through the signed %s Action', async operation => {
+    const serverId = await homes.addHome({ name: 'Restricted Run', serverUrl: 'https://restricted-run.test',
+        serverIdentityId: 'srv_restricted_run', accountId: 'requester', currentAccount: true });
+    const actionId = `execution.run.${operation}` as const;
+    const refusal = { errorCode: 'execution_run_not_found', error: 'Run not found' };
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', actionId, tokenEpoch: 0, requesterInvocation: 'optional',
+        custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+        sharedMachineRole: 'use', accessClass: 'restricted', sessionStart: 'scoped',
+        execute(input, context) {
+            expect(input).toMatchObject({ sessionId: null, ...(operation === 'list' ? {} : { runId: 'guest-run' }) });
+            expect(context.authorization?.binding).toMatchObject({
+                accountId: 'requester', custodianAccountId: 'machine-owner', restrictedTarget: true,
+            });
+            expect(context.authorization?.requesterAccountContext).toBeUndefined();
+            return {};
+        },
+        failure: () => refusal,
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([createMachineFixture({
+        id: 'machine', access: boundary.machine.access, accessClass: 'restricted',
+    })], true, { sourceServerId: serverId });
+
+    const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+    const input = { sessionId: null, ...(operation === 'list' ? {} : { runId: 'guest-run' }) };
+    const result = await execute(actionId, input, {
+        surface: 'ui', serverId, expectedAccountId: 'requester', executionRunTargetMachineId: 'machine',
+    });
+    const sent = homes.requestsFor(`/v1/actions/${actionId}/execution-authorization`).map(request =>
+        ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).envelope.v);
+    expect(result, `Run request envelope version ${sent.join(', ')}`).toMatchObject({ ok: false, ...refusal });
+    expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
+});
+
 it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the signed requester Account instead of bare Machine custody', async childActionId => {
     const serverUrl = 'https://detached-review-child.test';
     const serverId = await homes.addHome({ name: 'Detached Review child', serverUrl,

@@ -685,6 +685,37 @@ it.each([
   expect(await openExternalActionRequesterAccountContextV1({ ...open, purpose: { kind: 'external_action' } })).toBeNull();
 });
 
+it('reopens a plain guest Run through the signed Restricted request without installation proof', async () => {
+  const actionId = 'execution.run.get';
+  const input = { sessionId: null, runId: 'live-run' };
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: null };
+  const receiver = await createSignedFixtureInstallation('alice');
+  const { custodianRecipient: _custodian, installationBinding: _proof, ...installation } = receiver.installation;
+  const run = { runId: input.runId, callId: 'call', sidechainId: 'sidechain', intent: 'agent',
+    backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+    backendId: 'codex', instructions: 'Read only', sessionId: null, depth: 0,
+    retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1 };
+  const events: string[] = [];
+  const target = await home('plain', events, { originalOwnAction: actionId, custodianAccountId: 'alice',
+    machineAccessClass: 'full', sessionsWithoutSignIn: true, publishedMachineContent: true,
+    scopedInstallation: { opener: receiver.opener, installation: { ...installation, accessClass: 'restricted' } },
+    ownExecution: { ok: true, result: { run } },
+  });
+  const machine = { kind: 'machine', machineId: 'alice-machine' } as const;
+  const result = await createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: target.url,
+    serverIdentityId: homeIdentityId,
+    actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+  }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionRequestId: 'request-1',
+    externalActionTarget: machine });
+  expect(result, JSON.stringify({ result, events })).toMatchObject({ ok: true, result: { run } });
+  const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+  expect(received.envelope).toMatchObject({ v: 1, input });
+  expect(received.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', restrictedTarget: true, machineId: 'alice-machine' });
+  const { isScopedDetachedRunBindingV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+  expect(isScopedDetachedRunBindingV1(received.executionAuthorization!.binding)).toBe(true);
+  expect(Boolean(received.executionAuthorization?.requesterAccountContext)).toBe(false);
+});
+
 it.each(['alice', 'bob'] as const)('starts a plain Review on $0’s exact Restricted Machine without a sign-in', async custodianAccountId => {
   const events: string[] = [];
   const receiver = await createSignedFixtureInstallation(custodianAccountId);
