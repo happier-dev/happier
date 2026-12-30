@@ -57,8 +57,8 @@ const rpcRequests = installSessionActionRpcBoundary((request, { serverUrl }) => 
     // Let their real owners classify the protocol's unsupported-method result.
     throw Object.assign(new Error('Fixture daemon method is unavailable'), { code: 'RPC_METHOD_NOT_AVAILABLE' });
 });
-const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
-await loadSyncSingletonForTests();
+const { loadPreparedSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
 const { MachinePageScreen } = await import('@/components/machines/page/MachinePageScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');

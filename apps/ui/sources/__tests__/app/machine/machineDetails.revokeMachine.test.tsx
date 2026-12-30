@@ -6,7 +6,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderScreen as renderScreenWithProviders } from '@/dev/testkit';
 import { installMachineDetailsCommonModuleMocks } from './machineDetailsTestHelpers';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -342,7 +342,7 @@ async function answerNativeReview(actionId: string, confirmationIndex: number, c
 
 describe('MachineDetailScreen (revoke/forget machine)', () => {
     beforeEach(async () => {
-        await loadSyncSingletonForTests();
+        await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
         showSpy.mockReset();
         confirmSpy.mockReset();
         alertSpy.mockReset();
