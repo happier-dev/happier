@@ -10,7 +10,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowProgressEnvelopeV1Schema, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -31,6 +31,7 @@ const { useWorkflowTestRunPresentation } = await import('../editor/useWorkflowTe
 const { useWorkflowRunInvocationHistory } = await import('../run/useWorkflowRunInvocationHistory');
 const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
 const { useWorkflowInlineRunInvocations } = await import('../run/useWorkflowInlineRunControls');
+const { projectReviewNewRoundWorkflowResult } = await import('@/components/reviews/detail/useReviewNewRound');
 const { createWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const route = '/v3/automations/runs/workflow-storage';
 let serverId: string;
@@ -59,10 +60,16 @@ afterEach(async () => {
     publishAppliedActiveServerSnapshot(applied, available);
 });
 
-function invocationPage(index: ReturnType<typeof createWorkflowInvocationIndexFixture>, parentRevision: number) {
+function invocationPage(
+    index: ReturnType<typeof createWorkflowInvocationIndexFixture>,
+    parentRevision: number,
+    occurrence: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'invocationPath'> = {
+        blockKind: 'step', invocationPath: { blockId: 'analyze', scope: [] },
+    },
+) {
     const { runId } = index;
-    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
-        invocationPath: { blockId: 'analyze', scope: [] }, attempt: index.attempt, logicalInvocationRecordId: index.id });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', ...occurrence,
+        attempt: index.attempt, logicalInvocationRecordId: index.id });
     const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'invocation_progress', accountId: 'recovery-account', runId,
             recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
@@ -74,6 +81,40 @@ function invocationPage(index: ReturnType<typeof createWorkflowInvocationIndexFi
 }
 
 describe('Workflow sibling read recovery', () => {
+    it('keeps an Improve round pending through a live preparation update, then acknowledges completion', async () => {
+        const prepare = createWorkflowInvocationIndexFixture({
+            id: 'prepare-first-round', runId, parentRecordId: 'improve-invocation',
+            sequence: '2', lifecycle: 'running', contentRevision: '1',
+        });
+        const occurrence = {
+            blockKind: 'action',
+            invocationPath: { blockId: 'prepare', scope: [{ kind: 'iteration', blockId: 'improve', index: 0 }] },
+        } satisfies Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'invocationPath'>;
+        const runningPage = invocationPage(prepare, 2, occurrence);
+        home.answer(serverId, route, { body: { invocations: [], parentRevision: 1, keyCensus: runningPage.keyCensus,
+            progressEnvelopesByInvocationId: {} } });
+
+        const hook = await renderHook(() => {
+            const accountLifetime = useActiveServerAccountScopeLifetime();
+            return useWorkflowInlineRunInvocations({ runIds: [runId], accountLifetime, enabled: true });
+        });
+        const invocations = () => hook.getCurrent().byRunId.get(runId) ?? [];
+        await waitForHomeGovernance(() => expect(storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]
+            ?.history.parentRevision).toBe(1));
+        expect(projectReviewNewRoundWorkflowResult(invocations())).toBeNull();
+
+        home.answer(serverId, route, { body: runningPage });
+        await act(async () => publishHomeAccountChange(serverId, [`workflow-run:${runId}`]));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().byInvocationId.get(runId)?.get(prepare.id)?.index.lifecycle).toBe('running'));
+        expect(projectReviewNewRoundWorkflowResult(invocations())).toBeNull();
+
+        const completed = createWorkflowInvocationIndexFixture({ ...prepare, lifecycle: 'completed', contentRevision: '2' });
+        home.answer(serverId, route, { body: invocationPage(completed, 3, occurrence) });
+        await act(async () => publishHomeAccountChange(serverId, [`workflow-run:${runId}`]));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().byInvocationId.get(runId)?.get(prepare.id)?.index.lifecycle).toBe('completed'));
+        expect(projectReviewNewRoundWorkflowResult(invocations())).toEqual({ refusal: null });
+    });
+
     it.each(['editor', 'inline', 'conditional'] as const)('%s reads only changed invocation facts on a wake and preserves complete demanded outputs', async surface => {
         const step = { kind: 'step' as const, id: 'analyze',
             document: { text: 'Analyze', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
