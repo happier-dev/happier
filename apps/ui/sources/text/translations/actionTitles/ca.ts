@@ -809,6 +809,7 @@ export const ca = {
     sessions_external_operation_retry: "Torna a provar l'operació de sessió externa",
     sessions_external_operation_discard: "Descarta l'operació de sessió externa",
     workflow_validate: "Valida el flux de treball",
+    workflow_experiment_evaluate: "Compara els resultats de l'experiment",
     workflow_run_start: "Inicia una execució del flux de treball",
     workflow_run_list: "Llista les execucions del flux de treball",
     workflow_run_summaries: "Resumeix les execucions del flux de treball",

@@ -809,6 +809,7 @@ export const ja = {
     sessions_external_operation_retry: "外部セッション操作を再試行",
     sessions_external_operation_discard: "外部セッション操作を破棄",
     workflow_validate: "ワークフローを検証",
+    workflow_experiment_evaluate: "実験の結果を比較",
     workflow_run_start: "ワークフローの実行を開始",
     workflow_run_list: "ワークフローの実行一覧を表示",
     workflow_run_summaries: "ワークフローの実行を要約",

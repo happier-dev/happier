@@ -809,6 +809,7 @@ export const pl = {
     sessions_external_operation_retry: "Ponów operację sesji zewnętrznej",
     sessions_external_operation_discard: "Odrzuć operację sesji zewnętrznej",
     workflow_validate: "Zweryfikuj przepływ pracy",
+    workflow_experiment_evaluate: "Porównaj wyniki eksperymentu",
     workflow_run_start: "Rozpocznij wykonanie przepływu pracy",
     workflow_run_list: "Wyświetl wykonania przepływu pracy",
     workflow_run_summaries: "Podsumuj wykonania przepływu pracy",

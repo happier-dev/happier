@@ -809,6 +809,7 @@ export const zhHant = {
     sessions_external_operation_retry: "重試外部工作階段操作",
     sessions_external_operation_discard: "捨棄外部工作階段操作",
     workflow_validate: "驗證工作流程",
+    workflow_experiment_evaluate: "比較實驗結果",
     workflow_run_start: "啟動工作流程執行",
     workflow_run_list: "列出工作流程執行",
     workflow_run_summaries: "彙總工作流程執行",

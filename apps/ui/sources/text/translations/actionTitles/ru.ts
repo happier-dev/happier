@@ -809,6 +809,7 @@ export const ru = {
     sessions_external_operation_retry: "Повторить операцию внешней сессии",
     sessions_external_operation_discard: "Отбросить операцию внешней сессии",
     workflow_validate: "Проверить рабочий процесс",
+    workflow_experiment_evaluate: "Сравнить результаты эксперимента",
     workflow_run_start: "Запустить рабочий процесс",
     workflow_run_list: "Показать запуски рабочего процесса",
     workflow_run_summaries: "Составить сводку запусков рабочего процесса",

@@ -822,6 +822,7 @@ const en = {
         sessions_external_operation_retry: "Retry external Session operation",
         sessions_external_operation_discard: "Discard external Session operation",
         workflow_validate: "Validate workflow",
+        workflow_experiment_evaluate: "Compare experiment results",
         workflow_run_start: "Start workflow run",
         workflow_run_list: "List workflow Runs",
         workflow_run_summaries: "Summarize workflow Runs",

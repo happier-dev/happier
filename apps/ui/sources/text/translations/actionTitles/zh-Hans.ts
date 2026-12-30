@@ -809,6 +809,7 @@ export const zhHans = {
     sessions_external_operation_retry: "重试外部会话操作",
     sessions_external_operation_discard: "放弃外部会话操作",
     workflow_validate: "验证工作流",
+    workflow_experiment_evaluate: "比较实验结果",
     workflow_run_start: "启动工作流运行",
     workflow_run_list: "列出工作流运行",
     workflow_run_summaries: "汇总工作流运行",
