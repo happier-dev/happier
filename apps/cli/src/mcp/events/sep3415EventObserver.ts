@@ -1166,15 +1166,16 @@ export function createSep3415EventObserverManager(
             }
           }
 
-          function clearStreamWarning(admissionStatus?: AdmissionSourceStatus) {
+          async function clearStreamWarning(admissionStatus?: AdmissionSourceStatus): Promise<void> {
             if (!pendingStreamWarning) return;
             pendingStreamWarning = undefined;
             resetBackoff();
             if (admissionStatus) {
               receivedStreamActivity = true;
-              return reportStatus({
+              await reportStatus({
                 state: admissionStatus.state, code: admissionStatus.code, cursor: lastCursor, admissionStatus,
               });
+              return;
             }
             observing();
           }
