@@ -26,6 +26,7 @@ import { DEFAULT_AUTH_CAPABILITIES } from '@happier-dev/protocol/features';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { randomBytes } from 'node:crypto';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -44,7 +45,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import * as terminal from '@/terminal/prompts/promptInput';
 import { prepareNativeEmailPasswordCredential } from '@/auth/nativeEmailPasswordCrypto';
@@ -65,6 +66,16 @@ import {
 const terminalBearer = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 0,
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
 })).toString('base64url')}.signature`;
+
+async function createRecoveryKeyCurrentness(token: string, recoverySecret: Uint8Array) {
+  const { data } = await createAccountEncryptionCurrentnessRequestFixture({
+    token, encryption: { type: 'legacy', secret: recoverySecret },
+  })();
+  const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId: 'srv_home', accountId: 'account-1', recoverySecret, randomBytes,
+  });
+  return { ...data, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, signedXWingRecipient };
+}
 
 /** What a Home answers when asked which sign-ups it offers for a link. */
 function emailSignUpEntry(offer: Readonly<{ mode: 'keyed' | 'keyless' | 'either'; recommendedProvisionMode?: 'plain' | 'e2ee' }>) {
@@ -575,8 +586,8 @@ describe('native email and recovery CLI commands', () => {
       audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' },
     }));
     app.post('/v1/auth', async () => ({ success: true, token: initialToken }));
-    app.get('/v1/account/encryption/currentness', async () => createAccountSealCurrentnessFixture(
-      { token: initialToken, encryption: { type: 'legacy', secret } }, 'srv_home'));
+    const currentness = await createRecoveryKeyCurrentness(initialToken, secret);
+    app.get('/v1/account/encryption/currentness', async () => currentness);
     const restore = installNativeAuthTransport(app, 'e2ee');
     const featureFetch = globalThis.fetch;
     const bootstrapBearers: (string | null)[] = [];
@@ -712,8 +723,7 @@ describe('native email and recovery CLI commands', () => {
       return { success: true, token: terminalBearer };
     });
     // Registering the computer reads the Account's current seal recipient from the Home.
-    const currentness = await createAccountSealCurrentnessFixture(
-      { token: terminalBearer, encryption: { type: 'legacy', secret: recoverySecret } }, 'srv_home');
+    const currentness = await createRecoveryKeyCurrentness(terminalBearer, recoverySecret);
     app.get('/v1/account/encryption/currentness', async () => currentness);
     const restore = installNativeAuthTransport(app, 'e2ee', failRegistration, false, reportedAddress);
     // A failed HTTP adapter may carry secrets in its Error text as well as
@@ -792,8 +802,8 @@ describe('native email and recovery CLI commands', () => {
       audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' },
     } : reply.code(status ?? 500).send(body));
     app.post('/v1/auth', async () => ({ success: true, token: terminalBearer }));
-    app.get('/v1/account/encryption/currentness', async () => createAccountSealCurrentnessFixture(
-      { token: terminalBearer, encryption: { type: 'legacy', secret } }, 'srv_home'));
+    const currentness = await createRecoveryKeyCurrentness(terminalBearer, secret);
+    app.get('/v1/account/encryption/currentness', async () => currentness);
     const restore = installNativeAuthTransport(app, 'e2ee', false, older);
     const interceptor = axios.interceptors.request.use(config => {
       if (status === null && config.url?.endsWith('/v1/auth/challenge')) throw new axios.AxiosError('connect ECONNREFUSED', 'ECONNREFUSED', config);
@@ -1116,7 +1126,7 @@ describe('native email and recovery CLI commands', () => {
       app.post('/v1/auth/email/provision', async () => { calls.created++; return { accountId: 'account-1', teamId: null, token: terminalBearer }; });
       app.post(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, async () => { calls.signedOut++; return { status: 'signed_out' }; });
       const currentness = mode === 'plain' ? createAccountEncryptionCurrentnessFixture({ mode })
-        : await createAccountSealCurrentnessFixture({ token: terminalBearer, encryption: { type: 'legacy', secret } }, 'srv_home');
+        : await createRecoveryKeyCurrentness(terminalBearer, secret);
       app.get('/v1/account/encryption/currentness', async () => currentness);
       const restore = installNativeAuthTransport(app, mode);
       const savedToken = tokenOf(saved);
