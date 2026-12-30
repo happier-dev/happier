@@ -844,7 +844,7 @@ test('runs go in the order they came; --queue-first counts as an hour earlier an
   t.after(() => holder.kill());
   const order = [];
   const small = (word, ...options) => {
-    const child = start('--worker', ...options, '--', 'echo', word, 'x.test.mjs');
+    const child = start('--worker', ...options, '--', 'echo', word, '1.test.mjs', '2.test.mjs', '3.test.mjs', '4.test.mjs');
     t.after(() => child.kill());
     child.stdout.on('data', data => order.push(String(data).split(' ')[0]));
     return new Promise(resolve => child.once('close', resolve));
@@ -1071,7 +1071,7 @@ exec ${sort} "$@"
   assert.ok(existsSync(join(base, 'late')));
 });
 
-test('the types of one package go before the small runs that came earlier', { skip, timeout: 60_000 }, async t => {
+test('up to three named test files and the types of one package go before the small runs that came earlier', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, worker, launcher: command } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }], commandExecution: { targets: ['w'] } }));
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
@@ -1084,6 +1084,10 @@ test('the types of one package go before the small runs that came earlier', { sk
     child.stdout.on('data', () => order.push(text));
     return { ended: once(child, 'close'), full: new Promise(resolve => child.stderr.on('data', data => { if (/are taken|came earlier/.test(data)) resolve(); })) };
   };
+  const many = wait('1.test.mjs 2.test.mjs 3.test.mjs 4.test.mjs');
+  await many.full;
+  const repeat = wait('y.test.mjs', '--queue-last');
+  await repeat.full;
   const tests = wait('x.test.mjs');
   await tests.full;
   const types = wait('--dir packages/b typecheck');
@@ -1091,8 +1095,9 @@ test('the types of one package go before the small runs that came earlier', { sk
   const landed = wait('scripts/landed/check.mjs --types packages/a packages/b', '--queue-first');
   await landed.full;
   holder.kill();
-  await Promise.all([tests.ended, types.ended, landed.ended]);
-  assert.deepEqual(order, ['--dir packages/b typecheck', 'scripts/landed/check.mjs --types packages/a packages/b', 'x.test.mjs']);
+  await Promise.all([many.ended, repeat.ended, tests.ended, types.ended, landed.ended]);
+  assert.deepEqual(order, ['x.test.mjs', '--dir packages/b typecheck', 'scripts/landed/check.mjs --types packages/a packages/b',
+    '1.test.mjs 2.test.mjs 3.test.mjs 4.test.mjs', 'y.test.mjs']);
 });
 
 test('all runs on a worker share what Vitest translated, and a run has few threads', { skip }, async t => {

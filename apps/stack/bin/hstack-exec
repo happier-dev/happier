@@ -12,7 +12,8 @@
 # --large gives it 16 here and 20 on a worker.
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
-# Runs wait in the order they came. --queue-first counts as an hour earlier, --queue-last as an hour later.
+# Runs wait in the order they came. --queue-first counts as an hour earlier, --queue-last as an hour later. Up to three
+# named test files and the types of one package take a minute and are what a person waits for: they count as --queue-first.
 # --repo=CHECKOUT runs it in another checkout. 0.2, installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
@@ -704,22 +705,23 @@ run_there() {
       [ -z "$one" ] || git -C "$root" apply --cached "$one" || { say "$one does not apply to $base"; exit 1; }
     done <<<"$patches"
   fi
-  size=large; [ -z "$base" ] || size=small
+  size=large brief=''; [ -z "$base" ] || size=small
   case "$folder $*" in
     # Builds every package before the first test.
     *apps/cli*vitest.integration.config*) size=large ;;
     # Starts a Server, a daemon and an Agent.
     *.slow.e2e.test.*) size=large ;;
-    *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
+    *.test.[cmjt]*|*.spec.[cmjt]*) size=small; [ "$(grep -oE '\.(test|spec)\.[cmjt]' <<<"$*" | wc -l)" -gt 3 ] || brief=yes ;;
     # The check after each landing reads the types of all small packages in one run.
     *landed/check.mjs\ --types*) size=small ;;
     *apps/docs*types:check*|*apps/docs*typecheck*|*apps/docs*check:content*) size=small ;;
     # The types of one package take 2 GB of memory; those of an app and of the test package, which reads the apps, more.
     *apps/*typecheck*|*apps/*runTypeScriptCli*|*packages/tests*typecheck*|*runTypeScriptCli*packages/tests*|*tsc\ -p\ packages/tests*) size=large ;;
-    *packages/*typecheck*|*packages/*runTypeScriptCli*|*runTypeScriptCli*\ packages/*|*tsc\ -p\ packages/*) size=small shift_by=-3600 ;;
+    *packages/*typecheck*|*packages/*runTypeScriptCli*|*runTypeScriptCli*\ packages/*|*tsc\ -p\ packages/*) size=small brief=yes ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
-  [ -z "$large" ] || size=large
+  [ -z "$large" ] || size=large brief=''
+  [ -z "$brief" ] || [ "$shift_by" -gt 0 ] || shift_by=-3600
   needs=${docker:--}${arch:+,$arch}
   # A worker chosen by name was not asked before.
   insist=-; [ -z "$target" ] || insist=$needs
