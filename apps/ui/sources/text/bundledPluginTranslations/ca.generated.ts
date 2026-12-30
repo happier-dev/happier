@@ -5566,6 +5566,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.office.approvalCell": "Cel·la",
   "plugins.documentPreviews.office.approvalDescription": "Descripció de la imatge",
   "plugins.documentPreviews.office.approvalFile": "Fitxer",
+  "plugins.documentPreviews.office.approvalNow": "Ara",
   "plugins.documentPreviews.office.approvalPicture": "Imatge nova",
   "plugins.documentPreviews.office.approvalPlace": "Lloc",
   "plugins.documentPreviews.office.approvalReplaces": "Substitueix",

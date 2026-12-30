@@ -769,6 +769,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/agents/claude/sessionRetention',
     '@happier-dev/protocol/agents/claude/settings-policy',
     '@happier-dev/protocol/agents/claude/settingsPolicy',
+    '@happier-dev/protocol/agents/claude/shellRows',
     '@happier-dev/protocol/agents/cliProgram',
     '@happier-dev/protocol/agents/codex/native-home-policy',
     '@happier-dev/protocol/agents/codex/nativeHomePolicy',

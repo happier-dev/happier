@@ -5576,6 +5576,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.office.approvalCell'
     | 'plugins.documentPreviews.office.approvalDescription'
     | 'plugins.documentPreviews.office.approvalFile'
+    | 'plugins.documentPreviews.office.approvalNow'
     | 'plugins.documentPreviews.office.approvalPicture'
     | 'plugins.documentPreviews.office.approvalPlace'
     | 'plugins.documentPreviews.office.approvalReplaces'
@@ -18164,6 +18165,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.office.approvalCell",
   "plugins.documentPreviews.office.approvalDescription",
   "plugins.documentPreviews.office.approvalFile",
+  "plugins.documentPreviews.office.approvalNow",
   "plugins.documentPreviews.office.approvalPicture",
   "plugins.documentPreviews.office.approvalPlace",
   "plugins.documentPreviews.office.approvalReplaces",
