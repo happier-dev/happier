@@ -1,4 +1,6 @@
+import { ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } from '@happier-dev/protocol/account/settings/accountSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -292,7 +294,11 @@ describe('core e2e: account settings sync safety', () => {
     const testDir = run.testDir(`account-settings-encrypted-testkit-${randomUUID()}`);
     server = await startServerLight({ testDir });
     const auth = await createTestAuth(server.baseUrl);
-    const material = { type: 'legacy' as const, secret: accountSettingsSecret };
+    const material = {
+      type: 'legacy' as const,
+      secret: auth.accountSigningSeed,
+      contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed),
+    };
 
     const initial = await fetchSettings(server.baseUrl, auth.token);
     const empty = await readEncryptedAccountSettingsV2OrEmpty({
@@ -301,16 +307,16 @@ describe('core e2e: account settings sync safety', () => {
       material,
     });
     expect(empty.settingsVersion).toBe(initial.version);
-    expect(empty.settings).toMatchObject({ schemaVersion: 2 });
-    expect(empty.settings.providerSettingsV1).toBeUndefined();
+    expect(empty.settings.schemaVersion).toBe(ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION);
+    expect(empty.rawSettings).toEqual({});
 
     await upsertEncryptedAccountSettingsV2({
       baseUrl: server.baseUrl,
       token: auth.token,
       material,
       settings: {
-        schemaVersion: 2,
-        providerSettingsV1: { marker: 'before' },
+        schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
+        scmIncludeCoAuthoredBy: true,
         unknownFutureKey: { preserved: true },
       },
     });
@@ -323,7 +329,7 @@ describe('core e2e: account settings sync safety', () => {
       token: auth.token,
       material,
     });
-    expect(seeded.settings.providerSettingsV1).toEqual({ marker: 'before' });
+    expect(seeded.settings.scmIncludeCoAuthoredBy).toBe(true);
 
     const nextVersion = await upsertEncryptedAccountSettingsV2({
       baseUrl: server.baseUrl,
@@ -331,8 +337,8 @@ describe('core e2e: account settings sync safety', () => {
       material,
       expectedVersion: seeded.settingsVersion,
       settings: {
-        ...seeded.settings,
-        providerSettingsV1: { marker: 'after' },
+        ...seeded.rawSettings,
+        scmIncludeCoAuthoredBy: false,
       },
     });
     expect(nextVersion).toBe(seeded.settingsVersion + 1);
@@ -342,12 +348,12 @@ describe('core e2e: account settings sync safety', () => {
       token: auth.token,
       material,
     });
-    expect(updated.settings.providerSettingsV1).toEqual({ marker: 'after' });
-    expect(updated.settings.unknownFutureKey).toEqual({ preserved: true });
+    expect(updated.settings.scmIncludeCoAuthoredBy).toBe(false);
+    expect(updated.rawSettings.unknownFutureKey).toEqual({ preserved: true });
     await expect(readEncryptedAccountSettingsV2({
       baseUrl: server.baseUrl,
       token: auth.token,
-      material: { type: 'legacy', secret: new Uint8Array(32).fill(99) },
+      secret: new Uint8Array(32).fill(99),
     })).rejects.toThrow(/decrypt encrypted account settings/i);
   }, 240_000);
 });
