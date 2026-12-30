@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createArtifact } from '@/sync/api/artifacts/apiArtifacts';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -14,14 +17,24 @@ const localOrigin = 'http://127.0.0.1:49161';
 const prefix = '/home';
 const admissionHeader = 'x-happier-home-client-certificate-admission';
 
+const native = vi.hoisted(() => ({ listening: false }));
+const fs = await vi.hoisted(async () => {
+    const { createExpoFileSystemFileMock } = await import('@/dev/testkit/mocks/expoFileSystem');
+    return createExpoFileSystemFileMock();
+});
+vi.mock('expo-file-system', () => fs.module);
+
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     homeClientCertificateNative: {
         async prepareBinding(origin: string): Promise<HomeCertificateBindingResolution> {
             return origin === protectedOrigin ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
         },
-        async startEndpoint() { return { handle: 'action-home-listener', port: 49161, capability: 'local-only' }; },
-        async stopEndpoint() {},
-        async isEndpointListening() { return true; },
+        async startEndpoint() {
+            native.listening = true;
+            return { handle: 'action-home-listener', port: 49161, capability: 'local-only' };
+        },
+        async stopEndpoint() { native.listening = false; },
+        async isEndpointListening() { return native.listening; },
     },
 }));
 
@@ -74,5 +87,57 @@ it('keeps the approved certificate on scoped Action Account requests and authori
             protectedHome.dispose();
             ordinaryHome.dispose();
         }
+    } finally { await homes.dispose(); }
+});
+
+it('receives a scoped artifact upload answer before the last certificate listener closes', async () => {
+    const artifactId = '00000000-0000-4000-8000-000000000001';
+    const blobId = '00000000-0000-4000-8000-000000000002';
+    const accountId = 'protected-account';
+    const homes = await serveAccountHomes({ homes: [
+        { key: 'protected', serverUrl: protectedUrl, accountId, settings: { themeMode: 'dark' } },
+        { key: 'ordinary', serverUrl: ordinaryUrl, accountId: 'ordinary-account', settings: { themeMode: 'light' } },
+    ], route: () => undefined });
+    let issued = 0;
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === protectedOrigin) return new Response(null, { status: 400 });
+        const headers = new Headers(init?.headers);
+        if (url.origin !== localOrigin) {
+            return headers.has(admissionHeader) ? new Response(null, { status: 400 }) : homes.fetch(url, init);
+        }
+        if (!url.pathname.startsWith(`${prefix}/`) || headers.get(admissionHeader) !== 'local-only' || !native.listening) {
+            return new Response(null, { status: 400 });
+        }
+        const upstream = new URL(protectedOrigin);
+        upstream.pathname = url.pathname.slice(prefix.length);
+        upstream.search = url.search;
+        headers.delete(admissionHeader);
+        if (upstream.pathname !== ARTIFACT_UPLOAD_PATH_V1) return homes.fetch(upstream, { ...init, headers });
+        issued++;
+        return new Response(new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (!native.listening) {
+                    controller.error(new TypeError('The upload connection closed before its answer'));
+                    return;
+                }
+                controller.enqueue(new TextEncoder().encode(JSON.stringify({
+                    id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, created: true,
+                })));
+                controller.close();
+            },
+        }, { highWaterMark: 0 }), { headers: { 'Content-Type': 'application/json' } });
+    });
+    try {
+        const account = await captureLazyActionAccountContext(homes.homes.protected!.id);
+        try {
+            await expect(createArtifact(account.credentials, {
+                id: artifactId, header: 'header', body: 'body', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                blob: { blobId, content: { t: 'plain', v: 'AA==' } },
+            }, { request: account.request, retry: 'none' })).resolves.toMatchObject({ id: artifactId, created: true });
+            expect(issued).toBe(1);
+            expect(native.listening).toBe(false);
+        } finally { account.dispose(); }
     } finally { await homes.dispose(); }
 });

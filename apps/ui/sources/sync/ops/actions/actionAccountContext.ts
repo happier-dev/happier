@@ -57,6 +57,7 @@ import { createAccountSettingsMutation, type RawSettingsMutationOptions } from '
 export type { RawSettingsMutationOptions } from './accountSettingsMutation';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { createServerFetchAtEndpoint, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
+import { bufferReadLifetimeResponse } from '@/sync/http/readLifetimeResponse';
 import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, lendAccountEncryptionObservation, readAccountEncryptionObservationBinding, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { isHomeKnownUnreachable, throwIfHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
@@ -630,7 +631,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const isTransportCurrent = kind === 'transport' ? () => isCurrentHomeTransport(requestProfile) : undefined;
                 const requestCredentials = options?.retainCapturedCredential ? credentials : currentCredentials;
                 assertHomeMayAnswer();
-                const transport = await resolveServerScopedTransport({ profile: requestProfile, credentials: requestCredentials, isCurrent: isTransportCurrent });
+                const transport = await resolveServerScopedTransport({
+                    profile: requestProfile, credentials: requestCredentials, isCurrent: isTransportCurrent, signal: cancellation.signal,
+                });
                 try {
                     assertCurrent();
                     throwIfAborted(cancellation.signal);
@@ -660,8 +663,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                             options?.onIssued?.();
                         } }, consumeReceipt));
                     }
-                    const response = noteHomeAnswer(consumeReceipt
-                        ? await endpointRequest(path, requestInit, options, consumeReceipt)
+                    // A raw scoped write must finish its acknowledgement while the request still owns the carrier.
+                    const readAnswer: ((response: Response) => Promise<T | Response>) | undefined = consumeReceipt
+                        ?? (mutation && transport.leaseId
+                            ? async response => response.body === null ? response : bufferReadLifetimeResponse(response)
+                            : undefined);
+                    const response = noteHomeAnswer(readAnswer
+                        ? await endpointRequest(path, requestInit, options, readAnswer)
                         : await endpointRequest(path, requestInit, options));
                     if (!mutation) assertCurrent();
                     return response;
