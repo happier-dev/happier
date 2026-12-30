@@ -269,7 +269,7 @@ function archiveMatchesLink(input: Readonly<{
 }
 
 function archiveMatchesPublishSlot(input: Readonly<{
-    archive: NonNullable<ReturnType<typeof createPluginUiArtifactArchiveV1>>;
+    archive: PreparedPluginUiArtifactArchive;
     slot: PluginAvailabilityUiArtifactPublishActionInputV1['slot'];
 }>): boolean {
     const graph = input.archive.header.artifactGraph;

@@ -22,6 +22,7 @@ import { resolvePluginUiRendererTechnicalAdmission } from '@/sync/domains/plugin
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
+import { readPluginProjectTarget } from './pluginSurfaceContext';
 
 const workspaceStatFileMock = vi.hoisted(() => vi.fn());
 const randomUUIDMock = vi.hoisted(() => vi.fn(() => 'a4a01e88-0000-4000-8000-000000000001'));
@@ -72,8 +73,9 @@ function request(method: string, payload: unknown) {
 
 describe('plugin surface openable content', () => {
     it('opens an installed viewer from its root ref and keeps foreign checkout details private', async () => {
-        const { target } = createPluginProjectContextFixture({ ...TARGET, id: 'my-checkout' });
-        if (!target) throw new Error('Expected the checkout to have a project surface target');
+        const { target: project } = createPluginProjectContextFixture({ ...TARGET, id: 'my-checkout' });
+        if (!project) throw new Error('Expected the checkout to have a project surface target');
+        const target = readPluginProjectTarget(project);
         const account = { serverId: TARGET.serverId, accountId: 'reader-account' };
         const rootPath = TARGET.rootPath + '/prices';
         const binding = createWorkspaceFileOpenableContentBinding({
