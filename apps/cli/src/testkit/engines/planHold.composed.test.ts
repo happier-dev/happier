@@ -16,7 +16,7 @@ import { openSession } from './host';
 import { withMuseEngine } from './muse';
 import { withOpenCodeEngine } from './opencode';
 import { withPiEngine } from './pi';
-import type { WithSimulatedEngine } from './types';
+import type { VendorTool, WithSimulatedEngine } from './types';
 
 it('lets the Agent enter native Plan in an open Claude SDK Session', () => withClaudeEngine(async engine => {
   const conversation = await openSession(engine, 'Plan before implementing');
@@ -238,6 +238,49 @@ describe.each<{ agent: string; withEngine: WithSimulatedEngine }>([
       }
     }), 20_000,
   );
+});
+
+describe.each<{ agent: string; withEngine: WithSimulatedEngine; write: VendorTool }>([
+  { agent: 'Codex', withEngine: withCodexEngine, write: { name: 'Patch', input: { path: 'sample' } } },
+  { agent: 'OpenCode', withEngine: withOpenCodeEngine, write: { name: 'Write', input: { filePath: 'sample', content: 'one' } } },
+])('$agent in the first turn of a Session with full rights', ({ withEngine, write }) => {
+  it.each([
+    { where: 'the own computer', plan: true, writes: 'refused' },
+    { where: 'the own computer', plan: false, writes: 'allowed' },
+    { where: "another person's computer", plan: true, writes: 'refused' },
+    { where: "another person's computer", plan: false, writes: 'allowed' },
+  ])('on $where with Plan chosen just before: $plan, the Agent starts read-only: $plan, and a write it asks about is $writes', ({ where, plan, writes }) => withEngine(async engine => {
+    const conversation = await openSession(engine, null, undefined, undefined, undefined, 'yolo');
+    const client = conversation.readSessionClient();
+    const chosen = (modeId: string) => applyAcpSessionModeIntentSessionMetadata({ path: engine.cwd, flavor: engine.agentId }, { v: 1, modeId, updatedAt: 10 });
+    let written = false;
+    try {
+      if (where === 'the own computer') {
+        // Home already has the choice; this computer learns it with its next read of the Session.
+        if (plan) Object.assign(client, { refreshSessionSnapshotFromServerBestEffort: () => conversation.chooseMode('plan', 10) });
+        await conversation.send('Change the file');
+      } else {
+        // That computer never gets the owner's facts; the App puts the choice into the message.
+        Object.assign(client, { hasOwnerMetadataAuthority: () => false });
+        await conversation.send('Change the file', undefined, chosen(plan ? 'plan' : ''));
+        expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
+      }
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      let answered = false;
+      const asked = engine.vendor.askForTool(write, async () => { written = true; }).finally(() => { answered = true; });
+      if (!plan) {
+        // Codex's own question still goes to the person; the write must be open to her yes.
+        await vi.waitFor(() => { if (!answered && !conversation.openAsks) throw new Error('Nobody was asked'); });
+        if (!answered) await conversation.answer('approved');
+      }
+      expect(await asked).toBe(writes);
+      expect(written).toBe(!plan);
+      // With full rights the Agent writes without asking, so only its own read-only limit holds those writes.
+      expect(engine.vendor.prompts[0]?.readOnlyWorkspace).toBe(plan);
+    } finally {
+      await conversation.dispose();
+    }
+  }), 20_000);
 });
 
 describe('limited API token input to a held Session', () => {

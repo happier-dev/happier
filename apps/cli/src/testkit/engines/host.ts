@@ -406,7 +406,8 @@ const MCP_TOOLS: McpToolPolicyContext = {
 };
 
 type EngineSessionConversation = EngineConversation & {
-  send(text: string, requestedPermission?: PermissionMode): Promise<void>;
+  /** `senderMetadata` is the Session as its sender sees it; the App puts the choices from it into the message. */
+  send(text: string, requestedPermission?: PermissionMode, senderMetadata?: Metadata): Promise<void>;
   readMetadata(): Metadata | null;
   readSessionClient(): import('@/mcp/startHappyServer').HappyMcpSessionClient;
   readMetadataWrites(): readonly (Metadata | null)[];
@@ -740,11 +741,11 @@ export async function openSession(
   void running.catch(() => undefined);
   let inputs = closedTranscript.filter(row => row instanceof EngineAppInputRow).length;
   let read = 0;
-  const deliver = (message: string, pending: object = {}, requestedPermission?: PermissionMode) => {
+  const deliver = (message: string, pending: object = {}, requestedPermission?: PermissionMode, senderMetadata?: Metadata) => {
     const seq = ++inputs;
     const localId = `input-${seq}`;
     const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
-    const receipt: SessionInputAdmissionReceiptV1 | undefined = teamBinding || engine.nativePendingPresentOwner ? {
+    const receipt: SessionInputAdmissionReceiptV1 | undefined = teamBinding || senderMetadata || engine.nativePendingPresentOwner ? {
       v: 1, issuer: 'authenticatedAccount', actorAccountId: readAccountIdFromToken(credentials.token), sessionRelationship: 'owner',
       ...(engine.nativePendingPresentOwner ? { verifiedPresentUser: true } : {}),
     } : undefined;
@@ -759,12 +760,12 @@ export async function openSession(
       ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
       ...projectNativePendingPresentWriter({ receipt, attribution }),
       meta: {
-      ...(teamBinding ? readSessionMessageChoices(stored) : {}),
+      ...(teamBinding || senderMetadata ? readSessionMessageChoices(senderMetadata ?? stored) : {}),
       ...(requestedPermission ? { permissionMode: requestedPermission } : {}),
       happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(requestedPermission ?? admittedPermission) } } } } as UserMessage);
     return localId;
   };
-  const send = async (message: string, requestedPermission?: PermissionMode) => { deliver(message, {}, requestedPermission); };
+  const send = async (message: string, requestedPermission?: PermissionMode, senderMetadata?: Metadata) => { deliver(message, {}, requestedPermission, senderMetadata); };
   // Home keeps a message until its own rule hands it over; the rule reads the Session's turn record.
   const sendWhileBusy = async (message: string, choice: BusyChoice, requestedPermission?: PermissionMode) => {
     const pendingRequestedAction = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});

@@ -2320,6 +2320,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       agentMessageType: params.config.agentMessageType,
       explicitPermissionMode: params.opts.permissionMode,
       session: params.session,
+      ...(params.permissionModeState.readConfigurationMetadata
+        ? { readConfigurationMetadata: () => params.permissionModeState.readConfigurationMetadata!(params.session) } : {}),
       messageQueue: params.permissionModeState.messageQueue,
       manualCompaction: params.permissionModeState.manualCompaction,
       replaySeedRetirement: params.permissionModeState.replaySeedRetirement,

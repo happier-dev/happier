@@ -3272,6 +3272,51 @@ describe('runPermissionModePromptLoop', () => {
     expect(refreshSessionSnapshotSpy).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['a choice the last read of the Session missed', 'a choice only the message carried'] as const)(
+    'reopens Codex confined for Plan and with ordinary rights after it: %s', async source => {
+      const session = createPromptLoopSession();
+      const choose = (modeId: string, updatedAt: number) => createPromptLoopMetadata({
+        permissionMode: 'yolo', permissionModeUpdatedAt: 0, sessionModeOverrideV1: { v: 1, modeId, updatedAt },
+      });
+      let chosen = createPromptLoopMetadata({ permissionMode: 'yolo', permissionModeUpdatedAt: 0 });
+      session.__setMetadata(chosen);
+      const carried = source === 'a choice only the message carried';
+      if (!carried) session.refreshSessionSnapshotFromServerBestEffort = vi.fn(async () => { session.__setMetadata(chosen); });
+
+      const queue = createModeQueue();
+      const runtime = createRuntime();
+      const openedFor: unknown[] = [];
+      const resetOrDisposeRuntime = vi.fn(async (_reason: unknown, open?: { admittedPermissionMode?: string }) => {
+        openedFor.push(open?.admittedPermissionMode);
+      });
+      const sentAfter: unknown[] = [];
+      runtime.sendTurnPrompt.mockImplementation(async prompt => { sentAfter.push([prompt, openedFor.at(-1) ?? 'yolo']); });
+      queue.push({ text: 'first', localId: 'plan-1' }, { permissionMode: 'yolo' });
+      let ready = 0;
+      await runPermissionModePromptLoop({
+        providerName: 'Test Provider', agentMessageType: 'codex', explicitPermissionMode: undefined,
+        session, messageQueue: queue, permissionHandler: { setPermissionMode: () => undefined, reset: () => undefined },
+        ...(carried ? { readConfigurationMetadata: () => chosen } : {}),
+        runtime: { ...runtime, resetOrDisposeRuntime } as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+        createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+        messageBuffer: new MessageBuffer(), shouldExit: () => ready >= 3, getAbortSignal: () => new AbortController().signal,
+        keepAlive: () => {}, setThinking: () => {},
+        sendReady: () => {
+          ready += 1;
+          if (ready === 1) {
+            chosen = choose('plan', 10);
+            queue.push({ text: 'plan it', localId: 'plan-2' }, { permissionMode: 'yolo' });
+          } else if (ready === 2) {
+            chosen = choose('', 20);
+            queue.push({ text: 'build it', localId: 'plan-3' }, { permissionMode: 'yolo' });
+          }
+        },
+        currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+        formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+      });
+      expect(sentAfter).toEqual([['first', 'yolo'], ['plan it', 'read-only'], ['build it', 'yolo']]);
+    });
+
   it('does not refresh the session snapshot twice for the same queued prompt boundary after runtime startup', async () => {
     const session = createPromptLoopSession();
     session.__setMetadata(createPromptLoopMetadata({

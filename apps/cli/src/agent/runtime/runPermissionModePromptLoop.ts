@@ -556,6 +556,8 @@ export async function runPermissionModePromptLoop(opts: {
   agentMessageType: ACPProvider;
   explicitPermissionMode: PermissionMode | undefined;
   session: ApiSessionClient;
+  /** Where the chosen Mode is read; the Session's metadata by default. */
+  readConfigurationMetadata?: () => Metadata | null;
   messageQueue: MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   manualCompaction?: Pick<ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>, 'setRunning'>;
   permissionHandler: PromptLoopPermissionHandler;
@@ -701,7 +703,9 @@ export async function runPermissionModePromptLoop(opts: {
   const reopensRuntimeForRecovery = (): boolean => (
     runtimeNeedsBindingRecovery || opts.runtime.getRuntimeLifetimeSignal?.()?.aborted === true
   );
-  const initialReadOnlyPlanWorkspace = requiresReadOnlyPlanWorkspace(opts.agentMessageType, opts.session.getMetadataSnapshot());
+  const readsOnlyInPlan = () => requiresReadOnlyPlanWorkspace(opts.agentMessageType,
+    opts.readConfigurationMetadata ? opts.readConfigurationMetadata() : opts.session.getMetadataSnapshot());
+  const initialReadOnlyPlanWorkspace = readsOnlyInPlan();
   let currentRuntimeRestartModeHash: string | null = null;
   let pending: QueuedPermissionModeMessage | null = null;
   let turnInFlight = false;
@@ -1201,7 +1205,17 @@ export async function runPermissionModePromptLoop(opts: {
       continue;
     }
 
-    const readOnlyPlanWorkspace = requiresReadOnlyPlanWorkspace(opts.agentMessageType, opts.session.getMetadataSnapshot());
+    // An Agent may refuse to go on in this message's mode or settings. The turn below reports that as the
+    // message's own failure, so the message waits with the reason and the Session stays usable.
+    let refusedPreparation: Readonly<{ error: unknown; localCommand?: true }> | null = null;
+    try {
+      if (await opts.session.refreshScopedModelBindingBeforeInput?.()) snapshotFreshForNextPromptBoundary = true;
+    } catch (error) {
+      refusedPreparation = { error };
+    }
+    // Plan can be chosen just before the message is sent, so read it before deciding what this turn may write.
+    if (!refusedPreparation) await ensureFreshSessionSnapshotBeforeTurnBestEffort();
+    const readOnlyPlanWorkspace = readsOnlyInPlan();
     // Plan confines the provider without replacing the permission mode admitted for this input.
     const runtimePermissionMode = readOnlyPlanWorkspace ? 'read-only' : message.mode.permissionMode;
     opts.permissionHandler.setPermissionMode(runtimePermissionMode);
@@ -1213,14 +1227,6 @@ export async function runPermissionModePromptLoop(opts: {
       : runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
     const sessionIsFresh = nextSessionIsFresh;
-    // An Agent may refuse to go on in this message's mode or settings. The turn below reports that as the
-    // message's own failure, so the message waits with the reason and the Session stays usable.
-    let refusedPreparation: Readonly<{ error: unknown; localCommand?: true }> | null = null;
-    try {
-      if (await opts.session.refreshScopedModelBindingBeforeInput?.()) snapshotFreshForNextPromptBoundary = true;
-    } catch (error) {
-      refusedPreparation = { error };
-    }
     // A native conversation may already exist before it has handled a prompt.
     // Once a replacement was opened in the admitted mode, dispatch verifies its configuration.
     const freshConversationNeedsMode = sessionIsFresh
@@ -1277,7 +1283,6 @@ export async function runPermissionModePromptLoop(opts: {
 
     // A refused restart leaves the Agent with its earlier settings, so the next message has to ask again.
     if (!refusedPreparation) currentRuntimeRestartModeHash = runtimeRestartModeHash;
-    if (!refusedPreparation) await ensureFreshSessionSnapshotBeforeTurnBestEffort();
     syncOverridesFromMetadata();
     await overrideSync.flushPendingAfterStart();
     if (inputAbortSignal.aborted) {
