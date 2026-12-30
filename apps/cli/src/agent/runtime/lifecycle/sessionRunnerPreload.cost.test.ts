@@ -84,10 +84,12 @@ describe('session runner preload module graph and lazy-boundary cost contracts',
     expect(bridge.length).toBeLessThanOrEqual(10);
 
     const manifestAgent = graphs.get('src/plugins/projection/registry/projectManifestAgentContribution.ts')!;
+    // One small path helper is allowed: the protected file writer reaches it when it looks for the
+    // program's own folder on Windows. That write is synchronous, so its code can't be loaded later.
     expect(manifestAgent.filter((p) =>
       p.includes('sessionHolder')
       || p.includes('packages/iroh-native/')
-      || p.includes('packages/cli-common/src/agents/'),
+      || (p.includes('packages/cli-common/src/agents/') && !p.endsWith('/resolveHappyHomeDir.ts')),
     )).toEqual([]);
     expect(manifestAgent.length).toBeLessThanOrEqual(220);
 
