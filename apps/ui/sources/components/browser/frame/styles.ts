@@ -8,7 +8,7 @@ export const browserFrameStyles = StyleSheet.create((theme) => ({
         minHeight: 0,
         backgroundColor: theme.colors.surface.base,
     },
-    /** An authored document stands on the card or page that holds it, whatever its color. */
+    /** An authored document stands on what holds it: its card, or the paper of `HtmlDocumentFrame`. */
     hostedDocument: {
         flex: 1,
         minHeight: 0,

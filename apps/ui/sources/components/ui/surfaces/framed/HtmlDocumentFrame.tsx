@@ -42,7 +42,8 @@ export function HtmlDocumentFrame(
     <HappierHtmlSandboxFrame
       testID={props.testID}
       title={props.title}
-      backgroundColor={theme.colors.surface.elevated}
+      // A document opened on its own reads on paper. The frame paints nothing: a page inside a card shows its card.
+      backgroundColor={theme.colors.surface.base}
       state={state}
       onError={props.onError}
       failure={props.failure}

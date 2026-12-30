@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { prepareArtifactVisualSnapshotV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactHtmlPreview } from '@/sync/domains/artifacts/artifactTypes';
@@ -14,6 +14,7 @@ vi.mock('@/text', async () => {
 });
 
 import { installHostedHtmlSandbox } from '@/dev/testkit/harness/hostedHtmlSandbox';
+import { lightTheme } from '@/theme';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 
 const platform = Platform.OS;
@@ -52,6 +53,14 @@ describe('ArtifactHtmlBody', () => {
             expect(received.html).not.toContain("connect-src 'self'");
             await screen.unmount();
         }
+    });
+    it('gives a page without its own background paper to stand on, for the frame itself paints none', async () => {
+        setPlatform('web');
+        const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => preview} />);
+        await openGuest(screen);
+        const paintOf = (testID: string) => StyleSheet.flatten(screen.findHostByTestId(testID)?.props.style).backgroundColor;
+        expect(paintOf('artifact:htmlBody')).toBe(lightTheme.colors.surface.base);
+        expect(paintOf('artifact:htmlPreview-container')).toBeUndefined();
     });
     it('loads private opened bytes in the shared opaque bundle frame without a data URL or host bridge', async () => {
         setPlatform('web');
