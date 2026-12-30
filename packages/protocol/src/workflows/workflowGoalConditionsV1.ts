@@ -1,6 +1,6 @@
 import { ProjectScriptRunInputV1Schema } from '../actions/projectScriptRunInputV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundBindingV1.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundAddressV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowMeasurementDecimalV1Schema } from './workflowDecimalV1.js';
 import { WorkflowMetricPeriodV1Schema } from './workflowMetricSeriesV1.js';
