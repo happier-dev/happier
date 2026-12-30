@@ -1759,6 +1759,42 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
+    it.each([
+        { batch: 'mixed', winnerIds: ['same'], accepted: 1 },
+        { batch: 'all duplicates', winnerIds: ['same', 'unique'], accepted: 0 },
+    ])('admits a delayed $batch batch within the remaining allowance', async ({ winnerIds, accepted }) => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+
+        let eventLookups = 0;
+        onReadExisting = async () => { eventLookups++; };
+        const seed = await send('seed');
+        expect(seed.statusCode, seed.body).toBe(200);
+        expect(seed.json()).toMatchObject({ ok: true, accepted: 1 });
+        expect(eventLookups).toBe(2);
+
+        onReadExisting = async () => {
+            // The delayed sender already captured its first lookup result.
+            onReadExisting = undefined;
+            const winner = await send(...winnerIds);
+            expect(winner.statusCode, winner.body).toBe(200);
+            expect(winner.json()).toMatchObject({ ok: true, accepted: winnerIds.length });
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 + winnerIds.length });
+        };
+        const delayed = await send('same', 'unique');
+        expect(delayed.statusCode, delayed.body).toBe(200);
+        expect(delayed.json()).toMatchObject({ ok: true, accepted });
+        expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(['seed', 'same', 'unique']);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+
+        const excess = await send('excess');
+        expect(excess.statusCode, excess.body).toBe(429);
+        expect(excess.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 3 });
+        expect(rows.size).toBe(3);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
     it('does not charge a delayed retry whose prepared claim was taken over', async () => {
         await start();
         const f = await fixture();

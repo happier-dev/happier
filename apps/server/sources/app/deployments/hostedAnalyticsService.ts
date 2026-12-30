@@ -549,15 +549,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             key: `${prefix}event:${createHash('sha256').update(event.id).digest('hex')}`,
         }));
 
-        let existing: ReadonlySet<string>;
-        try {
-            existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
-        } catch {
-            return storeUnavailable;
-        }
-        const duplicateKeys = claims.filter(claim => existing.has(claim.event.id)).map(claim => claim.key);
-        const fresh = claims.filter(claim => !existing.has(claim.event.id));
-        if (duplicateKeys.length) {
+        async function cleanupStoredClaims(duplicateKeys: string[]) {
             try {
                 const remaining = await db.simpleCache.findMany({
                     where: { key: { in: duplicateKeys } },
@@ -577,10 +569,19 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
             }
         }
+
+        let existing: ReadonlySet<string>;
+        try {
+            existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
+        } catch {
+            return storeUnavailable;
+        }
+        const duplicateKeys = claims.filter(claim => existing.has(claim.event.id)).map(claim => claim.key);
+        let fresh = claims.filter(claim => !existing.has(claim.event.id));
+        if (duplicateKeys.length) await cleanupStoredClaims(duplicateKeys);
         if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
 
         const eventIds = new Map(fresh.map(claim => [claim.key, claim.event.id]));
-        const freshKeys = [...eventIds.keys()];
         const queryId = randomUUID();
         const batchKey = `${quiescencePrefix}batch:${queryId}`;
 
@@ -605,6 +606,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             const refusal = await lockActivePartition(tx);
             if (refusal) return { kind: 'refused', response: refusal } as const;
 
+            const freshKeys = fresh.map(claim => claim.key);
             const previousClaims: ClaimRow[] = [];
             for (const keyChunk of portableQueryChunks({ values: freshKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
                 previousClaims.push(...await tx.simpleCache.findMany({
@@ -706,7 +708,20 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             } catch {
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
             }
-            if (retry) admission = await claimAndCharge(waiting);
+            // A sender can store an overlapping ID and release its claim between the first lookup and admission.
+            // Recheck only after hitting the limit, before re-admitting the remaining candidates.
+            let stored: ReadonlySet<string>;
+            try {
+                stored = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
+            } catch {
+                return storeUnavailable;
+            }
+            if (stored.size) {
+                await cleanupStoredClaims(fresh.filter(claim => stored.has(claim.event.id)).map(claim => claim.key));
+                fresh = fresh.filter(claim => !stored.has(claim.event.id));
+                if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
+            }
+            if (retry || stored.size) admission = await claimAndCharge(waiting);
         }
         if (admission.kind === 'refused' || admission.kind === 'limited') return admission.response;
         if (admission.kind !== 'admitted') return storeUnavailable;
