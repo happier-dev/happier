@@ -66,12 +66,14 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
       await runtime.mcp.connect(serverTransport);
       await client.connect(clientTransport);
       const input = {
-        mode: 'continue', assumption: 'Proceed with this harmless QA check', lasting: false, type: 'decision',
-        questions: [{ id: 'c7-decision', prompt: 'Should this worker record manager attribution?', type: 'text' }],
+        mode: 'continue', assumption: 'Use the shorter title', lasting: false, type: 'decision', questionKind: 'wording',
+        questions: [{ id: 'c7-decision', prompt: 'How should this worker word the report title?', type: 'text' }],
       };
       if (asks) {
         expect((await client.listTools()).tools).toEqual(expect.arrayContaining([
-          expect.objectContaining({ name: 'session_needs_you_raise' }),
+          expect.objectContaining({ name: 'session_needs_you_raise', inputSchema: expect.objectContaining({
+            properties: expect.objectContaining({ questionKind: expect.any(Object) }),
+          }) }),
         ]));
       }
       const response = CallToolResultSchema.parse(await client.callTool(asks
@@ -81,8 +83,8 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
       if (asks) {
         expect(response, JSON.stringify(response)).not.toHaveProperty('isError', true);
         expect(requests).toEqual([expect.objectContaining({ kind: 'user_action', source: 'session.needs_you.raise',
-          turnId: 'c7-native-turn', currentHandler: { kind: 'session', sessionId: 'c7-manager' },
-          questionV1: { mode: 'continue', lasting: false, type: 'decision', assumption: 'Proceed with this harmless QA check' },
+          turnId: 'c7-native-turn', currentHandler: { kind: 'session', sessionId: 'c7-manager' }, questionKind: 'wording',
+          questionV1: { mode: 'continue', lasting: false, type: 'decision', assumption: 'Use the shorter title' },
           responseTarget: { kind: 'session_question_answer', sessionId, sourceTurnId: 'c7-native-turn', sourceInputId: 'c7-input' },
         })]);
       } else {

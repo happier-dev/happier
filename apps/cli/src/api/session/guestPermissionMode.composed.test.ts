@@ -339,10 +339,10 @@ describe('permission mode of a guest whose settings do not open on this computer
                         expect(replacement.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('reviewer');
                         expect(facts).toEqual([
                             { actionChoices: initialOff }, { actionChoices: initialAsk },
-                            ...(guest.machineAccountMode === 'plain' ? [{ automaticUsageLimitWait: true }] : []),
+                            { automaticUsageLimitWait: true },
                             { approvalProfile }, roleFacts('builder'),
                             { actionChoices: replacementOff }, { actionChoices: replacementAsk },
-                            ...(guest.machineAccountMode === 'plain' ? [{ automaticUsageLimitWait: false }] : []),
+                            { automaticUsageLimitWait: false },
                             roleFacts('reviewer'),
                         ]);
                         throw finished;
