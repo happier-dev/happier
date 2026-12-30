@@ -37,16 +37,32 @@ export function areSessionGoalConditionsMetV1(goal: SessionWorkStateItemV1): boo
   });
 }
 
+/** A fixed suite loses scope if even one formerly required case is absent. */
+export function hasRemovedSessionGoalCasesV1(before: readonly string[] | undefined, after: readonly string[] | undefined): boolean {
+  return before?.some(caseId => !after?.includes(caseId)) ?? false;
+}
+
+/** Taking required cases out changes what was agreed, so somebody has to say why. */
+export function removesSessionGoalCasesWithoutReasonV1(
+  goal: SessionWorkStateItemV1 | null | undefined,
+  request: Pick<SessionGoalSetRequestV1, 'conditions' | 'conditionChangeReason'>,
+): boolean {
+  if (!request.conditions || request.conditionChangeReason?.trim()) return false;
+  const proposed = new Map(request.conditions.map(condition => [condition.id, condition.caseIds]));
+  return goal?.conditions?.some(condition => hasRemovedSessionGoalCasesV1(condition.caseIds, proposed.get(condition.id))) ?? false;
+}
+
 export function readSessionGoalMutationRefusalV1(
   workState: SessionWorkStateV1 | null,
   expectedRevision: string | null | undefined,
-  request: Pick<SessionGoalSetRequestV1, 'status' | 'objective' | 'conditions'>,
+  request: Pick<SessionGoalSetRequestV1, 'status' | 'objective' | 'conditions' | 'conditionChangeReason'>,
   authenticatedPresentPerson = false,
-): typeof SESSION_GOAL_REVISION_CONFLICT | typeof SESSION_GOAL_CONDITIONS_OPEN | undefined {
+): typeof SESSION_GOAL_REVISION_CONFLICT | typeof SESSION_GOAL_CONDITIONS_OPEN | 'invalid_parameters' | undefined {
   const goal = readSessionWorkStatePrimaryGoalV1(workState);
   if (expectedRevision !== undefined && (!goal || (goal.revision ?? null) !== expectedRevision)) {
     return SESSION_GOAL_REVISION_CONFLICT;
   }
+  if (removesSessionGoalCasesWithoutReasonV1(goal, request)) return 'invalid_parameters';
   if (request.status !== 'complete') return undefined;
   const conditioned = Boolean(goal?.conditions?.length || request.conditions?.length);
   if (expectedRevision === undefined && !conditioned) return undefined;

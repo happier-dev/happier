@@ -1,3 +1,4 @@
+import { evaluateWorkflowGoalV1, type WorkflowGoalEvidenceV1 } from '../../../workflows/workflowGoalEvaluationV1.js';
 import { describe, expect, it } from 'vitest';
 
 import { readSessionWorkStateV1FromMetadata } from './sessionWorkStateV1.js';
@@ -10,6 +11,7 @@ import {
   withCheckedCondition,
   writeSessionGoalCheckAnswersV1,
   writeSessionGoalConditionFieldsV1,
+  settleSessionGoalEditV1,
 } from './sessionWorkStateMerge.js';
 import { readSessionGoalMutationRefusalV1 } from './sessionWorkStatePrimary.js';
 
@@ -498,6 +500,100 @@ describe('Happier Goal conditions on native Goals', () => {
       ...receipts, expect.objectContaining({ conditionId: measure.id, person: { accountId: 'person', answeredAt: 3, answer: 'yes' } }),
     ]);
     expect(readSessionGoalMutationRefusalV1(answered.workState, revision, { status: 'complete' })).toBe('goal_conditions_open');
+  });
+
+  it.each(['hidden', 'skipped', 'cancelled'] as const)(
+    'reopens 33 of 34 after a case is %s and preserves that scope when reassessed at 33 of 33',
+    disposition => {
+      const caseIds = Array.from({ length: 34 }, (_, index) => `service-${index + 1}`);
+      const suite = { ...condition, proof: 'self' as const, caseIds };
+      const initial = mergeSessionWorkStateMetadataV1({
+        metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [suite] }] },
+      });
+      const revision = initial.sessionWorkStateV1.items[0]?.revision;
+      if (!revision) throw new Error('Goal without a revision');
+      const basis = { revision: 'checked-commit', environment: 'test-env', runner: 'test-runner' };
+      const address = (id: string) => ({ runId: 'check-run', invocationRecordId: id, invocationAttempt: '1' });
+      const check = (scope: typeof suite, checkedRevision: string, checkedAt: string, omitted?: typeof disposition) => {
+        const selections = scope.caseIds.map(caseId => ({ conditionId: suite.id, caseId, invocation: address(caseId) }));
+        const evidence = selections.flatMap(({ conditionId, caseId, invocation }): WorkflowGoalEvidenceV1[] => {
+          if (omitted && caseId === caseIds[33]) {
+            return omitted === 'hidden' ? [] : [{ conditionId, caseId, revision: checkedRevision, disposition: omitted }];
+          }
+          return [{ conditionId, caseId, revision: checkedRevision, observation: { source: { ...basis, invocation }, passed: true } }];
+        });
+        const verdict = evaluateWorkflowGoalV1({ conditions: [scope],
+          expected: { revision: checkedRevision, basis, selections }, evidence }).conditions[0]!;
+        return withCheckedCondition({
+          conditionId: suite.id, revision: checkedRevision, invocation: address(checkedAt), verdict: verdict.status,
+          ...(verdict.coverage ? { coverage: verdict.coverage } : {}),
+        }, scope);
+      };
+
+      const original = check(suite, revision, 'original-assessment', disposition);
+      const measured = writeSessionGoalCheckAnswersV1(initial, { goalId: goal.id, revision, answers: [original] }, 2);
+      if (!measured.ok) throw new Error(measured.errorCode);
+      expect(readSessionWorkStateV1FromMetadata(measured.metadata)?.items[0]?.conditionAnswers).toMatchObject([
+        { verdict: 'not_known', coverage: { passed: 33, checked: 33, total: 34 } },
+      ]);
+      const reduced = { ...suite, caseIds: caseIds.slice(0, -1) };
+      const reason = 'Service 34 was retired.';
+      const edited = writeSessionGoalConditionFieldsV1(measured.metadata, {
+        conditions: [reduced], expectedRevision: revision, conditionChangeReason: reason,
+      }, 3);
+      if (!edited.ok) throw new Error(edited.errorCode);
+      const reopened = readSessionWorkStateV1FromMetadata(edited.metadata)?.items[0];
+      if (!reopened?.revision) throw new Error('Edited Goal without a revision');
+      expect(reopened.revision).not.toBe(revision);
+      expect(reopened.conditionAnswers ?? []).toEqual([]);
+      const late = writeSessionGoalCheckAnswersV1(edited.metadata, {
+        goalId: goal.id, revision, answers: [check(suite, revision, 'late-assessment')],
+      }, 4);
+      if (!late.ok) throw new Error(late.errorCode);
+      expect(late.current).toBe(false);
+      expect(late.workState?.items[0]?.conditionAnswers ?? []).toEqual([]);
+      const fresh = writeSessionGoalCheckAnswersV1(late.metadata, {
+        goalId: goal.id, revision: reopened.revision, answers: [check(reduced, reopened.revision, 'fresh-assessment')],
+      }, 5);
+      if (!fresh.ok) throw new Error(fresh.errorCode);
+      const result = readSessionWorkStateV1FromMetadata(fresh.metadata)?.items[0];
+      expect(result?.conditionAnswers).toMatchObject([
+        { verdict: 'met', condition: { caseIds: reduced.caseIds }, coverage: { passed: 33, checked: 33, total: 33 } },
+      ]);
+      expect(result?.conditionHistory).toMatchObject([
+        { reason, answer: { condition: { caseIds }, coverage: { passed: 33, checked: 33, total: 34 } } },
+        { answer: { condition: { caseIds }, coverage: { passed: 34, checked: 34, total: 34 } } },
+      ]);
+    },
+  );
+
+  it('requires a reason to narrow a fixed suite and keeps its original cases before the first answer', () => {
+    const suite = { ...condition, caseIds: ['alpha', 'beta'] };
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [suite] }] },
+    });
+    const work = readSessionWorkStateV1FromMetadata(initial);
+    const revision = work?.items[0]?.revision;
+    if (!revision) throw new Error('Goal without a revision');
+    const conditions = [{ ...suite, caseIds: ['alpha'] }];
+    expect(readSessionGoalMutationRefusalV1(work, revision, { conditions })).toBe('invalid_parameters');
+    expect(writeSessionGoalConditionFieldsV1(initial, { conditions, expectedRevision: revision }, 3))
+      .toEqual({ ok: false, errorCode: 'invalid_parameters' });
+    expect(settleSessionGoalEditV1(initial, { conditions, expectedRevision: revision }, () => {
+      if (!work) throw new Error('Goal without work state');
+      return work;
+    })).toEqual({ metadata: initial, result: { ok: false, errorCode: 'invalid_parameters' } });
+
+
+    const reason = 'Beta was retired.';
+    expect(readSessionGoalMutationRefusalV1(work, revision, { conditions, conditionChangeReason: reason })).toBeUndefined();
+    const edited = writeSessionGoalConditionFieldsV1(initial, {
+      conditions, conditionChangeReason: reason, expectedRevision: revision,
+    }, 3);
+    if (!edited.ok) throw new Error(edited.errorCode);
+    expect(readSessionWorkStateV1FromMetadata(edited.metadata)?.items[0]?.conditionHistory).toMatchObject([
+      { conditionId: suite.id, condition: { caseIds: suite.caseIds }, reason },
+    ]);
   });
 
   it('archives all superseded answers and the removed unchecked condition with the supplied reason', () => {

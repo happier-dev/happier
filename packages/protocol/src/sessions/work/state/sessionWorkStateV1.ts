@@ -78,8 +78,8 @@ const checkFields = lazyZodSchema(() => z.strictObject({
   })),
 }));
 const conditionSnapshot = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.pick(WorkflowGoalConditionV1Schema.def.options[0], { kind: true, name: true, words: true }),
-  z.pick(WorkflowGoalConditionV1Schema.def.options[1], { kind: true, name: true, unit: true, comparator: true, target: true }),
+  z.pick(WorkflowGoalConditionV1Schema.def.options[0], { kind: true, name: true, words: true, caseIds: true }),
+  z.pick(WorkflowGoalConditionV1Schema.def.options[1], { kind: true, name: true, unit: true, comparator: true, target: true, caseIds: true }),
 ]));
 const checkReceipt = lazyZodSchema(() => z.strictObject({
   ...checkFields.shape,

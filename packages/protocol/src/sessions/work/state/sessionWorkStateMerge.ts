@@ -1,6 +1,6 @@
 import type { WorkflowGoalCriterionV1 } from '../../../workflows/workflowGoalConditionsV1.js';
 import { pluginJsonValuesEqual } from '../../../plugins/contributions/jsonSchemaValues.js';
-import { areSessionGoalConditionsMetV1, matchesSessionGoalRevisionV1, readSessionWorkStatePrimaryGoalV1, resolveSessionWorkStatePrimaryItemId, SESSION_GOAL_REVISION_CONFLICT } from './sessionWorkStatePrimary.js';
+import { areSessionGoalConditionsMetV1, hasRemovedSessionGoalCasesV1, matchesSessionGoalRevisionV1, readSessionWorkStatePrimaryGoalV1, removesSessionGoalCasesWithoutReasonV1, resolveSessionWorkStatePrimaryItemId, SESSION_GOAL_REVISION_CONFLICT } from './sessionWorkStatePrimary.js';
 import type { AdmittedSessionGoalEditV1, SessionGoalSetRequestV1 } from './sessionWorkStateRpc.js';
 import {
   readSessionWorkStateV1FromMetadata,
@@ -316,6 +316,7 @@ export function writeSessionGoalConditionFieldsV1(
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
   }
   if (!workState || !goal) return { ok: false as const, errorCode: 'goal_objective_required' as const };
+  if (removesSessionGoalCasesWithoutReasonV1(goal, request)) return { ok: false as const, errorCode: 'invalid_parameters' as const };
   const input = request.conditionAnswer;
   if (input && input.revision !== goal.revision) {
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
@@ -374,6 +375,9 @@ export function settleSessionGoalEditV1<TMetadata extends Record<string, unknown
   if (!matchesAdmittedSessionGoalEditV1(current, edit)) {
     return { metadata, result: { ok: false, errorCode: SESSION_GOAL_REVISION_CONFLICT } };
   }
+  if (removesSessionGoalCasesWithoutReasonV1(readSessionWorkStatePrimaryGoalV1(current), edit)) {
+    return { metadata, result: { ok: false, errorCode: 'invalid_parameters' } };
+  }
   const merged = mergeNative(current, edit);
   if (!readSessionWorkStatePrimaryGoalV1(merged)) {
     return { metadata, result: { ok: false, errorCode: 'goal_objective_required' } };
@@ -383,10 +387,11 @@ export function settleSessionGoalEditV1<TMetadata extends Record<string, unknown
 
 type CheckedCondition = WorkflowGoalCriterionV1;
 function snapshotGoalCondition(condition: CheckedCondition): SessionGoalConditionAnswerV1['condition'] {
-  const { name } = condition;
+  const { name, caseIds } = condition;
+  const scope = { name, ...(caseIds === undefined ? {} : { caseIds }) };
   return condition.kind === 'qualitative'
-    ? { kind: condition.kind, name, words: condition.words }
-    : { kind: condition.kind, name, unit: condition.unit, comparator: condition.comparator, target: condition.target };
+    ? { kind: condition.kind, ...scope, words: condition.words }
+    : { kind: condition.kind, ...scope, unit: condition.unit, comparator: condition.comparator, target: condition.target };
 }
 
 export function withCheckedCondition(answer: Omit<SessionGoalCheckAnswerV1, 'condition'>, condition: CheckedCondition): SessionGoalCheckAnswerV1 {
@@ -431,11 +436,19 @@ function archiveGoalScope(
   const answers = previous.conditionAnswers ?? [];
   const archived: SessionGoalConditionHistoryEntryV1[] = takeNewGoalConditionAnswers(
     answers, [], previous.conditionHistory ?? [],
-  ).map(answer => ({ ...change, answer }));
+  ).map(answer => {
+    // Older receipts kept the coverage but omitted the case IDs. The old definition still
+    // names those cases when this receipt belongs to exactly that scope.
+    const definition = answer.revision === previous.revision && answer.condition.caseIds === undefined
+      ? previous.conditions?.find(condition => condition.id === answer.conditionId) : undefined;
+    const caseIds = definition?.caseIds;
+    return { ...change, answer: caseIds === undefined ? answer : { ...answer, condition: { ...answer.condition, caseIds } } };
+  });
   if (proposed) {
     const answered = new Set(answers.filter(answer => answer.revision === previous.revision).map(answer => answer.conditionId));
     for (const condition of previous.conditions ?? []) {
-      if (!proposed.has(condition.id) && !answered.has(condition.id)) {
+      const next = proposed.get(condition.id);
+      if (!answered.has(condition.id) && (!next || hasRemovedSessionGoalCasesV1(condition.caseIds, next.caseIds))) {
         archived.push({ ...change, conditionId: condition.id, condition: snapshotGoalCondition(condition) });
       }
     }
