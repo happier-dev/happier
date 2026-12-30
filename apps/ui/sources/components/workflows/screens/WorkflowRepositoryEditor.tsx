@@ -5,7 +5,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1, WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1, WorkflowDocumentParseFailureV1Schema, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
-import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -741,7 +742,18 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
             return null;
         });
         if (checked === null || !mounted.current || !props.lifetime.isCurrent()) return;
-        const definition = toWorkflowRunDefinition(checked);
+        const testDefinition = step?.triggerEventValues?.length
+            ? updateWorkflowBlock(checked, step.fromOccurrencePath.blockId, block => {
+                if (block.kind !== 'code') return block;
+                // Private inline Tests can carry frozen Code inputs as literals.
+                return { ...block, input: block.input.map(reference => {
+                    if (reference.kind !== 'trigger_event') return reference;
+                    const value = readWorkflowTriggerEventValueV1(step.triggerEventValues, reference);
+                    return value === undefined ? reference : { kind: 'literal', value };
+                }) };
+            })
+            : checked;
+        const definition = toWorkflowRunDefinition(testDefinition);
         const selection = { name: draftStore.get().name, description: authored.description ?? '', definition };
         if (step === undefined) startTest.start({ ...selection, source: { kind: 'inline', definition } });
         else startTest.startStep(selection, step);

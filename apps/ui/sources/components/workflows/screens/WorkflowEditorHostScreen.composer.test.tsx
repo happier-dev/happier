@@ -36,7 +36,8 @@ import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/w
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { removeWorkflowBlock, setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { findWorkflowBlock, removeWorkflowBlock, setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
@@ -273,12 +274,18 @@ async function seedSavedDefinition(definitionId: string, definition = savedAgent
     return row;
 }
 
-async function acceptedStorage(detail: WorkflowRunGetResultV1, executionSeed?: WorkflowRunExecutionSeedV1) {
+async function acceptedStorage(
+    detail: WorkflowRunGetResultV1,
+    executionSeed?: WorkflowRunExecutionSeedV1,
+    eventOccurrence?: WorkflowTriggerEventOccurrenceV1,
+) {
     const context = detail.acceptedContext;
     if (!detail.definition || !context || context.machineId === null) throw new Error('Fixture requires accepted content on a Machine');
     const run = detail.run;
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: detail.authoredDefinition ?? detail.definition,
-        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        admission: eventOccurrence === undefined ? { kind: 'user' } : { kind: 'trigger', workDepth: 0, eventOccurrence,
+            admitLeaf: async () => { throw new Error('Unexpected agent admission'); } },
+        effects: { resolveTargetAvailability: async () => true,
             readActionContract: async actionId => {
                 const spec = getActionSpec(ActionIdSchema.parse(actionId));
                 if (!spec.outputSchema) throw new Error('Accepted Action requires its canonical result contract');
@@ -1960,6 +1967,123 @@ describe('editor workflow composer', () => {
                 source: { definition: { blocks: [{ id: 'check', code: 'return String(input);' }] },
                     testStep: { fromOccurrencePath: { blockId: 'check', scope: [] } } },
             });
+        } finally {
+            await screen.unmount();
+            restorePopover();
+        }
+    });
+
+    it.each([
+        { runNumber: '312', nameWithOwner: 'octo/first', checks: { pullRequestNumber: 14, state: 'failed' } },
+        { runNumber: '313', nameWithOwner: 'octo/second', checks: { pullRequestNumber: 29, state: 'passed' } },
+        { runNumber: 'direct', nameWithOwner: undefined, checks: undefined },
+    ] as const)('uses the exact Event for repository Code Test ($runNumber)', async ({ runNumber, nameWithOwner, checks }) => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+        const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const path = '.happier/workflows/check-ci.yaml';
+        const workflow = `repo:${path}`;
+        const digest = 'a'.repeat(64);
+        const event = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' };
+        const references = [['repository', 'nameWithOwner'], ['checks']].map(path => ({ kind: 'trigger_event' as const, event, path }));
+        const definition = createWorkflowDefinitionFixture({
+            inputs: [{ name: 'branch', valueType: 'string', required: false, default: 'main' }],
+            blocks: [{ kind: 'code', id: 'check', code: 'return input;', input: references }],
+        });
+        const runOrigin = new URL(appliedHome.serverUrl).origin;
+        const start = runBoundaries.get(runOrigin);
+        if (!start) throw new Error('Expected the Run start boundary');
+        const read = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => ({ workflow, path, digest, consent: 'trusted',
+                document: { kind: 'happier.workflow', version: 1, title: 'Repository CI', definition }, yaml: 'kind: happier.workflow' }),
+        });
+        runBoundaries.set(runOrigin, { ...read,
+            async handle(url, init) { return await read.handle(url, init) ?? start.handle(url, init); } });
+        const fromOccurrencePath = { blockId: 'check', scope: [] };
+        const context = { startedBy: 'user' as const, source: { kind: 'repo' as const, workflow, digest },
+            inputs: {}, machineId: project.machineId, executionTarget: { kind: 'session' as const },
+            origin: { kind: 'direct' as const }, materializedLeaves: [], frozenChildren: {},
+            workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } },
+        };
+        const recorded = nameWithOwner === undefined ? null : await (async () => {
+            const run = createWorkflowRunSummaryFixture({ id: `8fab3a81-5e64-4000-8000-000000000${runNumber}`,
+                state: 'failed', workflowCustodyState: 'settled', machineId: project.machineId, origin: { kind: 'direct' } });
+            const storage = await acceptedStorage({ run, definition, authoredDefinition: definition, callerAccess: { canEdit: true },
+                checkpoint: null, acceptedContext: context }, undefined, { event, payload: { repository: { nameWithOwner }, checks } });
+            return { run, storage, debugRun: { runId: run.id, sourceAttemptId: `original-check-${runNumber}`, fromOccurrencePath } };
+        })();
+        home.answer(appliedHome.serverId, storageRoute, { select: raw => {
+            const input = raw as { operation: string; runId?: string };
+            if (input.operation === 'list') return { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+            if (recorded === null || input.runId !== recorded.run.id) return { status: 404, body: { error: 'run_not_found' } };
+            if (input.operation === 'get') return { body: recorded.storage };
+            if (input.operation === 'run-key.census') return { body: recorded.storage.keyCensus };
+            if (input.operation === 'invocations.list') return { body: { invocations: [], parentRevision: 1, keyCensus: recorded.storage.keyCensus } };
+            throw new Error(`Unexpected repository Test storage request: ${input.operation}`);
+        } });
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
+        const restorePopover = withPopoverWebGlobals();
+        const seedId = storeRepositoryWorkflowTargetSeed({ workflow, project, ...(recorded === null ? {} : { debugRun: recorded.debugRun }) }, lifetime);
+        const screen = await renderScreen(<AppPaneProvider><WorkflowRepositoryEditorRoute seedId={seedId} lifetime={lifetime} /></AppPaneProvider>, {
+            createNodeMock: () => ({
+                addEventListener() {}, removeEventListener() {},
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40),
+            }),
+        });
+        try {
+            if (recorded === null) {
+                const options = 'workflow-repository-editor-code-check-options';
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(options)).not.toBeNull());
+                await screen.pressByTestIdAsync(options);
+            } else {
+                await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowStepIoOverlay)[0]?.props.runDetail).toMatchObject({
+                    run: { id: recorded.run.id }, triggerEventValues: [
+                        { event, path: ['repository', 'nameWithOwner'], value: nameWithOwner },
+                        { event, path: ['checks'], value: checks },
+                    ],
+                }));
+            }
+            const openTest = async () => {
+                await screen.pressByTestIdAsync('workflow-repository-editor-step-io-test-step');
+                await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+                return screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
+            };
+            const submit = async (count: number) => {
+                await screen.pressByTestIdAsync('workflow-run-inputs-run');
+                await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(count));
+                const request = startRequests()[count - 1]!;
+                expect(request.inputs).toEqual({ branch: 'reviewed-branch' });
+                expect(request.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath } });
+                if (request.source.kind !== 'inline') throw new Error('Expected a private inline Test');
+                const test = await materializeWorkflowAcceptedSnapshotV1({ definition: request.source.definition,
+                    context: { ...context, source: { kind: 'inline' }, inputs: request.inputs ?? {}, authorization: { principal: { kind: 'host' } } },
+                    effects: { resolveTargetAvailability: async () => true }, admission: { kind: 'user' } });
+                if (!test.ok) throw new Error(JSON.stringify(test.error));
+                const admittedCode = findWorkflowBlock(test.snapshot.definition, 'check');
+                if (admittedCode?.kind !== 'code') throw new Error('Expected the admitted Code step');
+                expect(admittedCode.input.map(reference => {
+                    if (reference.kind === 'literal') return reference.value;
+                    if (reference.kind === 'trigger_event') return readWorkflowTriggerEventValueV1(test.snapshot.triggerEventValues, reference);
+                    throw new Error('Expected a recorded event operand');
+                })).toEqual([nameWithOwner, checks]);
+            };
+            const input = await openTest();
+            await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'reviewed-branch'));
+            await submit(1);
+            if (runNumber === '313') {
+                await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
+                expect((await openTest()).props.value).toBe('reviewed-branch');
+                await submit(2);
+            }
         } finally {
             await screen.unmount();
             restorePopover();
