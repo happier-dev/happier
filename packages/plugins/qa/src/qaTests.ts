@@ -170,6 +170,12 @@ export function qaTestHref(open: QaOpen, serverId: string | undefined): string {
     return `/workflows/new?${home && `${home}&`}projectSourceId=${encodeURIComponent(open.workspaceId)}&workflow=${encodeURIComponent(open.workflow)}`;
 }
 
+/** The page that writes a new suite, into that Project or into the person's own Workflows. */
+export function qaNewSuiteHref(workspaceId: string | undefined, serverId: string | undefined): string {
+    const home = serverId === undefined ? '' : `&serverId=${encodeURIComponent(serverId)}`;
+    return `/workflows/new?purpose=suite${home}${workspaceId === undefined ? '' : `&projectSourceId=${encodeURIComponent(workspaceId)}`}`;
+}
+
 /** The page of a Run, at its first failed step. The person's own Automation keeps its Runs on a page of its own. */
 export function qaRunHref({ runId, failedStepInvocationId, origin, ownerAccountId }: QaVerdictRun,
     viewer: Readonly<{ serverId: string; accountId?: string | null }> | undefined): string {

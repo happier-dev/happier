@@ -2,6 +2,7 @@
   "plugins.qa.about": "アプリのすべてのテストと、対応が必要なものを1つの一覧に。",
   "plugins.qa.action.lastResult": "最新の結果を開く",
   "plugins.qa.action.new": "新しいテスト",
+  "plugins.qa.action.newSuite": "新しいスイート",
   "plugins.qa.action.retry": "再試行",
   "plugins.qa.age.days": "{count}日",
   "plugins.qa.age.hours": "{count}時間",

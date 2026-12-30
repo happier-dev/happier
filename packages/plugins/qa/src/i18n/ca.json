@@ -2,6 +2,7 @@
   "plugins.qa.about": "Totes les proves de la teva app en una llista, i les que et necessiten.",
   "plugins.qa.action.lastResult": "Obre l’últim resultat",
   "plugins.qa.action.new": "Prova nova",
+  "plugins.qa.action.newSuite": "Suite nova",
   "plugins.qa.action.retry": "Torna-ho a provar",
   "plugins.qa.age.days": "{count} d",
   "plugins.qa.age.hours": "{count} h",

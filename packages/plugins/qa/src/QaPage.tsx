@@ -3,7 +3,7 @@ import { defineUiSurface, usePluginHostApi, usePluginSurfaceActivity, useSurface
 
 import { EMPTY_QA_OVERVIEW, readQaOverview, type QaOverview } from './overview.js';
 import { QaOverviewPage } from './QaOverviewPage.js';
-import { qaRunHref, qaTestHref } from './qaTests.js';
+import { qaNewSuiteHref, qaRunHref, qaTestHref } from './qaTests.js';
 
 /** The agent's instruction. The person's own sentence follows it and stays theirs to change before they send it. */
 const TRY_PROMPT = 'Try this in the running app once and tell me what you saw. When it works, save the steps as a Workflow with the purpose test in this repository, so it can run again without you.\n\nThis should always work: ';
@@ -41,6 +41,7 @@ function QaPage() {
         overview={overview}
         openFailed={openFailed}
         onOpenTest={target => void open(qaTestHref(target, serverId))}
+        onNewSuite={project => void open(qaNewSuiteHref(project?.workspaceId, serverId))}
         onOpenRun={run => void open(qaRunHref(run, account))}
         onRetry={() => setReading(count => count + 1)}
         onTry={async (sentence, project) => {

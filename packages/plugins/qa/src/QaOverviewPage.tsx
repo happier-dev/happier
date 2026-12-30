@@ -2,10 +2,10 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactEl
 import { useWindowDimensions, View } from 'react-native';
 import {
     Action, applyCollectionConditionEdit, Badge, Button, Card, CheckStatusGlyph, Collection, CollectionToolbar, conditionModelFromFilter,
-    ContentInset, HAPPIER_PAGE_METRICS, HappierListOverflowFooter, Icon, Item, ItemGroup, leadHappierListRows, PageHeader, Row, Select, Stack, SurfaceState, TaskStatusGlyph, Text, TextField,
+    ContentInset, HAPPIER_PAGE_METRICS, HappierListOverflowFooter, Icon, Item, ItemGroup, leadHappierListRows, Menu, PageHeader, Row, Select, Stack, SurfaceState, TaskStatusGlyph, Text, TextField,
     useCollectionConditionEditorLabels, useHappierCollection, usePluginTheme, usePluginTranslation, useSurfaceContext,
     type CheckStatusKind, type CollectionAnatomy, type CollectionConditionValueCountRequest, type CollectionFilter,
-    type CollectionRowActions,
+    type CollectionRowActions, type MenuItem,
 } from '@happier-dev/plugin-ui';
 import { isPluginUiAccessDeniedCode, projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/actionSettlement';
 
@@ -22,12 +22,18 @@ export type QaOverviewPageProps = Readonly<{
     openFailed: boolean;
     onOpenTest: (open: QaOpen) => void;
     onOpenRun: (run: QaVerdictRun) => void;
+    /** Writes a new suite in that Project, or in the person's own Workflows. */
+    onNewSuite: (project: QaProject | undefined) => void;
     onRetry: () => void;
     /** Opens a new Session with the person's sentence, in that Project's folder. */
     onTry: (sentence: string, project: QaProject | undefined) => Promise<void>;
 }>;
 
 type Grouping = 'project' | 'needsYou';
+
+/** Menu rows beside the Projects, whose keys never look like these. */
+const NEW_TEST = 'qa:new-test';
+const SAVED_PLACE = 'qa:saved';
 
 const GLYPH: Readonly<Record<Exclude<QaStatus, 'not_set_up' | 'flaky'>, CheckStatusKind>> = {
     waiting: 'waiting', failed: 'failed', running: 'running', stopped: 'cancelled', passed: 'passed', skipped: 'skipped', not_run: 'unknown',
@@ -199,6 +205,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const [filter, setFilter] = useState<QaFilter>({});
     const [grouping, setGrouping] = useState<Grouping>('project');
     const [adding, setAdding] = useState(false);
+    const [choosingSuite, setChoosingSuite] = useState(false);
     const [valuePicker, setValuePicker] = useState<CollectionConditionValueCountRequest | null>(null);
 
     const tests = useMemo(() => listQaTests(overview), [overview]);
@@ -342,6 +349,16 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const composer = empty || adding
         ? <TrySomething projects={projects ?? []} onTry={props.onTry} {...(empty ? {} : { onCancel: () => setAdding(false) })} /> : null;
 
+    const newTest = t('plugins.qa.action.new', 'New test');
+    const newSuite = t('plugins.qa.action.newSuite', 'New suite');
+    // A suite lives in one place, so the person says which. Its file can only be written where a computer answers.
+    const suitePlaces: readonly MenuItem[] = [
+        ...(projects ?? []).filter(project => project.target !== undefined && !project.offline)
+            .map(({ key, label }) => ({ id: key, label, icon: 'folder' as const })),
+        { id: SAVED_PLACE, label: savedLabel(t), icon: 'workflow' },
+    ];
+    const startSuite = (id: string) => props.onNewSuite(projects?.find(project => project.key === id));
+
     return (
         <RowActionsContext.Provider value={rowActions}>
             <Collection
@@ -371,8 +388,11 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                             count={[...testCount(t, tests), ...(withTests === 0 ? [] : [withTests === 1
                                 ? t('plugins.qa.count.project', '1 project') : t('plugins.qa.count.projects', '{count} projects', { count: withTests })])]}
                             countPending={loading}
-                            {...(composer || loading || phone ? {} : { actions: <Button icon={<Icon name="add" size="small" />} title={t('plugins.qa.action.new', 'New test')}
-                                onPress={() => setAdding(true)} testID="qa.new" /> })}
+                            {...(composer || loading || phone ? {} : { actions: <Row gap="small" align="center">
+                                <Menu open={choosingSuite} onOpenChange={setChoosingSuite} trigger={newSuite} triggerAccessibilityLabel={newSuite}
+                                    triggerAppearance="control" triggerSize="normal" items={suitePlaces} onSelect={startSuite} testID="qa.newSuite" />
+                                <Button icon={<Icon name="add" size="small" />} title={newTest} onPress={() => setAdding(true)} testID="qa.new" />
+                            </Row> })}
                         />
                         {props.openFailed ? <ContentInset><SurfaceState kind="error" size="line" accessibilitySemantics="alert"
                             title={t('plugins.qa.failed.open', 'That page didn’t open. Try it again.')} testID="qa.openFailed" /></ContentInset> : null}
@@ -383,7 +403,11 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                             <CollectionToolbar slots={slots} sectionSwitch={<Row gap="small" align="center" style={{ flexGrow: 1 }}>
                                 {slots.title}{loading ? null : <Text variant="heading" tone="secondary" value={String(shown)} />}
                             </Row>}
-                            {...(phone && !adding && !loading ? { primary: { label: t('plugins.qa.action.new', 'New test'), onPress: () => setAdding(true), testID: 'qa.new' } } : {})}
+                            {...(phone && !adding && !loading ? { primary: { label: newTest, testID: 'qa.new', menu: {
+                                items: [{ id: NEW_TEST, label: newTest, icon: 'add' }],
+                                groups: [{ id: 'suite', accessibilityLabel: newSuite, showLabel: true, items: suitePlaces }],
+                                onSelect: id => id === NEW_TEST ? setAdding(true) : startSuite(id),
+                            } } } : {})}
                             {...(flat ? {} : { views: { label: t('plugins.qa.group.label', 'Group'), value: grouping, options: groupingOptions, onChange: chooseGrouping } })}
                             refine={{ label: conditions.labels.title, activeCount: conditions.model.rows.length, conditions }} />
                         </ContentInset></Stack>}

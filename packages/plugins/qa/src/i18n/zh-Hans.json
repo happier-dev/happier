@@ -2,6 +2,7 @@
   "plugins.qa.about": "在一个列表中查看应用的所有测试，以及需要你处理的测试。",
   "plugins.qa.action.lastResult": "打开上次结果",
   "plugins.qa.action.new": "新建测试",
+  "plugins.qa.action.newSuite": "新建套件",
   "plugins.qa.action.retry": "重试",
   "plugins.qa.age.days": "{count}天",
   "plugins.qa.age.hours": "{count}小时",

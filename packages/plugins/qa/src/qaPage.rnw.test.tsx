@@ -15,7 +15,11 @@ import { renderSurface } from './QaPage.js';
 
 type ActionOptions = Parameters<UiHost['executeAction']>[2];
 const mounted: PluginUiTestkit[] = [];
-afterEach(async () => { for (const page of mounted.splice(0)) await page.dispose(); });
+afterEach(async () => {
+    for (const page of mounted.splice(0)) await page.dispose();
+    vi.restoreAllMocks();
+    window.dispatchEvent(new Event('resize'));
+});
 
 async function mount(fixture: QaHostFixture, handlers: PluginUiTestkitHostHandlers = {}, translations?: Readonly<Record<string, string>>) {
     const opened: string[] = [];
@@ -47,6 +51,11 @@ async function press(id: string) {
     const element = byId(id);
     if (!element) throw new Error(`Missing ${id}`);
     await act(async () => element.click());
+}
+async function choose(label: string) {
+    const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(option => option.textContent?.includes(label));
+    if (!row) throw new Error(`Missing choice ${label}`);
+    await act(async () => row.click());
 }
 async function type(label: string, value: string) {
     const field = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('textarea,input')]
@@ -176,6 +185,7 @@ describe('QA overview page', () => {
         await mount(LEDGER_AND_STORE, { openNewSession } as never);
         await vi.waitFor(() => expect(text()).toContain('add-to-cart'));
         await press('qa.new');
+        await choose('New test');
         await type('What should always work?', 'Paying twice is refused');
         await press('qa.try.project');
         const storefront = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(option => option.textContent?.includes('storefront'));
@@ -185,6 +195,21 @@ describe('QA overview page', () => {
         expect((openNewSession.mock.calls as unknown[][])[0]![0]).toMatchObject({ request: {
             placement: { kind: 'exactTarget', serverId: 'home', machineId: 'machine', directory: '/work/storefront' },
         } });
+    });
+
+    it.each([['phone', 390, 'qa.new'], ['wide window', 1440, 'qa.newSuite']] as const)('writes a new suite in the place the person chooses (%s)', async (_name, width, trigger) => {
+        vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(width);
+        window.dispatchEvent(new Event('resize'));
+        const { opened } = await mount(LEDGER_AND_STORE);
+        await vi.waitFor(() => expect(text()).toContain('add-to-cart'));
+        for (const place of ['storefront', 'Your Workflows']) {
+            await press(trigger);
+            await choose(place);
+        }
+        expect(opened).toEqual([
+            '/workflows/new?purpose=suite&serverId=home&projectSourceId=ref-storefront',
+            '/workflows/new?purpose=suite&serverId=home',
+        ]);
     });
 
     it('speaks the language of the App', async () => {

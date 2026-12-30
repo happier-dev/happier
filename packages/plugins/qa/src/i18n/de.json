@@ -2,6 +2,7 @@
   "plugins.qa.about": "Alle Tests deiner App in einer Liste, und die, die dich brauchen.",
   "plugins.qa.action.lastResult": "Letztes Ergebnis öffnen",
   "plugins.qa.action.new": "Neuer Test",
+  "plugins.qa.action.newSuite": "Neue Suite",
   "plugins.qa.action.retry": "Erneut versuchen",
   "plugins.qa.age.days": "{count} T",
   "plugins.qa.age.hours": "{count} Std.",
