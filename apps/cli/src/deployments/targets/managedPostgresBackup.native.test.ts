@@ -164,8 +164,8 @@ Archive "" One";`);
                 expect(sql('SELECT id FROM public.orders')).toBe('9');
             } finally {
                 redaction.close();
-                for (const helperId of helperIds) spawnSync(docker!, ['container', 'rm', '-f', helperId], { stdio: 'ignore' });
-                spawnSync(docker!, ['container', 'rm', '-f', id], { stdio: 'ignore' });
+                for (const helperId of helperIds) spawnSync(docker!, ['container', 'rm', '-f', '-v', helperId], { stdio: 'ignore' });
+                spawnSync(docker!, ['container', 'rm', '-f', '-v', id], { stdio: 'ignore' });
                 await runtime.settleNative();
             }
         });
@@ -278,7 +278,7 @@ it.skipIf(!liveClientRequested)('retains the official PostgreSQL helper, keeps i
         } finally {
             try {
                 // Retire only the exact disposable helpers created by this test if an assertion fails.
-                for (const id of containerIds) spawnSync(docker, ['container', 'rm', '-f', id], { stdio: 'ignore' });
+                for (const id of containerIds) spawnSync(docker, ['container', 'rm', '-f', '-v', id], { stdio: 'ignore' });
                 await runtime.settleNative();
             } finally {
                 redaction.close();
