@@ -15,7 +15,7 @@ import {
 } from '../presentationHost/context.js';
 import { HappierPageHeader, HappierPageHeadingBindingContext } from '../presentation/layout/PageHeader.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
-import { Button, IconButton } from './Button.js';
+import { Button, IconButton, PluginUiPhoneSheetActionContext } from './Button.js';
 import { Divider } from './Foundation.js';
 import { Icon } from './Icon.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -509,7 +509,12 @@ export function DetailsPaneFooter(props: Readonly<{ children: ReactNode; testID?
   // The pause a group edge makes: the page's existing measure for a seam inside its column.
   const gap = HAPPIER_PAGE_METRICS.groupSeparatorGapPx;
   const paddingBottom = Math.max(safeArea.bottom, gap);
-  const content = <HappierColumnEdgeContext.Provider value={0}>{props.children}</HappierColumnEdgeContext.Provider>;
+  // An item that is the page has its actions under the thumb: they share the height a phone's sheets give theirs. A
+  // foot drawn beside a list keeps the size its buttons ask for.
+  const isPage = useContext(PushedDetailLeadContextInternal) !== null;
+  const content = <HappierColumnEdgeContext.Provider value={0}>
+    <PluginUiPhoneSheetActionContext.Provider value={isPage}>{props.children}</PluginUiPhoneSheetActionContext.Provider>
+  </HappierColumnEdgeContext.Provider>;
   // The host's pinned bar owns the phone's bottom, so the shell's bar folds instead of stacking under this one.
   const hostBar = host?.renderPagePinnedBar?.({
     ...(props.testID === undefined ? {} : { testID: props.testID }),

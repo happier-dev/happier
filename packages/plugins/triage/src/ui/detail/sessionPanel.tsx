@@ -23,7 +23,7 @@ import type { TriageEntryRefV1, TriageLinkedSessionProjectionV1 } from '@happier
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 import { TriageLinkedSessionsContinuation } from './linkedSessions.js';
 import { readTriageSessionTitle } from './sessionTitle.js';
-import { TRIAGE_DETAIL_PAGE_KIND_V1, useTriageDetailAvailableTabs, type TriageDetailTabSelectionV1 } from './body.js';
+import { TRIAGE_DETAIL_PAGE_KIND_V1, useTriageDetailAvailableTabs, useTriageDetailPageLead, type TriageDetailTabSelectionV1 } from './body.js';
 import { useTriageUnlinkLinkedEntry } from '../../sessions/cockpit/useUnlinkLinkedEntry.js';
 import { TRIAGE_ENTRY_SESSION_COMPANION_V1 } from '../../composer/openEntryDetails.js';
 import type { TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
@@ -189,9 +189,12 @@ export function TriageDetailWholeBody(props: Readonly<{
     { value: 'details', title: text('plugins.triage.surface.detail.tab.overview', 'Overview') },
     ...(props.sessions.length === 0 ? [] : [{ value: 'session', title: text('plugins.triage.surface.detail.tab.session', 'Session') }]),
   ], props.tabSelection?.onAvailableTabsChange);
+  const pageLead = useTriageDetailPageLead();
   return (
     <Tabs
       presentation="page"
+      // A pushed Task's title and facts lead the story that scrolls, as every pushed detail's do.
+      {...(pageLead === null ? {} : { lead: pageLead })}
       pageKind={TRIAGE_DETAIL_PAGE_KIND_V1}
       companionInput={props.companionInput}
       phonePresented={props.pushed}

@@ -28,6 +28,7 @@ import {
   Stack,
   Status,
   SurfaceState,
+  Tabs,
   TargetedSurface,
   Text,
   useSessionStates,
@@ -1784,6 +1785,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? <>{notes}{subjectRuns}</> : (
       <ScrollArea clipContentOverflow style={DETAIL_TASK_SCROLL_STYLE_V1} contentContainerStyle={footed ? DETAIL_TASK_SCROLL_FOOTED_CONTENT_STYLE_V1 : DETAIL_TASK_SCROLL_CONTENT_STYLE_V1}
         testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
+      <Stack gap={job.model === null ? 'xlarge' : 'medium'}>
+      {props.pushed === true ? <Tabs.Lead /> : null}
       <TriageTaskStory
         task={task}
         notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}</Stack>}
@@ -1832,6 +1835,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         )}
       />
       {subjectRuns}
+      </Stack>
       </ScrollArea>
     );
     const reading = readTriageDetailReadingLineV1(text, header.kindLabel, header.sourceLabel, context.locale);
@@ -2044,8 +2048,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         {sourceActions}
       </Stack>
     ) : null;
-  // Pushed with tabs, the title and facts ride at the top of the story that scrolls; elsewhere they keep their band.
-  const headerInStory = props.pushed === true && composition.kind === 'tabs' && entryMount !== null && openTask === null;
+  // Pushed, the title and facts ride at the top of the story that scrolls: a tabbed detail's and a Task's. A source that
+  // keeps its whole detail scrolls itself, so there, and beside the list, they keep their band.
+  const headerInStory = props.pushed === true && (composition.kind === 'tabs' || isTask) && entryMount !== null && openTask === null;
   // On a phone an open task has the page: the title and facts scroll away with it instead of squeezing it.
   const headerInTask = props.pushed === true && openTask !== null;
   // While the Publish step is open its bar holds the page's actions.
@@ -2083,7 +2088,13 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {sessionFocus || actionRegionShown ? null : sourceActions}
     </>
   );
-  const headerLead = <Stack gap="small"><TriageJobPath path={job.path} job={job.model !== null} /><TriageDetailPageTitle />{headerContents}</Stack>;
+  const headerLead = (
+    <Stack gap="medium">
+      <TriageJobPath path={job.path} job={job.model !== null} />
+      <TriageDetailPageTitle />
+      <Stack gap="small">{headerContents}</Stack>
+    </Stack>
+  );
   return props.lastKnown === true ? (
     <Stack gap="small">
       <TriageDetailHeaderView headerHosted={props.headerHosted} header={header} pin={props.pin}

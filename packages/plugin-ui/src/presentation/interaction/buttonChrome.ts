@@ -43,7 +43,8 @@ export type HappierButtonChromeVariant = 'primary' | 'secondary' | 'plain' | 'de
  * at the lab's small control (`.btn.sm`). Neither is sized by a touch target, on any
  * platform: under a finger the shared pressable reaches the target with its hit area, past the drawn
  * button (DESIGN.md → touch targets are hit areas, not drawn sizes). `sheet` is the one exception: the actions at the
- * foot of a phone's bottom sheet, drawn as tall as a finger, as the App's own sheets draw them.
+ * foot of a phone's bottom sheet or of an item that is the page, drawn as tall as a finger, as the App's own sheets draw
+ * them.
  */
 export type HappierButtonChromeSize = 'normal' | 'small' | 'sheet';
 

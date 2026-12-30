@@ -45,7 +45,10 @@ export const PluginUiQuietStateActionContext = createContext(false);
  * owner around its action slot, never a public prop.
  */
 export const PluginUiStateActionSizeContext = createContext<ButtonSize | null>(null);
-/** The actions at the foot of a phone's bottom sheet share its one height, whatever size they ask for. Set by the footer. */
+/**
+ * The actions at the foot of a phone's bottom sheet, or of an item that is the page, share one height, whatever size they
+ * ask for. Set by the footer.
+ */
 export const PluginUiPhoneSheetActionContext = createContext(false);
 import {
   type PluginUiFocusTarget,
@@ -169,9 +172,8 @@ export function Button({
   const focusBinding = usePluginUiFocusTargetBindingInternal(focusTarget);
   const quietState = useContext(PluginUiQuietStateActionContext);
   const stateActionSize = useContext(PluginUiStateActionSizeContext);
-  const phoneSheetAction = useContext(PluginUiPhoneSheetActionContext);
   const awaitedColor = usePluginTheme().colors.secondaryText;
-  const face = useButtonFace(quietState && variant === 'primary' ? 'secondary' : variant, phoneSheetAction ? 'sheet' : stateActionSize ?? size, disabled === true, joinedEdge);
+  const face = useButtonFace(quietState && variant === 'primary' ? 'secondary' : variant, stateActionSize ?? size, disabled === true, joinedEdge);
 
   return (
     <HappierPressable
@@ -237,7 +239,8 @@ const BUSY_SPINNER_OVERLAY_STYLE = Object.freeze({
  * (a `Popover` with `triggerAppearance="primary"`), so a primary that opens a choice is the same
  * button as one that acts — one face, never a second button style.
  */
-export function useButtonFace(variant: ButtonVariant, size: HappierButtonChromeSize, disabled: boolean, joinedEdge?: 'start' | 'end') {
+export function useButtonFace(variant: ButtonVariant, requestedSize: ButtonSize, disabled: boolean, joinedEdge?: 'start' | 'end') {
+  const size: HappierButtonChromeSize = useContext(PluginUiPhoneSheetActionContext) ? 'sheet' : requestedSize;
   const bindSurface = useThemeSurfaceBinder();
   const theme = usePluginTheme();
   const material = useHappierButtonMaterial(theme);

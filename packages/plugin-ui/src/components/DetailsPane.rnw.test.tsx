@@ -12,6 +12,8 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { DetailPage, DetailsPane, DetailsPaneFooter, PushedDetailHeader, useDetailPageLead } from './DetailsPane.js';
+import { Button } from './Button.js';
+import { Menu, Popover } from './Overlay.js';
 import { PluginUiProviderInternal, usePluginTheme, usePluginTranslation, useSurfaceContext } from './PluginUiProvider.js';
 import { ReviewPublicationSheet } from './ReviewPublicationSheet.js';
 import { Text } from './Text.js';
@@ -407,6 +409,37 @@ describe('DetailPage (an item that is its own page)', () => {
     act(() => { back!.click(); });
     expect(onBack).toHaveBeenCalledTimes(1);
     view.unmount();
+  });
+
+  it('gives the actions at its foot the height of a phone sheet, a menu trigger too, and leaves a foot beside a list alone', async () => {
+    const foot = <DetailsPaneFooter testID="foot">
+      <Button title="Start 8 Tasks" size="small" onPress={() => undefined} />
+      <Menu open={false} onOpenChange={() => undefined} trigger="Start options" triggerAppearance="primary" triggerSize="small" items={[]} onSelect={() => undefined} />
+    </DetailsPaneFooter>;
+    const heights = (view: ReturnType<typeof mountWithPane>) => [...view.container.querySelectorAll<HTMLElement>('[data-testid="foot"] [role="button"], [data-testid="foot"] button')]
+      .map((button) => getComputedStyle(button).minHeight);
+    const view = mountWithPane(<DetailPage title="Build" onBack={() => undefined} pushedBelowWidthPx={720} testID="entry-page">{() => foot}</DetailPage>, null);
+    await flush();
+    measure(view, 390);
+    expect(heights(view)).toEqual(['44px', '44px']);
+    view.unmount();
+    // What opens from the foot is a surface of its own, where a small button stays small.
+    const opened = mountWithPane(<DetailPage title="Build" onBack={() => undefined} pushedBelowWidthPx={720} testID="entry-page">{() => <DetailsPaneFooter testID="foot">
+      <Popover open onOpenChange={() => undefined} trigger="Start options" triggerAppearance="primary" triggerSize="small">
+        <Button title="Inside" size="small" onPress={() => undefined} />
+      </Popover>
+    </DetailsPaneFooter>}</DetailPage>, null, { host: { renderPopover: input => <>{input.content({ requestClose: () => undefined, maxHeight: 300 })}</> } });
+    await flush();
+    measure(opened, 390);
+    const heightOf = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="button"], button')]
+      .filter((button) => button.textContent === name).map((button) => getComputedStyle(button).minHeight);
+    expect(heightOf('Start options')).toEqual(['44px']);
+    expect(heightOf('Inside')).toEqual(['28px']);
+    opened.unmount();
+    const beside = mountWithPane(foot, null);
+    await flush();
+    expect(heights(beside)).toEqual(['28px', '28px']);
+    beside.unmount();
   });
 
   it('hands its way back to a navigation band that shows the title, as a Collection\'s pushed detail does', async () => {

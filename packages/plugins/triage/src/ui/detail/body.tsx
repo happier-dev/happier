@@ -51,6 +51,11 @@ export function TriageDetailPageLeadProvider(props: Readonly<{ lead: React.React
   return <TriageDetailPageLeadContext.Provider value={props.lead}>{props.children}</TriageDetailPageLeadContext.Provider>;
 }
 
+/** The lead for a detail's own page Tabs; `null` where the title and facts keep their band. */
+export function useTriageDetailPageLead(): React.ReactNode {
+  return React.useContext(TriageDetailPageLeadContext);
+}
+
 export type TriageDetailTabSelectionV1 = Readonly<{
   value: string;
   onChange(tab: string): void;
@@ -277,7 +282,7 @@ export function TriageDetailTabbedBody(props: Readonly<{
 
   const selectedTab = tabs.find((tab) => tab.frameId === selected);
   const slot = selected === 'session' ? 'session' : props.entry === null ? 'entry' : selectedTab?.from ?? 'unavailable';
-  const pageLead = React.useContext(TriageDetailPageLeadContext);
+  const pageLead = useTriageDetailPageLead();
 
   return (
     <Stack style={FILL_STYLE}>

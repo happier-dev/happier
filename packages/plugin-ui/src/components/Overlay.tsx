@@ -45,7 +45,7 @@ import { HappierTextField } from '../presentation/form/Fields.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../environment/context.js';
 import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
-import { useButtonFace, usePluginIconButtonColors } from './Button.js';
+import { PluginUiPhoneSheetActionContext, useButtonFace, usePluginIconButtonColors } from './Button.js';
 import { ComposerStatusBadge, type ComposerStatusBadgeProps } from './ComposerStatusBadge.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { TaskStatusGlyph, type TaskStatusCategory } from './TaskStatusGlyph.js';
@@ -350,7 +350,7 @@ function PopoverPresentation({
     // The host's phone sheet is the surface: it titles, scrolls and pins the footer itself.
     if (controls.presentation === 'sheet') {
       return (
-        <OverlayFieldTriggerContext.Provider value={null}>
+        <OverlayFieldTriggerContext.Provider value={null}><PluginUiPhoneSheetActionContext.Provider value={false}>
           <HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL.Provider value={null}>
             <HappierFloatingSurfaceContext.Provider value>
               <PopoverTriggerShortcutContext.Provider value={null}>
@@ -358,11 +358,11 @@ function PopoverPresentation({
               </PopoverTriggerShortcutContext.Provider>
             </HappierFloatingSurfaceContext.Provider>
           </HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL.Provider>
-        </OverlayFieldTriggerContext.Provider>
+        </PluginUiPhoneSheetActionContext.Provider></OverlayFieldTriggerContext.Provider>
       );
     }
     const contentBody = (
-      <OverlayFieldTriggerContext.Provider value={null}>
+      <OverlayFieldTriggerContext.Provider value={null}><PluginUiPhoneSheetActionContext.Provider value={false}>
         {/* Anchored (a wide viewport, or a host without a sheet): the sheet's footer is pinned at the surface's end
             under the scrolling content, as the phone sheet pins it (D11, Plugin platform ruling 11-26). */}
         <PopoverTriggerShortcutContext.Provider value={null}>
@@ -371,7 +371,7 @@ function PopoverPresentation({
             {renderedChildren}
           </FloatingScrollSurface>
         </PopoverTriggerShortcutContext.Provider>
-      </OverlayFieldTriggerContext.Provider>
+      </PluginUiPhoneSheetActionContext.Provider></OverlayFieldTriggerContext.Provider>
     );
     return isMenuPresentation
       ? contentBody

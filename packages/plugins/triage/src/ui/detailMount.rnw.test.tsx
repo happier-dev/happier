@@ -126,6 +126,7 @@ import {
     parseTriageRouteSubPathV1,
 } from './navigation/location.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1, TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1 } from './shell/root.js';
+import { TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1 } from './detail/region.js';
 import { TRIAGE_TASK_PROPERTIES_TEST_ID_V1, TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1 } from './detail/taskFields.js';
 import { TRIAGE_TASK_STORY_TEST_ID_V1 } from './detail/taskStory.js';
 import { readTriageListWindowSnapshot, refreshTriageListWindow } from './window/mountedWindow.js';
@@ -5567,6 +5568,25 @@ it('credits the saved result after the successor settles a turn', async () => {
             const result = document.querySelector('[data-testid="triage-task-review"]');
             expect(result?.textContent).toContain('Codex brought it back.');
         });
+    } finally { await graph.kit.dispose(); }
+});
+
+it('lets a Task’s title and facts scroll away with its story where the Task is the page, and stands them above it beside the list', async () => {
+    const graph = await graphFixture();
+    try {
+        const page = await openGraphPage(graph, 'old');
+        await expect(page.findByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        const scroller = () => document.querySelector(`[data-testid="${TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}"]`);
+        const properties = () => document.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`);
+        const titles = () => [...document.querySelectorAll('[role="heading"]')].filter(node => node.textContent === 'Existing task');
+        await vi.waitFor(() => expect(scroller()).not.toBeNull());
+        expect(titles().map(node => scroller()!.contains(node))).toEqual([true]);
+        expect(scroller()!.contains(properties())).toBe(true);
+
+        await measureFillRegion(1440);
+        expect(properties()).not.toBeNull();
+        expect(scroller()!.contains(properties())).toBe(false);
+        expect(titles().some(node => scroller()!.contains(node))).toBe(false);
     } finally { await graph.kit.dispose(); }
 });
 
