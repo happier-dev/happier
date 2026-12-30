@@ -37,8 +37,13 @@ export function savedInsightsPath(teamRouteId: PosthogTeamRouteId, insightId?: n
     return insightId === undefined ? collection : `${collection}${String(insightId)}/`;
 }
 
+export function posthogReleasesPath(teamRouteId: PosthogTeamRouteId, kind: 'flags' | 'experiments'): string {
+    const collection = kind === 'flags' ? 'feature_flags' : 'experiments';
+    return `/api/projects/${teamRouteId}/${collection}/`;
+}
+
 export function posthogToggleFlagPath(teamRouteId: PosthogTeamRouteId, flagId: number, enabled: boolean): string {
-    return `/api/projects/${teamRouteId}/feature_flags/${flagId}/${enabled ? 'enable' : 'disable'}/`;
+    return `${posthogReleasesPath(teamRouteId, 'flags')}${flagId}/${enabled ? 'enable' : 'disable'}/`;
 }
 
 /** POST — the one scan plane. Body carries every narrowing input explicitly. */

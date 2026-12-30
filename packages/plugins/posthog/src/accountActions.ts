@@ -9,8 +9,9 @@ import { PosthogCodeVariablesInputV1Schema, PosthogCodeVariablesResultV1Schema }
 import { getPosthogSourceEntry, readPosthogNativeOverview, listPosthogInstances, readPosthogActivity, readPosthogConfigurationDirectory, readPosthogScopeUnits, readPosthogCodeVariablesForIssue, readPosthogSampledEvents, scanPosthogSource, resolvePosthogIssue, suppressPosthogIssue, unsuppressPosthogIssue, assignPosthogIssue } from './source/operations.js';
 import { PosthogIssueAssignInputV1Schema, PosthogIssueWriteInputV1Schema } from './source/writeContracts.js';
 import { listPosthogSavedInsights, readPosthogSavedInsight } from './source/savedInsights.js';
-import { setPosthogConnectedFlagEnabled } from './source/connectedReleases.js';
+import { listPosthogConnectedReleases, setPosthogConnectedFlagEnabled } from './source/connectedReleases.js';
 import {
+    ListConnectedReleasesInputSchema, ListConnectedReleasesResultSchema,
     SetConnectedFlagEnabledInputSchema, SetConnectedFlagEnabledResultSchema,
 } from './source/connectedReleasesContract.js';
 import {
@@ -25,6 +26,20 @@ const INSTANCE_ACCOUNT_BINDINGS = [{
         purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
     }];
 export const POSTHOG_ACCOUNT_ACTIONS = {
+    [POSTHOG_ACTION_IDS.listConnectedReleases]: {
+        execution: ACCOUNT_EXECUTION,
+        title: 'List PostHog flags or experiments',
+        description: 'Reads one page from the selected PostHog project through its connected account.',
+        readOnly: true,
+        readsAccountContent: true,
+        dangerLevel: 'safe',
+        surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
+        inputSchema: ListConnectedReleasesInputSchema.jsonSchema,
+        resultSchema: ListConnectedReleasesResultSchema.jsonSchema,
+        hostAccess: READ_HOST_ACCESS,
+        connectedAccountPurposeBindings: [{ path: 'binding.account', purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE }],
+        run: listPosthogConnectedReleases,
+    },
     [POSTHOG_ACTION_IDS.setConnectedFlagEnabled]: {
         execution: ACCOUNT_EXECUTION,
         title: 'Turn a PostHog flag on or off',

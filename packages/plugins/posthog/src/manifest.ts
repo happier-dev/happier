@@ -78,6 +78,7 @@ const PERSONAL_API_KEY_FIELD = {
         fallback: 'A personal API key scoped to error_tracking:read, organization:read,'
             + ' project:read and activity_log:read. The assignee picker additionally needs'
                 + ' organization_member:read; issue writes need error_tracking:write.'
+                + ' Flags and experiments need feature_flag:read and experiment:read respectively.'
                 + ' Turning a flag on or off needs feature_flag:write.',
     },
     schema: { type: 'string' as const, minLength: 1 },
