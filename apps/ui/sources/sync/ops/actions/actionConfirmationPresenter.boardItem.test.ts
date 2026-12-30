@@ -185,7 +185,7 @@ describe('Action confirmations', () => {
         ['tasks.internal.share', { principal: { kind: 'account', accountId: 'invitee' }, accessLevel: 'view' }],
         ['tasks.internal.transition', { state: 'completed' }],
         ['tasks.internal.edit', { fields: { title: 'New title' } }, false],
-    ] as const)('shows the scoped Task in the retained %s approval', async (actionId, change, readable = true) => {
+    ] as const)('shows the scoped Task in the retained %s approval', async (actionId, change, readable: boolean = true) => {
         const ownerAccountId = 'task-owner';
         const { serverId, path } = await taskOnHome(readable, ownerAccountId);
         const actionArgs = getActionSpec(actionId).inputSchema.parse({ taskId, ownerAccountId, ...change,
