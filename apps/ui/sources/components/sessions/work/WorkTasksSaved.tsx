@@ -16,6 +16,8 @@ export type WorkTasksCounts = Readonly<{ needsYou: number; review: number; worki
 export function WorkTasksSaved(props: Readonly<{
     /** Null: everything here is a Task already, and nothing was written. */
     counts: WorkTasksCounts | null;
+    /** Who leads: the answer stands under its name, like one from the field below. */
+    leadName: string;
     state: PlanTaskSaveState;
     onSave: () => void | Promise<unknown>;
     onCheck: () => void | Promise<void>;
@@ -36,7 +38,10 @@ export function WorkTasksSaved(props: Readonly<{
                 {said ? (
                     <View style={styles.said}>
                         <View style={styles.mark}><Icon name="check-circle" size={16} color={theme.colors.state.success.foreground} /></View>
-                        <Text variant="body" accessibilityLiveRegion="polite" style={styles.words}>{said}</Text>
+                        <View style={styles.words}>
+                            {props.leadName === '' ? null : <Text variant="body" emphasis="semiBold">{props.leadName}</Text>}
+                            <Text variant="body" accessibilityLiveRegion="polite" style={styles.sentence}>{said}</Text>
+                        </View>
                     </View>
                 ) : (
                     <View style={styles.answer}>
@@ -63,6 +68,7 @@ const styles = StyleSheet.create(theme => ({
     },
     said: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     mark: { width: 16, alignItems: 'center' },
-    words: { flex: 1, minWidth: 0, color: theme.colors.text.secondary },
+    words: { flex: 1, minWidth: 0 },
+    sentence: { color: theme.colors.text.secondary },
     answer: { flex: 1, minWidth: 0 },
 }));

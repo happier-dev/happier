@@ -11,6 +11,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import type { SessionWorkSources } from './sessionWorkSources';
+import { useLeadAgent } from './useLeadAgent';
 import { WorkTasksSaved, type WorkTasksCounts } from './WorkTasksSaved';
 import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTaskKeysAlreadyOnTasks, type WorkTasksToSave, type WorkTasksToSaveInput } from './workTasksToSave';
 
@@ -31,6 +32,7 @@ function countParts(parts: Offer['parts']): WorkTasksCounts {
 function SaveWorkOnce(props: Readonly<{ press: Press; finished: React.RefObject<boolean>; onAgain: () => void; onClose: () => void }>) {
     const { press: { sessionId, serverId, account, offer }, finished } = props;
     const router = useRouter();
+    const { name: leadName } = useLeadAgent(sessionId, serverId);
     const tasks = React.useMemo(() => offer.parts.map(({ key, title, work }) => ({ id: key, title, ...(work ? { work } : {}) })), [offer]);
     const selectTasksBeforeSave = React.useCallback((list: Extract<InternalTaskListOutput, { status: 'ok' }>) => {
         const represented = readWorkTaskKeysAlreadyOnTasks(sessionId, offer.projection, offer.parts, list);
@@ -57,7 +59,7 @@ function SaveWorkOnce(props: Readonly<{ press: Press; finished: React.RefObject<
         return parts.length === 0 ? null : countParts(parts);
     }, [saved, offer]);
     return (
-        <WorkTasksSaved counts={counts} state={state} onSave={props.onAgain} onCheck={async () => { await check(); }}
+        <WorkTasksSaved counts={counts} leadName={leadName} state={state} onSave={props.onAgain} onCheck={async () => { await check(); }}
             onOpen={openHref ? () => router.push(openHref as never) : undefined}
             onSaveAsNew={async () => { await saveAsNew(); }} onClose={props.onClose} />
     );

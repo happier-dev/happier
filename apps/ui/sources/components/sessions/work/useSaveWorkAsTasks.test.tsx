@@ -116,7 +116,7 @@ async function setup() {
     onTestFinished(home.dispose);
     const serverId = home.homes.home!.id;
     const session = (id: string) => createSessionFixture({
-        id, serverId, ownerAccountId: 'owner', metadata: { name: SESSION_TITLE, path: '/repo', host: 'dev' },
+        id, serverId, ownerAccountId: 'owner', metadata: { name: SESSION_TITLE, path: '/repo', host: 'dev', flavor: 'claude' },
     });
     const lead = session('lead');
     const next = session('next');
@@ -176,6 +176,7 @@ it('writes all Work parts as they stand and shows the counts, including the wait
     expect(write).not.toHaveBeenCalled();
     await screen.save();
     await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 4, needsYou: 1, review: 1, working: 1, open: 1 })));
+    expect(screen.lineText()).toContain('Claude');
     expect(write.mock.calls).toEqual([[{
         plan: {
             sessionId: 'lead', source: { kind: 'session_work', id: 'session:build' }, title: SESSION_TITLE,

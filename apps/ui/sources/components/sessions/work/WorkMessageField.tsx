@@ -2,15 +2,11 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-
-import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { OneLineMessageBox } from '@/components/sessions/composer/OneLineMessageBox';
 import { useRepositoryComposerDocumentOwner } from '@/components/sessions/composer/useRepositoryComposerDocumentOwner';
 import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
-import { resolveSessionActionDefaultBackendTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -18,6 +14,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { sendNoteToLead } from './sendNoteToLead';
+import { useLeadAgent } from './useLeadAgent';
 
 /** What the page under the field needs free at its end, so its last card comes out from below it. */
 export const WORK_MESSAGE_FIELD_SPACE = 96;
@@ -45,8 +42,7 @@ export const WorkMessageField = React.memo(function WorkMessageField(props: Read
     });
     const { document } = owner.read();
     if (!apart && (document.composerAttachments.length > 0 || document.structuredInputMentions.length > 0)) setApart(true);
-    const agentId = useSessionSelector(sessionId, serverId, session => resolveAgentIdFromSessionMetadata(session?.metadata ?? null));
-    const agentName = useSessionSelector(sessionId, serverId, session => resolveSessionActionDefaultBackendTitle({ session, fallbackTitle: resolveAgentCatalogTitle(agentId ?? '') }));
+    const { agentId, name: agentName } = useLeadAgent(sessionId, serverId);
     const mayWrite = useSessionSelector(sessionId, serverId, session => session !== null && deriveTranscriptInteractionFromSession(session).canSendMessages);
     const [sending, setSending] = React.useState(false);
     const [problem, setProblem] = React.useState<string | null>(null);
