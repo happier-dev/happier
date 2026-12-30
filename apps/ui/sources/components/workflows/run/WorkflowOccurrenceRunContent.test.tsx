@@ -1236,7 +1236,7 @@ describe('canonical Run page occurrence target', () => {
         const automation = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 1 });
         harness.answer(serverId, 'POST /v3/automations/query', { select: input => ({ body: selectWorkflowAutomationListFixture([automation], input) }) });
         const screen = await open(row);
-        const label = workflowRunState === 'waiting_for_review' ? 'workflows.review.waitTitle' : 'workflows.runState.interrupted';
+        const label = workflowRunState === 'waiting_for_review' ? 'workStatus.words.waiting' : 'workflows.runState.interrupted';
         expect(screen.getTextContent()).toContain(label);
         await act(async () => pending.resolve());
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(label));
