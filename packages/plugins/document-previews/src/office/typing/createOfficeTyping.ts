@@ -123,7 +123,11 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             try {
                 await operation();
             } catch (error) {
-                publish({ phase: { kind: 'refused', result: { status: 'refused', errorCode: documentFailureCode(error, 'office_typing_unavailable') } } });
+                const errorCode = documentFailureCode(error, 'office_typing_unavailable');
+                // Its message can quote the file, so only what it is and where it happened are recorded.
+                console.warn(`The file's edit failed: ${errorCode}`, ...(error instanceof Error
+                    ? [error.name, error.stack?.split('\n').filter(line => /^\s+at /u.test(line)).join('\n')] : []));
+                publish({ phase: { kind: 'refused', result: { status: 'refused', errorCode } } });
             }
         });
         return work;

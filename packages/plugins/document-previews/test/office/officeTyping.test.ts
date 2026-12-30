@@ -798,6 +798,22 @@ it('shows a typed host rejection as refused and retries the newer replacement dr
     expect(file().cells.B6).toBe(21);
 });
 
+it('records where an unexpected failure came from without the words, and keeps them to be saved again', async () => {
+    const { typing, adapter, file } = await setup();
+    await typing.begin(para(1, 'target'));
+    typing.type('We pay the postage');
+    const recorded = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(adapter, 'save').mockRejectedValueOnce(new TypeError('no place for "We pay the postage"\nWe pay the postage'));
+    await typing.save();
+    const said = recorded.mock.calls.flat().join(' ');
+    recorded.mockRestore();
+    expect(said).toMatch(/office_typing_unavailable TypeError\s+at .*officeTyping\.test/su);
+    expect(said).not.toContain('postage');
+    expect(typing.get()).toMatchObject({ phase: { kind: 'refused' }, drafts: [{ typed: 'We pay the postage' }] });
+    await typing.save();
+    expect(file().paragraphs[1]).toBe('We pay the postage');
+});
+
 it('keeps the draft on denied approval and only adopts the portion subsequently approved', async () => {
     const { typing, host, external, viewer, file } = await setup();
     await typing.begin(cell('B6'));
