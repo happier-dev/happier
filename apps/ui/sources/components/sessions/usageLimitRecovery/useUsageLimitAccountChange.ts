@@ -36,7 +36,7 @@ type Moment = Readonly<{
 function readWorkers(projection: WorkProjection, lead: Readonly<{ address: ActionSessionAddressV1; agentId: string | null }>) {
     const { held } = readUsageLimitCrew(projection, lead.agentId);
     const workers: UsageLimitAccountWorker[] = [{
-        key: 'lead', title: lead.agentId ? formatAgentLikeIdForDisplay(lead.agentId) : t('common.agent'),
+        key: 'lead', title: lead.agentId ? formatAgentLikeIdForDisplay(lead.agentId) : t('newSession.wizardSection.agent'),
         agentId: lead.agentId, address: lead.address,
     }];
     for (const helper of held) {

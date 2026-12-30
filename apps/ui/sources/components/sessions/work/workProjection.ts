@@ -668,7 +668,6 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
         const old = byKey.get(item.key);
         if (!old) return item;
         const projectCommands = item.projectCommands && old.projectCommands
-            && shallow(item.workflowPause, old.workflowPause)
             ? retainWorkItems(item.projectCommands, old.projectCommands) : item.projectCommands;
         if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
@@ -678,6 +677,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.outcomeAtMs === old.outcomeAtMs
             && shallow(item.usageLimit, old.usageLimit)
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
+            && shallow(item.workflowPause, old.workflowPause)
             && shallow(item.open, old.open) && projectCommands === old.projectCommands) return old;
         return projectCommands === item.projectCommands ? item : { ...item, projectCommands };
     });

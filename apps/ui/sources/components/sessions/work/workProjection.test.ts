@@ -170,7 +170,7 @@ describe('projectWork', () => {
         expect(paused.sessions).toBe(before.sessions);
         expect(paused.agents).toBe(before.agents);
         expect(paused.workflows[1]).toBe(before.workflows[1]);
-        expect(read([{ ...source, canEdit: false }]).workflows[0]?.workflowPause).toBeUndefined();
+        expect(read([{ ...source, canEdit: false }], before).workflows[0]?.workflowPause).toBeUndefined();
     });
 
     it('says what each report is doing and who it reports to, never the lead\'s own machine (lab convo-W8full)', () => {

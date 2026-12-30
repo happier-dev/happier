@@ -80,7 +80,7 @@ const en = {
   stuckBody: ({ account }: { account: string }) => `It ran into a limit again on ${account}.`,
   openHelper: ({ name }: { name: string }) => `Open ${name}`,
   refusedTitle: ({ names }: Names) => `The account of ${names} wasn’t changed`,
-  refusedBody: ({ count }: { count: number }) => count === 1 ? 'It still stands still. The others go on.' : 'They still stand still. The others go on.',
+  refusedBody: ({ count }: { count: number }): string => count === 1 ? 'It still stands still. The others go on.' : 'They still stand still. The others go on.',
   tryAgainFor: ({ names }: { names: string }) => `Try again for ${names}`,
 };
 

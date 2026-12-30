@@ -51,7 +51,7 @@ export const UsageLimitWays = React.memo(function UsageLimitWays(props: Readonly
     if (props.onWait) ways.push({
         key: 'wait', title: t('stayInCharge.waitTitle'), picture: pictures.wait,
         description: resetAtMs !== null ? t('stayInCharge.waitBy')
-            : t('stayInCharge.waitUnknown', { agent: leadAgentId ? formatAgentLikeIdForDisplay(leadAgentId) : t('common.agent') }),
+            : t('stayInCharge.waitUnknown', { agent: leadAgentId ? formatAgentLikeIdForDisplay(leadAgentId) : t('newSession.wizardSection.agent') }),
         actionLabel: resetAtMs !== null ? t('stayInCharge.waitUntil', { time: formatMoment(resetAtMs, nowMs) }) : t('stayInCharge.waitUnknownAction'),
         onPress: props.onWait,
     });

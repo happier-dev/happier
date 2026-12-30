@@ -210,12 +210,14 @@ describe('Session-managed Workflow exact Home reads through the real Account own
             await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent().managedRuns.phase).toBe('loaded'));
             expect(hook.getCurrent().projection.workflows.map(item => item.key)).toEqual([`run:${run.id}`]);
             const retained = hook.getCurrent().projection.workflows;
+            // What can be changed needs a current read; the row itself stays through one that failed.
+            const kept = retained.map(({ workflowPause: _pause, ...item }) => item);
             const asOf = 1_800_000_000_000;
             // A network failure is not a new Account or evidence that Work is empty.
             await act(async () => {
                 primeServerFeaturesSnapshot({ serverId: homeA, snapshot: { status: 'error', reason: 'network' } });
             });
-            expect(hook.getCurrent().projection.workflows).toBe(retained);
+            expect(hook.getCurrent().projection.workflows).toEqual(kept);
             expect(hook.getCurrent().managedRuns).toMatchObject({
                 phase: 'loaded', refreshFailed: true, lastSuccessfulReadAt: asOf,
             });
@@ -228,7 +230,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
                 hook.getCurrent().managedRuns.retry();
             });
             await flushHookEffects();
-            expect(hook.getCurrent().projection.workflows).toBe(retained);
+            expect(hook.getCurrent().projection.workflows).toEqual(retained);
             expect(hook.getCurrent().managedRuns).toMatchObject({ lastSuccessfulReadAt: asOf });
             await act(async () => { response.resolve(); });
             await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent().managedRuns.lastSuccessfulReadAt).toBe(1_800_000_060_000));
@@ -240,7 +242,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
             now.mockReturnValue(1_800_000_120_000);
             await act(async () => { hook.getCurrent().managedRuns.retry(); });
             await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent().managedRuns.refreshFailed).toBe(true));
-            expect(hook.getCurrent().projection.workflows).toBe(retained);
+            expect(hook.getCurrent().projection.workflows).toEqual(kept);
             expect(hook.getCurrent().managedRuns).toMatchObject({
                 phase: 'loaded', refreshFailed: true, lastSuccessfulReadAt: 1_800_000_060_000,
             });
