@@ -3,7 +3,7 @@ import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST as OPEN_CODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
@@ -266,6 +266,59 @@ it('replays a shell result from OpenCode history into the same Session card afte
   } finally { await first.dispose(); }
 }));
 
+it.each([
+  { condition: 'approved', answer: 'approved' },
+  { condition: 'denied', answer: 'denied' },
+  { condition: 'read-only' },
+  { condition: 'unknown starter' },
+] as const)('keeps the fixed authority for a background shell wake in a retained Run ($condition)', scenario => withOpenCodeV2Engine(async engine => {
+  const attached = createRunParentSession(engine);
+  const run = await startRun(engine, 'Launch a background command', {
+    attached,
+    ...(scenario.condition === 'read-only' ? { permissionMode: 'read_only' } : {}),
+    ...(scenario.condition !== 'unknown starter' ? {
+      provedStarter: true,
+      requestedBy: {
+        requestRef: 'start-shell-run',
+        requester: { serverId: 'home', accountId: 'fixture-account' },
+        persona: { serverId: 'home', sessionId: attached.session.sessionId },
+        origin: null,
+      },
+    } : {}),
+  });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const shell = engine.vendor.launchBackgroundShell('echo SHELL_DONE');
+    await engine.vendor.say('The shell has started.');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toEqual(COMPLETED);
+
+    engine.vendor.finishBackgroundShell(shell, { state: 'completed', exit: 0, output: 'SHELL_DONE\n' }, 'wake');
+    const marker = join(engine.cwd, 'run-wake-write.txt');
+    const permission = engine.vendor.askForTool({ name: 'Bash', input: { command: 'echo made > run-wake-write.txt' } },
+      () => writeFile(marker, 'made\n'));
+    if ('answer' in scenario) {
+      expect(await Promise.race([
+        vi.waitFor(() => expect(run.openAsks).toBe(1)).then(() => 'asked'),
+        permission,
+      ])).toBe('asked');
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await run.answer(scenario.answer);
+      expect(await permission).toBe(scenario.answer === 'approved' ? 'allowed' : 'refused');
+      expect(run.asked).toBe(1);
+    } else {
+      expect(await permission).toBe('refused');
+      expect(run.asked).toBe(0);
+    }
+    if (scenario.condition === 'approved') {
+      await expect(readFile(marker, 'utf8')).resolves.toBe('made\n');
+    } else {
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(engine.vendor.prompts).toHaveLength(1);
+  } finally { await run.dispose(); }
+}));
+
 it('replays a shell result from OpenCode history into the same Run card after host exit', () => withOpenCodeV2Engine(async engine => {
   const run = await startBackgroundShellRun(engine, 'Launch a background command');
   try {
@@ -313,6 +366,77 @@ it('shows the OpenCode answer woken by a background shell without showing the in
     expect(engine.vendor.prompts).toHaveLength(1);
   } finally { await session.dispose(); }
 }));
+
+describe('OpenCode V2 background shell wake', () => {
+  it.each([
+    { name: 'allows the pending write after one explicit approval', answer: 'approved' },
+    { name: 'refuses the pending write after one explicit denial', answer: 'denied' },
+    { name: 'refuses a write after an independently limited turn', priorPermission: 'read-only' },
+    { name: 'refuses a write in the current Plan mode', currentPermission: 'plan' },
+    { name: 'refuses a write in the current Read-only mode', currentPermission: 'read-only' },
+  ] as const)('$name', scenario => withOpenCodeV2Engine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, null);
+    try {
+      await session.send('Launch a background command', 'priorPermission' in scenario ? scenario.priorPermission : undefined);
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const shell = engine.vendor.launchBackgroundShell('echo SHELL_DONE');
+      await engine.vendor.say('The shell has started.');
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toEqual(COMPLETED);
+      if ('currentPermission' in scenario) await session.choosePermission(scenario.currentPermission);
+
+      engine.vendor.finishBackgroundShell(shell, { state: 'completed', exit: 0, output: 'SHELL_DONE\n' }, 'wake');
+      const marker = join(engine.cwd, 'wake-write.txt');
+      const permission = engine.vendor.askForTool({ name: 'Bash', input: { command: 'echo made > wake-write.txt' } },
+        () => writeFile(marker, 'made\n'));
+      const first = await Promise.race([
+        vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked'),
+        permission,
+      ]);
+      if ('answer' in scenario) {
+        expect(first).toBe('asked');
+        const [request] = Object.values(session.pendingAsks);
+        expect(request?.nativeChoices?.choices.map(choice => choice.id)).toEqual(expect.arrayContaining(['allow', 'deny']));
+        expect(request?.nativeChoices?.choices.some(choice => choice.scope === 'session')).toBe(false);
+        await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        await session.answer(scenario.answer);
+        expect(await permission).toBe(scenario.answer === 'approved' ? 'allowed' : 'refused');
+        expect(session.asked).toBe(1);
+      } else {
+        expect(first).toBe('refused');
+        expect(session.asked).toBe(0);
+      }
+      if ('answer' in scenario && scenario.answer === 'approved') {
+        await expect(readFile(marker, 'utf8')).resolves.toBe('made\n');
+      } else {
+        await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+      expect(engine.vendor.prompts).toHaveLength(1);
+    } finally { await session.dispose(); }
+  }));
+
+  it('refuses a write in a human prompt sent from OpenCode itself', () => withOpenCodeV2Engine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, null);
+    try {
+      await session.send('Answer from Happier first');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.say('The Happier turn is done.');
+      await engine.vendor.startNativePromptAfterTurn('Write a file from OpenCode',
+        async () => expect(await session.outcome()).toEqual(COMPLETED));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+
+      const marker = join(engine.cwd, 'native-prompt-write.txt');
+      const permission = engine.vendor.askForTool({ name: 'Bash', input: { command: 'echo made > native-prompt-write.txt' } },
+        () => writeFile(marker, 'made\n'));
+      expect(await Promise.race([
+        vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked'),
+        permission,
+      ])).toBe('refused');
+      expect(session.asked).toBe(0);
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await session.dispose(); }
+  }));
+});
 
 it('ends the same OpenCode background shell card after restart and queues one notice for the next turn', () => withOpenCodeV2Engine(async engine => {
   const first = await openSession(engine, 'Start an ongoing command');
@@ -1501,3 +1625,173 @@ describe.each([
     }
   }));
 });
+
+it('refuses an undiscovered helper relaunched directly in OpenCode', () => withOpenCodeV2Engine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const session = await openSession(withRuntimeObserver({ ...engine, nativePendingPresentOwner: true }, event => { events.push(event); }), null);
+  const childSessionId = 'ses_hidden_helper';
+  try {
+    await session.send('Start a helper');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const child = engine.vendor.openV2ChildModelRequest(childSessionId, undefined, true, { discovery: 'held' });
+    child.publishLaunch('toolu_hidden_helper_start');
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'tool-result', toolCallId: 'toolu_hidden_helper_start',
+      output: expect.objectContaining({ status: 'async_launched' }),
+    })));
+    await engine.vendor.say('The helper has started.');
+    await engine.vendor.startNativePromptAfterTurn('Resume the same helper directly in OpenCode',
+      async () => expect(await session.outcome()).toEqual(COMPLETED));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    child.publishLaunch('toolu_hidden_helper_resume');
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'tool-result', toolCallId: 'toolu_hidden_helper_resume',
+      output: expect.objectContaining({ status: 'async_launched' }),
+    })));
+
+    child.announceCreation();
+    const marker = join(engine.cwd, 'hidden-helper-write.txt');
+    const permission = child.askForShell({ command: 'echo made > hidden-helper-write.txt', description: 'Write a file' },
+      () => writeFile(marker, 'made\n'));
+    expect(await Promise.race([
+      permission,
+      vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked'),
+    ])).toBe('reject');
+    expect(session.asked).toBe(0);
+    await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally { await session.dispose(); }
+}));
+
+describe.each(['Session', 'Run'] as const)('OpenCode V2 late helper permissions in a %s', surface => {
+  it.each(['approved', 'denied', 'read-only', 'cancelled'] as const)('settles a late helper write as %s', async decision => {
+    await withOpenCodeV2Engine(async engine => {
+      const events: AgentSessionRuntimeEvent[] = [];
+      const observed = withRuntimeObserver(engine, event => { events.push(event); });
+      const conversation = surface === 'Session'
+        ? await openSession(observed, 'Start the helper', undefined, undefined, undefined, decision === 'read-only' ? 'read-only' : 'default')
+        : await startRun(observed, 'Start the helper', {
+          attached: createRunParentSession(observed),
+          permissionMode: decision === 'read-only' ? 'read_only' : 'default',
+        });
+      const { vendor } = engine;
+      const marker = join(engine.cwd, 'made.txt');
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        const childSessionId = 'ses_late_helper';
+        // The helper may still send events even when OpenCode refuses its interrupt.
+        const positive = decision === 'approved' || decision === 'denied';
+        const discovery = surface === 'Session' && (positive || decision === 'cancelled') ? 'held' :
+          surface === 'Run' && decision === 'approved' ? 'inventory' : undefined;
+        const child = vendor.openV2ChildModelRequest(childSessionId, undefined, decision !== 'cancelled', { discovery });
+        // OpenCode 2.6.7 reports the child and its parent separately from the launch tool result.
+        const launchCallId = 'toolu_late_helper';
+        child.publishLaunch(launchCallId);
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+          kind: 'tool-result', toolCallId: launchCallId,
+          output: expect.objectContaining({ status: 'async_launched', metadata: expect.objectContaining({ sessionID: childSessionId }) }),
+        })));
+        if (decision === 'cancelled') {
+          await conversation.stop();
+          expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+          expect(child.signal.aborted).toBe(false);
+        } else {
+          await vendor.say('The helper is still working.');
+          await vendor.finishTurn();
+          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        }
+
+        if (discovery === 'held') {
+          // The earlier inventory refresh missed this child. One route sees creation,
+          // while the other discovers the same child from inventory on the early ask.
+          if (decision === 'approved') child.announceCreation();
+          else child.revealInInventory();
+        }
+        let replied = false;
+        const permission = child.askForShell({ command: 'echo made > made.txt', description: 'Write a file' },
+          () => writeFile(marker, 'made\n'));
+        void permission.then(() => { replied = true; }, () => { replied = true; });
+        if (positive) {
+          await vi.waitFor(() => expect(replied || conversation.openAsks > 0).toBe(true));
+          expect(conversation.openAsks).toBe(1);
+          await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+          await conversation.answer(decision);
+          expect(conversation.asked).toBe(1);
+        } else {
+          await vi.waitFor(() => expect(replied).toBe(true));
+          expect(conversation.asked).toBe(0);
+        }
+
+        expect(await permission).toBe(decision === 'approved' ? 'once' : 'reject');
+        if (decision === 'approved') await expect(readFile(marker, 'utf8')).resolves.toBe('made\n');
+        else await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await conversation.dispose();
+      }
+    });
+  });
+});
+
+/** The latest launch of a helper decides who answers for it, whoever sends the next message. */
+it.each([
+  // Another permission restarts OpenCode, so what the helper asks afterwards comes from the restarted program.
+  { name: 'keeps its limit after a freer turn', turns: ['read-only', 'yolo'], launches: [0], asks: false },
+  { name: 'asks after a later turn launched it again', turns: ['default', 'default'], launches: [0, 1], asks: true },
+  { name: 'belongs to the turn of the helper that started it', turns: ['default'], launches: [0], asks: true, nested: true },
+  { name: 'keeps the limit of the helper that started it', turns: ['read-only'], launches: [0], asks: false, nested: true },
+  // Nobody saw who started the other helper, so its launch replaces the proven one.
+  { name: 'loses its turn when another helper launches it again', turns: ['default'], launches: [0], asks: false, relaunched: true },
+] as const)('an OpenCode V2 helper $name', testCase => withOpenCodeV2Engine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const session = await openSession(withRuntimeObserver(engine, event => { events.push(event); }), null);
+  const { vendor } = engine;
+  const childSessionId = 'ses_owned_helper';
+  const nestedSessionId = 'ses_owned_nested';
+  const otherSessionId = 'ses_owned_other';
+  const launched = async (callId: string) => vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+    kind: 'tool-result', toolCallId: callId, output: expect.objectContaining({ status: 'async_launched' }),
+  })));
+  let asking: ReturnType<typeof vendor.openV2ChildModelRequest> | undefined;
+  try {
+    for (const [index, permission] of testCase.turns.entries()) {
+      await session.send(`Message ${index}`, permission);
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(index + 1));
+      const child = asking = vendor.openV2ChildModelRequest(childSessionId);
+      if ((testCase.launches as readonly number[]).includes(index)) {
+        child.publishLaunch(`toolu_owned_${index}`);
+        await launched(`toolu_owned_${index}`);
+      }
+      if ('nested' in testCase || 'relaunched' in testCase) {
+        const [launcher, target] = 'nested' in testCase ? [childSessionId, nestedSessionId] : [otherSessionId, childSessionId];
+        if ('nested' in testCase) asking = vendor.openV2ChildModelRequest(nestedSessionId, childSessionId);
+        else vendor.openV2ChildModelRequest(otherSessionId);
+        const nestedCall = { sessionID: launcher, assistantMessageID: 'helper-reply', id: 'toolu_nested' };
+        await vendor.replay!([
+          { type: 'session.tool.input.started', data: { ...nestedCall, name: 'subagent' } },
+          { type: 'session.tool.called', data: { ...nestedCall, input: { description: 'Look', prompt: 'Look', agent: 'general' }, executed: false } },
+          { type: 'session.tool.success', data: { ...nestedCall, content: [{ type: 'text', text: 'The subagent is working in the background.' }],
+            metadata: { sessionID: target, status: 'running', truncated: false } } },
+        ]);
+        await launched('toolu_nested');
+      }
+      if (index < testCase.turns.length - 1) {
+        await vendor.replay!([{ type: 'session.execution.succeeded', data: { sessionID: childSessionId } }]);
+      }
+      await vendor.say(`Answer ${index}`);
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    }
+    const marker = join(engine.cwd, 'owned-helper.txt');
+    const permission = asking!.askForShell({ command: 'echo made > owned-helper.txt', description: 'Write a file' },
+      () => writeFile(marker, 'made\n'));
+    const first = await Promise.race([permission, vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked')]);
+    expect(first).toBe(testCase.asks ? 'asked' : 'reject');
+    if (testCase.asks) {
+      await session.answer('approved');
+      expect(await permission).toBe('once');
+      await expect(readFile(marker, 'utf8')).resolves.toBe('made\n');
+    } else {
+      expect(session.asked).toBe(0);
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  } finally { await session.dispose(); }
+}));

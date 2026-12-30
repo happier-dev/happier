@@ -19,6 +19,8 @@ export type OpenCodeServerRuntimeState = {
   currentTurnPublishedToolResultKeys: Set<string>;
   publishedLaunchAcknowledgementKeys: Set<string>;
   currentTurnProviderUserMessageId: string | null;
+  /** The live V2 inbox delivery and assistant step that followed it. */
+  currentV2PromptStep: { inboxId: string; assistantMessageId: string | null } | null;
   currentTurnProviderUserMessageIds: Set<string>;
   currentTurnProviderPromptTexts: Set<string>;
   currentTurnPromptSubmittedAtMs: number | null;
@@ -45,6 +47,7 @@ export function createOpenCodeServerRuntimeState(): OpenCodeServerRuntimeState {
     currentTurnPublishedToolResultKeys: new Set<string>(),
     publishedLaunchAcknowledgementKeys: new Set<string>(),
     currentTurnProviderUserMessageId: null,
+    currentV2PromptStep: null,
     currentTurnProviderUserMessageIds: new Set<string>(),
     currentTurnProviderPromptTexts: new Set<string>(),
     currentTurnPromptSubmittedAtMs: null,

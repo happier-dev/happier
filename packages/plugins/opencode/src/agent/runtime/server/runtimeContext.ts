@@ -43,6 +43,8 @@ type OpenCodeWorkStateSnapshot = Readonly<{
  */
 export type { OpenCodeSystemToolResolver } from './managedServerDialect.js';
 
+type RequestApproval = AgentRuntimeContext['services']['interactions']['requestApproval'];
+
 export type OpenCodeRuntimeContext = Readonly<{
   exec: Readonly<{ systemTools: OpenCodeSystemToolResolver; run?: ExecService['run'] }>;
   logger: Readonly<{
@@ -69,10 +71,8 @@ export type OpenCodeRuntimeContext = Readonly<{
         'observe'
       >;
       permissions: Readonly<{
-        requestDecision(
-          request: Parameters<AgentSessionRuntimeContext['services']['interactions']['requestApproval']>[0],
-          options?: Parameters<AgentSessionRuntimeContext['services']['interactions']['requestApproval']>[1],
-        ): Promise<InteractionTransientApprovalResultV1>;
+        requestDecision: RequestApproval;
+        bindNativeChildApproval?(turnId: string): RequestApproval | undefined;
       }>;
     }>;
     writeStateField(request: Readonly<{
@@ -181,6 +181,13 @@ export function createOpenCodeRuntimeContext(
 ): OpenCodeRuntimeContext {
   const environment = request.launchEnvironment?.values ?? {};
   const workState = workStateService?.publisher('opencode-todos') ?? null;
+  const withAbort = (requestApproval: RequestApproval): RequestApproval => (request, options) => (
+    requestOpenCodeApprovalWithSignal({
+      request,
+      signal: options?.signal,
+      requestApproval: request => requestApproval(request, options),
+    })
+  );
   return {
     exec: context.services.exec,
     logger: {
@@ -218,11 +225,11 @@ export function createOpenCodeRuntimeContext(
         ...(transcriptsService ? { transcripts: transcriptsService } : {}),
         ...(subagentsService ? { subagents: subagentsService } : {}),
         permissions: {
-          requestDecision: (approvalRequest, options) => requestOpenCodeApprovalWithSignal({
-            request: approvalRequest,
-            signal: options?.signal,
-            requestApproval: (request) => context.services.interactions.requestApproval(request, options),
-          }),
+          requestDecision: withAbort((request, options) => context.services.interactions.requestApproval(request, options)),
+          bindNativeChildApproval(turnId) {
+            const requestApproval = context.services.interactions.bindNativeChildApproval?.(turnId);
+            return requestApproval ? withAbort(requestApproval) : undefined;
+          },
         },
       },
       async writeStateField(stateRequest) {

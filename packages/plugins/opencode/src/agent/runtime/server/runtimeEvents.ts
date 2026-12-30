@@ -42,7 +42,8 @@ export type OpenCodeRuntimeEvent =
   | (EventBase & Readonly<{ kind: 'model-catalog-observed' }>)
   | (EventBase & Readonly<{ kind: 'mode-catalog-observed' }>)
   | (EventBase & Readonly<{ kind: 'available-commands'; commands: Array<Readonly<{ name: string; description?: string }>> }>)
-  | (TurnEventBase & Readonly<{ kind: 'turn-start'; startedBy?: 'host' | 'provider' }>)
+  | (TurnEventBase & Readonly<{ kind: 'turn-start'; startedBy?: 'host' | 'provider' }>
+    & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>, 'providerWake'>)
   | (TurnEventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>, 'kind' | 'retry'>)
   | (TurnEventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-retracted' }>, 'kind' | 'messageIds'>)
   | (TurnEventBase & Readonly<{ kind: 'message-delta'; channel: 'assistant' | 'reasoning'; text: string; messageId?: string }>)

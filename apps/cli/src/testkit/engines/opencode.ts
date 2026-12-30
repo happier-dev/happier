@@ -76,11 +76,19 @@ export type OpenCodeVendor = SimulatedVendor & {
   holdStopEvents(untilNextAssistant: Promise<void>): void;
   holdV2CancellationReportRequests(): ReadonlySet<string>;
   abortV1Answer(): void;
-  openV2ChildModelRequest(sessionId: string, parentId?: string, interruptible?: boolean): { signal: AbortSignal; receivedInterrupt(): boolean };
+  openV2ChildModelRequest(sessionId: string, parentId?: string, interruptible?: boolean,
+    options?: Readonly<{ discovery?: 'inventory' | 'held' }>): {
+    signal: AbortSignal;
+    receivedInterrupt(): boolean;
+    revealInInventory(): void;
+    announceCreation(): void;
+    publishLaunch(callId: string): void;
+    askForShell(input: Readonly<{ command: string; description: string }>, runAllowedTool: () => Promise<void>): Promise<string>;
+  };
   holdNextCommandCatalog(until: () => Promise<void>): void;
   holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
-  startNativePromptAfterTurn(text: string): Promise<void>;
+  startNativePromptAfterTurn(text: string, waitForHostTurn?: () => Promise<unknown>): Promise<void>;
   finishV2AtOutputLimit(): void;
   readHistory: AgentExternalSessionsManagedEndpointRead;
   startManagedBrowse(): Promise<ReturnType<ManagedServiceHandle['snapshot']>>;
@@ -935,10 +943,12 @@ export const withOpenCodeEngine = (
         await this.finishTurn();
         await drainEvents(running);
       },
-      async startNativePromptAfterTurn(text) {
-        const { server, sessionID } = readTurn();
-        await this.finishTurnAndDrainEvents();
-        void prompt(server, sessionID, { parts: [{ type: 'text', text }] });
+      async startNativePromptAfterTurn(text, waitForHostTurn) {
+        const running = readTurn();
+        await this.finishTurn();
+        if (waitForHostTurn) await waitForHostTurn();
+        else await drainEvents(running);
+        void prompt(running.server, running.sessionID, { parts: [{ type: 'text', text }] });
       },
       async askForTool({ name, input }, runAllowedTool) {
         const running = readTurn();
@@ -1054,15 +1064,63 @@ export const withOpenCodeEngine = (
       },
       abortV1Answer() { endTurn({ error: V1_ABORT_ERROR }); },
       holdV2CancellationReportRequests() { holdCancellationReports = true; return heldCancellationReports; },
-      openV2ChildModelRequest(sessionId, parentId = readTurn().sessionID, interruptible = true) {
+      openV2ChildModelRequest(sessionId, parentId = readTurn().sessionID, interruptible = true, options) {
         const { server } = readTurn();
         const abort = new AbortController();
         const child = { parentId, abort, interruptible, receivedInterrupt: false };
         childModelRequests.set(sessionId, child);
-        conversations.set(sessionId, []);
-        server.emit('session.created', { sessionID: sessionId, parentID: parentId, agent: 'general', title: 'Helper' });
+        const revealInInventory = () => {
+          if (!conversations.has(sessionId)) conversations.set(sessionId, []);
+        };
+        const announceCreation = () => {
+          revealInInventory();
+          server.emit('session.created', { sessionID: sessionId, parentID: parentId, agent: 'general', title: 'Helper' });
+        };
+        if (options?.discovery === 'inventory') revealInInventory();
+        else if (options?.discovery !== 'held') announceCreation();
         server.emit('session.execution.started', { sessionID: sessionId });
-        return { signal: abort.signal, receivedInterrupt: () => child.receivedInterrupt };
+        return {
+          signal: abort.signal,
+          receivedInterrupt: () => child.receivedInterrupt,
+          revealInInventory,
+          announceCreation,
+          publishLaunch(callId) {
+            const running = readTurn();
+            const call = { sessionID: parentId, assistantMessageID: running.assistant.info.id, id: callId };
+            const input = { description: 'Make a file', prompt: 'Write the file', agent: 'general' };
+            const output = 'The subagent is working in the background.';
+            const metadata = { sessionID: sessionId, status: 'running', truncated: false };
+            server.emit('session.tool.input.started', { ...call, name: 'subagent' });
+            server.emit('session.tool.called', { ...call, input, executed: false });
+            server.emit('session.tool.progress', { ...call, metadata: { sessionID: sessionId, status: 'running' } });
+            putPart(running, { type: 'tool', callID: callId, tool: 'subagent',
+              state: { status: 'completed', input, output, metadata } });
+            server.emit('session.tool.success', { ...call, content: [{ type: 'text', text: output }], metadata, executed: false });
+            closeAnswer(running, { finish: 'tool-calls' });
+            running.assistant = beginAnswer(server, running.sessionID, running.user, running.model);
+          },
+          async askForShell(input, runAllowedTool) {
+            const user = store(server, sessionId, { role: 'user' }, []);
+            const assistant = beginAnswer(server, sessionId, user, MODEL);
+            const callId = nextId('toolu');
+            const call = { sessionID: sessionId, assistantMessageID: assistant.info.id, id: callId };
+            server.emit('session.tool.input.started', { ...call, name: 'shell' });
+            server.emit('session.tool.input.ended', { ...call, text: JSON.stringify(input) });
+            server.emit('session.tool.called', { ...call, input, executed: false });
+            const id = nextId('per');
+            const request = {
+              id, sessionID: sessionId, action: 'shell', resources: [input.command], save: ['echo *'],
+              source: { type: 'tool', messageID: assistant.info.id, id: callId },
+            };
+            const decision = await new Promise<string>(resolve => {
+              answers.set(id, { request, reply: resolve });
+              server.emit('permission.asked', request);
+            });
+            answers.delete(id);
+            if (decision === 'once' || decision === 'always') await runAllowedTool();
+            return decision;
+          },
+        };
       },
       refuseFiles(by) { filesRefusedBy = by; }, get refusedFiles() { return refusedFiles; },
     } });

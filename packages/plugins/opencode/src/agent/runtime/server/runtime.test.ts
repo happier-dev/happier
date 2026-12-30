@@ -2190,7 +2190,7 @@ describe('createOpenCodeServerRuntime', () => {
     ]);
   });
 
-  it.each(['succeeded', 'failed', 'interrupted'] as const)('routes late child output and attention and terminal %s without opening the parent turn', async (outcome) => {
+  it.each(['succeeded', 'failed', 'interrupted'] as const)('routes late child output and terminal %s without reopening the stopped parent turn', async (outcome) => {
     const observations: unknown[] = [];
     const { ctx, runtimeEvents, harness } = createContextFixture({ onSubagentObservation: async (value) => { observations.push(value); return value; } });
     const client = createClientFixture();
@@ -2231,7 +2231,7 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.handleProviderEvent({ payload: { type: 'permission.asked', properties: {
       id: 'child-permission', sessionID: 'late-child', permission: 'bash', patterns: ['echo child'],
     } } });
-    expect(client.permissionReply).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'late-child', requestId: 'child-permission', reply: 'once' }));
+    expect(client.permissionReply).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'late-child', requestId: 'child-permission', reply: 'reject' }));
     const textEnded = normalizeOpenCodeV2Event('session.text.ended', {
       sessionID: 'late-child', assistantMessageID: 'late-message', ordinal: 0, text: 'Late child output',
     });

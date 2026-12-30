@@ -271,7 +271,8 @@ export function mapOpenCodeRuntimeEvent(
     return { kind: 'available-commands', commands: event.commands };
   }
   if (event.kind === 'turn-start') {
-    return { kind: 'turn-start', turnId: event.turnId, startedBy: event.startedBy ?? 'host' };
+    return { kind: 'turn-start', turnId: event.turnId, startedBy: event.startedBy ?? 'host',
+      ...(event.providerWake ? { providerWake: event.providerWake } : {}) };
   }
   if (event.kind === 'turn-progress') {
     return { kind: 'turn-progress', turnId: event.turnId, ...(event.retry ? { retry: event.retry } : {}) };
