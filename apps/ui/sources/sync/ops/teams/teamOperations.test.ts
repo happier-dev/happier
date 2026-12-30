@@ -172,4 +172,13 @@ describe('editTeamWorkSetting', () => {
         await expect(editTeamWorkSetting({ ...targetTeam, settingId, edit: { kind: 'free' } }))
             .resolves.toMatchObject({ kind: 'failed', failure: { code: 'team_conflict' } });
     });
+
+    it('refuses the edit without retrying when Home does not return a Settings revision', async () => {
+        const targetTeam = await target();
+        harness.answer(targetTeam.scope.serverId, '/v1/teams/get', { body: teamSummaryFixture() });
+
+        await expect(editTeamWorkSetting({ ...targetTeam, settingId, edit: { kind: 'free' } }))
+            .resolves.toMatchObject({ kind: 'failed', failure: { code: 'setting_value_unavailable', retryable: false } });
+        expect(harness.requestsFor(policyPath)).toEqual([]);
+    });
 });

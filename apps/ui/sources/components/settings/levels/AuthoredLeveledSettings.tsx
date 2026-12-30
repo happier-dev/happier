@@ -23,7 +23,7 @@ function authoredState<Id extends LeveledSettingIdV1>(id: Id, settings: LeveledS
     const { [id]: _previous, ...others } = settings;
     return {
         status: 'ready', own: choice?.ok ? { state: 'chosen', value: choice.value } : { state: choice ? 'unreadable' : 'unset' },
-        counts: shipped, next: shipped, candidates: [], names: {}, canEdit: true, lock: null, saving: false, failure: null,
+        counts: shipped, next: shipped, candidates: [], names: {}, canEdit: true, lock: null, binding: null, saving: false, failure: null,
         choose: async (value: LeveledSettingValueV1<Id>) => onChange({ ...settings, [id]: value }),
         // An empty map says the last choice is gone; a missing one leaves what was saved.
         reset: async () => onChange(others),

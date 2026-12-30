@@ -226,7 +226,9 @@ export async function editTeamWorkSetting(params: Readonly<{
     });
     if (read.kind === 'failed') return read;
     const { managedDefaults, managedDefaultsRevision: expectedRevision } = read.value.policy;
-    if (expectedRevision === undefined) return { kind: 'failed', failure: { kind: 'unavailable', code: 'setting_value_unavailable' } };
+    if (expectedRevision === undefined) {
+        return { kind: 'failed', failure: homeDomainFailureFromActionFailure({ errorCode: 'setting_value_unavailable' }) };
+    }
     if (edit.kind === 'fix') {
         if (!sameStrictJsonValue(managedDefaults?.team.settings?.[settingId], edit.value)) {
             return { kind: 'failed', failure: homeDomainFailureFromActionFailure({ errorCode: 'team_conflict' }) };
