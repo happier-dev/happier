@@ -1033,6 +1033,8 @@ type CreateArtifactTxParams = {
     allowAccountBudgetOverflow?: true;
     /** Only the hosted deployment owner may explicitly disclose these two kinds. */
     hostedDeploymentContent?: true;
+    /** A composing writer may publish its own changes to these Accounts in the same transaction. */
+    additionalPublicationAccountIds?: readonly string[];
     actorUserId: string;
     artifactId: string;
     owner?: ArtifactOwnerV1;
@@ -1211,10 +1213,11 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
 async function acquireArtifactCreatePublicationLocksInTx(tx: Tx, params: CreateArtifactTxParams) {
     const teamId = params.owner?.kind === 'team' ? params.owner.teamId : null;
     const teamAudience = teamId ? await readTeamResourcePublicationAudienceInTx(tx, teamId) : [];
-    await acquireAccountChangePublicationLocksInTx(tx, [...teamAudience, params.actorUserId], {
-        includeSingleAccount: true,
-        intent: params.markChanged ? "content" : await resolveArtifactPublicationAdmissionIntent(tx),
-    });
+    await acquireAccountChangePublicationLocksInTx(tx,
+        [...teamAudience, params.actorUserId, ...(params.additionalPublicationAccountIds ?? [])], {
+            includeSingleAccount: true,
+            intent: params.markChanged ? "content" : await resolveArtifactPublicationAdmissionIntent(tx),
+        });
     if (teamId) await acquireTeamMutationLockInTx(tx, teamId);
 }
 

@@ -21,13 +21,14 @@ import { turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
+import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import type { Tx } from '@/storage/inTx';
 import { canDeployDeploymentEnvironment, deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx,
-    type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+    type DeploymentAuthentication, type DeploymentFailure, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { loadDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentsInTx, readPlainDeploymentContentsInTx } from './deploymentStoredContent';
@@ -40,6 +41,7 @@ export type DeploymentVersionChange =
     | { kind: 'setAudience'; input: z.infer<typeof DeploymentVersionSetAudienceInputV1Schema> };
 
 type VersionContent = { contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number };
+type PreparedVersionContent = { content: VersionContent; publicationAccountIds?: readonly string[] };
 
 async function admitOriginsInTx(tx: Tx, actor: string, owner: DeploymentSourceAdmission['owner'],
     input: z.infer<typeof DeploymentVersionSaveInputV1Schema>, retainedOrigins: readonly string[]) {
@@ -71,21 +73,24 @@ async function admitOriginsInTx(tx: Tx, actor: string, owner: DeploymentSourceAd
     return failures.find(Boolean) ?? null;
 }
 
-async function prepareContentInTx(tx: Tx, actor: string, owner: DeploymentSourceAdmission['owner'],
-    input: z.infer<typeof DeploymentVersionSaveInputV1Schema>) {
+async function prepareContentInTx(tx: Tx, actor: string, admission: DeploymentSourceAdmission,
+    input: z.infer<typeof DeploymentVersionSaveInputV1Schema>): Promise<PreparedVersionContent | DeploymentFailure | undefined> {
+    const { owner } = admission;
     if (input.content) {
         const content = {
             contentArtifactId: input.content.artifactId, contentHeaderVersion: input.content.headerVersion,
             contentBodyVersion: input.content.bodyVersion,
         };
-        return await admitDeploymentStoredContentInTx(tx, actor, owner, content, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) ?? content;
+        return await admitDeploymentStoredContentInTx(tx, actor, owner, content, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) ?? { content };
     }
     if (!input.draft) return undefined;
     if (owner.kind !== 'account' || owner.accountId !== actor) return deploymentFailure('deployment_access_denied');
     const account = await tx.account.findUnique({ where: { id: actor }, select: { encryptionMode: true } });
     if (account?.encryptionMode !== 'plain') return deploymentFailure('deployment_content_unavailable');
+    const publicationAccountIds = await resolveProjectSourceAudienceInTx(tx, [admission.source]);
     const artifact = await createArtifactTx(tx, {
         actorUserId: actor, artifactId: randomUUID(), kind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
+        additionalPublicationAccountIds: publicationAccountIds,
         header: Buffer.from(encodePlainArtifactStoredContent({
             kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId: input.environmentId, title: input.draft.title,
         }), 'base64'),
@@ -93,8 +98,11 @@ async function prepareContentInTx(tx: Tx, actor: string, owner: DeploymentSource
         dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
     });
     if (!artifact.ok) return deploymentFailure('deployment_content_unavailable');
-    return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: artifact.artifact.headerVersion,
-        contentBodyVersion: artifact.artifact.bodyVersion } satisfies VersionContent;
+    return {
+        content: { contentArtifactId: artifact.artifact.id, contentHeaderVersion: artifact.artifact.headerVersion,
+            contentBodyVersion: artifact.artifact.bodyVersion },
+        publicationAccountIds,
+    };
 }
 
 function changeOrdinaryServing(
@@ -163,7 +171,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     const retained = DeploymentVersionServingV1Schema.safeParse(previous?.serving);
     const current = retained.success ? retained.data : undefined;
     let serving: DeploymentVersionServingV1 | null;
-    let content: VersionContent | undefined;
+    let preparedContent: PreparedVersionContent | undefined;
     if (change.kind === 'save') {
         if (previous?.serving != null && !retained.success) return deploymentFailure('deployment_content_unavailable');
         serving = retained.success ? retained.data : null;
@@ -178,9 +186,9 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
             const originFailure = await admitOriginsInTx(tx, actor, loaded.admission.owner, change.input, current?.allowedOrigins ?? []);
             if (originFailure) return originFailure;
         }
-        const prepared = await prepareContentInTx(tx, actor, loaded.admission.owner, change.input);
+        const prepared = await prepareContentInTx(tx, actor, loaded.admission, change.input);
         if (prepared && 'error' in prepared) return prepared;
-        content = prepared;
+        preparedContent = prepared;
     } else {
         if (!retained.success) return deploymentFailure('deployment_content_unavailable');
         const updated = change.kind === 'setAudience'
@@ -193,7 +201,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     }
     const revision = (expectedRevision ?? 0) + 1;
     const publishes = change.kind !== 'save' || !!change.input.serving;
-    const data = { ...(serving ? { serving } : {}), revision, ...content,
+    const data = { ...(serving ? { serving } : {}), revision, ...preparedContent?.content,
         ...(publishes ? { lastAskedOnDay: null } : {}),
         keptOnPurpose: change.kind === 'save' ? change.input.keepOnPurpose : undefined };
     let versionId: string;
@@ -216,7 +224,8 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
             versionId, revision, actorAccountId: actor, createdAt: new Date(nowMs), kind, audience,
         } });
     }
-    await publishDeploymentChangesInTx(tx, loaded.admission, environmentId, loaded.row.revision);
+    await publishDeploymentChangesInTx(tx, loaded.admission, environmentId, loaded.row.revision,
+        undefined, false, preparedContent?.publicationAccountIds);
     return { environmentId, key, revision };
 }
 
