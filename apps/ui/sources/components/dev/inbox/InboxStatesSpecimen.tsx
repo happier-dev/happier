@@ -3,7 +3,7 @@ import * as React from 'react';
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
 import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
-import { InboxContent, InboxContentList } from '@/components/inbox/InboxContent';
+import { InboxContentList } from '@/components/inbox/InboxContent';
 import { InboxCauseDetail } from '@/components/inbox/sharedCause/InboxCauseDetail';
 import { buildInboxItems, type InboxItem } from '@/components/inbox/inboxItems';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
@@ -276,5 +276,5 @@ export function InboxStatesSpecimen(
   if (machineCause || accountCause || props.scene === 'questions' || props.scene === 'questionsOldest') {
     return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} />;
   }
-  return <InboxContent model={model} view={props.scene === 'managedComputer' || props.scene === 'failedStep' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} />;
+  return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view={props.scene === 'managedComputer' || props.scene === 'failedStep' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} header={null} />;
 }

@@ -12,10 +12,10 @@ import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/r
 import { formatTranscriptNavigationClockTime } from '@/components/sessions/transcript/navigation/transcriptNavigationTimeFormat';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -65,8 +65,9 @@ function MachineCauseDetail({ cause }: Readonly<{ cause: InboxMachineCause }>) {
                     repaired ? null : t('inbox.work.sharedCause.away.yoursThere', { count: cause.workerCount }),
                 ].filter(Boolean).join(' ') || undefined}
                 descriptionLines={0}
-                actions={<RoundButton testID="inbox.cause.open-computer" size="small" display="secondary" title={t('inbox.work.sharedCause.openComputer')}
-                    onPress={() => router.push(machinePageHref({ door: 'rail', target: { machineId: cause.machineId, serverId: cause.serverId } }) as never)} />}
+                menu={<PageHeaderMenu testID="inbox.cause.menu" actions={[{ id: 'open-computer', testID: 'inbox.cause.open-computer', icon: 'desktop',
+                    title: t('inbox.work.sharedCause.openComputer'),
+                    onSelect: () => router.push(machinePageHref({ door: 'rail', target: { machineId: cause.machineId, serverId: cause.serverId } }) as never) }]} />}
             />
             {repaired ? <StandingSections
                 // Everybody waited for the computer; now that it is back, one that shows nothing yet says exactly that.

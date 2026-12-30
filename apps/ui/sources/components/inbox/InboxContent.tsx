@@ -9,7 +9,7 @@ import { startOfNextLocalDayMs } from '@/utils/time/localDay';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
-import { HAPPIER_WORK_PAGE_ROW_METRICS, happierPageTextMetrics, joinHappierFacts, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_WORK_PAGE_ROW_METRICS, happierPageTextMetrics, joinHappierFacts, useHappierPageSection, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, View } from 'react-native';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { AnswerQuestionsAction } from './questions/AnswerQuestionsAction';
@@ -145,6 +145,12 @@ const InboxProducerMark = React.memo(function InboxProducerMark({ session }: Rea
     return <FollowSessionMark session={row} serverId={session.serverId} rowGlyph />;
 });
 
+/** Who wrote a row. The popover's narrow mark column holds a face as large as its glyphs; a page's holds the whole one. */
+const InboxFaceMark = React.memo(function InboxFaceMark({ avatar }: Readonly<{ avatar: NonNullable<NonNullable<InboxItem['author']>['avatar']> }>) {
+    const page = useHappierPageSection();
+    return <Avatar id={avatar.id} imageUrl={avatar.imageUrl} size={page ? SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize : 18} />;
+});
+
 /**
  * A row for an item no work owner draws (a stored notice, a Discussion message): the same Work row
  * anatomy as every other Inbox row (lab P4: one row for everything), opening the item's own page.
@@ -215,9 +221,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         phase={item.phase ?? (item.view === 'needs_you' ? 'attention' : 'finished')} status={item.workStatus}
         time={item.createdAt > 0 ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
         // Who wrote it leads a written item (lab P4-Mp: the author's face); otherwise the item's type glyph.
-        mark={item.author?.avatar ? (
-            <Avatar id={item.author.avatar.id} imageUrl={item.author.avatar.imageUrl} size={SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize} />
-        ) : item.producerSession ? <InboxProducerMark session={item.producerSession} />
+        mark={item.author?.avatar ? <InboxFaceMark avatar={item.author.avatar} />
+        : item.producerSession ? <InboxProducerMark session={item.producerSession} />
         : item.workStatus?.tone === 'danger' ? (
             // A failing item says so by its rose mark alone (InboxWorkRow keeps the word in quiet ink).
             <WorkStatusRowMark status={item.workStatus} testIDSuffix={`inbox.item.${item.key}`} />
@@ -256,7 +261,7 @@ const InboxAskedRequestRow = React.memo(function InboxAskedRequestRow(props: Rea
             facts={[request.line ? `“${request.line}”` : request.given ? t('askSomebody.you.counts') : t('askSomebody.you.sends', { name, count })]} wrapNoticeCopy
             selected={props.selected} narrow={props.narrow} phase="attention"
             time={item.createdAt > 0 && !props.narrow ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
-            mark={item.author?.avatar ? <Avatar id={item.author.avatar.id} imageUrl={item.author.avatar.imageUrl} size={SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize} />
+            mark={item.author?.avatar ? <InboxFaceMark avatar={item.author.avatar} />
                 : <Icon name="user-circle" size={ICON_SIZE.lg} />}
             onPress={open} />
         {item.focus.kind === 'discussion' ? <View style={[styles.askedForm, props.showDivider && styles.askedFormBetween]}>

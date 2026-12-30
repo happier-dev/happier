@@ -75,6 +75,8 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     resolvedReceipt?: boolean;
     /** True in Inbox → Needs you, which moves on to its next item after an answer or Settle here. */
     needsYou?: boolean;
+    /** The whole phone page: the navigation bar above it carries the way back, so nothing here closes a pane. */
+    asPage?: boolean;
   }>,
 ) {
   const router = useRouter();
@@ -125,7 +127,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     ),
     [hasOwnPage, onClose, openLabel, pageRoute, router],
   );
-  useStackHeaderActionsPublisher(scopeKey, renderControls);
+  useStackHeaderActionsPublisher(scopeKey, props.asPage ? null : renderControls);
   const controlsInHeader = useStackHeaderActionsClaimed(scopeKey);
   const focusKey = `${focus.kind}:${focus.serverId}:${focus.id}:${focus.kind === 'workflow_run' ? focus.invocationId ?? '' : focus.kind === 'discussion' ? focus.messageId : ''}`;
   const presented = useLayoutPresentationActive();
@@ -136,7 +138,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
 
   return (
     <View testID="inbox.detail" style={styles.root}>
-      {controlsInHeader ? null : (
+      {props.asPage || controlsInHeader ? null : (
         <View style={styles.bar}>{renderControls()}</View>
       )}
       {resolved ? <SurfaceStateCard testID="inbox.detail.resolved" kind="success" size="line"

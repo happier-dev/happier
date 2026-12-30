@@ -115,6 +115,9 @@ it('opens a worker by itself, and the computer', async () => {
     await first.screen.pressByTestIdAsync('inbox.cause.worker.tax');
     expect(first.screen.findByTestId('opened-destination')?.props.children).toContain('tax');
     const second = await renderDetail(cause('blocked', { tax: 'waiting', receipts: 'waiting' }));
+    await second.screen.pressByTestIdAsync('inbox.cause.menu.trigger');
+    await vi.waitFor(() => expect(second.screen.findByTestId('inbox.cause.open-computer')).not.toBeNull());
     await second.screen.pressByTestIdAsync('inbox.cause.open-computer');
-    expect(second.screen.findByTestId('opened-destination')?.props.children).toContain(`/machines/${WORKSHOP}`);
+    // A menu closes before its row acts.
+    await vi.waitFor(() => expect(second.screen.findByTestId('opened-destination')?.props.children).toContain(`/machines/${WORKSHOP}`));
 });
