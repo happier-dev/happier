@@ -164,6 +164,7 @@ export type OptionPickerProbeState = Readonly<{
     namesPending?: boolean;
     failed?: boolean;
     refreshErrorMessage?: string;
+    diagnosticDetail?: string;
     failureCause?: CapabilityInvokeFailure['failureCause'];
     onRefresh?: () => void;
     refreshAccessibilityLabel?: string;
@@ -798,8 +799,9 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                         kind="error"
                         title={probeFailureMessage}
                         diagnosticCode={probeFailureCode === undefined ? undefined : String(probeFailureCode)}
-                        diagnosticDetail={probeFailureCause ? [
-                            probeActionCause?.phase ?? probeFailureCause.phase,
+                        diagnosticDetail={probeFailureCause || probe?.diagnosticDetail ? [
+                            probe?.diagnosticDetail,
+                            probeActionCause?.phase ?? probeFailureCause?.phase,
                             probeActionCause?.errorClass,
                             presentManagedStartupOutput(probeFailureCause),
                             probeFailureStatus == null ? undefined : t('runs.runDetails.httpStatus', { status: probeFailureStatus }),

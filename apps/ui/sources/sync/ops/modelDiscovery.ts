@@ -23,6 +23,7 @@ import { SpawnFailureV1Schema, type SpawnFailureV1 } from '@happier-dev/protocol
 import type { ProbedResourceFailure } from '@/sync/runtime/probedResources/createPersistentProbedResourceCache';
 import { AgentModelsProbeObservationSchema, CLOUD_MODEL_CATALOG_NOT_PUBLISHED, readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
 import { findModelOptionForEffectiveModelId } from '@happier-dev/agents';
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 /** Shared discovery lifecycle for model pickers and voice catalog requests. */
@@ -125,7 +126,13 @@ async function discoverModelsWithTransport(params: Pick<MachineModelDiscoveryPar
                 }
                 if (parsed && record) {
                     const failureCause = readSessionRuntimeFailureCause(record);
-                    if (failureCause) failure = { failureCause };
+                    const failed = Boolean(spawnFailure) || record.refreshError === true;
+                    const detail = (failed || parsed.unavailable) && typeof record.refreshErrorMessage === 'string'
+                        ? record.refreshErrorMessage.trim() : '';
+                    if (failureCause || detail) failure = {
+                        ...(failureCause ? { failureCause } : {}),
+                        ...(detail ? { diagnosticDetail: projectPluginFailureMessage(detail) } : {}),
+                    };
                     if (parsed.unavailable === true) {
                         writeDynamicModelProbeCacheUnavailable(params.cacheKey, Date.now(), spawnFailure, failure);
                         return readEntry();
@@ -133,7 +140,6 @@ async function discoverModelsWithTransport(params: Pick<MachineModelDiscoveryPar
                     const previous = readDynamicModelProbeCache(params.cacheKey, params.successMaxAgeMs);
                     const previousList = previous?.kind === 'success' && !previous.value.unavailable ? previous.value : null;
                     const list = previousList && stableJsonStringify(previousList) === stableJsonStringify(parsed) ? previousList : parsed;
-                    const failed = Boolean(spawnFailure) || record.refreshError === true;
                     const observedAt = typeof record.observedAt === 'number' && Number.isFinite(record.observedAt)
                         ? record.observedAt : Date.now();
                     if (!failed) {

@@ -1290,6 +1290,36 @@ describe('OptionPickerOverlay', () => {
     expect(screen.getTextContent()).toContain('429');
   });
 
+  it('shows the model catalog reason in the existing Details disclosure with a usable row and Retry', async () => {
+    const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
+    const { mergeOptionPickerProbes } = await import('./mergeOptionPickerProbes');
+    const detail = 'Cannot verify the computer certificate.\nCertificate authority missing.';
+    const onRefresh = vi.fn();
+    const screen = await renderScreen(
+      <OptionPickerOverlay
+        title="Model"
+        options={[{ value: 'known-model', label: 'Known model' }]}
+        selectedValue="default"
+        emptyText="empty"
+        canEnterCustomValue={false}
+        probe={mergeOptionPickerProbes([{ phase: 'loading' }, {
+          phase: 'idle', failed: true, diagnosticDetail: detail, onRefresh,
+        }])}
+        onSelect={() => {}}
+      />,
+    );
+
+    expect(screen.getTextContent()).toContain('agentInput.model.unavailable');
+    expect(screen.getTextContent()).toContain('Known model');
+    expect(screen.getTextContent()).not.toContain('Cannot verify the computer certificate.');
+    await screen.pressByTestIdAsync('model-picker-overlay-probe-failure-details-toggle');
+    expect(screen.getTextContent()).toContain(detail);
+    const retry = screen.findAll(node => node.props.accessibilityLabel === 'common.retry'
+      && typeof node.props.onPress === 'function')[0];
+    await act(async () => { await retry!.props.onPress(); });
+    expect(onRefresh).toHaveBeenCalledOnce();
+  });
+
   it('keeps OpenCode startup output inside model probe technical details', async () => {
     const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
     const output = 'Error: Unexpected error';

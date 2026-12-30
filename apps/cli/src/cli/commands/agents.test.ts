@@ -280,6 +280,46 @@ describe('happier agents --json', () => {
     }
   });
 
+  it('prints the redacted model refresh detail after the typed failure', async () => {
+    const { probeAgentModelsBestEffort } = await import('@/capabilities/probes/agentModelsProbe');
+    const id = 'acme.providers.list';
+    const catalogEntry = {
+      id, cliSubcommand: id, vendorResumeSupport: 'unsupported',
+      getPreflightSessionControlsProbeAdapter: async () => ({
+        probeModelsRaw: async () => ({
+          source: 'unavailable', availableModels: [], refreshError: true,
+          refreshErrorMessage: 'Cannot verify the computer certificate.\nProvider: Bearer fixture-private-value',
+          failureCause: {
+            phase: 'client_start', code: 'agent_startup_rpc_rejected', failureReason: 'session_configuration_invalid',
+          },
+        }),
+      }),
+    } as const;
+    createCliCapabilitiesServiceMock.mockResolvedValue({
+      invoke: async () => ({
+        ok: true, result: await probeAgentModelsBestEffort({ agentId: id, catalogEntry, cwd: home }),
+      }),
+    });
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await handleAgentsCommand(['probe', id, '--models']);
+      const text = output.logs.join('\n');
+      expect(text).toContain('(unavailable)');
+      expect(text).toContain('failed to load configuration');
+      expect(text).toContain('Cannot verify the computer certificate.');
+      expect(text.indexOf('failed to load configuration')).toBeLessThan(text.indexOf('Cannot verify the computer certificate.'));
+      expect(text).toContain('Provider: Bearer [REDACTED]');
+      expect(text).not.toContain('fixture-private-value');
+
+      output.logs.length = 0;
+      await handleAgentsCommand(['probe', id, '--models', '--json']);
+      expect(JSON.parse(output.logs.join('\n')).data.probes.models.refreshErrorMessage)
+        .toBe('Cannot verify the computer certificate.\nProvider: Bearer [REDACTED]');
+    } finally {
+      output.restore();
+    }
+  });
+
   it('plans an admitted Agent install locally for agents install --dry-run', async () => {
     const output = captureConsoleLogAndMuteStdout();
     try {

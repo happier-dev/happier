@@ -2,6 +2,7 @@ import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runt
 import type { PreflightSessionControlsProbeParams } from './preflightSessionControlsProbeAdapterTypes';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { AgentModelsProbeObservationSchema, type AgentProbeModel, type AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
@@ -938,7 +939,11 @@ async function probeAgentModels(params: {
 export async function probeAgentModelsBestEffort(
   params: Parameters<typeof probeAgentModels>[0],
 ): Promise<ProbedAgentModelsResult> {
-  const result = await probeAgentModels(params);
+  const observation = await probeAgentModels(params);
+  const detail = observation.refreshErrorMessage?.trim();
+  const result = detail
+    ? { ...observation, refreshErrorMessage: projectPluginFailureMessage(detail) }
+    : observation;
   // Configured ACP targets have their own negotiated model evidence. They never
   // inherit the native Agent's prompted-JSON publication contract.
   if (params.backendTarget?.kind === 'configuredAcpBackend' || result.source === 'unavailable') return result;

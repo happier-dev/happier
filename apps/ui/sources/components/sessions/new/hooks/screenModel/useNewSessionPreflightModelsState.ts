@@ -90,6 +90,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         errorCode?: string;
         retryable?: boolean;
         refreshErrorMessage?: string;
+        diagnosticDetail?: string;
         requestDisposition?: ProbedResourceFailure['requestDisposition'];
         failureCause?: ProbedResourceFailure['failureCause'];
         onRefresh?: () => void;
@@ -275,7 +276,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             setModelDiscoveryFailed(failed && (!credentialMissing || params.retainedCloudSession === true));
             setSpawnFailure(entry?.spawnFailure ?? null);
             setFailure({ reason: entry?.reason, errorCode: entry?.errorCode, retryable: entry?.retryable,
-                requestDisposition: entry?.requestDisposition, failureCause: entry?.failureCause });
+                requestDisposition: entry?.requestDisposition, failureCause: entry?.failureCause, diagnosticDetail: entry?.diagnosticDetail });
         };
         if (!homeCloudModels && cacheEntry?.kind === 'success') {
             applyEntry(cacheEntry);

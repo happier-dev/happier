@@ -972,7 +972,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     ].filter(({ error }) => !props.probe?.failed || props.probe.refreshErrorMessage !== t(presentProviderError(error).descriptionKey));
     const hasDiscoveryErrorLine = discoveryFailures.length > 0;
     const unavailableNote = t('agentInput.model.unavailable');
-    const pickerProbe = hasDiscoveryErrorLine && props.probe?.failed && !props.probe.failureCause
+    const pickerProbe = hasDiscoveryErrorLine && props.probe?.failed && !props.probe.failureCause && !props.probe.diagnosticDetail
         ? { ...props.probe, failed: false } : props.probe;
     // The pane's failure line says why the current selection could not be listed; its row does not repeat it.
     const paneSaysUnavailable = pickerProbe?.failed === true

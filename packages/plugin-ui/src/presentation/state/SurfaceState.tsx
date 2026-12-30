@@ -253,8 +253,8 @@ function disclosesDiagnostic(kind: HappierSurfaceStateKind) {
   return kind === 'error' || kind === 'unavailable' || kind === 'warning';
 }
 
-function diagnosticText(code: string, detail?: string | null) {
-  return detail ? `${code}\n${detail}` : code;
+function diagnosticText(code?: string | null, detail?: string | null) {
+  return code && detail ? `${code}\n${detail}` : code || detail || '';
 }
 
 /** The present: a working ring (when busy) and one tabular line. */
@@ -602,9 +602,9 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
       style={{ width: 0, height: 0 }}
     />
   ) : null;
-  // A line among a menu's rows stays one sentence; a failure line anywhere else keeps its code one press away.
-  const details = props.diagnosticCode && disclosesDiagnostic(props.kind) && props.lineDensity !== 'menu'
-    ? diagnosticText(props.diagnosticCode, props.diagnosticDetail)
+  // A line among a menu's rows stays one sentence; other failure lines disclose their diagnostics.
+  const details = disclosesDiagnostic(props.kind) && props.lineDensity !== 'menu'
+    ? diagnosticText(props.diagnosticCode, props.diagnosticDetail) || null
     : null;
   // With Details the sentence, Details and the recovery all read in the body face, so the block has one type.
   const cause = props.lineAppearance === 'cause';
