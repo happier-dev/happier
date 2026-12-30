@@ -39,3 +39,20 @@ describe.each([{ name: 'Chromium', engine: chromium }, { name: 'WebKit', engine:
         } finally { await browser.close(); }
     });
 });
+
+// Chromium keeps a script's name in every call stack it records, once per function: an 18 MB data URL grew a page by gigabytes.
+it.skipIf(!existsSync(chromium.executablePath()))('a plugin page\'s script goes by a short name in what Chromium records about it', { timeout: 120_000 }, async () => {
+    const bundle = artifactHtmlBundleFromBodyV1('<p>Page</p><script type="module" src="app.js"></script>');
+    bundle.files['parts/one two.js'] = script('export const say = () => console.log("said", new Error().stack);');
+    bundle.files['app.js'] = script('import { say } from "./parts/one two.js"; say();');
+    const html = await buildHostedHtmlDocument(bundle, undefined, { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true });
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        const said = page.waitForEvent('console', message => message.text().startsWith('said'));
+        await page.setContent(html);
+        const stack = (await said).text();
+        expect(stack).toContain('app.js');
+        expect(stack).not.toContain('base64');
+    } finally { await browser.close(); }
+});

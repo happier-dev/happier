@@ -226,11 +226,12 @@ describe('Artifact HTML bundle V1', () => {
 
   it('carries a page module once: the entry script imports the copy local reads use', () => {
     const input = artifactHtmlBundleFromBodyV1('<script type="module" src="assets/app.js"></script>');
-    const contentBase64 = encodeBase64(new TextEncoder().encode('export const start = () => document.title = "Studio"; start();'));
-    input.files['assets/app.js'] = { mime: 'text/javascript', contentBase64 };
+    const source = 'export const start = () => document.title = "Studio"; start();';
+    input.files['assets/app.js'] = { mime: 'text/javascript', contentBase64: encodeBase64(new TextEncoder().encode(source)) };
 
     const html = buildArtifactHtmlDocumentV1(input, { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true });
 
+    const contentBase64 = encodeBase64(new TextEncoder().encode(`${source}\n//# sourceURL=https://happier-bundle.invalid/assets/app.js`));
     expect(html.split(`data:text/javascript;base64,${contentBase64}`)).toHaveLength(2);
     const imports = JSON.parse(/<script type="importmap"[^>]*>(.*?)<\/script>/su.exec(html)![1]!).imports;
     const entry = /<script type="module" nonce="mount-nonce">import "([^"]+)";<\/script>/u.exec(html);
@@ -249,7 +250,7 @@ describe('Artifact HTML bundle V1', () => {
     const verifiedPlugin = { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true };
     const optional = makeBundle(dynamicSource);
 
-    const written = 'if (globalThis.runNodeBranch) await globalThis.__HAPPIER_HTML_BUNDLE_IMPORT_V1__("process","https://happier-bundle.invalid/main.js");';
+    const written = 'if (globalThis.runNodeBranch) await globalThis.__HAPPIER_HTML_BUNDLE_IMPORT_V1__("process","https://happier-bundle.invalid/main.js");\n//# sourceURL=https://happier-bundle.invalid/main.js';
     expect(buildArtifactHtmlDocumentV1(optional, verifiedPlugin)).toContain(encodeBase64(new TextEncoder().encode(written)));
     expect(() => buildArtifactHtmlDocumentV1(optional)).toThrow('Unresolved HTML bundle module: process');
     expect(() => buildArtifactHtmlDocumentV1(makeBundle('import "process";'), verifiedPlugin))

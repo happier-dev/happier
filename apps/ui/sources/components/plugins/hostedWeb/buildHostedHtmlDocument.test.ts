@@ -23,7 +23,7 @@ describe('buildHostedHtmlDocument', () => {
         });
         expect(readCsp(document)).toContain("script-src 'nonce-mount-nonce';");
         expect(readCsp(document)).not.toMatch(/unsafe-inline|unsafe-eval|https:/u);
-        expect(document).toContain('src="data:text/javascript;base64," nonce="mount-nonce"');
+        expect(document).toMatch(/src="data:text\/javascript;base64,[^"]*" nonce="mount-nonce"/u);
         expect(document).toContain('<script>globalThis.injected = true</script>');
     });
     it('accepts the canonical bundle and preserves local executable assets without network admission', async () => {

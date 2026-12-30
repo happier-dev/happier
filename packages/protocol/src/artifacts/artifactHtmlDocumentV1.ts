@@ -423,7 +423,10 @@ function inspectArtifactHtmlDocumentV1(
         for (const anc of frame.hitAncestors) parentCssFrame.hitAncestors.add(anc);
       }
     } else {
-      const bytes = JAVASCRIPT_MIMES.has(mime) ? encodeText(rewriteJavaScript(text(path), path)) : discovery ? '' : asset.contentBase64;
+      // The browser keeps a script's name in every call stack it records, once per function. Without one of its own that
+      // is the whole data URL: some megabytes each time, until the page ends. Authored scripts keep their exact bytes.
+      const scriptName = generatedNonce === undefined ? '' : `\n//# sourceURL=${virtualUrl(path)}`;
+      const bytes = JAVASCRIPT_MIMES.has(mime) ? encodeText(rewriteJavaScript(text(path), path) + scriptName) : discovery ? '' : asset.contentBase64;
       result = `data:${asset.mime};base64,${bytes}`;
       resolving.delete(path);
       urls.set(path, result);
