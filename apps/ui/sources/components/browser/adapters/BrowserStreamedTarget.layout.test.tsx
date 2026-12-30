@@ -110,7 +110,7 @@ it.each([false, true])('picks a press from the displayed page while scroll still
 
     const layer = screen.root.findByType(LiveStreamInputLayer);
     await act(async () => layer.props.onGesture({ eventId: 'wheel', action: {
-      kind: 'wheel', point: { x: 0.25, y: 0.5 }, deltaX: 0, deltaY: 42, viewport: layer.props.viewport, content: layer.props.content,
+      kind: 'wheel', point: { x: 0.25, y: 0.5 }, deltaX: 0, deltaY: 42, viewport: layer.props.viewport!, content: layer.props.content!,
     } }));
     expect(sendInput.mock.calls.concat(send.mock.calls).map(([input]) => input))
       .toEqual([expect.objectContaining({ kind: 'wheel', deltaY: 42 })]);
