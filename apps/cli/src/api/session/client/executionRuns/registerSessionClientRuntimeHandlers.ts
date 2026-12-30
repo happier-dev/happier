@@ -15,7 +15,7 @@ import { resolveAgentIdFromSessionMetadata, resolvePermissionIntentFromSessionMe
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import { readSessionWorkspaceWritesPolicyV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
-import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { AccountSettings, ActionExecutorDeps, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -1074,7 +1074,7 @@ export function registerSessionClientRuntimeHandlers(
         getCurrentSessionMetadata: params.getSessionMetadata,
         getCurrentSessionProjectKey: () => parentSessionForTools?.getProjectKey(),
         ...(parentSessionForTools ? {
-            postSessionUpdate: async (report: SessionUpdatePostInputV1, eventId?: string) => await parentSessionForTools.enqueueSessionEventCommitted({ type: 'worker-report', ...report }, eventId),
+            postSessionUpdate: async (report: SessionWorkerReportV1, eventId?: string) => await parentSessionForTools.enqueueSessionEventCommitted({ type: 'worker-report', ...report }, eventId),
             sessionMessageReplyPublisher: parentSessionForTools,
         } : {}),
         getCurrentSessionSkillItems: () => params.getCurrentSessionSkillItems

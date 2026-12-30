@@ -130,14 +130,18 @@ export function createCliMetadataActionDeps(
       // Transcript local IDs normalize punctuation. Hash the opaque Action
       // identity so distinct request IDs cannot collapse during normalization.
       const requestEventId = context.actionRequestId ? createHash('sha256').update(context.actionRequestId).digest('hex') : undefined;
-      const { report, eventId } = await keepReportFiles({ report: input, eventId: requestEventId,
+      const leadSessionId = readSessionManagerSessionIdV1(current);
+      const { reportsOccurrence, ...reportContent } = input;
+      const { report, eventId } = await keepReportFiles({ report: reportContent, eventId: requestEventId,
         by: { kind: 'session', id: params.sessionId }, ...(context.signal ? { signal: context.signal } : {}),
-        forSessionId: readSessionManagerSessionIdV1(current),
+        forSessionId: leadSessionId,
         projectKey: normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? current.projectKey),
         publish: (file, returnPublication) => artifactAction({ actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, input: file,
           returnPublication, context, ...(context.signal ? { signal: context.signal } : {}) }),
         recordReturn: input => recordArtifactReturn(input, context) });
-      const committed = await params.postSessionUpdate(report, eventId);
+      const committed = await params.postSessionUpdate({ ...report,
+        ...(leadSessionId && reportsOccurrence ? { directionReport: { leadSessionId, occurrence: reportsOccurrence } } : {}),
+      }, eventId);
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true };
     },

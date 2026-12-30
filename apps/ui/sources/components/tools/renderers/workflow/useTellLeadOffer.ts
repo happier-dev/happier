@@ -12,10 +12,12 @@ import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { randomUUID } from '@/platform/randomUUID';
 import { buildComposerSessionReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useSessionListRowSelector, useSessionSelector } from '@/sync/store/hooks';
+import { useObservedWorkerDirectionReport } from '@/sync/store/useObservedWorkerDirectionReport';
 import { t } from '@/text';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -39,8 +41,6 @@ export type TellLeadOfferInput = Readonly<{
     answeredBy?: SessionQuestionHandlerV1;
     /** The App acknowledged this occurrence here. Covers unknown author or turn facts. */
     answeredHere?: boolean;
-    /** Plan 02's fact for this exact Home, worker and occurrence. Null means unknown. */
-    report?: Readonly<{ leadSessionId: string; status: 'unreported' | 'reported' }> | null;
     initialText?: string;
     presentation?: QuestionPresentation;
 }>;
@@ -69,25 +69,26 @@ export type TellLeadOffer = Readonly<{
     dismiss(): void;
 }>;
 
-function workerTurnReport(
+/** Use the worker Turn only to decide how long an unopened offer is relevant. */
+function isTellLeadOfferTimely(
     session: Pick<Session, 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt' | 'sessionTurns'>,
     requestTurnId: string | undefined,
     committedAt: number | null | undefined,
-): 'reported' | 'unreported' | null {
+): boolean | null {
     const latestTurnId = session.latestTurnId ?? session.sessionTurns?.latestTurnId;
     const turns = session.sessionTurns?.turns;
     const latestTurn = turns?.find(turn => turn.turnId === latestTurnId);
     const latestStatus = session.latestTurnStatus ?? latestTurn?.status;
     if (requestTurnId && requestTurnId === latestTurnId
-        && (latestStatus === 'in_progress' || latestStatus === 'waiting')) return 'unreported';
+        && (latestStatus === 'in_progress' || latestStatus === 'waiting')) return true;
 
     if (committedAt == null) return null;
     const latestEnd = hasTerminalPrimaryTurnStatusV1(latestStatus)
         ? latestTurn?.terminalAt ?? session.latestTurnStatusObservedAt : null;
     // Prefer the worker's own terminal time over the Home's status observation.
-    if (latestEnd != null && latestEnd > committedAt) return 'reported';
-    if (turns?.some(turn => turn.terminalAt != null && turn.terminalAt > committedAt)) return 'reported';
-    return latestEnd != null ? 'unreported' : null;
+    if (latestEnd != null && latestEnd > committedAt) return false;
+    if (turns?.some(turn => turn.terminalAt != null && turn.terminalAt > committedAt)) return false;
+    return latestEnd != null ? true : null;
 }
 
 function canEditDraft(draft: TellLeadDraft | undefined): boolean {
@@ -124,7 +125,7 @@ async function sendTellLeadNote(home: ServerAccountScope, leadSessionId: string,
 }
 
 export function useTellLeadOffer(input: TellLeadOfferInput): TellLeadOffer | null {
-    const { home, workerSessionId, request, context, answer, answerCommittedAt, answeredBy, report, answeredHere,
+    const { home, workerSessionId, request, context, answer, answerCommittedAt, answeredBy, answeredHere,
         presentation = 'transcript' } = input;
     const serverId = home?.serverId;
     const answeredByViewer = answeredBy?.kind === 'person' && answeredBy.accountId
@@ -133,12 +134,18 @@ export function useTellLeadOffer(input: TellLeadOfferInput): TellLeadOffer | nul
     const candidate = Boolean(home && answer && answeredByViewer
         && (answer.decisions ?? [answer]).some(decision => changesWorkerDirection(context, decision.answer, decision.choiceValue)));
     const worker = useSessionSelector(candidate ? workerSessionId : '', candidate ? serverId : null, useShallow(session => {
-        if (!session) return null;
         const managerId = readSessionManagerSessionIdV1(session);
-        const standing = !managerId ? null : report?.leadSessionId === managerId ? report.status
-            : workerTurnReport(session, request.turnId, answerCommittedAt);
-        return { id: session.id, managerId, standing, title: getSessionName(session, serverId, { snapshotOnly: true }) };
+        if (!session || !managerId) return null;
+        return { id: session.id, managerId, timely: isTellLeadOfferTimely(session, request.turnId, answerCommittedAt),
+            title: getSessionName(session, serverId, { snapshotOnly: true }) };
     }));
+    const report = useObservedWorkerDirectionReport({
+        workerAddress: worker ? normalizeSessionAddress(serverId, worker.id) : null,
+        leadSessionId: worker?.managerId ?? '',
+        occurrence: request.createdAt === null ? null : {
+            kind: 'question_answer', requestId: request.id, turnId: request.turnId, createdAt: request.createdAt,
+        },
+    });
     const { state, update, tellLeadReady, rememberTellLeadDisposition } = useQuestionForm(
         home, workerSessionId, request, Boolean(worker?.managerId), presentation, 'tellLead',
     );
@@ -149,8 +156,8 @@ export function useTellLeadOffer(input: TellLeadOfferInput): TellLeadOffer | nul
         update(current => current.tellLead === draft ? { ...current, tellLead: undefined } : current);
     }, [worker, draft, draftForLead, update]);
 
-    const mayShow = worker?.standing === 'unreported' || (worker?.standing === null && answeredHere)
-        || draftForLead?.opened === true;
+    const timely = worker?.timely === true || (worker?.timely === null && answeredHere);
+    const mayShow = draftForLead?.opened === true || (timely && report === null);
     const leadSessionId = tellLeadReady && mayShow && draft?.status !== 'closed' && (draftForLead || canEditDraft(draft))
         ? worker?.managerId ?? '' : '';
     const detail = useSessionSelector(leadSessionId, leadSessionId ? serverId : null, useShallow(session => session && {

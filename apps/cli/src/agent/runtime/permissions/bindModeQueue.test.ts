@@ -1504,13 +1504,13 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     ));
   });
 
-  it('passes the user message local id when steering an in-flight turn', async () => {
+  it.each([false, true])('passes the exact occurrence to a managed Session only while steering (managed: %s)', async (managed) => {
     const sessionHarness = createSessionHarness();
     const queueCalls: PermissionModeQueuedPrompt[] = [];
     const steerCalls: Array<Readonly<{ text: string; localId: string | null | undefined }>> = [];
 
     registerPermissionModeMessageQueueBinding({
-      session: sessionHarness.session,
+      session: { ...sessionHarness.session, hasSessionManager: () => managed },
       queue: {
         getContextOnlyMessages: () => [],
         push: (message: PermissionModeQueuedPrompt) => {
@@ -1549,7 +1549,8 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(queueCalls).toEqual([]);
     expect(steerCalls).toEqual([
       {
-        text: `${LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK}\n\nnudge active turn`,
+        text: `${managed ? LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK.replace('</happier_input_context>',
+          'reportsOccurrence={"kind":"steer","localId":"local-steer-1"}\n</happier_input_context>') : LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK}\n\nnudge active turn`,
         localId: 'local-steer-1',
       },
     ]);

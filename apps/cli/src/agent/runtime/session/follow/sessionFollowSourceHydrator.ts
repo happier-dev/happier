@@ -580,7 +580,8 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         && observation.delivery.event.kind === 'helper_quiet' && 'sourceMessage' in observation.delivery.original
         ? observation.delivery.original.sourceMessage : null;
       let quietReport: Readonly<{ text: string; seq: number }> | null = null;
-      let publishedReport: Readonly<{ text: string; seq: number } & Pick<WorkerUpdateV1, 'deliverables' | 'deviations' | 'nextStep'>> | null = null;
+      let publishedReport: Readonly<{ text: string; seq: number }
+        & Pick<Extract<WorkerUpdateV1, { workerKind: 'session' }>, 'deliverables' | 'deviations' | 'nextStep' | 'directionReport'>> | null = null;
       let reachedObservedTranscript = observation.observed.transcriptSeq <= observation.delivered.transcriptSeq;
       let workerAdmission: Pick<SessionFollowHydratedUpdate, 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn'> = workerState === 'needs_input' && observation.observed.turn?.status === 'waiting' ? {
         recheckWorkerUpdateAdmission: async (recheckSignal: AbortSignal) => {
@@ -620,6 +621,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           ...(publishedReport?.deliverables ? { deliverables: publishedReport.deliverables } : {}),
           ...(publishedReport?.deviations === undefined ? {} : { deviations: publishedReport.deviations }),
           ...(publishedReport?.nextStep === undefined ? {} : { nextStep: publishedReport.nextStep }),
+          ...(publishedReport?.directionReport ? { directionReport: publishedReport.directionReport } : {}),
           ...(workerText?.agentId ? { engine: { agentId: workerText.agentId } } : {}),
           transcriptPointer: { kind: 'session', sessionId: observation.sourceSessionId, ...((result ?? workerText) ? { seq: (result ?? workerText)!.seq } : {}) },
           canInspect: true,
@@ -913,8 +915,10 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             || !workerDeliverablesBelongToSessionV1(event.data.deliverables, observation.sourceSessionId)) {
             return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
           }
+          const directionReport = storedRow.localId === observation.delivery.original.sourceMessage.localId
+            && event.data.directionReport?.leadSessionId === destinationSessionId ? event.data.directionReport : undefined;
           publishedReport = { text: event.data.summary, seq: row.seq,
-            deliverables: event.data.deliverables, deviations: event.data.deviations, nextStep: event.data.nextStep };
+            deliverables: event.data.deliverables, deviations: event.data.deviations, nextStep: event.data.nextStep, directionReport };
         }
         const decoded = isManager || selectsVoiceOriginals
           ? decodeTranscriptBody({ role: row.role, content: row.content, meta: row.meta }) : null;

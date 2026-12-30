@@ -4,6 +4,7 @@ import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema
     type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { SessionMessageProvenanceV2Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { WorkerDirectionOccurrenceV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -65,6 +66,9 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
         const credentials = await input.readCredentials();
         if (!credentials || input.signal.aborted) return false;
         const run = readRunScopedExecutionPermissionRequestIdentity(dispatch.requestId);
+        const reportsOccurrence = run ? null : WorkerDirectionOccurrenceV1Schema.safeParse({
+            kind: 'question_answer', requestId: dispatch.requestId, turnId: row.turnId, createdAt: row.createdAt,
+        });
         const result = await runWithServerHttpBaseUrl(input.serverUrl, async () => {
             const actionRequestAttributionV1 = target.data.actionRequestAttributionV1
                 ?? await input.readAdmittedCause(target.data);
@@ -76,6 +80,7 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
                 ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
                 message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
                     context: question.data, answers: answers.data,
+                    ...(reportsOccurrence?.success ? { reportsOccurrence: reportsOccurrence.data } : {}),
                     ...(answerDetails?.success ? { answerDetails: answerDetails.data } : {}) }),
                 ...(displayText ? { displayText } : {}),
                 ...(workflow?.success ? { answeredBy: workflow.data } : actor?.success && actor.data.kind === 'session' ? {

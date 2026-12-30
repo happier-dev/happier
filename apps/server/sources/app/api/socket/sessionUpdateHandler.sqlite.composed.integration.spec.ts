@@ -398,11 +398,11 @@ describe("session update handler on SQLite", () => {
         const words = (text: string) => ({ t: "plain" as const, v: { role: "agent", content: { type: "text", text } } });
         const answer = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId: "agent-answer",
             messageRole: "agent", content: words("original answer") } });
-        const send = async (accountId: string, localId: string, text: string, usageTimingV1?: unknown) => {
+        const send = async (accountId: string, localId: string, text: string, usageTimingV1?: unknown, messageRole: "agent" | "event" = "agent") => {
             const socket = createAuthenticatedFakeSocket({ id: randomUUID() });
             sessionUpdateHandler(accountId, socket as never, { connectionType: "user-scoped", socket, userId: accountId } as never);
             const acks: unknown[] = [];
-            await getSocketHandler(socket, "message")({ sid: session.id, localId, messageRole: "agent", message: words(text), usageTimingV1 },
+            await getSocketHandler(socket, "message")({ sid: session.id, localId, messageRole, message: words(text), usageTimingV1 },
                 (ack: unknown) => acks.push(ack));
             return acks;
         };
@@ -413,6 +413,14 @@ describe("session update handler on SQLite", () => {
         expect(await send(collaborator.id, "own-row", "mine", { v: 2 })).toEqual([expect.objectContaining({ ok: true, didWrite: true })]);
         await expect(db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: "own-row" } } })).resolves.toMatchObject({ content: words("mine"), usageTimingV1: null });
         expect(await send(collaborator.id, "own-row", "mine")).toEqual([expect.objectContaining({ ok: true, didWrite: false })]);
+        expect(await send(collaborator.id, "shared-note", "Shared an ordinary note", undefined, "event"))
+            .toEqual([expect.objectContaining({ ok: true, didWrite: true })]);
+        await expect(db.sessionMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: "shared-note" } },
+        })).resolves.toMatchObject({
+            messageRole: "event", transcriptObservationProvenance: null,
+            inputAdmissionReceipt: { issuer: "authenticatedAccount", actorAccountId: collaborator.id },
+        });
         expect(await send(owner.id, "agent-answer", "longer answer")).toEqual([expect.objectContaining({ ok: true, didUpdate: true })]);
     });
 

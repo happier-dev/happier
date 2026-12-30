@@ -333,7 +333,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       }
       return true;
     }
-    const inputContextBlock = renderSessionInputContextBlockV1({
+    const inputContext: Parameters<typeof renderSessionInputContextBlockV1>[0] = {
       provenance: resolveSessionInputPromptProvenanceV1(message.meta),
       ...(returnedAnswer ? { returnedAnswer } : {}),
       // Discussion return text already carries intake's exact addressed/watch
@@ -341,7 +341,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(authority?.replyIntent && localId && (!discussionAddressing || authority.replyIntent.mode === 'wait') ? { replyObligation: {
         mode: authority.replyIntent.mode, sessionId: session.sessionId, requestLocalId: localId,
       } } : {}),
-    });
+    };
+    const inputContextBlock = renderSessionInputContextBlockV1(inputContext);
     const queuedPromptIdentityFields = {
       ...(localIds.length === 0 ? {} : { localIds }),
       ...(userMessageSeq === null ? {} : { userMessageSeq, userMessageSeqs: [userMessageSeq] }),
@@ -719,6 +720,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           try {
             if (stopForLostBinding()) return;
             const providerNativeCommand = steer.isProviderNativeCommand?.(text) === true;
+            const steeredPrompt = !providerNativeCommand && localId && session.hasSessionManager?.() ? {
+              ...queuedPrompt,
+              inputContextBlock: renderSessionInputContextBlockV1({ ...inputContext, steerOccurrence: { kind: 'steer', localId } }),
+            } : queuedPrompt;
             const dispatchServices = steer.readStructuredInputDispatchServices?.();
             const services = {
               ...dispatchServices,
@@ -726,7 +731,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
                 isCurrentBinding(session, messageBindingGeneration) ? session.getMetadataSnapshot?.() : null),
             };
             const resolvedContext = await resolveSessionInputForProviderDispatch({
-              prompt: queuedPrompt, signal: messageBindingAbortSignal, localId, services,
+              prompt: steeredPrompt, signal: messageBindingAbortSignal, localId, services,
             });
             let providerText = text;
             let replaySeedText: string | null = null;
@@ -785,7 +790,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             }
 
             if (replaySeedText !== null) {
-              const requiredFrame = renderSessionInputProviderPrompt({ prompt: queuedPrompt,
+              const requiredFrame = renderSessionInputProviderPrompt({ prompt: steeredPrompt,
                 transformedUserText: '', providerNativeCommand, resolvedContext });
               const fitted = fitHappierReplaySeedWithinTotalBudget({ seedText: replaySeedText,
                 reservedChars: requiredFrame.length ? requiredFrame.length + 2 : 0, maxPromptChars: configuration.replaySeedMaxChars });
@@ -814,7 +819,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             };
             if (stopForUnavailableSteer()) return;
             const preparedDispatch = await prepareSessionInputForProviderDispatch({
-              prompt: queuedPrompt,
+              prompt: steeredPrompt,
               transformedUserText: providerText,
               providerNativeCommand,
               signal: messageBindingAbortSignal,
@@ -1008,6 +1013,7 @@ type PermissionModeQueueSessionBinding = {
   onUserMessage: (handler: SessionProviderInputConsumer) => void;
   updateMetadata: (updater: (current: Metadata) => Metadata) => Promise<void> | void;
   getMetadataSnapshot?: () => unknown;
+  hasSessionManager?: () => boolean;
   refreshSessionSnapshotFromServerBestEffort?: (opts?: { reason: 'connect' | 'waitForMetadataUpdate' }) => Promise<void>;
   /** Committed transcript seq used to suppress replay of exact host-consumed local commands. */
   getCommittedUserMessageSeq?: (localId: string) => number | null;

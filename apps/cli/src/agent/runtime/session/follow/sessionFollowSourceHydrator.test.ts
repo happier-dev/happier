@@ -420,6 +420,7 @@ describe('Session Follow source hydrator', () => {
   });
   it('represents an admitted original report and its deliverables without consuming a later report or terminal turn', async () => {
     const reportText = 'Complete published report é😀'.repeat(240);
+    const occurrence = { kind: 'question_answer', requestId: 'original-ask', turnId: 'original-turn', createdAt: 123 };
     const hydrate = createSessionFollowSourceHydrator({
       session: destinationSession,
       credentials: { token: 'token', encryption: null },
@@ -428,8 +429,9 @@ describe('Session Follow source hydrator', () => {
           rawSession: { id: 'source', encryptionMode: 'plain' },
           accountEncryptionCurrentness: { mode: 'plain' }, ctx: null, mode: 'plain' })) as never,
         fetchTranscriptPage: (async () => ({
-          messages: [2, 3].map(seq => ({ seq, createdAt: seq, content: { t: 'plain', v: {
+          messages: [2, 3].map(seq => ({ seq, localId: seq === 2 ? 'report-original' : 'report-later', createdAt: seq, content: { t: 'plain', v: {
             role: 'agent', content: { type: 'event', data: { type: 'worker-report', summary: seq === 2 ? reportText : `Report ${seq}`,
+              directionReport: { leadSessionId: 'destination', occurrence: seq === 2 ? occurrence : { ...occurrence, createdAt: 124 } },
               deliverables: [{ kind: 'workspace_file', sessionId: 'source', path: `report-${seq}.md` }] } },
           } } })),
           hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
@@ -445,6 +447,7 @@ describe('Session Follow source hydrator', () => {
     });
     expect(envelope?.workerUpdate).toMatchObject({ ownerState: 'published', headline: 'Published an update', result: reportText,
       deliverables: [{ kind: 'workspace_file', sessionId: 'source', path: 'report-2.md' }],
+      directionReport: { leadSessionId: 'destination', occurrence },
       transcriptPointer: { kind: 'session', sessionId: 'source', seq: 2 } });
     expect(envelope?.workerUpdate?.truncated).not.toBe(true);
     expect(envelope?.observed).toMatchObject({ transcriptSeq: 2, turn: null });

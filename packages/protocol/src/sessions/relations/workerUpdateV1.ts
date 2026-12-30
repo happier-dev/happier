@@ -15,6 +15,8 @@ import { WorkflowRunStateV1Schema } from '../../workflows/workflowRunStateV1.js'
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import type { FollowEventV1 } from '../follow/sessionFollowPolicyV1.js';
+import { SessionSourceRequestIdentityFieldsV1 } from '../follow/sessionFollowSourceOccurrenceV1.js';
+import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { classifyWorkerUpdateEventV1 } from './classifyWorkerUpdateEventV1.js';
 
 export { classifyWorkerUpdateEventV1, WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from './classifyWorkerUpdateEventV1.js';
@@ -81,12 +83,34 @@ export function refineWorkerDeliverableResultV1(report: Readonly<{ summary?: str
     context.addIssue({ code: "custom", path: ['summary'], message: 'Worker report exceeds the completion result bound' });
   }
 }
-export const SessionUpdatePostInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkerDirectionOccurrenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('question_answer'), ...SessionSourceRequestIdentityFieldsV1 }),
+  z.strictObject({ kind: z.literal('steer'), localId: PendingLocalIdSchema }),
+]));
+export type WorkerDirectionOccurrenceV1 = z.infer<typeof WorkerDirectionOccurrenceV1Schema>;
+
+/** An occurrence addressed to the lead of the reporting Session when the host admitted its update. */
+const WorkerDirectionReportV1Schema = lazyZodSchema(() => z.strictObject({
+  leadSessionId: WorkerUpdateSessionIdV1Schema,
+  occurrence: WorkerDirectionOccurrenceV1Schema,
+}));
+
+const WorkerReportContentFields = () => ({
   summary: ExecutionRunCompletionV1Schema.shape.summary._zod.def.innerType,
   deliverables: z.optional(WorkerDeliverablesV1Schema),
   deviations: WorkerReportNote,
   nextStep: WorkerReportNote,
+});
+export const SessionUpdatePostInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkerReportContentFields(),
+  reportsOccurrence: z.optional(WorkerDirectionOccurrenceV1Schema),
 }).check(z.superRefine(refineWorkerDeliverableResultV1)));
+/** Host-stamped report fields stored under the worker's existing transcript event. */
+export const SessionWorkerReportV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkerReportContentFields(),
+  directionReport: z.optional(WorkerDirectionReportV1Schema),
+}));
+export type SessionWorkerReportV1 = z.infer<typeof SessionWorkerReportV1Schema>;
 export type SessionUpdatePostInputV1 = z.infer<typeof SessionUpdatePostInputV1Schema>;
 export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: WorkerUpdateSessionIdV1Schema,
@@ -139,6 +163,7 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
     workerKind: z.literal('session'),
     workerId: WorkerUpdateSessionIdV1Schema,
     ownerState: z.enum(['settled', 'failed', 'cancelled', 'needs_input', 'stalled', 'published', 'running']),
+    directionReport: z.optional(WorkerDirectionReportV1Schema),
   }),
   z.extend(WorkerUpdateFieldsV1Schema, {
     workerKind: z.literal('execution_run'),
@@ -162,6 +187,9 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
   if ((update.wake === 'quiet') !== isQuiet || (isQuiet && update.workerKind === 'execution_run'
     && update.executionRunOutcome !== undefined)) {
     context.addIssue({ code: 'custom', path: ['wake'], message: 'A quiet update describes an active helper' });
+  }
+  if (update.workerKind === 'session' && update.directionReport && update.ownerState !== 'published') {
+    context.addIssue({ code: 'custom', path: ['directionReport'], message: 'A direction report belongs to an explicit worker update' });
   }
   const sourceSessionId = update.workerKind === 'session' ? update.workerId
     : update.transcriptPointer?.kind === 'execution_run' ? update.transcriptPointer.sessionId : null;

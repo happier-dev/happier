@@ -52,12 +52,15 @@ export const SessionFollowSourceMessageV1Schema = lazyZodSchema(() => z.strictOb
 /** The host's persisted terminal Turn is the original, irrespective of native marker timing. */
 export const SessionFollowSourceTurnV1Schema = SessionFollowTerminalTurnV1Schema;
 export type SessionFollowSourceTurnV1 = z.infer<typeof SessionFollowSourceTurnV1Schema>;
+export const SessionSourceRequestIdentityFieldsV1 = {
+  requestId: z.string().check(z.minLength(1)),
+  createdAt: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
+  turnId: z.optional(TurnIdSchema),
+};
 export const SessionFollowSourceRequestsV1Schema = lazyZodSchema(() => z.strictObject({
   agentStateVersion: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
   requests: z.array(z.strictObject({
-    requestId: z.string().check(z.minLength(1)),
-    createdAt: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-    turnId: z.optional(TurnIdSchema),
+    ...SessionSourceRequestIdentityFieldsV1,
     /** Exact request-owner assignment; omitted for an ordinary informational notice. */
     currentHandler: z.optional(SessionQuestionHandlerV1Schema),
   })).check(z.minLength(1), z.superRefine((requests, context) => {

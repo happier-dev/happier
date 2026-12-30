@@ -20,7 +20,7 @@ import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from
 import { prepareActiveDiscussionAgentPublication } from '@/discussions/discussionAgentPublisher';
 import { NativeRealtimeInputAdmissionV1Schema, projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
-import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol';
+import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import type { HappyMcpSessionClient, HostedRunWaitOptions } from '@/mcp/startHappyServer';
 import { logger } from '@/ui/logger';
@@ -631,7 +631,7 @@ function createHappierMcpToolRuntime(
         } : undefined,
       ),
       ...(client.enqueueSessionEventCommitted ? {
-        postSessionUpdate: (report: SessionUpdatePostInputV1, eventId?: string) => client.enqueueSessionEventCommitted!({ type: 'worker-report', ...report }, eventId),
+        postSessionUpdate: (report: SessionWorkerReportV1, eventId?: string) => client.enqueueSessionEventCommitted!({ type: 'worker-report', ...report }, eventId),
       } : {}),
       ...cryptoContext,
       rawSession,

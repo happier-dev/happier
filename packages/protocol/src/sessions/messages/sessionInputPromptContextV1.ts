@@ -25,6 +25,7 @@ import {
 import {
   WorkerUpdateV1Schema,
   type WorkerUpdateV1,
+  type WorkerDirectionOccurrenceV1,
 } from '../relations/workerUpdateV1.js';
 
 const MAX_CONTEXT_VALUE_CODE_POINTS = 128;
@@ -190,15 +191,17 @@ export function renderSessionInputContextBlockV1(params: Readonly<{
   returnedAnswer?: SessionInputReturnedAnswerV1;
   replyObligation?: SessionInputPromptReplyObligationV1;
   discussionRequest?: DiscussionPromptRequestV1;
+  steerOccurrence?: Extract<WorkerDirectionOccurrenceV1, { kind: 'steer' }>;
 }>): string {
   const provenance = SessionInputPromptProvenanceV1Schema.parse(params.provenance);
   const returnedAnswer = params.returnedAnswer === undefined ? undefined
     : SessionInputReturnedAnswerV1Schema.parse(params.returnedAnswer);
-  if (!returnedAnswer && !params.discussionRequest && !params.replyObligation && shouldOmitContextBlock(provenance)) return '';
+  if (!returnedAnswer && !params.discussionRequest && !params.replyObligation && !params.steerOccurrence && shouldOmitContextBlock(provenance)) return '';
 
   const lines: string[] = [
     `source_kind=${encodeContextValue(sourceKindForProvenance(provenance))}`,
   ];
+  if (params.steerOccurrence) lines.push(`reportsOccurrence=${encodeContextIdentifier(params.steerOccurrence)}`);
   if (params.discussionRequest) {
     const request = params.discussionRequest;
     const sender = DiscussionPromptAuthorV1Schema.parse(request.sender);

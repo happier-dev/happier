@@ -4,7 +4,7 @@ import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/pr
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol';
+import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { createCliProviderActionExecuteV1 } from './createCliProviderActionDeps';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -333,7 +333,7 @@ export type CliActionDepsParams = Readonly<{
   projectWorkerAccountAction?: ActionExecutorDeps['projectWorkerAction'];
   stageWorkStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
   stageSessionStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').RegisteredSessionStateFieldMutationV1) => Promise<void>;
-  postSessionUpdate?: (report: SessionUpdatePostInputV1, eventId?: string) => Promise<Readonly<{ persisted: boolean; localId?: string }>>;
+  postSessionUpdate?: (report: SessionWorkerReportV1, eventId?: string) => Promise<Readonly<{ persisted: boolean; localId?: string }>>;
   sessionId: string;
   /** Current authenticated receiver/source socket; no authored destination override. */
   sessionMessageReplyPublisher?: Pick<ApiSessionClient, 'sessionId' | 'mutateSessionMessageReply' | 'publishSessionMessageReply'>;

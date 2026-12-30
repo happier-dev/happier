@@ -20,7 +20,7 @@ import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNotice
 import { SESSION_EVENT_ACTION_SIDECAR_KEY } from './sessionEventActionV1.js';
 import type { SessionMessageMeta } from './sessionMessageMeta.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
-import { WorkerUpdateV1Schema, SessionUpdatePostInputV1Schema, refineWorkerDeliverableResultV1 } from '../relations/workerUpdateV1.js';
+import { WorkerUpdateV1Schema, SessionWorkerReportV1Schema, refineWorkerDeliverableResultV1 } from '../relations/workerUpdateV1.js';
 import { UsagePromptCompositionSchema } from '../../usage/coach/usagePromptComposition.js';
 import { UsageMcpBindingUsageSchema } from '../../usage/coach/usageMcpBindingUsage.js';
 import { isSessionFollowWakeEventLocalId } from '../follow/sessionFollowTransportV1.js';
@@ -804,7 +804,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       message: 'Expected a canonical Session Follow wake event id',
     }))),
   }),
-  z.strictObject({ type: z.literal('worker-report'), ...SessionUpdatePostInputV1Schema.shape }),
+  z.strictObject({ type: z.literal('worker-report'), ...SessionWorkerReportV1Schema.shape }),
   z.strictObject({ type: z.literal('goal-changed') }),
 ]).check(z.superRefine((event, ctx) => {
     if (event.type === 'worker-report') refineWorkerDeliverableResultV1(event, ctx);

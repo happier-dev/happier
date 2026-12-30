@@ -266,6 +266,26 @@ describe('CLI activity compatibility awareness', () => {
     expect(committed).toEqual([{ summary: 'Partial finding', deliverables: [
       { ...deliverables[0], notKept: { code: 'artifact_source_unavailable' } }, deliverables[1]] }]);
   });
+  it('binds a reported occurrence to the lead of the reporting Session at admission', async () => {
+    const row = { ...createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}' }),
+      manager: { sessionId: 'original-lead' } as { sessionId: string } | undefined };
+    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { session: row } });
+    const committed: unknown[] = [];
+    const owner = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
+      postSessionUpdate: async report => { committed.push(report); return { persisted: true, localId: `report-${committed.length}` }; } });
+    const occurrence = { kind: 'question_answer' as const, requestId: 'first-question', turnId: 'first-turn', createdAt: 12 };
+    const input = { context, summary: 'The answer changed the approach.', reportsOccurrence: occurrence };
+    await owner.sessionUpdatePost!(input);
+    row.manager = { sessionId: 'new-lead' };
+    await owner.sessionUpdatePost!(input);
+    row.manager = undefined;
+    await owner.sessionUpdatePost!(input);
+    expect(committed).toEqual([
+      { summary: input.summary, directionReport: { leadSessionId: 'original-lead', occurrence } },
+      { summary: input.summary, directionReport: { leadSessionId: 'new-lead', occurrence } },
+      { summary: input.summary },
+    ]);
+  });
   it('never reports an update as persisted without its original committed reference', async () => {
     const row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}' });
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { session: row } });

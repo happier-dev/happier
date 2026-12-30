@@ -2776,6 +2776,15 @@ Foreign workspace
 references and direct workflow-step publication are refused; workflow steps use
 their existing draft/review path. Persistence does not establish follower delivery.
 
+A managed Session can name a material change in its update with optional
+`reportsOccurrence`. A returned question answer identifies its original request,
+Turn when available, and creation time. A steer identifies its original input
+local id. The publishing host binds the occurrence to the current lead. Follow
+carries that bound occurrence on the delivered update for the same original
+report and destination. The App reads the delivered lead transcript on the
+same Home. A matching report withdraws that occurrence's unopened offer for
+that lead. Missing transcript evidence leaves the report state unknown.
+
 The Session-to-Session Follow hydrator projects protected original human ingress as a notice
 with the original source/message reference, without copying its text. Other
 Session messages retain their admitted projection. Account Voice uses its own

@@ -66,7 +66,7 @@ async function deliverAnswer(mode: 'plain' | 'e2ee', requestId: string,
         signal: new AbortController().signal,
     });
     await expect(answer!({ requestId, responseTarget: { kind: 'session_question_answer', sessionId },
-        completedRequest: { tool: 'AskUserQuestion', kind: 'user_action', arguments: question, questionV1: context, status: 'approved',
+        completedRequest: { tool: 'AskUserQuestion', kind: 'user_action', arguments: question, questionV1: context, status: 'approved', turnId: 'turn-answered', createdAt: 123,
             structuredAnswersV1: answered.answers, answerDetails: answered.answerDetails, answeredBy: { kind: 'person', accountId: 'ana' },
         } } as unknown as Dispatch)).resolves.toBe(true);
     const request = admitted[0]!;
@@ -90,7 +90,9 @@ describe.each(['plain', 'e2ee'] as const)('a person\'s answer to the Agent\'s qu
         expect(request.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
         const waiting = open(request.content);
         // The Agent's text is its payload, byte for byte.
-        expect(waiting.content.text).toBe(JSON.stringify({ requestId, question, context, ...answered }));
+        expect(JSON.parse(waiting.content.text)).toEqual({ requestId, question, context, ...answered,
+            reportsOccurrence: { kind: 'question_answer', requestId, turnId: 'turn-answered', createdAt: 123 },
+        });
 
         // Waiting: the App reads Home's Pending row.
         const outboxScope = { serverId: 'home', accountId: 'ana' };
