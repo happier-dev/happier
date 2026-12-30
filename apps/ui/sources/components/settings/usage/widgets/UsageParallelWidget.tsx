@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import { HappierDataMetric, IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -288,7 +289,7 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
 
 /** The body's gap between its parts. */
 const BODY_GAP_PX = 16;
-const NO_LANES: readonly never[] = [];
+const NO_LANES: NonNullable<UsageHowYouWork['intervals']>['lanes'] = [];
 const DAY_CLOCK = { start: 0, end: 24 * 60 };
 
 /** The Usage page's Later today: every run still ahead, on the whole day's clock. */

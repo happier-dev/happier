@@ -263,11 +263,12 @@ export function groupUsageTodaySessions(lanes: Lanes, day: Readonly<{ startMs: n
     const startMs = Math.max(span.startMs, day.startMs), endMs = Math.min(span.endMs, day.endMs);
     return startMs < endMs ? { startMs, endMs } : null;
   };
-  const sessions = new Map<string, { workId: string; spans: { from: number; to: number }[]; waits: { from: number; to: number }[];
-    workedMs: number; byAgent: Map<string | null, number> }>();
+  type Entry = { workId: string; spans: { from: number; to: number }[]; waits: { from: number; to: number }[];
+    workedMs: number; byAgent: Map<string | null, number> };
+  const sessions = new Map<string, Entry>();
   for (const lane of lanes) {
     const sessionId = readUsageWorkSessionId(lane.workId) ?? lane.workId;
-    const session = sessions.get(sessionId) ?? { workId: lane.workId, spans: [], waits: [], workedMs: 0, byAgent: new Map() };
+    const session: Entry = sessions.get(sessionId) ?? { workId: lane.workId, spans: [], waits: [], workedMs: 0, byAgent: new Map() };
     sessions.set(sessionId, session);
     let workedMs = 0;
     for (const busy of lane.busy) {

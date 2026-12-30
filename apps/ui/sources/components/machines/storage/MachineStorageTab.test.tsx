@@ -384,7 +384,7 @@ describe('MachineStorageTab', () => {
 
         await vi.waitFor(() => expect(screen.findByTestId('machine-storage-kept-review')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-storage-kept-review');
-        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { props: { rows: LocalHistorySessionRowV1[] } };
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as unknown as { props: { rows: LocalHistorySessionRowV1[] } };
         expect(shown.props.rows.map(entry => entry.remoteSessionId)).toEqual(['kept']);
 
         await screen.pressByTestIdAsync('machine-storage-agent-sessions-codex-1');
@@ -879,7 +879,7 @@ describe('MachineStorageTab', () => {
             await act(async () => { screen.pressByTestId('local-history-session-leaves-collect'); });
             await seen(() => expect(screen.findByTestId('machine-storage-pile-keep')).not.toBeNull());
             await act(async () => { screen.pressByTestId('machine-storage-pile-keep'); });
-            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { props: { rows: LocalHistorySessionRowV1[] } };
+            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as unknown as { props: { rows: LocalHistorySessionRowV1[] } };
             expect(shown.props.rows.map(row => row.remoteSessionId)).toEqual(['leaves']);
         });
 

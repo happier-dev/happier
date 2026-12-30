@@ -689,7 +689,7 @@ describe('the cost of one merged PR', () => {
   it('says nothing without an exact number of merges in the period', () => {
     expect(projectUsageCostPerMergedPr({ workSummary: { mergedPrCount: 3 } }, null, pageCost(true))).toBeNull();
     const undated = allocate({ contributions: [contribution('a', 's1', 't1')], evidence: [evidence('s1', 't1', 1)] });
-    const work = { ...undated, outcomes: undated.outcomes.map(row => ({ ...row, pullRequest: { ...row.pullRequest, state: 'merged' as const, mergedAtMs: null } })) };
+    const work = { ...undated, outcomes: undated.outcomes.map(row => ({ ...row, pullRequest: { ...row.pullRequest, state: 'merged' as const, mergedAtMs: null } })) } as unknown as Parameters<typeof projectUsageCostPerMergedPr>[0]['work'];
     expect(projectUsageCostPerMergedPr({ work, workSummary: summary }, null, pageCost(true))).toBeNull();
   });
 });

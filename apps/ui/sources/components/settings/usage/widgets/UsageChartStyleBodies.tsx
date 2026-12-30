@@ -97,7 +97,7 @@ export function useStyleCaption(style: string, detail?: string | null) {
  * A chart Style is the card's name ("Sky of days", "Crew", "Agent river"): sibling cards must not all read "Rhythm" or
  * "Agents" (USAGE-ACCEPT #11). The caption keeps only the measure. A name the person gave the widget still wins at the frame.
  */
-export function useRhythmStyleName(style: string, detail: string | null) {
+export function useRhythmStyleName(style: string, detail: string | null | false) {
   const identity = React.useMemo(() => ({ title: style }), [style]);
   useWidgetFrameBodyIdentity(identity);
   useWidgetFrameBodyCaption(detail);

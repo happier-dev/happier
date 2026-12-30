@@ -120,7 +120,7 @@ export function UsageStatesHarness() {
       HOME_CARDS.filter(([size]) => id !== 'usage_capacity' || size !== 'full').map(([size, columnSpan, rowSpan, width, height]) =>
         <View key={`${id}.${size}`} style={{ width, height }}><WidgetFrame testID={`h.home.${id}.${size}`} frameStyle="card" placement="home"
           mark={id === 'usage_parallel' ? 'pulse' : id === 'usage_resets' ? 'timer' : 'speedometer'} title={name}
-          widgetPresentation={{ size, footprint: { columns: 2, columnSpan, rowSpan, width: columnSpan === 2 ? 'full' : 'half', height: rowSpan === 2 ? 'regular' : 'compact' }, geometry: { width, height } }}
+          widgetPresentation={{ size, footprint: { columns: 2, columnSpan, rowSpan, width: columnSpan === 2 ? 'full' : 'half', height: rowSpan === 2 ? 'regular' : 'compact' } }}
           body={{ kind: 'content', children: <Body id={id} slice={slice as typeof empty} query={asked} serverId="harness" testID={`h.home.${id}.${size}.body`} model={model}
             {...(id === 'usage_parallel' ? { presentation: { style: 'timeline' } } : {})} /> }} /></View>))}
     {machineReads.map(([title, id, online, executor]) => <React.Fragment key={id}>{card(title, <UsageSourcesMachines lifetime={lifetime} serverId="harness"

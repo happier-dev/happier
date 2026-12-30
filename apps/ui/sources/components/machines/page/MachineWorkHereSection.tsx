@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useOpenAppSection } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -113,7 +114,7 @@ export const MachineWorkHereSection = React.memo(function MachineWorkHereSection
 });
 
 /** "3 working · 1 needs you" (lab b1): the sessions waiting for the person take the attention ink. */
-function SessionsNeedYouLine(props: Readonly<{ working: string | null; needsYou: number }>) {
+export function SessionsNeedYouLine(props: Readonly<{ working: string | null; needsYou: number }>) {
   const { theme } = useUnistyles();
   return (
     <Text style={useItemSubtitleTextStyle()} numberOfLines={1}>

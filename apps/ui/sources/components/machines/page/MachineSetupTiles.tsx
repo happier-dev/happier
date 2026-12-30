@@ -23,7 +23,7 @@ import { useMachineAuthority } from '@/components/machines/security/useMachineAu
 import { describeMemoryGuardTile } from '@/components/machines/guard/guardPresentation';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { MACHINE_SUB_PAGE_TITLE_KEYS } from './machineSubPages';
-import { describeMachineAgentsTile, describeMachineComputerUse } from './machineThisMachineSummaries';
+import { describeMachineAgentsTile, describeMachineComputerUse, describeMachineSandboxNames } from './machineThisMachineSummaries';
 import { useMachineComputerProviderRows } from '@/components/machines/computer/MachineComputerUseSection';
 
 /**
@@ -120,7 +120,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
             : t('machineDetailPage.setupTiles.sandboxesHere', {
                 count: sandboxCount,
               }),
-        detail: here.map((sandbox) => sandbox.launch.name).join(' · ') || null,
+        detail: describeMachineSandboxNames(here),
         onPress: props.onOpenSandboxes,
       },
       {
