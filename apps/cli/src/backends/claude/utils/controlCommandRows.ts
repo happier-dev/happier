@@ -79,7 +79,7 @@ export function readClaudeControlCommandRowShape(message: RawJSONLines): ClaudeC
   if (text === null) return null;
   const trimmed = text.trim();
   if (message.isMeta === true && trimmed.startsWith('<local-command-caveat>')) return { kind: 'local_caveat' };
-  const shellRow = message.isMeta === true ? null : readClaudeShellRow(text);
+  const shellRow = message.isMeta === true ? null : readClaudeShellRow(text, { allowRepeatedInputTags: true });
   if (shellRow?.kind === 'input') return { kind: 'shell_command', command: shellRow.command };
   if (shellRow?.kind === 'output') return { kind: 'shell_output' };
   if (trimmed.startsWith(CLAUDE_CONTROL_COMMAND_TRANSCRIPT_PREFIXES[1])) return { kind: 'stdout' };

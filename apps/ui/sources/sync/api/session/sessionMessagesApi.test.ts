@@ -90,6 +90,29 @@ it('exports decrypted transcript rows in order with one backward page in flight'
     expect(progress).toEqual([[2, null], [3, 3], 'formatting']);
 });
 
+it('uses the supplied provider to export a shell command for an unopened Claude session', async () => {
+    const { exportTranscript } = await import('./sessionMessagesApi');
+    const records = JSON.parse(await exportTranscript({
+        sessionId: 'unopened-claude-session',
+        agentId: 'claude',
+        format: 'json',
+        encryptionMode: 'plain',
+        getSessionEncryption: () => null,
+        request: async () => Response.json({
+            messages: [{
+                id: 'shell', seq: 1, localId: null, createdAt: 1,
+                content: { t: 'plain', v: {
+                    role: 'user',
+                    content: { type: 'text', text: '<bash-input>pwd</bash-input>' },
+                    meta: { sentFrom: 'cli' },
+                } },
+            }],
+            hasMore: false,
+        }),
+    }));
+    expect(records).toEqual([expect.objectContaining({ text: '!pwd' })]);
+});
+
 it('rejects an empty nonterminal export page without chasing its cursor', async () => {
     const { exportTranscript } = await import('./sessionMessagesApi');
     let reads = 0;

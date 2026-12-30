@@ -1,4 +1,5 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { readClaudeRelayedShellRow } from '@happier-dev/protocol';
 import type { NormalizedMessage } from '@/sync/typesRaw';
 import { normalizeRawMessage } from '@/sync/typesRaw';
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
@@ -506,7 +507,7 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                 readMessage,
             )
             : await readMessage();
-        const sessionAfterRead = session ? getSession(sessionId) : undefined;
+        const sessionAfterRead = getSession(sessionId);
         if (session && !sessionAfterRead) {
             return;
         }
@@ -523,8 +524,21 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                             ? Math.trunc(decrypted.seq)
                             : undefined
                     );
-            const normalizeMessage = () => normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content, {
-                agentId: resolveAgentIdFromSessionMetadata(sessionForApply?.metadata),
+            const agentId = resolveAgentIdFromSessionMetadata(sessionForApply?.metadata);
+            const raw = decrypted.content;
+            // Keep a possible CLI shell row out of transcript dedupe until its Session can identify the Agent.
+            if (!agentId && raw?.role === 'user' && readClaudeRelayedShellRow({
+                text: raw.content.text, agentId: 'claude', sentFrom: raw.meta?.sentFrom,
+            })) {
+                params.markSessionTranscriptStale?.(sessionId, {
+                    updateType, seq: normalizedSeq ?? null, messageId: rawMessage.id,
+                });
+                if (params.requestSessionShellRefresh) params.requestSessionShellRefresh(sessionId);
+                else fetchSessions();
+                return;
+            }
+            const normalizeMessage = () => normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, raw, {
+                agentId,
                 seq: normalizedSeq,
                 messageRole: decrypted.messageRole ?? undefined,
             });

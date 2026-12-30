@@ -1,3 +1,4 @@
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { fetchSessionListPageCompat } from '@/sync/engine/sessions/sessionHttpCompat';
@@ -44,6 +45,7 @@ export function exportAccountTranscripts(params: Readonly<{
                         if (getSessionStorageKind({ metadata }) === 'direct') return null;
                         return exportTranscript({
                             sessionId: row.id,
+                            agentId: resolveAgentIdFromSessionMetadata(metadata),
                             format: params.format,
                             includeSubagents: params.includeSubagents,
                             encryptionMode,

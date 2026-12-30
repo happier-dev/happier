@@ -349,6 +349,7 @@ function skippedPageResult(direction: MessagePageDirection, reason: 'missing-ses
 
 export async function runSessionMessagesPagePipeline(params: {
     sessionId: string;
+    agentId?: string | null;
     purpose: MessagePagePurpose;
     page: SessionMessagesPageRequest;
     lifecyclePolicy: LifecyclePolicy;
@@ -427,7 +428,9 @@ export async function runSessionMessagesPagePipeline(params: {
     const lifecycleEvents: TaskLifecycleEvent[] = [];
     let decryptedWithContent = 0;
     measureMessageNormalization(params.purpose, decryptedMessages.length, () => {
-        const agentId = resolveAgentIdFromSessionMetadata(readRegisteredStorageState()?.sessions[params.sessionId]?.metadata);
+        const agentId = params.agentId !== undefined
+            ? params.agentId
+            : resolveAgentIdFromSessionMetadata(readRegisteredStorageState()?.sessions[params.sessionId]?.metadata);
         for (let i = 0; i < decryptedMessages.length; i++) {
             const decrypted = decryptedMessages[i];
             if (!decrypted) continue;

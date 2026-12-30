@@ -10,12 +10,12 @@ function reopens(body: string, tag: string): boolean {
     return closed >= 0 && body.lastIndexOf(`<${tag}>`) > closed;
 }
 
-function readTagBody(text: string, tag: string): string | null {
+function readTagBody(text: string, tag: string, allowRepeatedTags = false): string | null {
     const open = `<${tag}>`;
     const close = `</${tag}>`;
     if (text.length < open.length + close.length || !text.startsWith(open) || !text.endsWith(close)) return null;
     const body = text.slice(open.length, -close.length);
-    return reopens(body, tag) ? null : body;
+    return !allowRepeatedTags && reopens(body, tag) ? null : body;
 }
 
 function readOutputStreams(text: string): Readonly<{ stdout: string; stderr: string }> | null {
@@ -39,10 +39,10 @@ function decodeShellOutput(text: string): string {
 }
 
 /** Reads the structure without changing the recorded command or streams. */
-export function readClaudeShellRow(text: string): ClaudeShellRow | null {
+export function readClaudeShellRow(text: string, options?: { allowRepeatedInputTags?: boolean }): ClaudeShellRow | null {
     const trimmed = text.trim();
     if (!trimmed.startsWith('<bash-')) return null;
-    const input = readTagBody(trimmed, 'bash-input');
+    const input = readTagBody(trimmed, 'bash-input', options?.allowRepeatedInputTags);
     if (input !== null) return { kind: 'input', command: `!${input}` };
     const output = readOutputStreams(trimmed);
     return output ? { kind: 'output', ...output } : null;
