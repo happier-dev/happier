@@ -66,6 +66,21 @@ it('offers only Session Stop when the live Resources owner is hosted and has no 
   } finally { await screen.unmount(); }
 });
 
+it('holds both actions, disabled, until the first answer arrives', async () => {
+  const screen = await renderScreenWithHappierUi(hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="Unknown" machineNamePending
+      memoryTotal={null} cores={null} detail={null} connection="live" presentation="page" active binding={null}
+      onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />));
+  try {
+    for (const id of ['session-resources-stop', 'session-resources-kill-tree']) {
+      expect(screen.findHostByTestId(id)?.props.accessibilityState?.disabled).toBe(true);
+    }
+    // The computer isn't known yet either: the facts line says what it does and names none.
+    expect(screen.getTextContent()).toContain(t('machineProcesses.states.loading'));
+    expect(screen.getTextContent()).not.toContain('Unknown');
+  } finally { await screen.unmount(); }
+});
+
 it('offers Session Stop when the Session runs in the shared process and has no process of its own', async () => {
   const scene = SESSION_RESOURCES_SPECIMEN_SCENES['tab-shared-process']!;
   const screen = await renderScreenWithHappierUi(hosted(

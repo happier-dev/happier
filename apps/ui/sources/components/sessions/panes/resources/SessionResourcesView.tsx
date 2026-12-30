@@ -170,7 +170,7 @@ export const SessionResourcesView = React.memo(function SessionResourcesView(pro
   return (
     <SessionResourcesBody serverId={serverId} machineId={machineId} sessionId={sessionId}
       presentation={props.presentation} onBack={props.onBack}
-      machineName={presence.name ?? t('common.unknown')} homeDir={presence.homeDir ?? undefined}
+      machineName={presence.name ?? t('common.unknown')} machineNamePending={!presence.name} homeDir={presence.homeDir ?? undefined}
       agentId={agentId} messageStartsSession={messageStartsSession} memoryTotal={host?.memoryTotalBytes ?? null} cores={host ? resolveMachineCpuCapacityCores(host) : null}
       detail={detail} failure={reading.failure} connection={reading.connection} active={reading.active} processPending={reading.processPending}
       binding={reading.accountBinding} onRetry={reading.retry} processRef={processRef} onProcessRefChange={setProcessRef} />
@@ -179,7 +179,10 @@ export const SessionResourcesView = React.memo(function SessionResourcesView(pro
 
 export type SessionResourcesBodyProps = Readonly<{
   serverId: string; machineId: string; sessionId: string;
-  machineName: string; homeDir?: string; memoryTotal: number | null; cores: number | null;
+  machineName: string;
+  /** The Machine list hasn't answered yet: the facts line leaves the name out. */
+  machineNamePending?: boolean;
+  homeDir?: string; memoryTotal: number | null; cores: number | null;
   /** The Session's Agent, so its Agent process wears that Agent's catalog mark. */
   agentId?: string | null;
   /** The next message starts this Session, so its empty state may say so. */
@@ -291,27 +294,27 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
   const processCount = live?.total.state === 'measured' ? live.total.processCount : null;
   const { onRetry } = props;
   const line = React.useMemo((): PaneHeaderLine => {
-    const machine: PaneHeaderLineSegment = { text: machineName, shrink: true };
+    const machine: readonly PaneHeaderLineSegment[] = props.machineNamePending ? [] : [{ text: machineName, shrink: true }];
     const count = processCount === null ? [] : [t('machineProcesses.owners.processCount', { count: processCount })];
     if (selected && connection === 'live') {
       // The band's title names the process; its facts say what it is and where ("Test runner · build-box").
       const { identity } = describeProcessListIdentity(selected.row);
-      return { segments: [...(identity ? [identity] : []), machine] };
+      return { segments: [...(identity ? [identity] : []), ...machine] };
     }
     if (connection === 'reconnecting')
       return { leading: <ActivitySpinner size="small" color={theme.colors.text.tertiary} />,
-        segments: [t('session.rightPanel.resources.reconnecting'), machine, ...count] };
+        segments: [t('session.rightPanel.resources.reconnecting'), ...machine, ...count] };
     if (!live) return !detail && !unavailable
-      ? { leading: <ActivitySpinner size="small" color={theme.colors.text.tertiary} />, segments: [t('machineProcesses.states.loading'), machine] }
-      : { segments: [machine] };
+      ? { leading: <ActivitySpinner size="small" color={theme.colors.text.tertiary} />, segments: [t('machineProcesses.states.loading'), ...machine] }
+      : { segments: machine };
     if (connection === 'live')
       return { leading: <StatusDot color={theme.colors.state.success.foreground} size={6} />,
-        segments: [t('machineProcesses.live'), machine, ...count] };
+        segments: [t('machineProcesses.live'), ...machine, ...count] };
     const asOf = t('surfaceState.asOf', { time: formatAsOfTime(live.observedAtMs) });
-    return { segments: [asOf, machine, ...count,
+    return { segments: [asOf, ...machine, ...count,
       ...(connection === 'stale' ? [{ text: t('common.retry'), icon: 'arrow-clockwise' as const, onPress: onRetry,
         testID: 'session-resources-retry' }] : [])] };
-  }, [connection, detail, language, live, machineName, onRetry, processCount, selected, theme.colors, unavailable]);
+  }, [connection, detail, language, live, machineName, props.machineNamePending, onRetry, processCount, selected, theme.colors, unavailable]);
   const selectedIdentity = selected ? describeProcessListIdentity(selected.row) : null;
   const processTitle = selectedIdentity?.title ?? null;
   usePaneHeaderSlotContent({ line, ...(ref && !page ? { subpage: { title: processTitle ?? t('machineProcesses.phone.back'), onBack: back, backGlyphOnly: true } } : {}) });
@@ -395,9 +398,11 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
             <ProcessesShowDetailsContext.Provider value={openRow}>
                 <ItemGroup header="none" surface="none">
                   {connection === 'offline' && live ? (
-                    <MachineOfflineNotice testID="session-resources-offline" iconName="cloud-slash"
-                      title={t('session.rightPanel.resources.offlineTitle', { machine: machineName })}
-                      description={t('session.rightPanel.resources.offlineReason')} />
+                    <View style={styles.offline}>
+                      <MachineOfflineNotice testID="session-resources-offline" iconName="cloud-slash"
+                        title={t('session.rightPanel.resources.offlineTitle', { machine: machineName })}
+                        description={t('session.rightPanel.resources.offlineReason')} />
+                    </View>
                   ) : null}
                   <BareSectionContent>
                     {sessionEmpty && !sharedOnly ? (
@@ -414,10 +419,11 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                             <RoundButton size="small" display="secondary" title={t('machineProcesses.menu.stopSession')}
                               disabled={!actionsLive || !sessionOwner || !controller.canStop(sessionOwner)} testID="session-resources-stop"
                               onPress={() => { if (sessionOwner) controller.stop(sessionOwner); }} />
-                            {/* A Session in the shared host has no tree of its own to kill, as on its Processes page. */}
-                            {sessionOwner?.rootRef ? <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
-                              disabled={!actionsLive} testID="session-resources-kill-tree"
-                              onPress={() => controller.killTree(sessionOwner)} /> : null}
+                            {/* A Session in the shared host has no tree of its own to kill, as on its Processes page. Until the
+                                answer says which, its place is held (lab r3 `tab-loading`). */}
+                            {loading || sessionOwner?.rootRef ? <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
+                              disabled={!actionsLive || !sessionOwner} testID="session-resources-kill-tree"
+                              onPress={() => { if (sessionOwner) controller.killTree(sessionOwner); }} /> : null}
                           </View>
                           {/* Its own box, so the words stand on the buttons' centre line. */}
                           <View>
@@ -467,6 +473,7 @@ const styles = StyleSheet.create(theme => ({
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
     columnGap: theme.space.s8, rowGap: theme.space.s12, paddingBottom: theme.space.s16 },
   buttons: { flexDirection: 'row', gap: theme.space.s8 },
+  offline: { paddingBottom: theme.space.s12 },
   // Under the page title, on its text edge.
   pageFacts: { paddingBottom: theme.space.s12, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
   quiet: { ...Typography.variant('meta'), color: theme.colors.text.secondary, paddingBottom: theme.space.s16 },
