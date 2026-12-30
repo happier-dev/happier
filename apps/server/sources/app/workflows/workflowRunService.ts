@@ -90,7 +90,7 @@ import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app
 import { cancelCloudAutomationRunInTx } from "@/app/automations/automationCloudClaimService";
 import { discardSettledWorkflowRunStartMaterialInTx, keptWorkflowRunAssignmentWhere } from "./pressedWorkflowRunAdmission";
 import { applyAutomationRunTerminalEffectsTx, failAutomationRunWithoutContentInTx } from "@/app/automations/automationRunSucceeded";
-import { tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim';
+import { hasAutomationRunBeenTaken, tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim';
 import { readRetainedAutomationRunExecutionInputForWorkflowAdmission, validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
 import { db } from "@/storage/db";
 import { decodeStoredText, encodeStoredText } from "@/storage/storedContent";
@@ -169,6 +169,7 @@ const workflowRunProjectionSelect = {
     errorCode: true,
     revision: true,
     attempt: true,
+    claimedAt: true,
     claimedByMachineId: true,
     cloudJobKind: true,
     workflowCustodyState: true,
@@ -292,6 +293,8 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
         ...(origin.kind === "automation" && row.automationScopeCaptured
             ? { automationScopeSessionId: row.automationScopeSessionId } : {}),
         state,
+        ...(state === "cancelled" && origin.kind === "automation" && origin.cause?.kind === "trigger" && origin.cause.triggerKind === "schedule"
+            ? { wasTaken: hasAutomationRunBeenTaken(row) } : {}),
         ...(row.hasFailedSteps ? { hasFailedSteps: true as const } : {}),
         ...(state === "skipped" && row.errorCode !== null && WorkflowSkippedReasonV1Schema.safeParse(row.errorCode).success
             ? { skippedReason: row.errorCode as WorkflowSkippedReasonV1 }

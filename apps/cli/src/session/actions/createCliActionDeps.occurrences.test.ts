@@ -81,7 +81,8 @@ describe('CLI occurrence Action composition', () => {
             }
             expect(writes).toEqual([{ operation: 'retry-reply-handoff', body: undefined },
                 { operation: 'deliver-result-again', body: { expectedRevision: 7 } },
-                { operation: 'move', body: { expectedRevision: 7, machineId: 'target-machine' } }]);
+                { operation: 'move', body: { expectedRevision: 7, machineId: 'target-machine' } },
+                { operation: 'undo-skip', body: { expectedRevision: 7 } }]);
             policy = setActionApprovalOverride({ settings: normalizeActionsSettingsV1({ v: 1, actions: {} }),
                 actionId: 'automation.run.result.redeliver', surface, approvalRequired: false });
             if (surface === 'cli') {

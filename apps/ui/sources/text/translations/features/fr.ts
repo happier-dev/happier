@@ -27083,6 +27083,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         runSomewhereElse: 'Exécuter ailleurs',
         runThisOneOn: 'Exécuter celle-ci sur',
         skipThisOne: 'Passer celle-ci',
+        leftOut: 'Celle-ci est laissée de côté',
         noOtherMachine: 'Vous n’avez pas d’autre machine ici. Elle démarre toute seule quand celle-ci est allumée.',
         projectMissing: ({ machine }: { machine: string }) => `Ce projet n’est pas sur ${machine}, rien n’a donc été exécuté. Choisissez une autre machine ou ouvrez-y d’abord le projet.`,
         asked: 'Autorisation demandée. La suite vient dès qu’elle est donnée.',
@@ -27094,6 +27095,11 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             started: 'Elle n’attend plus, ou elle ne fonctionne que sur sa propre machine.',
             changed: 'Cela vient de changer. Regardez à nouveau et refaites votre choix.',
             gone: 'Cette date n’existe plus. Il n’y a plus rien à faire.',
+        },
+        undoRefused: {
+            taken: 'Une machine a déjà pris cette date.',
+            changed: 'Cette date a changé ailleurs. Vous la voyez telle qu’elle est maintenant.',
+            setUpAgain: 'Il faut d’abord reconfigurer sa planification.',
         },
     },
     runState: {

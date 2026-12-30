@@ -959,6 +959,7 @@ export const en = {
         runSomewhereElse: 'Run somewhere else',
         runThisOneOn: 'Run this one on',
         skipThisOne: 'Skip this one',
+        leftOut: 'This one is left out',
         noOtherMachine: 'You have no other computer here. It starts by itself when this one is on.',
         projectMissing: ({ machine }: { machine: string }) => `This Project isn’t on ${machine}, so nothing ran. Choose another computer, or open the Project there first.`,
         asked: 'Asked for approval. It goes on when that’s given.',
@@ -970,6 +971,11 @@ export const en = {
             started: 'It isn’t waiting any more, or it only works on its own computer.',
             changed: 'It changed just now. Look again and choose once more.',
             gone: 'This date isn’t there any more. Nothing is left to do.',
+        },
+        undoRefused: {
+            taken: 'A computer has already taken this one.',
+            changed: 'This one changed somewhere else. You see it as it is now.',
+            setUpAgain: 'Its schedule has to be set up again first.',
         },
     },
     runState: {

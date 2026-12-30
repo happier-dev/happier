@@ -26882,6 +26882,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         runSomewhereElse: '在其他地方运行',
         runThisOneOn: '本次运行于',
         skipThisOne: '跳过本次',
+        leftOut: '本次不运行',
         noOtherMachine: '这里没有其他机器。这台开机后会自动开始。',
         projectMissing: ({ machine }: { machine: string }) => `${machine} 上没有此项目，因此什么都没有运行。请选择另一台机器，或先在那里打开项目。`,
         asked: '已请求批准。批准后继续。',
@@ -26893,6 +26894,11 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             started: '它已不再等待，或只能在自己的机器上运行。',
             changed: '刚刚有变化。请再看一下并重新选择。',
             gone: '本次已不存在。无需再做任何事。',
+        },
+        undoRefused: {
+            taken: '已有机器接手了本次。',
+            changed: '本次已在别处更改。现在显示的是最新状态。',
+            setUpAgain: '需要先重新设置它的计划。',
         },
     },
     runState: {

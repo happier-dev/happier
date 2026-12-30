@@ -391,6 +391,20 @@ export function resolveWaitingOccurrenceProblem(error: unknown): string | null {
     }
 }
 
+/** Why a skipped date stayed skipped. `current` is its state after the refusal, null when it can't be read. */
+export function resolveSkipUndoProblem(error: unknown, current: WorkflowRunSummaryV1['state'] | null): string | null {
+    if (!isActionExecuteFailure(error)) return resolveWaitingOccurrenceProblem(error);
+    switch (error.errorCode) {
+        case 'currentness_conflict': return current === null || current === 'queued' || current === 'cancelled'
+            ? t('workflows.waiting.undoRefused.changed') : t('workflows.waiting.undoRefused.taken');
+        // Nothing took it, yet its schedule no longer names a computer that could.
+        case 'ineligible_state': return current === null || current === 'cancelled'
+            ? t('workflows.waiting.undoRefused.setUpAgain') : t('workflows.waiting.undoRefused.taken');
+        case 'automation_rearm_required': return t('workflows.waiting.undoRefused.setUpAgain');
+        default: return resolveWaitingOccurrenceProblem(error);
+    }
+}
+
 /** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
 export function resolveWorkflowProblemPresentation(
     error: unknown,

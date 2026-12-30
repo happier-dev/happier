@@ -35,8 +35,10 @@ import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from '@/app/api/routes/automations/automationWorkerPublisher';
-import { AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3RunMutationResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { AutomationValidationError } from "./automationValidation";
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
@@ -629,6 +631,67 @@ describe("automationClaimService (integration)", () => {
                 revision: claimResult.run!.revision } });
             const claimed = await move(firstMachine, claimResult.run!.revision);
             expect(claimed.json()).toMatchObject({ error: "ineligible_state" });
+        });
+    });
+
+    it("undoes an untaken Skip under its reviewed revision and the original computer claims the same date", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        const { accountId: otherAccount } = await createAccountWithMachine(randomUUID(), "plain");
+        await publishInstalledTestMachine(machineId);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "One skipped date" });
+        await db.automation.update({ where: { id: automation.id }, data: {
+            targetType: null, workflowDefinitionId: "builtin:keep-going",
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" })),
+        } });
+        const now = new Date();
+        const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerId: automation.triggerId, triggerRevision: 0,
+            triggerKind: "schedule", occurredAt: now.getTime(), occurrenceKey: scheduleRunCause(automation.triggerId).occurrenceKey,
+            evidence: { scheduledFor: now.getTime() } });
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now, cause }));
+        if (admitted.kind !== "admitted") throw new Error("Expected admitted Workflow Run");
+        const { id: runId, revision } = admitted.run;
+        await withAuthenticatedTestApp(app => {
+            registerAutomationV3Routes(app);
+            registerWorkflowRunStorageRoutes(app);
+        }, async app => {
+            const headers = { "x-test-user-id": accountId };
+            const storage = (payload: object) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload });
+            const stop = (expectedRevision: number) => storage({ operation: "cancel", runId, expectedRevision });
+            const read = async () => {
+                const response = await storage({ operation: "list", request: { runId }, pageByteLimit: 64_000 });
+                expect(response.statusCode, response.body).toBe(200);
+                return WorkflowRunSummaryV1Schema.parse(response.json().runs[0]);
+            };
+            const undo = (expectedRevision: number, userId = accountId) => app.inject({
+                method: "POST", url: `/v3/automations/runs/${runId}/undo-skip`,
+                headers: { "x-test-user-id": userId }, payload: { expectedRevision },
+            });
+            const claim = () => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" });
+            const before = await read();
+            expect(before).toMatchObject({ id: runId, revision, state: "queued", machineId });
+            const stopped = await stop(revision);
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            const skipped = await read();
+            expect(skipped).toMatchObject({ id: runId, state: "cancelled", origin: before.origin });
+            expect.soft(skipped).toMatchObject({ wasTaken: false });
+            await expect(claim()).resolves.toMatchObject({ run: null });
+            expect.soft((await undo(skipped.revision, otherAccount)).json()).toEqual({ error: "automation_run_not_found" });
+            expect.soft((await undo(revision)).json()).toEqual({ error: "currentness_conflict" });
+            const restored = await undo(skipped.revision);
+            expect(restored.statusCode, restored.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(restored.json()).run).toMatchObject({
+                id: runId, revision: skipped.revision + 1, state: "queued", dueAt: now.getTime(), finishedAt: null,
+            });
+            expect((await undo(skipped.revision)).json()).toEqual({ error: "currentness_conflict" });
+            expect(await read()).toMatchObject({ id: runId, state: "queued", origin: before.origin, machineId, finishedAt: null });
+            const claimed = await claim();
+            expect(claimed).toMatchObject({ run: { id: runId, state: "claimed", attempt: 1, claimedByMachineId: machineId } });
+            const stoppedAfterClaim = await stop(claimed.run!.revision);
+            expect(stoppedAfterClaim.statusCode, stoppedAfterClaim.body).toBe(200);
+            const cancelled = await read();
+            expect(cancelled).toMatchObject({ state: "cancelled", wasTaken: true });
+            expect((await undo(cancelled.revision)).json()).toEqual({ error: "ineligible_state" });
         });
     });
 

@@ -42,6 +42,8 @@ const { WorkflowTriggerRunHistory } = await import('@/components/workflows/trigg
 const { findHomeHubBuiltinSection } = await import('@/components/hub/homeHubSections');
 const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
 const { presentReadyHome } = await import('@/components/hub/homeArrival');
+const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
+const { retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 
 const route = '/v3/automations/runs/workflow-storage';
 const triggerId = AutomationTriggerIdSchema.parse('monthly-report');
@@ -95,6 +97,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
     await standardCleanup();
+    retirePresentationNotice();
     resetWorkflowLibraryReadsForTests();
     retireActiveServerAccountScopeLifetime();
     await home.reset();
@@ -184,11 +187,68 @@ it('History offers no repair while a cloud computer wakes by itself, and reads a
     resetWorkflowLibraryReadsForTests();
     storage.setState({ workflowRunsById: {}, workflowRunListWindows: {} });
 
-    runs = [queuedDate(Date.now() - 2 * DAY, { state: 'cancelled', revision: 5, finishedAt: new Date().toISOString() })];
+    const skipped = { ...queuedDate(Date.now() - 2 * DAY, { state: 'cancelled', revision: 5, finishedAt: new Date().toISOString() }), wasTaken: false };
+    runs = [skipped];
     const after = await renderHistory();
     await waitForHomeGovernance(() => expect(after.findHostByTestId(row)).not.toBeNull());
     expect(after.getTextContent()).toContain('Skipped');
     expect(after.getTextContent()).not.toContain('Stopped');
+});
+
+const undoSkipPath = '/v3/automations/runs/date-1/undo-skip';
+
+/** Skips the waiting date in History, as the App's one notice stands over it. */
+async function skipInHistory(monday: number) {
+    runs = [queuedDate(monday)];
+    await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true));
+    home.answer(serverId, route, { select: async input => {
+        if ((input as { operation?: string }).operation === 'cancel') {
+            runs = [{ ...queuedDate(monday, { state: 'cancelled', revision: 6, availability: { cancel: false }, finishedAt: new Date().toISOString() }), wasTaken: false }];
+            return { body: { intent: 'cancelled' } };
+        }
+        return { body: { runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {} } };
+    } });
+    const screen = await renderScreen(<><WorkflowTriggerRunHistory automationId="report" triggerId={triggerId} triggerName="Monthly report" /><PresentationNoticeHost /></>);
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).not.toBeNull());
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:skip');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('This one is left out'));
+    expect(screen.getTextContent()).toContain('Skipped');
+    expect(screen.findHostByTestId('waiting-occurrence:date-1')).toBeNull();
+    return screen;
+}
+
+it('a skipped date is left out with Undo, which brings its row back as it was', async () => {
+    const monday = Date.now() - 2 * DAY;
+    const screen = await skipInHistory(monday);
+    home.answer(serverId, undoSkipPath, { select: async () => {
+        runs = [queuedDate(monday, { revision: 7 })];
+        return { body: { run: { id: 'date-1', automationId: 'report', state: 'queued', revision: 7 } } };
+    } });
+    await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
+    await waitForHomeGovernance(() => expect(home.requestsFor(undoSkipPath)).toHaveLength(1));
+    // The skip was the Home's own change, so Undo names the revision that came after it.
+    expect(home.requestsFor(undoSkipPath)[0]?.input).toEqual({ expectedRevision: 6 });
+    await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:date-1']); });
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(`Waiting since ${weekday(monday)}`);
+    expect(screen.getTextContent()).not.toContain('Skipped');
+    expect(screen.getTextContent()).not.toContain('This one is left out');
+});
+
+it.each([
+    { error: 'currentness_conflict', now: { state: 'running', revision: 8 }, says: 'A computer has already taken this one.', row: 'Running' },
+    { error: 'currentness_conflict', now: { state: 'queued', revision: 7 }, says: 'This one changed somewhere else.', row: 'Waiting since' },
+    { error: 'automation_rearm_required', now: null, says: 'Its schedule has to be set up again first.', row: 'Skipped' },
+] as const)('an Undo refused with $error says why and shows the date as it is now ($row)', async ({ error, now, says, row: word }) => {
+    const monday = Date.now() - 2 * DAY;
+    const screen = await skipInHistory(monday);
+    home.answer(serverId, undoSkipPath, { select: async () => {
+        if (now) runs = [queuedDate(monday, now)];
+        return { status: 409, body: { error } };
+    } });
+    await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(says));
+    expect(screen.getTextContent()).toContain(word);
 });
 
 it('Home names the Bot whose date waits, once and with the same words, and opens it', async () => {

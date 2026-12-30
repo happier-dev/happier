@@ -26514,6 +26514,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         runSomewhereElse: 'Woanders ausführen',
         runThisOneOn: 'Diesen Termin ausführen auf',
         skipThisOne: 'Diesen überspringen',
+        leftOut: 'Dieser fällt aus',
         noOtherMachine: 'Du hast hier keinen anderen Rechner. Es startet von selbst, sobald dieser an ist.',
         projectMissing: ({ machine }: { machine: string }) => `Dieses Projekt liegt nicht auf ${machine}, daher lief nichts. Wähle einen anderen Rechner oder öffne das Projekt dort zuerst.`,
         asked: 'Freigabe angefragt. Danach geht es weiter.',
@@ -26525,6 +26526,11 @@ const de = translated(workflowValueReferenceTranslations.de, {
             started: 'Er wartet nicht mehr oder läuft nur auf seinem eigenen Rechner.',
             changed: 'Es hat sich gerade geändert. Sieh noch einmal nach und wähle erneut.',
             gone: 'Diesen Termin gibt es nicht mehr. Es ist nichts mehr zu tun.',
+        },
+        undoRefused: {
+            taken: 'Ein Rechner hat diesen Termin schon übernommen.',
+            changed: 'Dieser Termin wurde woanders geändert. Du siehst ihn, wie er jetzt ist.',
+            setUpAgain: 'Zuerst muss sein Zeitplan neu eingerichtet werden.',
         },
     },
     runState: {

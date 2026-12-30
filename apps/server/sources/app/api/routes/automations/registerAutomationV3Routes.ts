@@ -3,7 +3,7 @@ import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
-import { AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, AutomationV3MissedIssueEvidenceResponseSchema, AutomationV3RunMoveRequestSchema,
+import { AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, AutomationV3MissedIssueEvidenceResponseSchema, AutomationV3RunMoveRequestSchema, AutomationV3RunUndoSkipRequestSchema,
     AutomationRunNowBodyV1Schema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
 import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
@@ -73,6 +73,7 @@ import {
 import {
     claimAutomationRun,
     moveQueuedAutomationRun,
+    undoSkippedAutomationRun,
     selectPressedWorkflowClaimTarget,
     heartbeatAutomationRun,
     listDirectRunClaimDeadlines,
@@ -1536,6 +1537,24 @@ export function registerAutomationV3Routes(
                 default:
                     return reply.code(409).send({ error: result.error });
             }
+        }
+        return reply.send({
+            run: await toCurrentAutomationRunListDto(request.userId, result.run),
+        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+    });
+
+    runApp.post("/v3/automations/runs/:runId/undo-skip", {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            params: z.object({ runId: z.string() }),
+            body: AutomationV3RunUndoSkipRequestSchema,
+        },
+    }, async (request, reply) => {
+        const result = await undoSkippedAutomationRun({
+            accountId: request.userId, runId: request.params.runId, ...request.body,
+        });
+        if ("error" in result) {
+            return reply.code(result.error === "automation_run_not_found" ? 404 : 409).send({ error: result.error });
         }
         return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, result.run),

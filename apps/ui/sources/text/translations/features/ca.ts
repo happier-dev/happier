@@ -27023,6 +27023,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         runSomewhereElse: 'Executa en un altre lloc',
         runThisOneOn: 'Executa aquesta a',
         skipThisOne: 'Omet aquesta',
+        leftOut: 'Aquesta queda fora',
         noOtherMachine: 'Aquí no tens cap altra màquina. Comença sola quan aquesta estigui engegada.',
         projectMissing: ({ machine }: { machine: string }) => `Aquest projecte no és a ${machine}, així que no s’ha executat res. Tria una altra màquina o obre-hi primer el projecte.`,
         asked: 'S’ha demanat l’aprovació. Continua quan es doni.',
@@ -27034,6 +27035,11 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             started: 'Ja no espera, o només funciona a la seva pròpia màquina.',
             changed: 'Acaba de canviar. Torna-hi a mirar i tria de nou.',
             gone: 'Aquesta data ja no hi és. No queda res per fer.',
+        },
+        undoRefused: {
+            taken: 'Una màquina ja s’ha fet càrrec d’aquesta data.',
+            changed: 'Aquesta data ha canviat en un altre lloc. La veus tal com és ara.',
+            setUpAgain: 'Primer cal tornar a configurar-ne la programació.',
         },
     },
     runState: {

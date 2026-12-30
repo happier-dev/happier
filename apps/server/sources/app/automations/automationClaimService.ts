@@ -11,7 +11,7 @@ import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
 import { resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { readMachineDriveRefusalInTx, type readRequestMachineDriveCaller } from "@/app/machines/machineDriveReach";
 import { publishManagedRunWakeInTx } from "@/app/machines/managed/managedWake";
-import { publishWorkflowRunMachineWakeInTx } from "@/app/workflows/workflowRunMachineRouting";
+import { publishQueuedRunWakesInTx, publishWorkflowRunMachineWakeInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { listProjectAccountRowsInTx } from "@/app/projects/projectAccountRowService";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
@@ -45,7 +45,7 @@ import {
 } from './automationRunClaimEligibility';
 import { endUnbegunArmedWorkflowRunInTx, readArmedWorkflowStartForRunInTx, readHostedRestrictedWorkflowClaimGrantInTx, verifyRestrictedWorkflowClaimGrantInTx,
     type HostedRestrictedWorkflowClaimTarget } from "./automationArmingGrant";
-import { expectedRunTriggerCauseWhere, tryClaimAutomationRunInTx } from './automationRunClaim';
+import { expectedRunTriggerCauseWhere, hasAutomationRunBeenTaken, tryClaimAutomationRunInTx } from './automationRunClaim';
 import {
     fetchAutomationAccountCurrentnessWitnessTx,
     projectAutomationAccountCurrentnessWitnessFromFence,
@@ -507,19 +507,34 @@ function hasExactDerivedAssignmentIndex(
         && recipeIds.every((machineId, index) => machineId === indexIds[index]);
 }
 
-/** A Move and the worker's first claim compete on the same queued Run revision. */
-export function moveQueuedAutomationRun(params: Readonly<{
+type ScheduledAutomationRunRevision = Readonly<{
     accountId: string;
     runId: string;
-    machineId: string;
     expectedRevision: number;
+}>;
+
+type MoveQueuedAutomationRun = ScheduledAutomationRunRevision & Readonly<{
+    machineId: string;
     driveCaller?: ReturnType<typeof readRequestMachineDriveCaller>;
-}>) {
+}>;
+
+/** A Move and the worker's first claim compete on the same queued Run revision. */
+export function moveQueuedAutomationRun(params: MoveQueuedAutomationRun) {
+    return mutateScheduledAutomationRun({ ...params, kind: "move" });
+}
+
+export function undoSkippedAutomationRun(params: ScheduledAutomationRunRevision) {
+    return mutateScheduledAutomationRun({ ...params, kind: "undo_skip" });
+}
+
+function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind: "move" })
+    | (ScheduledAutomationRunRevision & { kind: "undo_skip" })) {
     return inTx(async tx => {
-        const { accountId, runId, machineId, expectedRevision } = params;
+        const { accountId, runId, expectedRevision } = params;
         const scope = { id: runId, accountId, originKind: "automation", causeKind: "trigger", causeTriggerKind: "schedule" } as const;
         await acquireWorkflowPublicationLocksInTx(tx, {
-            accountId, runIds: [runId], machineTargets: [{ accountId, machineId }], includeWatchers: "if_schedule_cause",
+            accountId, runIds: [runId], includeWatchers: "if_schedule_cause",
+            ...(params.kind === "move" ? { machineTargets: [{ accountId, machineId: params.machineId }] } : {}),
             includeFollowDestinations: false, includeLegacyPendingInputSessions: false, includeWorkflowRunRecipients: false,
         });
         const candidate = await tx.automationRun.findFirst({
@@ -533,6 +548,41 @@ export function moveQueuedAutomationRun(params: Readonly<{
         });
         const run = candidate && projectAutomationOriginRun(candidate);
         if (!candidate || !run || !candidate.automation) return { error: "automation_run_not_found" } as const;
+        const current = {
+            ...scope, state: candidate.state, attempt: candidate.attempt, claimedAt: candidate.claimedAt,
+            claimedByMachineId: candidate.claimedByMachineId, revision: expectedRevision, executionInputEnvelope: candidate.executionInputEnvelope,
+        };
+        const requiresRearm = candidate.assignments.some(assignment => assignment.restrictedRunGrant !== null)
+            || candidate.automation.armedWorkflowGrant !== null || candidate.managedCreationId !== null
+            || readAutomationRunPresetPlacement(candidate);
+        if (params.kind === "undo_skip") {
+            if (candidate.revision !== expectedRevision) return { error: "currentness_conflict" } as const;
+            if (candidate.state !== "cancelled" || hasAutomationRunBeenTaken(candidate) || candidate.errorCode !== null
+                || candidate.cloudSiteId !== null || candidate.cloudJobKind !== null) {
+                return { error: "ineligible_state" } as const;
+            }
+            if (requiresRearm) return { error: "automation_rearm_required" } as const;
+            if (candidate.executionInputEnvelope === null || candidate.assignments.length === 0) {
+                return { error: "ineligible_state" } as const;
+            }
+            const restoreFields = {
+                state: "queued", finishedAt: null, updatedAt: new Date(),
+                workflowCustodyState: candidate.workflowCustodyState === null ? null : "pending",
+            } as const;
+            const changed = await tx.automationRun.updateMany({
+                where: current, data: { ...restoreFields, revision: { increment: 1 } },
+            });
+            if (changed.count !== 1) return { error: "currentness_conflict" } as const;
+            const restored = { ...run, ...restoreFields, revision: expectedRevision + 1 };
+            const cursor = await markRunPickupChangedTx(tx, { accountId, automationId: restored.automationId, runId });
+            await publishQueuedRunWakesInTx(tx, { accountId, run: restored, cursor });
+            afterTx(tx, () => emitAutomationRunTransition({
+                accountId, run: restored, previousState: run.state, cursor: cursor.resolveCursor(),
+            }));
+            return { run: restored } as const;
+        }
+
+        const { machineId } = params;
         const sameTarget = candidate.assignments.length === 1 && candidate.assignments[0]?.machineId === machineId;
         const replay = sameTarget && candidate.revision === expectedRevision + 1;
         const claimedReplay = sameTarget && candidate.claimedByMachineId === machineId
@@ -550,11 +600,7 @@ export function moveQueuedAutomationRun(params: Readonly<{
             || candidate.executionInputEnvelope === null || candidate.assignments.length === 0) {
             return { error: "ineligible_state" } as const;
         }
-        if (candidate.assignments.some(assignment => assignment.restrictedRunGrant !== null)
-            || candidate.automation.armedWorkflowGrant !== null || candidate.managedCreationId !== null
-            || readAutomationRunPresetPlacement(candidate)) {
-            return { error: "automation_rearm_required" } as const;
-        }
+        if (requiresRearm) return { error: "automation_rearm_required" } as const;
 
         const recipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
         const workflow = candidate.workflowCustodyState === "pending" || retryCheckout
@@ -634,8 +680,7 @@ export function moveQueuedAutomationRun(params: Readonly<{
             leaseExpiresAt: null, finishedAt: null, errorCode: null, errorMessage: null,
         } as const : {};
         const changed = await tx.automationRun.updateMany({
-            where: { ...scope, state: candidate.state, attempt: candidate.attempt, claimedAt: candidate.claimedAt,
-                claimedByMachineId: candidate.claimedByMachineId, revision: expectedRevision, executionInputEnvelope: candidate.executionInputEnvelope },
+            where: current,
             data: { ...retryFields, executionInputEnvelope, revision: { increment: 1 }, updatedAt,
                 ...(retryCheckout ? { attentionSeenFailureAt: null } : {}) },
         });
@@ -652,7 +697,7 @@ export function moveQueuedAutomationRun(params: Readonly<{
             accountId, run: moved, previousState: run.state, cursor: cursor.resolveCursor(),
         }));
         return { run: moved } as const;
-    }, { transactionClass: "automation-run-move" });
+    }, { transactionClass: params.kind === "move" ? "automation-run-move" : "automation-run-undo-skip" });
 }
 
 /**

@@ -11,6 +11,11 @@ export function expectedRunTriggerCauseWhere(expectedTriggerKind?: AutomationTri
         : {};
 }
 
+/** An attempt survives a release of the original claim. */
+export function hasAutomationRunBeenTaken(run: Readonly<{ claimedAt: Date | null; attempt: number }>): boolean {
+    return run.claimedAt !== null || run.attempt > 0;
+}
+
 /** The shared claim CAS selects one executor before execution or custody refusal. */
 export async function tryClaimAutomationRunInTx(params: {
     tx: Tx;

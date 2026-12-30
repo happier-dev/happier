@@ -199,14 +199,10 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     // A page row's status follows the page row rule: it stays beside the name while the name keeps its label
     // column, and moves beneath it on a narrow row (a phone at a large text size). Only page rows measure.
     const [rowWidthPx, setRowWidthPx] = React.useState<number | null>(null);
-    const [statusWidthPx, setStatusWidthPx] = React.useState<number | null>(null);
+    const [statusWidth, setStatusWidth] = React.useState<Readonly<{ px: number; word: string }> | null>(null);
     const onRowLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
         const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
         if (width !== null) setRowWidthPx(current => current === width ? current : width);
-    }, []);
-    const onStatusLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
-        const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
-        if (width !== null) setStatusWidthPx(current => current === width ? current : width);
     }, []);
     const runRoute = createWorkflowRunListRowRoute(row, props.serverId, scope?.accountId);
     const cachedSourceProfile = useUser(props.sourceProfile === undefined && summary?.sourceSavedBy?.kind === 'person' ? summary.sourceSavedBy.accountId : '');
@@ -252,8 +248,7 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary,
         // The line beneath already says what the Run waits for.
         waiting ? { word: waiting.since } : computerStart ? {} : { machineReachable, machineName,
-            // Only these rows are read with their steps, so only they know that nothing of a stopped date ever ran.
-            ...(props.offersWaitingChoices && isSkippedScheduleDate(summary) ? { word: t('workflows.runState.skipped') } : {}) }) });
+            ...(isSkippedScheduleDate(summary, props.offersWaitingChoices) ? { word: t('workflows.runState.skipped') } : {}) }) });
     const word = status.word;
     const destinationProgress = props.destinationSessionId
         ? describeWorkflowRunDestinationProgress(summary.stepProgress, props.destinationSessionId, name) : [];
@@ -284,7 +279,11 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     // A waiting date's own words keep the row's text column where the row is narrow: since when, then for which computer.
     const waitingInline = waiting !== null && pageRow && isHappierPageRowNarrow(rowWidthPx);
     const statusBeneath = pageRow && !oneLine && !waitingInline
-        && isHappierPageRowAccessoryStacked({ kind: 'operation', rowWidthPx, accessoryWidthPx: statusWidthPx });
+        && isHappierPageRowAccessoryStacked({ kind: 'operation', rowWidthPx, accessoryWidthPx: statusWidth?.word === word ? statusWidth.px : null });
+    const onStatusLayout = (event: { nativeEvent: { layout: { width: number } } }) => {
+        const px = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
+        if (px !== null) setStatusWidth(current => current?.px === px && current.word === word ? current : { px, word });
+    };
     // A narrow page row (every phone sheet, or a status moved beneath) wraps its name and context rather than
     // ellipsizing them, so they read whole beside a short status such as an age (QA-LAYOUT H1).
     const narrowRow = statusBeneath || (pageRow && !oneLine && isHappierPageRowNarrow(rowWidthPx));
@@ -342,7 +341,7 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
                         isSessionActive: !isTerminalWorkflowRunState(summary.state), status,
                         titleTone: status.tone !== 'neutral' ? 'emphasized' : isTerminalWorkflowRunState(summary.state) ? 'quiet' : 'normal',
                     }))}>{name}</CollectionRowTitle>}
-                // Only the inline status reports its natural width; beneath, it keeps the last one.
+                // Only the inline status reports its natural width; beneath, it keeps the one of the same word.
                 trailingProps={{ testID: `workflow-run-row:${props.runId}:status`,
                     onLayout: pageRow && !oneLine && !statusBeneath ? onStatusLayout : undefined }}
                 trailing={waitingInline ? undefined : !requestRef && rowMark === 'none' && (summary.state === 'succeeded' || !(showWord && word)) ? <WorkflowRunRowAge

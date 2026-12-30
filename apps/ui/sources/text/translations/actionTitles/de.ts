@@ -1456,6 +1456,7 @@ export const de = {
     automation_run_reply_handoff_retry: "Übergabe der Automatisierungsantwort erneut versuchen",
     automation_run_result_redeliver: "Automatisierungsergebnis erneut zustellen",
     automation_run_move: "Automatisierungslauf verschieben",
+    automation_run_undo_skip: "Übersprungenen Automatisierungstermin zurückholen",
     computer_clipboard_read: "Aus der Zwischenablage des Rechners kopieren",
     computer_clipboard_write: "In die Zwischenablage des Rechners einfügen",
     computer_recording_start: "Rechneraufnahme starten",

@@ -26945,6 +26945,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         runSomewhereElse: 'Ejecutar en otro lugar',
         runThisOneOn: 'Ejecutar esta en',
         skipThisOne: 'Omitir esta',
+        leftOut: 'Esta queda fuera',
         noOtherMachine: 'Aquí no tienes otra máquina. Empieza sola cuando esta esté encendida.',
         projectMissing: ({ machine }: { machine: string }) => `Este proyecto no está en ${machine}, así que no se ejecutó nada. Elige otra máquina o abre antes allí el proyecto.`,
         asked: 'Aprobación solicitada. Sigue en cuanto se conceda.',
@@ -26956,6 +26957,11 @@ const es = translated(workflowValueReferenceTranslations.es, {
             started: 'Ya no está en espera, o solo funciona en su propia máquina.',
             changed: 'Acaba de cambiar. Míralo de nuevo y vuelve a elegir.',
             gone: 'Esta fecha ya no existe. No queda nada por hacer.',
+        },
+        undoRefused: {
+            taken: 'Una máquina ya se ha hecho cargo de esta fecha.',
+            changed: 'Esta fecha cambió en otro lugar. La ves tal como está ahora.',
+            setUpAgain: 'Primero hay que volver a configurar su programación.',
         },
     },
     runState: {

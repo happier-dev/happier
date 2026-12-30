@@ -72,8 +72,12 @@ export function isDateWithoutItsProject(summary: OccurrenceSummary & Pick<Workfl
         && readScheduleDate(summary) !== null && worksWithoutAChat(summary);
 }
 
-/** A schedule's date that was stopped before a computer took it: only a computer writes the Run's first step. */
-export function isSkippedScheduleDate(summary: Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'stepProgressCurrentness'>): boolean {
-    return summary.state === 'cancelled' && !summary.stepProgressCurrentness
-        && readScheduleDate(summary) !== null;
+/** A schedule date stopped before a computer took it. Only older Homes need the previous history-row fallback. */
+export function isSkippedScheduleDate(
+    summary: Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'wasTaken' | 'stepProgressCurrentness'>,
+    useLegacyStepProgress = false,
+): boolean {
+    return summary.state === 'cancelled' && readScheduleDate(summary) !== null
+        && (summary.wasTaken === false
+            || (summary.wasTaken === undefined && useLegacyStepProgress && !summary.stepProgressCurrentness));
 }

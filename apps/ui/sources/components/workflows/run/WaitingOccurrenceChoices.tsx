@@ -20,9 +20,11 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 import { executeOccurrenceRunAction } from './occurrenceRunActions';
+import { offerSkippedOccurrenceUndo } from './skippedOccurrenceUndo';
 const NO_ITEMS: readonly never[] = [];
 const ignoreItem = () => {};
 
@@ -57,8 +59,13 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
             { runId: summary.id, machineId: machine.id, expectedRevision: summary.revision }, accountLifetime));
     });
     const skip = useEventCallback(() => {
-        void take('skip', () => executeOccurrenceRunAction('workflow.run.cancel',
-            { runId: summary.id, expectedRevision: summary.revision }, accountLifetime));
+        void take('skip', async () => {
+            const settled = await executeOccurrenceRunAction('workflow.run.cancel',
+                { runId: summary.id, expectedRevision: summary.revision }, accountLifetime);
+            if (settled && accountLifetime) fireAndForget(offerSkippedOccurrenceUndo(summary.id, accountLifetime),
+                { tag: 'WaitingOccurrenceChoices.offerUndo' });
+            return settled;
+        });
     });
     const testID = `waiting-occurrence:${summary.id}`;
     return <View testID={testID} style={styles.choices}>

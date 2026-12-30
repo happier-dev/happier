@@ -1472,6 +1472,7 @@ const en = {
         automation_run_reply_handoff_retry: "Retry Automation reply handoff",
         automation_run_result_redeliver: "Deliver Automation result again",
         automation_run_move: "Move Automation run",
+        automation_run_undo_skip: "Undo a skipped Automation date",
         computer_clipboard_read: "Copy from the computer clipboard",
         computer_clipboard_write: "Paste to the computer clipboard",
         computer_recording_start: "Start computer recording",

@@ -27034,6 +27034,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         runSomewhereElse: 'Uruchom gdzie indziej',
         runThisOneOn: 'Uruchom ten na',
         skipThisOne: 'Pomiń ten',
+        leftOut: 'Ten został pominięty',
         noOtherMachine: 'Nie masz tu innej maszyny. Zacznie sam, gdy ta będzie włączona.',
         projectMissing: ({ machine }: { machine: string }) => `Tego projektu nie ma na ${machine}, więc nic nie zostało uruchomione. Wybierz inną maszynę albo najpierw otwórz tam projekt.`,
         asked: 'Wysłano prośbę o zgodę. Ruszy dalej, gdy ją dostanie.',
@@ -27045,6 +27046,11 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             started: 'Już nie czeka albo działa tylko na swojej maszynie.',
             changed: 'Właśnie się zmieniło. Sprawdź jeszcze raz i wybierz ponownie.',
             gone: 'Tego terminu już nie ma. Nie trzeba nic robić.',
+        },
+        undoRefused: {
+            taken: 'Maszyna już przejęła ten termin.',
+            changed: 'Ten termin zmieniono gdzie indziej. Widzisz go w obecnym stanie.',
+            setUpAgain: 'Najpierw trzeba ponownie ustawić jego harmonogram.',
         },
     },
     runState: {

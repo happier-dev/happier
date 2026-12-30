@@ -26942,6 +26942,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         runSomewhereElse: '別の場所で実行',
         runThisOneOn: '今回の実行先',
         skipThisOne: '今回はスキップ',
+        leftOut: '今回は実行しません',
         noOtherMachine: 'ここには他のマシンがありません。このマシンがオンになると自動で始まります。',
         projectMissing: ({ machine }: { machine: string }) => `このプロジェクトは${machine}にないため、何も実行されませんでした。別のマシンを選ぶか、先にそこでプロジェクトを開いてください。`,
         asked: '承認を依頼しました。承認されると続行します。',
@@ -26953,6 +26954,11 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             started: 'もう待機していないか、決まったマシンでしか動きません。',
             changed: 'たった今変更されました。もう一度確認して選び直してください。',
             gone: 'この回はもうありません。何もする必要はありません。',
+        },
+        undoRefused: {
+            taken: 'この回はすでにマシンが引き受けました。',
+            changed: 'この回は別の場所で変更されました。今の状態を表示しています。',
+            setUpAgain: '先にスケジュールを設定し直す必要があります。',
         },
     },
     runState: {

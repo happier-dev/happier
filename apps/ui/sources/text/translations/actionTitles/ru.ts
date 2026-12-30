@@ -1456,6 +1456,7 @@ export const ru = {
     automation_run_reply_handoff_retry: "Повторить передачу ответа автоматизации",
     automation_run_result_redeliver: "Повторно доставить результат автоматизации",
     automation_run_move: "Перенести запуск автоматизации",
+    automation_run_undo_skip: "Вернуть пропущенный запуск автоматизации",
     computer_clipboard_read: "Скопировать из буфера обмена компьютера",
     computer_clipboard_write: "Вставить в буфер обмена компьютера",
     computer_recording_start: "Начать запись экрана компьютера",

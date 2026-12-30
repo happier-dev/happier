@@ -1456,6 +1456,7 @@ export const ja = {
     automation_run_reply_handoff_retry: "自動化の返信の引き継ぎを再試行",
     automation_run_result_redeliver: "自動化の結果を再送",
     automation_run_move: "自動化の実行を移動",
+    automation_run_undo_skip: "スキップした自動化の回を元に戻す",
     computer_clipboard_read: "コンピューターのクリップボードからコピー",
     computer_clipboard_write: "コンピューターのクリップボードに貼り付け",
     computer_recording_start: "コンピューターの録画を開始",

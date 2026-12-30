@@ -1456,6 +1456,7 @@ export const it = {
     automation_run_reply_handoff_retry: "Riprova a inoltrare la risposta dell’automazione",
     automation_run_result_redeliver: "Invia di nuovo il risultato dell’automazione",
     automation_run_move: "Sposta l’esecuzione dell’automazione",
+    automation_run_undo_skip: "Ripristina una data saltata dell’automazione",
     computer_clipboard_read: "Copia dagli appunti del computer",
     computer_clipboard_write: "Copia negli appunti del computer",
     computer_recording_start: "Avvia una registrazione del computer",

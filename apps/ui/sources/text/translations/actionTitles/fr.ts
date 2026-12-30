@@ -1456,6 +1456,7 @@ export const fr = {
     automation_run_reply_handoff_retry: "Réessayer de transmettre la réponse de l’automatisation",
     automation_run_result_redeliver: "Renvoyer le résultat de l’automatisation",
     automation_run_move: "Déplacer l’exécution de l’automatisation",
+    automation_run_undo_skip: "Rétablir une date passée de l’automatisation",
     computer_clipboard_read: "Copier depuis le presse-papiers de l’ordinateur",
     computer_clipboard_write: "Coller dans le presse-papiers de l’ordinateur",
     computer_recording_start: "Démarrer l’enregistrement de l’ordinateur",

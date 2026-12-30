@@ -26903,6 +26903,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         runSomewhereElse: '在其他地方執行',
         runThisOneOn: '本次執行於',
         skipThisOne: '略過本次',
+        leftOut: '本次不執行',
         noOtherMachine: '這裡沒有其他機器。這台開機後會自動開始。',
         projectMissing: ({ machine }: { machine: string }) => `${machine} 上沒有此專案，因此什麼都沒有執行。請選擇另一台機器，或先在那裡開啟專案。`,
         asked: '已要求核准。核准後繼續。',
@@ -26914,6 +26915,11 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             started: '它已不再等待，或只能在自己的機器上執行。',
             changed: '剛剛有變更。請再看一下並重新選擇。',
             gone: '本次已不存在。不需要再做任何事。',
+        },
+        undoRefused: {
+            taken: '已有機器接手了本次。',
+            changed: '本次已在別處變更。現在顯示的是最新狀態。',
+            setUpAgain: '需要先重新設定它的排程。',
         },
     },
     runState: {
