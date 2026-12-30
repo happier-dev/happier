@@ -321,6 +321,33 @@ describe('rotated credential whose storage is not confirmed', () => {
     expect(relay.storedRefreshToken()).toBe('r2');
   });
 
+  it('keeps the reconnect latch on a scheduled delivery retry with stale projected health', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api, {
+      resolveProjectedCredentialHealth: () => ({ kind: 'usable', status: 'connected' }),
+    });
+    provider.mockResolvedValueOnce({
+      ok: false, status: 400, text: async () => '{"error":"invalid_grant"}',
+    });
+    await coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding);
+    expect(relay.state.health).toBe('needs_reauth');
+
+    vi.setSystemTime(START + 60_000);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+
+    vi.setSystemTime(START + 60_000 + 3_600_001);
+    relay.state.mode = 'store';
+    provider.mockResolvedValueOnce({ ok: false, status: 503, text: async () => '' });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(relay.state.health).toBe('needs_reauth');
+    expect(relay.storedRefreshToken()).toBe('r0');
+
+    // This outage has passed an hour, so the existing delivery cadence is ten minutes.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(relay.storedRefreshToken()).toBe('r2');
+  });
+
   it.each(['older', 'newer'] as const)('uses the rotation time to reconcile pool failures after a lost response (%s failure)', async (age) => {
     const relay = createRelay();
     let memberState: ConnectedServiceAuthGroupMemberRuntimeState = {

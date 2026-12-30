@@ -2007,12 +2007,13 @@ export class ConnectedServiceRefreshCoordinator {
       const reauthRequired = isReauthRequiredFailure(category);
       if (pending && reauthRequired) this.forgetUndeliveredRotation(binding);
       if (!reauthRequired && (
-        isCredentialHealthReprobe || (pending && await this.credentialHealthRequiresReconnect(binding, options, true))
+        isCredentialHealthReprobe || (pending && (
+          currentReprobe?.credentialRevision === leasedSource.credentialRevision
+          || await this.credentialHealthRequiresReconnect(binding, options, true)
+        ))
       )) {
-        // A forced reprobe is only allowed to clear a needs_reauth latch after a
-        // successful rotation or a conclusive auth failure. A transient provider,
-        // network, or malformed-response error must leave the existing latch in
-        // place so it cannot be downgraded to retryable health by this attempt.
+        // A transient renewal failure must preserve reconnect health, including when
+        // the pushed projection predates the latch for the revision under the lease.
         return {
           status: 'blocked_by_credential_health',
           credential: null,
