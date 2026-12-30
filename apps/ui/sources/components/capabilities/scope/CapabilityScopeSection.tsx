@@ -22,6 +22,7 @@ import {
   ItemGroupColumns,
 } from '@/components/ui/lists/ItemGroupColumns';
 import { PageDirectoryRowsContext } from '@/components/ui/lists/listPresentation';
+import { SectionLeadingColumnProvider } from '@/components/ui/lists/sectionLeadingColumn';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -68,6 +69,7 @@ const ScopeRow = React.memo(function ScopeRow(
     row: ScopeRowData;
     place: Place;
     data: Pick<CapabilityScopeData, 'machines' | 'names' | 'open'>;
+    stacked?: boolean;
     testID: string;
   }>,
 ) {
@@ -109,6 +111,7 @@ const ScopeRow = React.memo(function ScopeRow(
   return (
     <CapabilityRow
       testID={props.testID}
+      {...(props.stacked ? { rowRole: 'item' as const } : {})}
       title={row.name}
       whereSummary={owner.valueAvailable ? words : undefined}
       status={owner.valueAvailable ? row.status : null}
@@ -156,11 +159,13 @@ type ScopeRowsProps = Readonly<{
    * Offline Machine context accompanies the Account catalog state. The page may already announce reachability.
    */
   offlineMachine: Readonly<{ name: string; announced: boolean }> | null;
+  /** The list is an ordinary section of its page (`presentation="stacked"`): its rows are that section's page rows. */
+  stacked?: boolean;
 }>;
 
 /**
- * One list's rows, or the one line that stands for them. They lie straight in the bare section that titles them and, as
- * the Machine's Installed rows do, stand on that title's edge: marks and "All" at its start, switches at the column's end.
+ * One list's rows, or the one line that stands for them. Paired, they lie straight in the bare section that titles them;
+ * stacked, each list is an ordinary section of its page (lab b4), with the rule and columns the sections around it have.
  */
 const ScopeRows = React.memo(function ScopeRows(props: ScopeRowsProps) {
   const { list, data, kind } = props;
@@ -204,10 +209,10 @@ const ScopeRows = React.memo(function ScopeRows(props: ScopeRowsProps) {
             onPress: () => data.open(skills ? SETTINGS_ROUTES.skillsNew : `${SETTINGS_ROUTES.mcp}/new`) }}
         />
       ) : null}
-      {/* The rows, and the skeleton that holds their place, are the directory's: they stand on its edges. */}
-      <PageDirectoryRowsContext.Provider value>
+      {/* Paired, the rows and the skeleton that holds their place are the directory's: they stand on its edges. */}
+      <PageDirectoryRowsContext.Provider value={props.stacked !== true}>
       {list.state === 'loading' && props.offlineMachine === null ? (
-        <CollectionSkeletonRows testID={`${props.testID}.loading`} count={SCOPE_ROW_LIMIT} rowRole="catalogRow" />
+        <CollectionSkeletonRows testID={`${props.testID}.loading`} count={SCOPE_ROW_LIMIT} rowRole={props.stacked ? 'item' : 'catalogRow'} />
       ) : null}
       {list.rows.map((row) => (
         <ScopeRow
@@ -215,10 +220,13 @@ const ScopeRows = React.memo(function ScopeRows(props: ScopeRowsProps) {
           row={row}
           place={props.place}
           data={data}
+          stacked={props.stacked}
           testID={`${props.testID}.row.${row.id}`}
         />
       ))}
       {list.total > list.rows.length ? (
+        // It closes the list: its words stand at the marks' edge, outside the names' column (lab b4).
+        <SectionLeadingColumnProvider>
         <Item
           testID={`${props.testID}.all`}
           title={t(
@@ -230,6 +238,7 @@ const ScopeRows = React.memo(function ScopeRows(props: ScopeRowsProps) {
           showChevron
           onPress={() => data.open(collectionRoute)}
         />
+        </SectionLeadingColumnProvider>
       ) : null}
       </PageDirectoryRowsContext.Provider>
     </>
@@ -359,9 +368,9 @@ export const CapabilityScopeSection = React.memo(
               description={props.place.t === 'machine' ? t('capabilities.scopeSection.sheetMachine', { machine: props.placeLabel }) : props.description}
               // A machine's lists read their rule as the title row's meta (lab machine-surfaces b4).
               descriptionPlacement={props.place.t === 'machine' ? 'inline' : 'below'}
-              surface="none"
             >
               <ScopeRows
+                stacked
                 testID={`${props.testID}.${entry.id}`}
                 kind={entry.kind}
                 list={entry.list}
