@@ -122,6 +122,8 @@ const LazyWorkflowRunInputs = retryableLazy(async () => ({
 const EMPTY_INPUTS: Readonly<Record<string, JsonValue>> = {};
 
 const styles = StyleSheet.create((theme) => ({
+    /** Clear of the sentence's chips above it. */
+    sentenceTests: { paddingTop: theme.space.s8 },
     setInputs: { paddingBottom: theme.space.s12 },
     /** A hairline between triggers, and above Add a trigger (lab `trig-card-two`). */
     rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
@@ -1068,7 +1070,7 @@ function WorkflowTriggerSetTests(props: WorkflowTriggerSectionProps & Pick<React
     const definition = useTriggerSetDefinition(props);
     const saysResult = props.pullRequests && definition?.purpose !== undefined && readWorkflowPullRequestPolicyV1(definition.pullRequests).posts;
     if (!definition || (definition.purpose !== 'suite' && !saysResult)) return null;
-    return <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn] : undefined}>
+    return <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn] : props.presentation === 'sentence' ? styles.sentenceTests : undefined}>
         {definition.purpose === 'suite' ? <WorkflowTriggerTestsRow {...props} definition={definition} /> : null}
         {saysResult ? <WorkflowTriggerResultRow testIDPrefix={props.testIDPrefix} policy={definition.pullRequests} /> : null}
     </View>;

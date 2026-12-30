@@ -67,8 +67,11 @@ export function WorkflowAddBlockMenu(props: Readonly<{
     /**
      * `verb`: what a one-step sentence does (D10 "Automate this…"): Run a command, Send a message to a session,
      * Start a session, then Another step › with every workflow step Action. The host replaces its one step.
+     * `test`: a suite's "Add tests…": the person's saved tests, then their other workflows. It stays open, so several
+     * can be added in one go; the ones in `includedRefs` carry a check.
      */
-    purpose?: 'add' | 'verb';
+    purpose?: 'add' | 'verb' | 'test';
+    includedRefs?: ReadonlySet<string>;
     /** A host that draws its own Add (the Sentence view's "Add another step" chip); the menu stays this one. */
     renderTrigger?: (trigger: Readonly<{ open: boolean; toggle: () => void; anchorRef: React.RefObject<View | null> }>) => React.ReactNode;
     testID?: string;
@@ -92,6 +95,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                         onAdd={props.onAdd}
                         onClose={close}
                         {...(props.purpose === undefined ? {} : { purpose: props.purpose })}
+                        {...(props.includedRefs === undefined ? {} : { includedRefs: props.includedRefs })}
                         {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                         {...(props.testID === undefined ? {} : { testID: props.testID })}
                     />
@@ -222,7 +226,8 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
     anchorRef: React.RefObject<View | null>;
     onAdd: (request: WorkflowAddBlockRequest) => void;
     onClose: () => void;
-    purpose?: 'add' | 'verb';
+    purpose?: 'add' | 'verb' | 'test';
+    includedRefs?: ReadonlySet<string>;
     currentWorkflowRef?: string | null;
     testID?: string;
 }>): React.ReactElement {
@@ -235,13 +240,13 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
     }, []);
     const onChangeInputValue = React.useCallback((input: string) => setSearching(input.trim().length > 0), []);
     const searchingRoot = activeStepId === 'add-root' && searching;
-    const library = useWorkflowReferenceLibrary({ enabled: activeStepId === 'add-workflow' || searchingRoot });
+    const library = useWorkflowReferenceLibrary({ enabled: props.purpose === 'test' || activeStepId === 'add-workflow' || searchingRoot });
     const libraryOptions = library.options;
     const catalog = useWorkflowActionCatalog(props.composerScope);
     const { onAdd, onClose } = props;
     const rootStep = React.useMemo((): SelectionListStep => {
         const add = (request: WorkflowAddBlockRequest) => () => {
-            onClose();
+            if (props.purpose !== 'test') onClose();
             onAdd(request);
         };
         const optionId = (suffix: string) => (props.testID === undefined ? suffix : `${props.testID}-${suffix}`);
@@ -259,6 +264,8 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 icon: () => option.icon === undefined
                     ? <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.workflow} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                     : <WorkflowBuiltinMark icon={option.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+                ...(props.includedRefs?.has(option.ref) ? { rightAccessory: <Icon name="check" size={ICON_SIZE.xs}
+                    color={theme.colors.text.secondary} accessibilityLabel={t('workflowSuites.page.inSuite')} /> } : {}),
                 ...(option.unavailableReason !== undefined ? { subtitle: option.unavailableReason, disabled: true } : self
                     ? { subtitle: t('workflows.page.blocks.selfRef', { workflow: option.title }), disabled: true }
                     : {}),
@@ -296,6 +303,28 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 }] : []),
             ],
         };
+        if (props.purpose === 'test') {
+            const tests = libraryOptions.filter((option) => option.purpose === 'test');
+            const others = libraryOptions.filter((option) => option.purpose !== 'test');
+            const reading = library.status === 'loading' || library.loadingMore;
+            const last = {
+                ...(libraryAction === undefined ? {} : { action: libraryAction }),
+                ...(library.status === 'failed' ? { resultHint: library.failure?.title ?? t('workflows.loadFailedTitle') } : {}),
+            };
+            return {
+                id: 'test-root',
+                title: t('workflowSuites.page.addTests'),
+                inputPlaceholder: t('common.search'),
+                emptyStateLabel: reading ? t('common.loading') : t('workflowSuites.page.noOtherTests'),
+                searchAcrossSections: true,
+                sections: [
+                    ...(tests.length === 0 ? [] : [{ kind: 'static' as const, id: 'tests', title: t('workflowSuites.tests'),
+                        options: tests.map(workflowOption), ...(others.length === 0 ? last : {}) }]),
+                    ...(others.length === 0 && (tests.length > 0 || libraryAction === undefined) ? [] : [{ kind: 'static' as const, id: 'library',
+                        title: t('workflowSuites.page.otherWorkflows'), options: others.map(workflowOption), ...last }]),
+                ],
+            };
+        }
         const actionOption = (spec: (typeof catalog.specs)[number]): SelectionListOption => ({
             id: optionId(`action:${spec.id}`),
             label: spec.title,
@@ -452,7 +481,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             ],
         };
     }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.loadMoreFailed, library.retry, library.status, library.failure,
-        catalog.specs, catalog.phase, catalog.retry, onAdd, onClose, props.currentWorkflowRef, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
+        catalog.specs, catalog.phase, catalog.retry, onAdd, onClose, props.currentWorkflowRef, props.includedRefs, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
 
     return (
         <AgentInputSelectionListPopover
@@ -473,7 +502,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             // The step palette is a narrow column beside the canvas card it inserts under (lab canvas-palette 340).
             maxWidthCap={340}
             // On a phone the palette is a bottom sheet under its title (lab canvas-palette 390).
-            accessibilityLabel={props.purpose === 'verb' ? t('workflows.sentence.verbs.title') : t('workflows.page.blocks.paletteTitle')}
+            accessibilityLabel={props.purpose === 'test' ? t('workflowSuites.page.addTests') : props.purpose === 'verb' ? t('workflows.sentence.verbs.title') : t('workflows.page.blocks.paletteTitle')}
             phonePresentation="sheet"
             {...(props.testID === undefined ? {} : { testID: `${props.testID}-menu` })}
         />

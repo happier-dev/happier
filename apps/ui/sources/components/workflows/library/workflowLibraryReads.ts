@@ -829,7 +829,7 @@ function runWindowReader(windowId: WorkflowRunListWindowId, lifetime: ActiveServ
  */
 function observesWhileClosed(windowId: WorkflowRunListWindowId): boolean {
     return !windowId.startsWith('exact:') && !windowId.startsWith('session-origin:') && !windowId.startsWith('session-destination:')
-        && !windowId.startsWith('discussion-origin:') && !windowId.startsWith('subject:') && !windowId.startsWith('machine:') && !windowId.startsWith('machine-history:');
+        && !windowId.startsWith('discussion-origin:') && !windowId.startsWith('subject:') && !windowId.startsWith('source:') && !windowId.startsWith('machine:') && !windowId.startsWith('machine-history:');
 }
 
 /** Two pending changes share one read; a coarse change (no named Runs or sources) supersedes them. */

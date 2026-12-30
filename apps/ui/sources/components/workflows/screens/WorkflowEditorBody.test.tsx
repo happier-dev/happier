@@ -5594,8 +5594,12 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(chosen.findByTestId('workflow-editor-how-where-where')).toBeNull();
         expect(String(chosen.findByTestId('workflow-editor-how-where-summary')?.props.children)).toContain('workflows.canvas.inputs 1');
         await chosen.unmount();
-        // What a suite was told not to do is said on the closed line.
+        // What a suite was told not to do is said on the closed line of its steps' editor.
         const suite = await renderBody(harness, { ...props, draft: { ...draft, purpose: 'suite' as const, automaticLocatorRepair: false }, projectTarget: null });
+        expect(suite.findByTestId('workflow-editor-suite-repairs')).not.toBeNull();
+        const editSteps = suite.findAll((node) => Array.isArray(node.props?.actions)).flatMap((node) => node.props.actions as { id: string; onSelect: () => void }[])
+            .find((action) => action.id === 'edit-steps')!;
+        await act(async () => { editSteps.onSelect(); });
         expect(String(suite.findByTestId('workflow-editor-how-where-rest-summary')?.props.children)).toContain('workflowSuites.settings.repair: common.off');
         await suite.unmount();
         // The person's own choice still wins: the folded settings open in place.

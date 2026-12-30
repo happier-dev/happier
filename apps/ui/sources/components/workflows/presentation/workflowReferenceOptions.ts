@@ -3,6 +3,7 @@ import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import type { BuiltinWorkflowIconV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import type { WorkflowDefinitionPurposeV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -34,6 +35,8 @@ export type WorkflowReferenceOption = Readonly<{
     /** The built-in's own mark. */
     icon?: BuiltinWorkflowIconV1;
     unavailableReason?: string;
+    /** What a saved workflow says it is for (`test`, `suite`). */
+    purpose?: WorkflowDefinitionPurposeV1;
 }>;
 
 /** The built-in workflows, named by their catalog titles. */
@@ -61,6 +64,8 @@ const EMPTY_STORAGE_SCOPE = Object.freeze({});
 export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled = true, accountLifetime?: ServerAccountScopeLifetime | null): Readonly<{
     title: (ref: string) => string | null;
     isPending: (ref: string) => boolean;
+    /** A saved workflow whose header was read and isn't there or can't be opened: deleted, or no longer shared. */
+    isUnavailable: (ref: string) => boolean;
 }> {
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
     const activeLifetime = useActiveServerAccountScopeLifetime(enabled && accountLifetime === undefined);
@@ -231,7 +236,14 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
         return addressedReadEnabled ? currentAddressedRead === null
             : headers[index] === undefined && activeSettledKey !== artifactKey;
     }, [titles, artifactIds, addressedReadEnabled, currentAddressedRead, headers, activeSettledKey, artifactKey]);
-    return React.useMemo(() => ({ title, isPending }), [title, isPending]);
+    const isUnavailable = React.useCallback((ref: string) => {
+        const parsed = parseWorkflowDefinitionRefV1(ref);
+        const index = parsed?.kind === 'artifact' ? artifactIds.indexOf(parsed.artifactId) : -1;
+        if (index < 0 || isPending(ref)) return false;
+        // A read that failed as a whole (`null`) says nothing about one workflow.
+        return addressedReadEnabled ? addressedTitles != null && addressedTitles[index] == null : headers[index] == null;
+    }, [addressedReadEnabled, addressedTitles, artifactIds, headers, isPending]);
+    return React.useMemo(() => ({ title, isPending, isUnavailable }), [title, isPending, isUnavailable]);
 }
 
 /**
@@ -249,6 +261,7 @@ export function useWorkflowReferenceLibrary(options?: Readonly<{ enabled?: boole
     const references = React.useMemo(
         (): readonly WorkflowReferenceOption[] => [
             ...library.definitions.map((definition) => ({ ref: definition.definitionId, title: formatWorkflowDefinitionLibraryTitle(definition),
+                ...(definition.purpose === undefined ? {} : { purpose: definition.purpose }),
                 ...(isSharedWithYouWorkflowDefinition(definition) ? { origin: 'shared' as const } : {}),
                 ...(definition.contentStatus === 'unavailable'
                     ? { unavailableReason: formatWorkflowDefinitionContentUnavailableReason(definition.contentUnavailableReason) } : {}) })),

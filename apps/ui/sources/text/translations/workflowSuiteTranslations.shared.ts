@@ -75,6 +75,30 @@ export type WorkflowSuiteCopy = Readonly<{
         /** The line beside the trigger. */
         result: string; posted: string; postedWithNames: string; change: string;
     }>;
+    /** The page a suite opens on. `testCount` leads its line of facts. */
+    page: Readonly<{
+        testCount: (params: Count) => string; showAll: (params: Count) => string;
+        lastRuns: string;
+        seeAll: string;
+        seeLess: string;
+        noRuns: string;
+        runsUnavailable: string;
+        addTests: string;
+        noTests: string;
+        noOtherTests: string;
+        testUnavailable: string;
+        testUnavailableNote: string;
+        startingState: string;
+        asItIs: string;
+        runsOn: string;
+        when: string;
+        afterwards: string;
+        editSteps: string;
+        suitePage: string;
+        name: string;
+        otherWorkflows: string;
+        inSuite: string;
+    }>;
     /** The result of a Run didn't reach its pull request. It never changes the test result. */
     publication: Readonly<{
         label: string; notPosted: string; unclear: string;

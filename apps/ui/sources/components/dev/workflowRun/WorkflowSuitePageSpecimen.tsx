@@ -1,0 +1,106 @@
+import type { WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import * as React from 'react';
+import { ScrollView, View } from 'react-native';
+
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
+import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { WorkflowEditorBody, type WorkflowEditorView } from '@/components/workflows/screens/WorkflowEditorBody';
+import { WorkflowSuiteLastRuns } from '@/components/workflows/suite/WorkflowSuiteLastRuns';
+import { WorkflowSuiteTests } from '@/components/workflows/suite/WorkflowSuiteTests';
+import { WorkflowTriggerSection } from '@/components/workflows/triggers/WorkflowTriggerSection';
+import { EMPTY_WORKFLOW_TRIGGER_DRAFT, type WorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
+import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+
+const SCENES = ['nightly', 'new', 'readonly', 'sixty', 'loop', 'broken', 'runs'] as const;
+type Scene = (typeof SCENES)[number];
+export const isWorkflowSuitePageScene = (scene: string | undefined): scene is Scene => SCENES.some((known) => known === scene);
+
+const REF = '11111111-1111-4111-8111-111111111111';
+const NAMES = ['Sign up', 'Sign in', 'Search', 'Product page', 'Checkout', 'Order history', 'Profile', 'Address book', 'Gift cards', 'Returns', 'Wish list',
+    'Newsletter', 'Refunds', 'Sign out'];
+const MACHINE = createMachineFixture({ id: 'mac', metadata: createMachineMetadataFixture({ host: 'macbook-pro', displayName: 'MacBook Pro', homeDir: '/Users/sam' }) });
+const WHERE = { machineId: MACHINE.id, directory: '/Users/sam/shop' };
+const NIGHTLY = { automationId: 'set', revision: 1, enabled: true, health: 'available', project: WHERE, target: { kind: 'workflow', ref: REF },
+    triggers: [{ id: 'nightly', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: null, triggerDefinitionEnvelope: null,
+        kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: null } }] } as unknown as WorkflowTriggerSetV1;
+
+const test = (id: string, name: string | undefined, workflowRef = 'builtin:keep-going'): WorkflowBlock =>
+    ({ kind: 'workflow', id, ...(name === undefined ? {} : { name }), workflowRef, input: {} });
+const command = (id: string, name: string) => ({ kind: 'action', id, name, actionId: 'machine.command.run', input: { command: { kind: 'literal', value: name } } }) as WorkflowBlock;
+const SETUP = { kind: 'group', id: 'setup', purpose: 'setup', body: [command('seed', 'Seed the shop'), command('start', 'Start the app')] } as WorkflowBlock;
+
+function blocksOf(scene: Scene): WorkflowBlock[] {
+    if (scene === 'new') return [];
+    if (scene === 'sixty') return Array.from({ length: 60 }, (_, index) => test(`t${index}`, `${NAMES[index % NAMES.length]} ${index + 1}`));
+    if (scene === 'loop') return [test('t0', 'Sign in'), { kind: 'loop', id: 'shops', name: 'Each shop', repetition: { kind: 'items',
+        items: { kind: 'literal', value: ['Berlin', 'Paris'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' }, body: [test('t1', 'Checkout'), command('clean', 'Empty the basket')] } as unknown as WorkflowBlock,
+    command('report', 'Collect the report')];
+    if (scene === 'broken') return [test('t0', 'A checkout with two vouchers, a gift card and an address outside the delivery area that has to be refused with a reason'),
+        test('t1', undefined, '22222222-2222-4222-8222-222222222222'), test('t2', undefined, ''), test('t3', 'Checkout'), test('t4', 'Checkout')];
+    return [SETUP, ...NAMES.map((name, index) => test(`t${index}`, name)), command('report', 'Collect the report')];
+}
+
+const HOUR = 3_600_000;
+/** Finished Runs with their outcomes, and one that goes on: only the list and the rows, since their reads need a Home. */
+function RunsScene() {
+    const [expanded, setExpanded] = React.useState(false);
+    const [draft, setDraft] = React.useState(() => ({ ...createWorkflowEditorDraft({ draftId: 'suite-runs', name: 'Shop tests', blocks: blocksOf('nightly') }), purpose: 'suite' as const }));
+    const draftStore = useControlledWorkflowEditorDraftStore(draft);
+    const { rows, results } = React.useMemo(() => {
+        const made = ([['r0', 'running', []], ['r1', 'failed', ['failed', 'not_set_up']], ['r2', 'succeeded', []], ['r3', 'failed', ['not_set_up', 'not_set_up']], ['r4', 'cancelled', ['not_run', 'not_run', 'not_run']]] as const).map(([id, state, odd], index) => {
+            const run = createWorkflowSuiteRunFixture({ id, state, tests: NAMES.map((name, at) => ({ id: `t${at}`, name, outcome: odd[at] ?? (at === 5 && id === 'r1' ? 'flaky' : 'passed') })) });
+            const createdAt = new Date(Date.now() - (index * 21 + 1) * HOUR);
+            return { id, results: run.memberResults, summary: { ...run.run, createdAt: createdAt.toISOString(),
+                finishedAt: state === 'running' ? null : new Date(createdAt.getTime() + 108_000).toISOString() } };
+        });
+        return { rows: made.map(({ id, summary }) => ({ id, summary, automation: null })),
+            results: new Map<string, readonly WorkflowSuiteMemberResultV1[]>(made.filter((run) => run.summary.finishedAt !== null).map((run) => [run.id, run.results])) };
+    }, []);
+    const runs = { rows, status: 'loaded', hasMore: false, loadingMore: false, serverId: null, accountLifetime: null } as unknown as WorkflowRunWindow;
+    return (
+        <ScrollView contentContainerStyle={{ padding: 24 }}>
+            <View testID="workflow-editor-suite" style={{ width: '100%', maxWidth: 760, alignSelf: 'center' }}>
+                <ListPresentationProvider value="page" pageInsets="contained">
+                    <WorkflowSuiteLastRuns runs={runs} results={results} expanded={expanded} onChangeExpanded={setExpanded} testIDPrefix="suite" />
+                    <WorkflowSuiteTests draftStore={draftStore} onChange={(next) => setDraft(next as never)} onBlockRemoved={undefined} onSelect={() => {}} onOpenStep={() => {}} onEditSteps={() => {}}
+                        editable lastResults={results.get('r1')!} issues={new Map()} composerScope={{ kind: 'machine', machineId: MACHINE.id }}
+                        currentWorkflowRef={null} accountLifetime={null} testIDPrefix="suite-tests" />
+                </ListPresentationProvider>
+            </View>
+        </ScrollView>
+    );
+}
+
+/** Dev-only: a suite as its editor opens it. No RPC is issued, so a suite here has no Runs of its own. */
+export function WorkflowSuitePageSpecimen(props: Readonly<{ scene: Scene }>) {
+    return props.scene === 'runs' ? <RunsScene /> : <EditorScene key={props.scene} scene={props.scene} />;
+}
+
+function EditorScene({ scene }: Readonly<{ scene: Scene }>) {
+    const [draft, setDraft] = React.useState(() => ({
+        ...createWorkflowEditorDraft({ draftId: `suite-page-${scene}`, name: scene === 'new' ? ''
+            : scene === 'broken' ? 'Every test that has to pass before a new version of the shop goes out to all customers' : 'Shop tests', blocks: blocksOf(scene) }),
+        purpose: 'suite' as const,
+        ...(scene === 'nightly' ? { alwaysAtEnd: [command('stop', 'Stop the app')] } : {}),
+    }));
+    const draftStore = useControlledWorkflowEditorDraftStore(draft);
+    const [triggers, setTriggers] = React.useState<WorkflowTriggerDraft>(EMPTY_WORKFLOW_TRIGGER_DRAFT);
+    const [view, setView] = React.useState<WorkflowEditorView>('steps');
+    const editable = scene !== 'readonly';
+    const section = { testIDPrefix: 'workflow-editor', set: scene === 'new' ? null : NIGHTLY, draft: triggers, onChangeDraft: setTriggers, status: 'ready', onRetry: () => {},
+        whereTarget: WHERE, whereSummary: null, inputs: [], definitionSource: draftStore } as const;
+    return (
+        <WorkflowEditorBody draftStore={draftStore} onChange={setDraft as never} machineName="MacBook Pro" projectTarget={scene === 'new' ? null : WHERE}
+            projectMachines={[MACHINE]} onChangeProjectTarget={() => {}} composerScope={{ kind: 'machine', machineId: MACHINE.id }}
+            selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}} view={view} onChangeView={setView}
+            {...(editable ? { onSave: () => {} } : { documentPresentation: { editable: false } })} onRunNow={() => {}}
+            onEditWithAgent={editable ? () => {} : undefined} triggersSummary={scene === 'new' ? 'When you press Run now' : 'Every day at 02:00'}
+            triggersSection={<WorkflowTriggerSection {...section} />}
+            triggersSentence={<WorkflowTriggerSection {...section} presentation="sentence" />} />
+    );
+}

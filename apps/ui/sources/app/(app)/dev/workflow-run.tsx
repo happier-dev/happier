@@ -6,11 +6,13 @@ import { isWorkflowLocatorRepairScene, WorkflowLocatorRepairSpecimen } from '@/c
 import { isWorkflowTestChoiceScene, WorkflowTestChoiceSpecimen } from '@/components/dev/workflowRun/WorkflowTestChoiceSpecimen';
 import { isWorkflowTriggerTestsScene, WorkflowTriggerTestsSpecimen } from '@/components/dev/workflowRun/WorkflowTriggerTestsSpecimen';
 import { isWorkflowRepositoryTriggersScene, WorkflowRepositoryTriggersSpecimen } from '@/components/dev/workflowRun/WorkflowRepositoryTriggersSpecimen';
+import { isWorkflowSuitePageScene, WorkflowSuitePageSpecimen } from '@/components/dev/workflowRun/WorkflowSuitePageSpecimen';
 import { isWorkflowSuiteRunScene, WorkflowSuiteRunSpecimen } from '@/components/dev/workflowRun/WorkflowSuiteRunSpecimen';
 
-/** Dev-only: Run detail specimen (workflows lab run-R1). `?scene=failed|succeeded|offline|asleep|paused|items|items-reading|items-ended`, `?suite=mixed|running|…` for a suite's Run, `?repair=found|running|…` for a stopped step's repair, `?start=ordinary|one|nine|…` for its Run now, `?trigger=nightly|pullRequest|gone|test` for its triggers. */
+/** Dev-only: Run detail specimen (workflows lab run-R1). `?scene=failed|succeeded|offline|asleep|paused|items|items-reading|items-ended`, `?suite=mixed|running|…` for a suite's Run, `?repair=found|running|…` for a stopped step's repair, `?start=ordinary|one|nine|…` for its Run now, `?page=nightly|new|readonly|sixty|loop|broken|runs` for its own page, `?trigger=nightly|pullRequest|gone|test` for its triggers. */
 export default function WorkflowRunDevScreen() {
-  const params = useLocalSearchParams<{ scene?: string; suite?: string; trigger?: string; repository?: string; view?: string; start?: string; repair?: string }>();
+  const params = useLocalSearchParams<{ scene?: string; suite?: string; trigger?: string; repository?: string; view?: string; start?: string; repair?: string; page?: string }>();
+  if (isWorkflowSuitePageScene(params.page)) return <WorkflowSuitePageSpecimen scene={params.page} />;
   if (isWorkflowTestChoiceScene(params.start)) return <WorkflowTestChoiceSpecimen scene={params.start} />;
   if (isWorkflowLocatorRepairScene(params.repair)) return <WorkflowLocatorRepairSpecimen scene={params.repair} />;
   if (isWorkflowTriggerTestsScene(params.trigger)) return <WorkflowTriggerTestsSpecimen scene={params.trigger} />;

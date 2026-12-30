@@ -1625,6 +1625,81 @@ describe('WorkflowEditorHostScreen composition', () => {
             .toBe(title);
     });
 
+    const suiteTest = (id: string, name: string) => ({ kind: 'workflow', id, name, workflowRef: 'builtin:keep-going', input: {} });
+    const suiteCommand = (id: string, name: string) => ({ kind: 'action', id, name, actionId: 'machine.command.run', input: { command: { kind: 'literal', value: id } } });
+
+    it('opens a saved suite on its own page, moves a test and saves every other step unchanged', async () => {
+        // A test with steps of its own around it stands in a group; the page shows it as the plain test.
+        const framed = (id: string, name: string) => ({ kind: 'group', id: `frame-${id}`, always: [suiteCommand(`after-${id}`, 'Empty the basket')],
+            body: [{ kind: 'group', id: `before-${id}`, purpose: 'setup', body: [suiteCommand(`reset-${id}`, 'Reset the shop')] }, suiteTest(id, name)] });
+        const definition = WorkflowDefinitionV1Schema.parse({
+            ...createWorkflowDefinitionFixture({}),
+            purpose: 'suite',
+            blocks: [
+                { kind: 'group', id: 'setup', purpose: 'setup', body: [suiteCommand('seed', 'Seed the shop')] },
+                framed('sign-in', 'Sign in'), framed('checkout', 'Checkout'), suiteCommand('report', 'Collect the report'),
+            ],
+            alwaysAtEnd: [suiteCommand('stop', 'Stop the shop')],
+        });
+        const boundary = await serveMountedDraftActionHome(definition);
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite')).not.toBeNull());
+        for (const id of ['tests-line-sign-in', 'tests-line-checkout', 'starting-step-seed', 'starting-step-report', 'starting-step-stop']) {
+            expect(screen.findByTestId(`workflow-editor-suite-${id}`), id).not.toBeNull();
+        }
+        expect(screen.findByTestId('workflow-editor-suite-tests-line-frame-sign-in')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-suite-tests-line-checkout-menu');
+        await settlePopoverLayout(screen);
+        await screen.pressByTestIdAsync('workflow-editor-suite-tests-line-checkout-menu-moveUp');
+        await saveDirectlyFromUi();
+        await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
+        const saved = readArtifactMutation(boundary.updates[0]).request.definition;
+        const [setup, signIn, checkout, ...others] = definition.blocks;
+        expect(saved).toEqual({ ...definition, blocks: [setup, checkout, signIn, ...others] });
+    });
+
+    it('shows a suite step it has no form for among the tests and saves it unchanged', async () => {
+        const definition = WorkflowDefinitionV1Schema.parse({
+            ...createWorkflowDefinitionFixture({}),
+            purpose: 'suite',
+            blocks: [suiteTest('sign-in', 'Sign in'), { kind: 'loop', id: 'each-shop', name: 'Each shop', repetition: { kind: 'items', items: { kind: 'literal', value: ['a', 'b'] },
+                execution: 'parallel', failurePolicy: 'collect_outcomes' }, body: [suiteTest('orders', 'Order history'), suiteCommand('tidy', 'Empty the basket')] }],
+        });
+        const boundary = await serveMountedDraftActionHome(definition);
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite')).not.toBeNull());
+        for (const id of ['sign-in', 'each-shop', 'orders', 'tidy']) expect(screen.findByTestId(`workflow-editor-suite-tests-line-${id}`), id).not.toBeNull();
+        // Its tests can't be arranged from here, so the page offers the steps' editor instead of an Add that does nothing.
+        expect(screen.findByTestId('workflow-editor-suite-tests-add')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-suite-tests-edit-steps')).not.toBeNull();
+        const title = screen.findAll((node) => node.props?.titleEditor?.onChangeText !== undefined)[0]!.props.titleEditor;
+        await act(async () => { title.onChangeText('Shop tests'); title.onCommit(); });
+        await saveDirectlyFromUi();
+        await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
+        expect(readArtifactMutation(boundary.updates[0]).request.definition.blocks).toEqual(definition.blocks);
+    });
+
+    it('keeps every step of a suite editable in the ordinary editor and finds its way back', async () => {
+        await serveMountedDraftActionHome(createWorkflowDefinitionFixture({ purpose: 'suite',
+            blocks: [{ kind: 'workflow', id: 'sign-in', name: 'Sign in', workflowRef: 'builtin:keep-going', input: {} }] }));
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite')).not.toBeNull());
+        const menuAction = (id: string) => (screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!
+            .props.actions as readonly { id: string; onSelect: () => void }[]).find((action) => action.id === id)!;
+        await act(async () => { menuAction('edit-steps').onSelect(); });
+        expect(screen.findByTestId('workflow-editor-suite')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-steps-presentation')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-suite-page');
+        expect(screen.findByTestId('workflow-editor-suite')).not.toBeNull();
+    });
+
+    it('opens an ordinary Workflow on its steps', async () => {
+        await serveMountedDraftActionHome();
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        expect(screen.findByTestId('workflow-editor-steps-presentation')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-suite')).toBeNull();
+    });
+
     it('preserves Store copy and publisher lineage through an ordinary saved Workflow edit', async () => {
         const boundary = await serveMountedDraftActionHome();
         const storeCopy = {

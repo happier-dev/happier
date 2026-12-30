@@ -1,0 +1,107 @@
+import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import * as React from 'react';
+import { View } from 'react-native';
+
+import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { resolveWorkflowIssueBlockId, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { t } from '@/text';
+
+import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
+import type { WorkflowBlockEditActionContext } from '../editor/workflowBlockEditActions';
+import { formatWorkflowIssueText } from '../editor/workflowIssueText';
+import { useWorkflowRunWindow, type WorkflowRunWindow } from '../library/workflowLibraryReads';
+import { isTerminalWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
+import { useWorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
+import { SHOWN_SUITE_RUNS, WorkflowSuiteLastRuns } from './WorkflowSuiteLastRuns';
+import { WorkflowSuiteStartingSteps } from './WorkflowSuiteStartingSteps';
+import { WorkflowSuiteTests } from './WorkflowSuiteTests';
+
+const NO_ISSUES: ReadonlyMap<string, string> = new Map();
+const readPosts = (draft: WorkflowEditorDraft) => readWorkflowPullRequestPolicyV1(draft.pullRequests).posts;
+const readRepairs = (draft: WorkflowEditorDraft) => draft.automaticLocatorRepair !== false;
+const sameEntries = (left: ReadonlyMap<string, string>, right: ReadonlyMap<string, string>) => left.size === right.size
+    && [...left].every(([id, text]) => right.get(id) === text);
+
+/** What each step still needs, by the step it is said on. */
+function readBlockIssues(draft: WorkflowEditorDraft, validation: WorkflowDraftValidation): ReadonlyMap<string, string> {
+    const issues = new Map<string, string>();
+    for (const issue of validation.issues) {
+        if (issue.severity !== 'error') continue;
+        const blockId = resolveWorkflowIssueBlockId(draft, issue);
+        if (blockId !== null && !issues.has(blockId)) issues.set(blockId, formatWorkflowIssueText(issue, draft));
+    }
+    return issues.size === 0 ? NO_ISSUES : issues;
+}
+
+/**
+ * A suite, as the editor shows it: what its last runs said, its tests, what they start from, where and when they
+ * run. The draft, its history, validation, Run and every setting are the editor's own; this page only arranges them.
+ */
+export function WorkflowSuitePage(props: Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    readValidation: (draft: WorkflowEditorDraft) => WorkflowDraftValidation;
+    revealIssues: boolean;
+    onChange: WorkflowBlockEditActionContext['onChange'];
+    onBlockRemoved?: (removal: WorkflowBlockRemoval) => void;
+    onSelectBlock: (blockId: string | null) => void;
+    onOpenStep: (blockId: string, anchorRef: React.RefObject<View | null>) => void;
+    /** Shows the whole ordinary editor of its steps. */
+    onEditSteps: () => void;
+    /** Opens the one place of what the suite does by itself after its tests. */
+    onOpenSuiteSettings: () => void;
+    editable: boolean;
+    composerScope: AuthoringComposerScope;
+    /** A saved suite's own reference; its Runs are read by it. */
+    currentWorkflowRef: string | null | undefined;
+    accountLifetime: ServerAccountScopeLifetime | null | undefined;
+    /** The Runs of a suite that is a file in a repository, which only its host can tell apart. */
+    repositoryRuns: WorkflowRunWindow | null;
+    place: React.ReactNode;
+    triggers: React.ReactNode;
+    testIDPrefix: string;
+}>): React.ReactElement {
+    const { accountLifetime, currentWorkflowRef, draftStore, readValidation, revealIssues } = props;
+    const prefix = `${props.testIDPrefix}-suite`;
+    const readsOwnRuns = props.repositoryRuns === null && currentWorkflowRef != null;
+    const ownRuns = useWorkflowRunWindow(readsOwnRuns ? `source:${currentWorkflowRef}` : 'all',
+        { enabled: readsOwnRuns, ...(accountLifetime === undefined ? {} : { accountLifetime }) });
+    const runs = props.repositoryRuns ?? (readsOwnRuns ? ownRuns : null);
+    const [allRuns, setAllRuns] = React.useState(false);
+    const finished = React.useMemo(() => (runs?.rows ?? []).flatMap(({ id, summary }) => summary !== null && isTerminalWorkflowRunState(summary.state) ? [id] : []), [runs?.rows]);
+    const newest = finished[0];
+    const wanted = React.useMemo(() => {
+        const shown = new Set((runs?.rows ?? []).slice(0, allRuns ? undefined : SHOWN_SUITE_RUNS).map((row) => row.id));
+        return finished.filter((id) => id === newest || shown.has(id));
+    }, [allRuns, finished, newest, runs?.rows]);
+    const results = useWorkflowSuiteRunResults({ finishedRunIds: wanted, accountLifetime: runs?.accountLifetime ?? null });
+    const issues = useWorkflowEditorSelector(draftStore, (draft) => revealIssues ? readBlockIssues(draft, readValidation(draft)) : NO_ISSUES, sameEntries);
+    const posts = useWorkflowEditorSelector(draftStore, readPosts);
+    const repairs = useWorkflowEditorSelector(draftStore, readRepairs);
+    return (
+        <View testID={prefix}>
+            <ListPresentationProvider value="page" pageInsets="contained">
+                <WorkflowSuiteLastRuns runs={runs} results={results} expanded={allRuns} onChangeExpanded={setAllRuns} testIDPrefix={prefix} />
+                <WorkflowSuiteTests draftStore={draftStore} onChange={props.onChange} onBlockRemoved={props.onBlockRemoved} onSelect={props.onSelectBlock}
+                    onOpenStep={props.onOpenStep} onEditSteps={props.onEditSteps} editable={props.editable} lastResults={newest === undefined ? null : results.get(newest) ?? null}
+                    issues={issues} composerScope={props.composerScope} currentWorkflowRef={currentWorkflowRef} accountLifetime={accountLifetime} testIDPrefix={`${prefix}-tests`} />
+                <WorkflowSuiteStartingSteps draftStore={draftStore} issues={issues} onOpenStep={props.onOpenStep} testIDPrefix={`${prefix}-starting`} />
+                <ItemGroup title={t('workflowSuites.page.runsOn')} surface="none" constrainToContentWidth={false}>{props.place}</ItemGroup>
+                {props.triggers === undefined || props.triggers === null ? null : (
+                    <ItemGroup title={t('workflowSuites.page.when')} surface="none" constrainToContentWidth={false}>{props.triggers}</ItemGroup>
+                )}
+                <ItemGroup title={t('workflowSuites.page.afterwards')} constrainToContentWidth={false}>
+                    <Item testID={`${prefix}-pull-requests`} title={t('workflowSuites.settings.pullRequest')}
+                        detail={t(posts ? 'common.on' : 'common.off')} onPress={props.onOpenSuiteSettings} />
+                    <Item testID={`${prefix}-repairs`} title={t('workflowSuites.settings.repair')}
+                        detail={t(repairs ? 'common.on' : 'common.off')} onPress={props.onOpenSuiteSettings} />
+                </ItemGroup>
+            </ListPresentationProvider>
+        </View>
+    );
+}

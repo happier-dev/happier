@@ -325,17 +325,30 @@ export async function summarizeWorkflowTestRuns(params: Readonly<{
 export async function readWorkflowSuiteMemberResults(params: Readonly<{
     runId: string; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<readonly WorkflowSuiteMemberResultV1[]> {
-    const { runSummaries } = await executeWorkflowSummariesAction(
-        WorkflowRunAddressedSummariesRequestV1Schema.parse({ runIds: [params.runId] }),
-        value => WorkflowRunAddressedSummariesResultV1Schema.parse(value),
-        params,
-    );
-    return runSummaries.find(summary => summary.runId === params.runId)?.memberResults ?? [];
+    return (await readWorkflowSuiteRunsMemberResults({ ...params, runIds: [params.runId] })).get(params.runId) ?? [];
+}
+
+/** The same outcomes for several Runs of suites, in one request while they fit one answer. */
+export async function readWorkflowSuiteRunsMemberResults(params: Readonly<{
+    runIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<ReadonlyMap<string, readonly WorkflowSuiteMemberResultV1[]>> {
+    const results = new Map<string, readonly WorkflowSuiteMemberResultV1[]>();
+    let cursor: string | undefined;
+    do {
+        const page: WorkflowRunAddressedSummariesResultV1 = await executeWorkflowSummariesAction(
+            WorkflowRunAddressedSummariesRequestV1Schema.parse({ runIds: params.runIds, ...(cursor === undefined ? {} : { cursor }) }),
+            value => WorkflowRunAddressedSummariesResultV1Schema.parse(value),
+            params,
+        );
+        for (const summary of page.runSummaries) results.set(summary.runId, summary.memberResults ?? []);
+        cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return results;
 }
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
 export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention'] as const;
-export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
 
 export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
     return `subject:${JSON.stringify(subject)}`;
@@ -365,6 +378,7 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
     if (id.startsWith('session-destination:')) return { targetSessionId: id.slice('session-destination:'.length) };
     if (id.startsWith('exact:')) return { runIds: WorkflowRunListRequestV1Schema.shape.runIds.parse(JSON.parse(id.slice('exact:'.length))) };
     if (id.startsWith('automation:')) return { automationId: id.slice('automation:'.length) };
+    if (id.startsWith('source:')) return { sourceArtifactId: id.slice('source:'.length) };
     if (id.startsWith('trigger:')) return { triggerId: id.slice('trigger:'.length) };
     if (id.startsWith('destination:')) return { targetSessionId: id.slice('destination:'.length), ...buildWorkflowRunListFilter('active') };
     if (id.startsWith('machine-history:')) return { machineId: id.slice('machine-history:'.length) };
