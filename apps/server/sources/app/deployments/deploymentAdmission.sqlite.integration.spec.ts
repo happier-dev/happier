@@ -1093,7 +1093,7 @@ describe('current Source deployment authority', () => {
         ['plain', 'unlinkEmpty'], ['e2ee', 'unlinkEmpty'], ['plain', 'deleteEmpty'], ['e2ee', 'deleteEmpty'],
         ['plain', 'config'], ['plain', 'bindingValues'], ['plain', 'grant'],
         ['plain', 'placedController'], ['e2ee', 'placedController'],
-    ] as const)('requires actual requester Machine Manage for %s %s writes, including Team grants', async (mode, writer) => {
+    ] as const)('enforces requester Machine and Source rights for %s %s writes, including Team grants', async (mode, writer) => {
         const enrolled = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
         const actor = enrolled ? { id: enrolled.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -1193,6 +1193,18 @@ describe('current Source deployment authority', () => {
         const beforeSequence = (await db.account.findUniqueOrThrow({ where: { id: actor.id } })).seq;
         const count = await db.deploymentEnvironment.count({ where: { projectSourceId: source.source.id } });
         await db.machineGrant.update({ where: { principalKind: 'team', machineId_teamId: { machineId: limitedMachine.id, teamId: team.id } }, data: { accessLevel: 'view' } });
+        if (writer === 'unlinkEmpty' || writer === 'deleteEmpty') {
+            // Empty links only change Home state. The Machine's custodian still cannot act without Source access.
+            expect(await run(custodian.id)).toMatchObject({ ok: false });
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } })).toEqual(before);
+            expect(await db.deploymentTargetLink.findMany({ where: { environmentId: created.environmentId }, include: { machines: true } })).toEqual(beforeLinks);
+            expect(await run()).toMatchObject({ ok: true });
+            expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId! } }))
+                .toMatchObject({ deletedAt: expect.any(Date) });
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } }))
+                .toMatchObject({ deletedAt: writer === 'deleteEmpty' ? expect.any(Date) : null });
+            return;
+        }
         expect(await run()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
         expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } })).toEqual(before);
         expect(await db.deploymentTargetLink.findMany({ where: { environmentId: created.environmentId }, include: { machines: true } })).toEqual(beforeLinks);
