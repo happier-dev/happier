@@ -74,6 +74,15 @@ export type OfficeTypingAdapter = Readonly<{
     relocate?(place: OfficePlace, base: Extract<OfficeEditable, { ok: true }>): Promise<OfficePlace | null>;
 }>;
 
+export type OfficeWorkbookFind = Readonly<{
+    kind: 'workbook';
+    search(query: string, matchCase: boolean): Promise<Readonly<{ places: readonly OfficePlace[]; truncated: boolean }> | null>;
+    reveal(place: OfficePlace): Promise<void>;
+    clear(): void;
+}>;
+
+export type OfficeFind = OfficeWorkbookFind | Readonly<{ kind: 'document'; open(): Promise<void> }>;
+
 /** One per format. The page owns everything around the document and never reads the viewer library itself. */
 export type OfficeAdapter = Readonly<{
     /** Called again with newer bytes: the document stays at the same place on the screen. */
@@ -83,6 +92,7 @@ export type OfficeAdapter = Readonly<{
     showPart(index: number): Promise<void>;
     goTo(place: OfficePlace): Promise<void>;
     mark(marks: readonly OfficeMark[]): void;
+    find?: OfficeFind;
     nameParagraph?(place: OfficePlace): Promise<OfficeParagraphName | undefined>;
     edit(edit: OfficeTypedEdit): Promise<void>;
     save(): Promise<Uint8Array>;

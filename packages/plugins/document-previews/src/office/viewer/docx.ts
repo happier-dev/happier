@@ -381,6 +381,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         },
         onParts: () => () => {},
         async showPart() {},
+        find: { kind: 'document', async open() { await editor().commands.execute('find', null); } },
         async goTo(place) {
             if (place.format !== 'docx') throw new PluginError({ code: 'office_place_unavailable' });
             if (!await editor().scrollToParagraph(docxParagraphAt(place.paragraph).paraId)) {

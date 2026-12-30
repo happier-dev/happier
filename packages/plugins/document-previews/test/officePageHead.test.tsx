@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { HostedFileHead, HostedFileHeadPress, RenderContext } from '@happier-dev/plugin-sdk/ui';
 
-import type { OfficeSelection } from '../src/office/viewer/adapter.js';
+import type { OfficeSelection, OfficeWorkbookFind } from '../src/office/viewer/adapter.js';
 import type { OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
 import { createSurfaceContextFixture } from '../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
@@ -28,7 +28,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-function fileFixture() {
+function fileFixture(find?: OfficeWorkbookFind) {
     let revision = 'rev1';
     let bytes = workbook('12');
     let value = '12';
@@ -48,6 +48,7 @@ function fileFixture() {
     const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => () => ({
         async open(content) { value = Buffer.from(content).toString('utf8'); },
         onSelect(listener) { select = listener; return () => { select = undefined; }; },
+        find,
         onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
         async read() { return { ok: true, input: 'text', typed: value, shown: value }; },
         async following() { return []; },
@@ -71,8 +72,8 @@ function fileFixture() {
             return {
                 element,
                 press: (id: string) => act(async () => { element(id)!.click(); }),
-                async type(text: string) {
-                    const field = element<HTMLInputElement>('office-typing-field');
+                async type(text: string, id = 'office-typing-field') {
+                    const field = element<HTMLInputElement>(id);
                     expect(field).not.toBeNull();
                     await act(async () => {
                         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
@@ -158,4 +159,32 @@ it('keeps the local typing controls when the file host has no head methods', asy
     await page.press('office-typing-cancel');
     expect(page.element('office-edit')).not.toBeNull();
     expect(file.saveOpenableContent).not.toHaveBeenCalled();
+});
+
+
+it('finds and steps through workbook matches from the file head', async () => {
+    const secondPlace = { format: 'xlsx', sheet: 'Inventory', range: 'E8' } as const;
+    const reveal = vi.fn<OfficeWorkbookFind['reveal']>(async () => {});
+    const clear = vi.fn();
+    const file = fileFixture({ kind: 'workbook', reveal, clear,
+        search: async (query, matchCase) => ({
+            places: query === 'screw' && !matchCase ? [place, secondPlace] : [], truncated: false,
+        }),
+    });
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, async onHeadPress(listener) {
+        receive = listener;
+        return { dispose() {} };
+    } });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', find: true })));
+    await act(async () => { receive!({ press: 'find' }); });
+    await page.type('screw', 'office-workbook-find.input');
+    expect(reveal).toHaveBeenLastCalledWith(place);
+    await page.press('office-workbook-find.next');
+    expect(reveal).toHaveBeenLastCalledWith(secondPlace);
+    clear.mockClear();
+    await page.press('office-workbook-find.close');
+    expect(page.element('office-workbook-find.input')).toBeNull();
+    expect(clear).toHaveBeenCalled();
 });

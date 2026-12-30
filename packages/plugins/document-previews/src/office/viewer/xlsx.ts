@@ -94,7 +94,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     // The viewer always holds a selection, its own first cell included. It counts once a person points or types in the grid.
     let pointed = false;
     const setPointed = (value: boolean) => { pointed = value; container.toggleAttribute('data-pointed', value); };
-    const point = () => setPointed(true);
+    const clearFind = () => container.removeAttribute('data-find-match');
+    const point = () => { clearFind(); setPointed(true); };
     container.addEventListener('pointerdown', point, { capture: true, signal });
     container.addEventListener('keydown', point, { capture: true, signal });
     const partListeners = new Set<(value: OfficeParts) => void>();
@@ -264,6 +265,13 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
 
     const typing = xlsxTyping(editor);
 
+    async function placeAt(place: OfficePlace, focus: boolean) {
+        const sheet = place.format === 'xlsx' && sheets.find(sheet => sheet.name === place.sheet);
+        if (!sheet || place.format !== 'xlsx') throw new PluginError({ code: 'office_place_unavailable' });
+        setPointed(false);
+        await navigate(sheet, readRange(place.range), focus);
+    }
+
     function dispose() {
         if (disposed) return;
         disposed = true;
@@ -287,6 +295,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             if (disposed || signal.aborted) throw new DOMException('Office viewer closed', 'AbortError');
             edition?.abort();
             edition = new AbortController();
+            clearFind();
             setPointed(false);
             // A picture can't be turned for a dark page; file names stand uncompressed in the package.
             container.toggleAttribute('data-pictures', new TextDecoder('latin1').decode(bytes).includes('xl/media/'));
@@ -379,11 +388,23 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const sheet = sheets[index];
             if (sheet) await navigate(sheet);
         },
-        async goTo(place) {
-            const sheet = place.format === 'xlsx' && sheets.find(sheet => sheet.name === place.sheet);
-            if (!sheet || place.format !== 'xlsx') throw new PluginError({ code: 'office_place_unavailable' });
-            setPointed(false);
-            await navigate(sheet, readRange(place.range), true);
+        goTo: place => placeAt(place, true),
+        find: {
+            kind: 'workbook',
+            async search(query, matchCase) {
+                const result = await editor().findText({ text: query, matchCase });
+                if (!result.ok) return null;
+                const names = new Map(sheets.map(sheet => [sheet.sheetId, sheet.name]));
+                return { truncated: result.truncated, places: result.matches.flatMap(({ cell }) => {
+                    const sheet = names.get(cell.sheetId);
+                    return sheet === undefined ? [] : [{ format: 'xlsx' as const, sheet, range: cell.a1 }];
+                }) };
+            },
+            reveal(place) {
+                container.setAttribute('data-find-match', '');
+                return placeAt(place, false);
+            },
+            clear: clearFind,
         },
         mark(next) {
             const previous = marks;

@@ -11,7 +11,7 @@ import { OFFICE_ACTION_REFS } from '../officeActionIds.js';
 import { rejectPassword } from '../password.js';
 import { createOfficeTyping } from '../typing/createOfficeTyping.js';
 import type { OfficeTyping } from '../typing/typing.js';
-import type { CreateOfficeAdapter, OfficeAdapter, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeSelection } from '../viewer/adapter.js';
+import type { CreateOfficeAdapter, OfficeAdapter, OfficeFind, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeSelection } from '../viewer/adapter.js';
 
 export type OfficeDocumentOptions = {
     host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent' | 'executeAction'>
@@ -61,6 +61,7 @@ const empty = {
     changedParagraph: null as Readonly<{ paragraph: number; name: OfficeParagraphName }> | null,
     settledEarlierVersionGone: false,
     typing: null as OfficeTyping | null,
+    find: null as OfficeFind | null,
 };
 
 type ReviewOperation = 'undo' | 'keep' | 'applyAgain';
@@ -254,7 +255,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                         host, ref: openedRef, locale: options.current.locale ?? Intl.DateTimeFormat().resolvedOptions().locale,
                         signal: typingEdition.signal, onOpened: adoptTypedEdition });
                 }
-                publish({ viewer: { status: 'ready' }, typing });
+                publish({ viewer: { status: 'ready' }, typing, find: adapter.find ?? null });
                 showReview(review);
             } catch (error) {
                 publish({ viewer: { status: 'failed', code: documentFailureCode(error, 'office_viewer_unavailable') } });

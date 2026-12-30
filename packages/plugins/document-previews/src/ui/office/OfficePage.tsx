@@ -17,6 +17,7 @@ import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingSeat } from './Of
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 import { officePlaceWords, paragraphWords } from './placeWords.js';
 import { useOfficeHead } from './useOfficeHead.js';
+import { OfficeWorkbookFindBar } from './OfficeWorkbookFindBar.js';
 
 export type OfficePageProps = Readonly<{
     context: RenderContext;
@@ -98,7 +99,12 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     const earlierInCopy = keptFrom !== undefined && review?.change?.before.sha256 !== keptFrom.sha256;
     const typed = useOfficeTypingState(ready && !review ? office.typing : null);
     const { typing } = office;
-    const hostedHead = useOfficeHead(context.hostApi, typing, typed, review !== null);
+    const find = ready ? office.find : null;
+    const [findingWorkbook, setFindingWorkbook] = useState(false);
+    const hostedHead = useOfficeHead(context.hostApi, typing, typed, review !== null, find ? () => {
+        if (find.kind === 'document') void find.open().catch(() => undefined);
+        else setFindingWorkbook(true);
+    } : undefined);
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
@@ -174,6 +180,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
             {parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
             {localTyping ? <OfficeTypingActions {...localTyping} narrow={narrow} /> : null}
         </div> : null}
+        {findingWorkbook && find?.kind === 'workbook' && !review && !editing
+            ? <OfficeWorkbookFindBar key={content.status === 'ready' ? content.sha256 : undefined} find={find} onClose={() => setFindingWorkbook(false)} /> : null}
         <div className="office-document">
             {/* The viewer starts behind today's preview and takes its place in one step. */}
             <div ref={setContainer} className="office-viewer" data-ready={ready || undefined} aria-hidden={!ready} />

@@ -39,7 +39,7 @@
 }
 .office-viewer :is([data-testid="xlsx-selection-fill"], [data-testid="xlsx-header-underline"]) { background: transparent !important; }
 /* The viewer always holds a selection, its first cell included; it shows once somebody points. One frame is enough for several cells. */
-.office-viewer:not([data-pointed]) :is([data-testid="xlsx-selection"], [data-testid="xlsx-active-cell"]),
+.office-viewer:not([data-pointed], [data-find-match]) :is([data-testid="xlsx-selection"], [data-testid="xlsx-active-cell"]),
 .office-viewer [data-testid="xlsx-selection"] ~ [data-testid="xlsx-active-cell"] { visibility: hidden; }
 
 /* The mark in the cell: old and new side by side; what follows is only underlined. */

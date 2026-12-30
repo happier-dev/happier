@@ -9,20 +9,25 @@ export function useOfficeHead(
     typing: OfficeTyping | null,
     state: OfficeTypingState | null,
     review: boolean,
+    openFind?: () => void,
 ): boolean {
     const mode: HostedFileHead['mode'] | null = review ? 'asks'
-        : !state ? null
+        : !state ? openFind ? 'view' : null
         : state.phase.kind === 'saving' ? 'saving'
         : state.phase.kind !== 'ready' && hasTypingSeat(state) ? 'asks'
         : state.editing ? 'editing' : 'view';
     const unsaved = (mode === 'editing' || mode === 'saving') && !!state?.drafts.length;
+    const canFind = mode === 'view' && openFind !== undefined;
+    const canEdit = mode === 'view' && state !== null;
     const head = useMemo<HostedFileHead | null>(() => mode && {
         mode,
-        ...(mode === 'view' ? { edit: true } : {}),
+        ...(canEdit ? { edit: true } : {}),
+        ...(canFind ? { find: true } : {}),
         ...(unsaved ? { unsaved: true } : {}),
-    }, [mode, unsaved]);
+    }, [canEdit, canFind, mode, unsaved]);
     const onPress = useEffectEvent(({ press }: HostedFileHeadPress) => {
-        if (head?.mode === 'view' && press === 'edit') void typing?.begin();
+        if (press === 'find' && head?.find) openFind?.();
+        if (press === 'edit' && head?.edit) void typing?.begin();
         if (head?.mode !== 'editing') return;
         if (press === 'cancel') void typing?.cancel();
         if (press === 'save' && head.unsaved) void typing?.save();
