@@ -18598,7 +18598,12 @@ export async function startDaemonSessionControlRuntime(
           const admitted = foregroundAgentRuntimeAdmission.admit(request, signal);
           // Until its Agent runs, a start typed in a terminal is a launch like one from the App.
           sessionHostPlacement.followTypedStart(spawnRequestCoalescer.runWithRequesterSettlement(async () => {
-            if ((await admitted).ok) await awaitAgentSessionOpen({ sessionId: request.existingSessionId ?? request.sessionId });
+            const result = await admitted;
+            if (result.ok) {
+              await awaitAgentSessionOpen({
+                sessionId: result.sessionCreation?.sessionId ?? request.existingSessionId ?? request.sessionId,
+              });
+            }
           }).catch(() => undefined));
           return admitted;
         },

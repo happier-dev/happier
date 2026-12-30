@@ -10,6 +10,7 @@ import { admitDaemonForegroundAgentRuntime, claimDaemonForegroundAgentRuntime } 
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCredentials';
 import { createOnChildExited } from '../sessions/onChildExited';
+import { writeSessionMarker } from '../sessionRegistry';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { createRunnerIsolationIdentity } from '../agentRuntime/runnerIsolationIdentity';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
@@ -207,7 +208,7 @@ it('aborts a disconnected foreground Resume Home read and admits the next attemp
 });
 
 it.each([
-  'ready', 'changed while waiting', 'accepted then away', 'signed out after acceptance', 'withdrawn Account mode',
+  'ready', 'canonical Agent open', 'changed while waiting', 'accepted then away', 'signed out after acceptance', 'withdrawn Account mode',
   'synchronous Home feature failure',
   'first observation delayed', 'first observation withdrawn', 'first observation unreachable',
   'first observation sign-in refused', 'first observation sign-in changed', 'first observation cancelled', 'unsupported observer',
@@ -246,6 +247,7 @@ it.each([
     const waitingForMachine = createDeferred();
     const publishMachine = createDeferred();
     let births = 0;
+    let assignedSessionId = 'foreground-account-read-test';
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
       ordinaryAccountSession: true, externalActionAccountId: cold ? installedAccountId : 'requester', homeServerIdentityId: home,
       ...(state === 'synchronous Home feature failure' ? {
@@ -285,7 +287,7 @@ it.each([
       },
       getOrCreateSession: async request => {
         births++;
-        const session = { id: 'foreground-account-read-test', encryptionMode: 'plain' as const,
+        const session = { id: assignedSessionId, encryptionMode: 'plain' as const,
           agentState: null, agentStateVersion: 0, metadataVersion: 0, seq: 0 };
         return { ...session, metadata: request.metadata,
           sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
@@ -305,6 +307,7 @@ it.each([
       }
       return postHome(url, body, options);
     });
+    if (state === 'canonical Agent open') assignedSessionId = h.sessionId;
     h.trackedSessionsByKey.clear();
     const control = boundary.control!;
     const controlToken = 'foreground-account-read-test';
@@ -400,6 +403,34 @@ it.each([
       }
 
       const admitted = await admission;
+      if (state === 'canonical Agent open') {
+        expect(admitted).toMatchObject({ ok: true, sessionCreation: { sessionId: h.sessionId } });
+        expect(h.sessionId).not.toBe(request.sessionId);
+        const activity = h.daemon.sessionLaunchActivity;
+        expect(activity.hasInFlightRequests()).toBe(true);
+        try {
+          // The Agent process takes up the Home-issued Session after its foreground claim.
+          const { tracked, runner, retainedAgent } = h;
+          const authorityPath = join(h.f.directory, 'foreground-open-authority.json');
+          tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
+          h.trackedSessionsByKey.set(tracked.trackingKey, tracked);
+          await writeSessionMarker({
+            trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: h.sessionId,
+            startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+            runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
+          });
+          expect(await h.dispatch({
+            kind: 'session.open.attest', phase: 'commit', requestId: 'foreground-agent-open',
+            request: { kind: 'create', sessionId: h.sessionId, cwd: h.cwd }, providerSessionId: null,
+          })).toMatchObject({ ok: true, result: { status: 'recorded' } });
+          // Give the open notification and nested requester-settlement continuations a turn.
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(activity.hasInFlightRequests(), 'a recorded open settles the terminal launch').toBe(false);
+        } finally {
+          await control.foregroundAgentRuntimeAdmission?.release(request.attemptId, request.sessionId);
+        }
+        return;
+      }
       if (state === 'synchronous Home feature failure') {
         expect(admitted).toMatchObject({ ok: false, error: { code: 'account_encryption_mode_unavailable' } });
         expect(births).toBe(0);
