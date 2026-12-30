@@ -14,6 +14,7 @@ import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints';
 import { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedToolTurnChangeTracker';
 import { buildTurnChangeSetDiffInput } from '@/agent/tools/diff/buildTurnChangeSetDiffInput';
 import { deriveTurnChangeSetsFromMessages } from '../../../../../ui/sources/sync/domains/session/changes/derivation/deriveTurnChangeSetsFromMessages';
+import { listUnreviewedSessionChangedFilesV1 } from '@happier-dev/protocol/reviews/reviewSessionCoverageV1';
 import type { Message } from '@happier-dev/session-core';
 
 import { createRepositoryCheckpointCodeRollback, createRepositoryCheckpointPromptLifecycle } from './repositoryCheckpointPromptLifecycle';
@@ -373,6 +374,60 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             }
         } finally {
             bridge.clear(); await lifecycle.onSessionEnd?.(); await rm(repoRoot, { recursive: true, force: true });
+        }
+    });
+
+    // The Write and ExitPlanMode inputs have the shape recorded from Claude Code 2.1.358 (claude-plan.conversation.json).
+    it.each([
+        { checkpoint: 'git', edits: false }, { checkpoint: 'not_repo', edits: false },
+        { checkpoint: 'git', edits: true }, { checkpoint: 'not_repo', edits: true },
+    ] as const)('leaves the proposed plan out of the changed files and keeps every other edit ($checkpoint, edits=$edits)', async ({ checkpoint, edits }) => {
+        const outside = await mkdtemp(join(tmpdir(), 'happier-plan-file-'));
+        const repoRoot = checkpoint === 'git' ? await createGitRepo() : await mkdtemp(join(tmpdir(), 'happier-plan-project-'));
+        const { session, messages } = createMessageCapturingSession(`plan-file-${checkpoint}-${edits}`);
+        const source = { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot, provider: 'claude', source });
+        const bridge = createKeyedStreamedTranscriptBridge({ provider: 'claude', createSessionForStream: () => session });
+        const project = createRuntimeTranscriptProjector();
+        const tracker = new NormalizedToolTurnChangeTracker({ provider: 'claude' });
+        const lifecycleFacts: Array<{ turnId: string; changedFiles: boolean | null }> = [];
+        let sequence = 0;
+        const projectEvent = (event: Record<string, unknown>) => project({
+            session, provider: 'claude', runtimeMessageDeltaBridge: bridge, normalizedToolTurnChangeTracker: tracker,
+            toolNormalizationSource: source, publishTurnChangeSet: lifecycle.publishTurnChangeSet,
+            onTurnChangeFacts: facts => lifecycleFacts.push(facts),
+            event: AgentSessionRuntimeEventSchema.parse({ sessionId: session.sessionId, turnId: 'turn', emittedAtMs: ++sequence, sequence, ...event }),
+        });
+        const planFilePath = join(outside, 'write-a-plan-quiet-squid.md');
+        // A folder added while the Agent runs, a folder from its own settings and a home file all look like this.
+        const edited = edits ? [join(repoRoot, 'local.txt'), join(outside, 'added-folder.txt')] : [];
+        try {
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message' });
+            await lifecycle.onTurnStarted?.({ messageId: 'message', turnId: 'turn', sequence: 1 });
+            await projectEvent({ kind: 'turn-start', startedBy: 'host' });
+            for (const filePath of [planFilePath, ...edited]) {
+                await projectEvent({ kind: 'tool-call', toolCallId: filePath, toolName: 'Write', input: { file_path: filePath, content: 'new\n' } });
+                await writeFile(filePath, 'new\n');
+                await projectEvent({ kind: 'tool-result', toolCallId: filePath, output: { status: 'completed' } });
+            }
+            await projectEvent({ kind: 'tool-call', toolCallId: 'plan', toolName: 'ExitPlanMode', input: { plan: 'new\n', planFilePath } });
+            await projectEvent({ kind: 'tool-result', toolCallId: 'plan', output: { status: 'completed' } });
+            await projectEvent({ kind: 'turn-complete' });
+            expect(messages).toContainEqual(expect.objectContaining({ type: 'tool-call', name: 'Write', input: expect.objectContaining({ file_path: planFilePath }) }));
+            const cards = messages.flatMap((message): Message[] => message.type === 'tool-call' && message.name === 'Diff' ? [{
+                kind: 'tool-call', id: 'card', localId: null, createdAt: 1, children: [],
+                tool: { name: 'Diff', state: 'completed', input: message.input, createdAt: 1, startedAt: 1,
+                    completedAt: 1, description: null, result: { status: 'completed' } },
+            }] : []);
+            const changeSet = mergeTurnChangeSets({ sessionId: session.sessionId, turns: deriveTurnChangeSetsFromMessages(cards) });
+            const unreviewed = listUnreviewedSessionChangedFilesV1({ sessionId: session.sessionId, changeSet, reviews: [] });
+            expect(unreviewed.map(file => file.filePath.split(/[\\/]/).pop()).sort())
+                .toEqual(edits ? ['added-folder.txt', 'local.txt'] : []);
+            expect(lifecycleFacts).toEqual([{ turnId: 'turn', changedFiles: edits ? true : checkpoint === 'git' ? false : null }]);
+        } finally {
+            bridge.clear();
+            await lifecycle.onSessionEnd?.();
+            await Promise.all([outside, repoRoot].map(path => rm(path, { recursive: true, force: true })));
         }
     });
 
