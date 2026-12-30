@@ -357,7 +357,7 @@ export type DesignCanvasEditorProps = Readonly<{
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
     workAssetId?: string,
-  ) => Promise<readonly string[] | undefined>;
+  ) => Promise<DesignImageInsertResult>;
   removeBackground?: Readonly<{
     state?: Readonly<{ frameId: string; nodeId: string }
       & Pick<DesignImageBackgroundRemoval, 'busy' | 'progressLabel' | 'transfer' | 'error' | 'machineOffline'>> | null;
@@ -1251,35 +1251,39 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     onEdit(target.frameId, [{ op: 'insert_layers', parentId: target.parentId ?? null, layerTree }]);
     select(target.frameId, [layerId], viewport?.frameId === target.frameId ? viewport.id : undefined);
   };
-  /** Places media where Insert would put a layer (the replaced image, the frame in view, or a first frame) and selects it. */
-  const placeMedia = async (write: (target: DesignLayerInsertTarget) => Promise<readonly string[] | undefined>, atFrameRoot = false,
-    dropped?: DesignLayerInsertTarget) => {
-    const replace = dropped ? undefined : insertPanel?.replace;
-    const seeded = replace || dropped || currentInsertionTarget() ? undefined : await props.onCreateFrame?.(framePage);
-    const target: DesignLayerInsertTarget | undefined = replace ? { frameId: replace.frameId, replace: replace.layerId }
-      : dropped ?? currentInsertionTarget() ?? (seeded ? { frameId: seeded, parentId: null } : undefined);
-    if (!target) return false;
-    const viewport = viewportRef.current;
-    const ids = await write(atFrameRoot && !replace ? { frameId: target.frameId, parentId: null } : target);
-    if (!ids?.length) return false;
-    select(target.frameId, ids, viewport?.frameId === target.frameId ? viewport.id : undefined);
-    return true;
-  };
   const [importAssetsOpen, setImportAssetsOpen] = useState<true | Readonly<{
     item: DesignAssetImportItem;
     target: DesignLayerInsertTarget;
     continueDrop?: () => Promise<void>;
   }> | null>(null);
+  /** Places media where Insert would put a layer (the replaced image, the frame in view, or a first frame) and selects it. */
+  const placeMedia = async (
+    write: (target: DesignLayerInsertTarget) => Promise<DesignImageInsertResult>,
+    { atFrameRoot = false, target: capturedTarget, continueDrop }: {
+      atFrameRoot?: boolean;
+      target?: DesignLayerInsertTarget;
+      continueDrop?: () => Promise<void>;
+    } = {},
+  ) => {
+    const replace = capturedTarget ? undefined : insertPanel?.replace;
+    const seeded = replace || capturedTarget || currentInsertionTarget() ? undefined : await props.onCreateFrame?.(framePage);
+    const target: DesignLayerInsertTarget | undefined = replace ? { frameId: replace.frameId, replace: replace.layerId }
+      : capturedTarget ?? currentInsertionTarget() ?? (seeded ? { frameId: seeded, parentId: null } : undefined);
+    if (!target) return false;
+    const placementTarget = atFrameRoot && !target.replace ? { frameId: target.frameId, parentId: null } : target;
+    const viewport = viewportRef.current;
+    const result = await write(placementTarget);
+    if (result && 'review' in result) {
+      if (chrome === 'touch') setInsertPanel(null);
+      setImportAssetsOpen({ item: result.review, target: placementTarget, ...(continueDrop ? { continueDrop } : {}) });
+      return false;
+    }
+    if (!result?.length) return false;
+    select(target.frameId, result, viewport?.frameId === target.frameId ? viewport.id : undefined);
+    return true;
+  };
   const placeImage = (file: File, dropped?: DesignLayerInsertTarget, continueDrop?: () => Promise<void>) =>
-    placeMedia(async target => {
-      const result = await props.onInsertImage!(file, target);
-      if (result && 'review' in result) {
-        if (chrome === 'touch') setInsertPanel(null);
-        setImportAssetsOpen({ item: result.review, target, ...(continueDrop ? { continueDrop } : {}) });
-        return;
-      }
-      return result;
-    }, false, dropped);
+    placeMedia(target => props.onInsertImage!(file, target), { target: dropped, continueDrop });
   /** An all-picture drop beside the frames creates a scene per picture. Other drops use Insert. */
   const dropImages = props.onInsertImage ? async (files: readonly File[], hit: CanvasPress['hit'], start = 0): Promise<void> => {
     const parentId = nodeId ?? framePage;
@@ -1299,7 +1303,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     shape: insertShape,
     ...(props.onInsertImage ? { file: placeImage } : {}),
     ...(onInsertMediaSource ? { media: (item: DesignMediaSourceIntakeItem, workAssetId?: string) =>
-      placeMedia(target => onInsertMediaSource(item, target, workAssetId), item.size === 'cover') } : {}),
+      placeMedia(target => onInsertMediaSource(item, target, workAssetId), { atFrameRoot: item.size === 'cover' }) } : {}),
     ...(library?.insert ? { async block(block: DesignLibraryInsertItem) {
       const target = currentInsertionTarget() ?? { frameId: await props.onCreateFrame?.(framePage), parentId: null };
       if (!target.frameId) throw new Error(say('plugins.design.ui.createAFrameToPlace', 'Create a frame to place a library block.'));
@@ -1947,17 +1951,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     ? <DesignSheet label={inserting?.replace ? say('plugins.design.ui.replaceImage', 'Replace image') : say('plugins.design.ui.insert', 'Insert')} detent="large" onClose={() => setInsertPanel(null)}>{insertBody}</DesignSheet>
     : insertBody;
   const closeAssetImport = () => setImportAssetsOpen(null);
-  const fileReview = importAssetsOpen && importAssetsOpen !== true ? importAssetsOpen : undefined;
+  const mediaReview = importAssetsOpen && importAssetsOpen !== true ? importAssetsOpen : undefined;
   const assetImport = importAssetsOpen && canvasInsert && (props.importAssets || props.onImportRepoFolder)
     ? <DesignSheet label={say('plugins.design.ui.importAssets', 'Import assets')} detent="large" desktopModal={chrome !== 'touch'} onClose={closeAssetImport}>
       {props.importAssets ? <div className="dce-libsave-body">
-        <DesignAssetImportPicker key={fileReview?.item.prepared.layerTree.roots[0]} signal={props.importAssets.signal}
-          defaultMode={fileReview ? 'editable' : 'keep-original'} {...(fileReview ? { initialItem: fileReview.item } : {})}
+        <DesignAssetImportPicker key={mediaReview?.item.prepared.layerTree.roots[0]} signal={props.importAssets.signal}
+          defaultMode={mediaReview ? 'editable' : 'keep-original'} {...(mediaReview ? { initialItem: mediaReview.item } : {})}
           executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack} onImport={async ({ items }, onPlaced) => {
-          const inserted = await placeMedia(target => props.importAssets!.onImport(items, target, onPlaced), !fileReview, fileReview?.target);
+          const inserted = await placeMedia(target => props.importAssets!.onImport(items, target, onPlaced),
+            { atFrameRoot: !mediaReview, target: mediaReview?.target });
           if (inserted) {
             closeAssetImport();
-            await fileReview?.continueDrop?.();
+            await mediaReview?.continueDrop?.();
           }
           return inserted;
         }} />

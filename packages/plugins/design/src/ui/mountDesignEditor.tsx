@@ -53,7 +53,6 @@ import {
 } from '../artifacts/designPackageV1.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from '../artifacts/designUnsplashPhoto.js';
 import {
-  createDesignMediaLayers,
   DESIGN_IMAGE_MIME_TYPES,
   DESIGN_RASTER_MIME_TYPES,
   prepareDesignMediaImport,
@@ -4898,12 +4897,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!mime) throw new Error(say('plugins.design.ui.chooseAPngJpegWebp', 'Choose a PNG, JPEG, WebP, GIF, or SVG image.'));
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!root || input.signal.aborted) return;
-      const pickedFile = repo && input.hostApi?.version?.().actionFileUploads ? file : undefined;
-      const item = { mime, bytes, label: file.name, svgMode: 'editable' } satisfies DesignMediaSourceIntakeItem;
-      if (mime !== 'image/svg+xml' || target?.replace) return await insertMediaSourceItem(item, target, { pickedFile });
-      const review = prepareDesignMediaImport(item);
-      if (review.issues.length) return { review: { ...review, originalFile: file } };
-      return await insertPreparedMedia([{ prepared: review.prepared, pickedFile }], target);
+      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: 'editable' }, target, { originalFile: file });
     } catch (error) {
       const message = await refusalText(error, say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.'));
       if (root && !input.signal.aborted) input.onStatus(message);
@@ -4914,20 +4908,29 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertMediaSourceItem(
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
-    { pickedFile, workAssetId }: { pickedFile?: File; workAssetId?: string } = {},
-  ): Promise<readonly string[] | undefined> {
+    { originalFile, workAssetId }: { originalFile?: File; workAssetId?: string } = {},
+  ): Promise<DesignImageInsertResult> {
     try {
       // An image swaps for one picture, so SVG art keeps its original bytes there.
-      const prepared = createDesignMediaLayers(target?.replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
-      return await insertPreparedMedia([{ prepared, pickedFile }], target, { workAssetId });
+      const review = prepareDesignMediaImport(target?.replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
+      if (review.issues.length) {
+        return { review: { ...review, originalFile,
+          ...(item.credit || item.rights ? { metadata: { author: item.credit ?? undefined, licence: item.rights } } : {}),
+        } };
+      }
+      const pickedFile = originalFile && repo && input.hostApi?.version?.().actionFileUploads ? originalFile : undefined;
+      return await insertPreparedMedia([{ prepared: review.prepared, pickedFile }], target, { workAssetId });
     } catch (error) {
-      const message = await refusalText(error, say('plugins.design.ui.theAssetCouldNotBe', 'The asset could not be inserted.'));
+      const fallback = originalFile && item.mime === 'image/svg+xml' && !target?.replace
+        ? say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.')
+        : say('plugins.design.ui.theAssetCouldNotBe', 'The asset could not be inserted.');
+      const message = await refusalText(error, fallback);
       if (root && !input.signal.aborted) input.onStatus(message);
     }
   }
 
   async function insertLocalAssets(
-    items: readonly Readonly<{ prepared: ReturnType<typeof createDesignMediaLayers>; originalFile?: File }>[],
+    items: readonly Readonly<{ prepared: PreparedMediaGroup['prepared']; originalFile?: File }>[],
     target: DesignLayerInsertTarget,
     onPlaced: () => void,
   ): Promise<readonly string[] | undefined> {
@@ -4953,7 +4956,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   type PreparedMediaGroup = Readonly<{
-    prepared: ReturnType<typeof createDesignMediaLayers>;
+    prepared: ReturnType<typeof prepareDesignMediaImport>['prepared'];
     pickedFile?: File | undefined;
     additionalLayers?: readonly DesignLayerTreeV1[];
   }>;

@@ -35,7 +35,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionExecutionOptions, PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
 import { CanvasEditProposeInputV1Schema, DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, RegistryAssetPackPayloadV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
@@ -48,6 +48,7 @@ import { designMediaActions } from '../actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from '../actions/designBackgroundRemoval.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
+import { createDesignAssetPackArtifactInput } from '../artifacts/designAssetPack.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
@@ -8109,6 +8110,105 @@ describe('Studio editing commands', () => {
         expect(reopened).toBe(true);
         expect(Array.from(f.media()?.assets.get(asset.assetId)?.bytes ?? [])).toEqual(Array.from(bytes));
     });
+
+    it.each(['place directly', 'keep original', 'editable layers', 'replace image'] as const)(
+        'places a saved Library illustration with its attribution when choosing %s', async choice => {
+            const svg = (body: string) => Uint8Array.from(
+                new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">${body}</svg>`),
+            );
+            const circle = '<circle cx="10" cy="10" r="9" fill="red"/>';
+            const wrapped = svg(`<switch>${circle}</switch>`);
+            const author = { text: 'Mina Chen', url: 'https://example.com/mina' };
+            const licence = { label: 'CC BY 4.0', termsUrl: 'https://creativecommons.org/licenses/by/4.0/' };
+            const saved = createDesignAssetPackArtifactInput({ name: 'Studio illustrations', itemType: 'illustration', author, licence,
+                items: [
+                    { label: 'Red circle', mime: 'image/svg+xml', bytes: svg(circle) },
+                    { label: 'Wrapped circle', mime: 'image/svg+xml', bytes: wrapped },
+                    { label: 'Green polygon', mime: 'image/svg+xml', bytes: svg('<polygon points="0,0 20,0 10,20" fill="green" paint-order="stroke"/>') },
+                ],
+            });
+            if (!('body' in saved)) throw new Error('Expected an inline Asset Pack');
+            const pack = RegistryAssetPackPayloadV1Schema.parse(JSON.parse(saved.body));
+            const source = { sourceId: 'happier.packs', kind: pack.itemType, name: 'Library', delivery: 'copied', offline: true } as const;
+            type Browse = NonNullable<NonNullable<Parameters<typeof studio>[0]>['browseMedia']>;
+            // Supply the installed pack through the hosted browse boundary, using the bytes the pack serializer wrote.
+            const browseMedia = (async (request: Parameters<Browse>[0]): ReturnType<Browse> => {
+                if (request.op === 'sources') return { kind: 'sources', sources: request.kinds.includes(source.kind) ? [source] : [] };
+                if (request.op === 'search') return { kind: 'results', items: pack.items.map(item => ({
+                    itemRef: item.id, label: item.label, collection: 'local-pack',
+                })), collections: [{ id: 'local-pack', title: 'Studio illustrations', own: true }] };
+                const member = pack.items.find(item => item.id === request.itemRef);
+                return member ? { kind: 'bytes', mediaType: member.mediaType, contentBase64: member.contentBase64,
+                    rights: pack.rights!, credit: pack.credit! } : { kind: 'refused', code: 'pack_asset_unavailable' };
+            }) as Browse;
+            const replacing = choice === 'replace image';
+            const f = await studio({ browseMedia, ...(replacing ? { image: createDesignPackageAssetV1('image/png', png) } : {}) });
+            const artwork = () => f.host.querySelector<HTMLElement>('[aria-label="Import preview"]');
+            const target = layerIdByName(f.scene(), f.frameId, 'Tiers');
+            const chooseLayer = (name: string) => [...f.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+                .find(row => row.querySelector('.t')?.textContent === name)!.click();
+            if (replacing) {
+                await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')].find(tab => tab.textContent === 'Style')!.click());
+                await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+            } else {
+                await act(async () => chooseLayer('Tiers'));
+            }
+            const place = async (label: string) => {
+                const panel = await openInsertPanel(f.host, 'illustrations');
+                const tile = await vi.waitFor(() => insertChoice(panel, label));
+                await act(async () => tile.click());
+            };
+            const credit = {
+                'data-design-credit': author.text, 'data-design-credit-url': author.url,
+                'data-design-rights': licence.label, 'data-design-rights-url': licence.termsUrl,
+                'data-design-media-provider': source.sourceId,
+            };
+            const byName = (name: string) => Object.entries(f.nodes()).find(([, node]) =>
+                node.kind === 'element' && node.attributes['data-name'] === name);
+            if (choice === 'place directly') {
+                await place('Red circle');
+                expect(artwork()).toBeNull();
+                const direct = byName('Red circle')?.[1];
+                expect(direct).toMatchObject({ namespace: 'svg', tag: 'svg', attributes: credit, styles: { width: '320px' } });
+                if (direct?.kind !== 'element') throw new Error('Expected the editable red circle');
+                expect(direct.children.map(id => f.nodes()[id])).toContainEqual(expect.objectContaining({ tag: 'circle', attributes: expect.objectContaining({ fill: 'red' }) }));
+                return;
+            }
+            const before = structuredClone(f.nodes());
+            const polygon = choice === 'editable layers';
+            await place(polygon ? 'Green polygon' : 'Wrapped circle');
+            if (replacing) {
+                expect(artwork()).toBeNull();
+                expect(Object.keys(f.nodes())).toEqual(Object.keys(before));
+                expect(f.nodes()[f.layerId]).toMatchObject({ tag: 'img', styles: (before[f.layerId] as { styles: unknown }).styles });
+            } else {
+                const preview = artwork();
+                expect(preview).not.toBeNull();
+                expect(preview!.querySelector('details')?.textContent).toContain(polygon ? 'paint-order' : '<switch>');
+                expect(f.nodes()).toEqual(before);
+                if (!polygon) await act(async () => preview!.closest('[role="dialog"]')!.querySelector<HTMLInputElement>('input[value="keep-original"]')!.click());
+                const submit = [...artwork()!.querySelectorAll('button')].find(button => button.textContent === 'Import into design')!;
+                await act(async () => submit.click());
+            }
+            await f.reload();
+            const assetId = createDesignPackageAssetV1('image/svg+xml', wrapped).assetId;
+            const [placedId, placed] = replacing ? [f.layerId, f.nodes()[f.layerId]] : polygon ? byName('Green polygon') ?? []
+                : Object.entries(f.nodes()).find(([, node]) => node.kind === 'element' && node.assetId === assetId) ?? [];
+            expect(placed).toMatchObject({ attributes: credit });
+            if (!replacing) expect(f.nodes()[target]).toMatchObject({ children: expect.arrayContaining([placedId]) });
+            if (polygon) {
+                if (placed?.kind !== 'element') throw new Error('Expected the reviewed editable polygon');
+                expect(placed).toMatchObject({ tag: 'svg' });
+                expect(placed.children.map(id => f.nodes()[id])).toContainEqual(expect.objectContaining({ tag: 'polygon' }));
+            } else {
+                expect(placed).toMatchObject({ tag: 'img', assetId, ...(replacing ? {} : { styles: { width: '320px' } }) });
+                expect(Array.from(f.media()?.assets.get(assetId)?.bytes ?? [])).toEqual(Array.from(wrapped));
+                const drawn = [...f.host.querySelectorAll('[data-dce-placement]')]
+                    .map(placement => placement.shadowRoot?.querySelector(`img[data-sc-layer="${placedId}"]`)).find(Boolean);
+                expect(drawn?.getAttribute('src')).toContain('data:image/svg+xml;base64,');
+            }
+        },
+    );
 
     it('inserts a chosen SVG File through the sanitizer and the layer edit Action', async () => {
         const f = await studio();

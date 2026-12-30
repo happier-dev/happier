@@ -83,7 +83,10 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
     if (!picked) return {};
     try {
       return { value: { title: picked.title, items: picked.images.map(item => {
-        if (initialItem?.media.bytes === item.bytes && initialItem.media.svgMode === mode) return initialItem;
+        if (initialItem?.media.bytes === item.bytes) {
+          return initialItem.media.svgMode === mode ? initialItem
+            : { ...initialItem, ...prepareDesignMediaImport({ ...initialItem.media, svgMode: mode }) };
+        }
         const prepared = prepareDesignMediaImport({ label: item.path, mime: item.mime, bytes: item.bytes, svgMode: mode,
           ...(item.metadata?.author ? { credit: item.metadata.author } : {}),
           ...(item.metadata?.licence ? { rights: item.metadata.licence } : {}) });
