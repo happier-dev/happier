@@ -92,8 +92,8 @@ export function useDiscussionLinkedTasks({ discussion, accountLifetime, enabled 
     const discussionId = usable ? discussion.discussionId : null;
     const serverId = usable ? discussion.serverId : null;
     const read = useAccountTaskInventory(usable ? accountLifetime : null);
-    return React.useMemo(() => read.status === 'ready' && discussionId !== null && serverId !== null
-        ? { status: 'ready', tasks: projectLinkedTasks(read.inventory, discussionId, serverId) }
+    return React.useMemo(() => 'inventory' in read && read.inventory && discussionId !== null && serverId !== null
+        ? { status: read.status, tasks: projectLinkedTasks(read.inventory, discussionId, serverId) }
         : { status: read.status, tasks: EMPTY_TASKS }, [read, discussionId, serverId]);
 }
 

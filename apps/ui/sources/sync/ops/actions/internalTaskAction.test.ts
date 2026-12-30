@@ -199,6 +199,22 @@ describe('internal Task Action captured Account authority', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('keeps the linked Tasks on screen when a later read fails, and reads the whole list with the next change', async () => {
+        const work = await openDiscussionTaskInventory();
+        const hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            work.fail(true);
+            await work.publish('linked');
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'unavailable', tasks: [{ title: 'Linked Task' }] }));
+            work.fail(false);
+            work.answerLinked('Renamed meanwhile');
+            await work.publish('elsewhere');
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', tasks: [{ title: 'Renamed meanwhile' }] }));
+            expect(work.reads).toEqual([null, ['linked'], null]);
+        } finally { await hook.unmount(); }
+    });
+
     it('uses the existing broad read after a Home refuses selection', async () => {
         const work = await openDiscussionTaskInventory();
         work.legacy();

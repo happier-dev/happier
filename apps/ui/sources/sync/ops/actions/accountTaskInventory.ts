@@ -15,14 +15,15 @@ import { scopedHomeActionExecutor } from './scopedHomeActionExecutor';
 type TaskList = Extract<InternalTaskListOutput, { status: 'ok' }>;
 /** Without readiness: it follows other Tasks too, and a change names only the Task that changed. */
 export type AccountTaskInventory = Pick<TaskList, 'scope'> & Readonly<{ todos: readonly Omit<TaskList['todos'][number], 'readiness'>[] }>;
-type InventoryRead = Readonly<{ status: 'idle' | 'loading' | 'unavailable' }>
+/** After a failed read the last answer stays beside `unavailable`: a short outage must not take Tasks off the screen. */
+type InventoryRead = Readonly<{ status: 'idle' | 'loading' }>
+    | Readonly<{ status: 'unavailable'; inventory: AccountTaskInventory | null }>
     | Readonly<{ status: 'ready'; inventory: AccountTaskInventory }>;
 
 // null means the change watch could not narrow the read. undefined means the inventory is current.
 type Refresh = Map<string, TaskResourceAddressV1> | null;
 const IDLE: InventoryRead = { status: 'idle' };
 const LOADING: InventoryRead = { status: 'loading' };
-const UNAVAILABLE: InventoryRead = { status: 'unavailable' };
 
 function mergeRefresh(previous: Refresh | undefined, change: Refresh): Refresh {
     if (previous === null || change === null) return null;
@@ -62,8 +63,9 @@ function createReader(lifetime: ServerAccountScopeLifetime) {
         reading = true;
         try {
             while (pending !== undefined && listeners.size > 0 && !controller.signal.aborted) {
-                const previous = snapshot.status === 'ready' ? snapshot.inventory : null;
-                const selection = previous && !selectionUnsupported ? pending : null;
+                const previous = 'inventory' in snapshot ? snapshot.inventory : null;
+                // A failed read lost its change, so the next one takes the whole list.
+                const selection = snapshot.status === 'ready' && !selectionUnsupported ? pending : null;
                 pending = undefined;
                 const result = await read(selection);
                 if (controller.signal.aborted) return;
@@ -78,7 +80,7 @@ function createReader(lifetime: ServerAccountScopeLifetime) {
                     continue;
                 }
                 if (result?.status !== 'ok') {
-                    publish(UNAVAILABLE);
+                    publish({ status: 'unavailable', inventory: previous });
                     continue;
                 }
                 const taskKey = (task: AccountTaskInventory['todos'][number]) =>
