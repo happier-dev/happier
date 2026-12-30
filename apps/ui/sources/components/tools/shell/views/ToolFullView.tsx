@@ -248,7 +248,6 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         serverId: serverId ?? undefined, metadata: metadata || null,
         canApprovePermissions: interaction.canApprovePermissions, disabledReason: interaction.permissionDisabledReason,
         showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits,
-        hasPlanView: !outputExpired && !structuredPage && Boolean(SpecializedFullView),
     });
 
     const handleToggleDebug = React.useCallback(() => {
@@ -417,7 +416,9 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         </ItemList>
     );
     return (
-        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}>
+        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}
+            answersWithCard={((showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits)
+                && !outputExpired && !structuredPage && Boolean(SpecializedFullView)}>
             <CopyToolApprovalScope tool={toolForRendering} serverId={serverId ?? null}>{page}</CopyToolApprovalScope>
         </NativePlanApprovalScope>
     );

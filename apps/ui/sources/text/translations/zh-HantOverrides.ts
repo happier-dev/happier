@@ -9639,6 +9639,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             leads: ({ name }: { name: string }) => `${name} 負責`,
             leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 負責，1 個代理協助` : `${name} 負責，${count} 個代理協助`,
             youStarted: '已開始',
+            youChanged: '你修改了這份計畫',
             howWeKnow: '如何判斷已經成功',
             options: '選項',
             optionAgents: '由誰來做',

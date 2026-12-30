@@ -10713,6 +10713,7 @@ export const zhHans: TranslationStructure = {
       leads: ({ name }: { name: string }) => `${name} 负责`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 负责，1 个智能体协助` : `${name} 负责，${count} 个智能体协助`,
       youStarted: '已开始',
+      youChanged: '你修改了这份计划',
       howWeKnow: '如何判断已经成功',
       options: '选项',
       optionAgents: '由谁来做',

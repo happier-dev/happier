@@ -63,6 +63,8 @@ const NO_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswerOutcomeStatus(props: Readonly<{
     permission: NonNullable<ToolCall['permission']>;
     serverId?: string;
+    /** What granting this request did, when the offered answer's own words don't say it (a started plan). */
+    grantedLabel?: string;
 }>) {
     const { resolution, binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const viewerScope = resolution.kind === 'bound' ? resolution.scope : null;
@@ -82,12 +84,13 @@ export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswe
             // While the name is being read the line shows the answer and time only, never a wrong "Another person".
             : accountId !== null && (people.status === 'loading' || resolution.kind === 'resolving') ? null
                 : accountId !== null || actor?.kind === 'externalHuman' ? resolveUnknownAccountActorName('value') : null;
+    const label = !answer.refused && props.grantedLabel ? props.grantedLabel : answer.label;
     const when = typeof props.permission.date === 'number' ? formatAsOfTime(props.permission.date) : null;
     const byline = [who, when].filter((part): part is string => part !== null).join(', ');
     return (
         <ToolOutcomeStatus
             testID="tool-timeline-row-native-answer"
-            label={byline ? `${answer.label} · ${byline}` : answer.label}
+            label={byline ? `${label} · ${byline}` : label}
             glyph={answer.refused ? 'minus-circle' : 'check'}
             tone="quiet"
         />

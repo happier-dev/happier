@@ -69,8 +69,9 @@ vi.mock('@/components/ui/text/Text', async () => {
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
-vi.mock('@/components/tools/catalog', () => ({
-    knownTools: {},
+vi.mock('@/components/tools/catalog', async (importOriginal) => ({
+    // A waiting plan is read through its real entry; every other tool stays unknown here.
+    knownTools: { ExitPlanMode: (await importOriginal<typeof import('@/components/tools/catalog')>()).knownTools.ExitPlanMode },
 }));
 
 vi.mock('@/components/tools/renderers/system/MCPToolView', () => ({

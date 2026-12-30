@@ -385,7 +385,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const headerTerminalStatus = isMachineOffline ? (
         <ToolOutcomeStatus testID="tool-timeline-row-machine-offline" label={interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
     ) : nativeAnswerPermission ? (
-        <PermissionAnswerOutcomeStatus permission={nativeAnswerPermission} serverId={props.serverId} />
+        <PermissionAnswerOutcomeStatus permission={nativeAnswerPermission} serverId={props.serverId}
+            grantedLabel={normalizedToolName === 'ExitPlanMode' ? t('session.planOutput.youStarted') : undefined} />
     ) : terminalStatusSummary ? (
         <ToolOutcomeStatus
             testID={statusKind === 'stopped' ? 'tool-timeline-row-stopped'
@@ -455,7 +456,6 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         canApprovePermissions: interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null,
         disabledReason: interaction.permissionDisabledReason,
         showPrompt: asksPermissionHere || answerWaits,
-        hasPlanView: isBodyVisible && !shouldHideBodyPermanently,
         composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
     });
 
@@ -527,7 +527,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     };
 
     return (
-        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}>
+        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}
+            answersWithCard={(asksPermissionHere || answerWaits) && isBodyVisible && !shouldHideBodyPermanently}>
         <TranscriptRowSeqProvider value={transcriptSeq}>
         <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null}

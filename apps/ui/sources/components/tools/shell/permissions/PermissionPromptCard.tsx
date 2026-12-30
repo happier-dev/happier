@@ -9,8 +9,9 @@ import { getSessionWorkContext, type PendingPermissionRequest } from '@/utils/se
 import { useSessionSelector } from '@/sync/store/hooks';
 
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
-import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
+import { NativePlanApprovalScope, useNativePlanAnsweredByCard } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { PermissionFooter } from '@/components/tools/shell/permissions/PermissionFooter';
+import { ExitPlanPrompt } from '@/components/tools/renderers/workflow/ExitPlanToolView';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
 import { buildPermissionToolCallRoute, canOpenPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
 import { t } from '@/text';
@@ -168,6 +169,11 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
         return null;
     }
 
+    const interaction = {
+        canSendMessages: false,
+        canApprovePermissions: props.canApprovePermissions,
+        permissionDisabledReason: props.disabledReason,
+    };
     // In the composer tray a command is one quiet row; the card gives it its own block. Both show all of it.
     const inlineBody = (
         <CommandViewPresentationProvider presentation={chrome === 'inline' ? 'line' : 'block'}>
@@ -179,11 +185,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
             messages={[]}
             sessionId={props.sessionId}
             serverId={props.serverId}
-            interaction={{
-                canSendMessages: false,
-                canApprovePermissions: props.canApprovePermissions,
-                permissionDisabledReason: props.disabledReason,
-            }}
+            interaction={interaction}
             detailLevel={inlineDetailLevel === 'full' ? 'full' : 'summary'}
             sectionSpacing="compact"
             setHeaderActions={setHeaderActions}
@@ -191,9 +193,24 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
         </CommandViewPresentationProvider>
     );
 
-    return (
-        <NativePlanApprovalScope toolName={props.request.tool} input={props.request.arguments}
-            request={props.executionRun === undefined ? props.request : null}>
+    const viewTool = canOpenToolRoute ? (
+        <Pressable
+            testID="permission-prompt-view-tool"
+            onPress={onViewTool}
+            hitSlop={viewButtonHitArea.hitSlop}
+            onLayout={viewButtonHitArea.onLayout}
+            accessibilityRole="button"
+            accessibilityLabel={t('toolView.open')}
+            style={({ pressed }) => [
+                styles.viewButton,
+                pressed && styles.viewButtonPressed,
+            ]}
+        >
+            {viewButtonHitArea.frame}
+            <Icon name="arrow-square-out" size={PROMPT_CARD_ICON_SIZE} color={theme.colors.text.secondary} />
+        </Pressable>
+    ) : null;
+    const request = (
         <ApprovalPromptChrome
             testID="permission-prompt-card"
             // An agent's ask the person did not start: the shared needs-you edge, for whoever can answer it.
@@ -207,23 +224,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                 <>
                     {mcpEffect ? <McpToolDecisionBadges effect={mcpEffect} testID="permission-prompt-mcp-badge" /> : null}
                     {headerActions && !mcp ? <View style={styles.headerActions}>{headerActions}</View> : null}
-                    {canOpenToolRoute && !inputPreview ? (
-                        <Pressable
-                            testID="permission-prompt-view-tool"
-                            onPress={onViewTool}
-                            hitSlop={viewButtonHitArea.hitSlop}
-                            onLayout={viewButtonHitArea.onLayout}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('toolView.open')}
-                            style={({ pressed }) => [
-                                styles.viewButton,
-                                pressed && styles.viewButtonPressed,
-                            ]}
-                        >
-                            {viewButtonHitArea.frame}
-                            <Icon name="arrow-square-out" size={PROMPT_CARD_ICON_SIZE} color={theme.colors.text.secondary} />
-                        </Pressable>
-                    ) : null}
+                    {inputPreview ? null : viewTool}
                 </>
             )}
             footer={(
@@ -234,7 +235,6 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                     embedded={true}
                     alignFirstButtonToStart={true}
                     permission={footerPermission}
-                    hasPlanView={isPreviewVisible && !inputPreview && !(mcp && mcpFacts) && !agentWords}
                     serverId={props.serverId}
                     toolName={props.request.tool}
                     toolInput={props.request.arguments}
@@ -287,9 +287,42 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                 inlineBody
             ) : null}
         </ApprovalPromptChrome>
+    );
+    return (
+        <NativePlanApprovalScope toolName={props.request.tool} input={props.request.arguments} answersWithCard
+            request={props.executionRun === undefined ? props.request : null}>
+            <PlanOrRequest requestId={props.request.id} request={request} plan={() => (
+                <ExitPlanPrompt
+                    tool={{ ...model.tool, permission: footerPermission }}
+                    metadata={props.metadata}
+                    messages={[]}
+                    sessionId={props.sessionId}
+                    serverId={props.serverId}
+                    interaction={interaction}
+                    renderFrame={(body, footer, headerAction) => (
+                        <ApprovalPromptChrome
+                            testID="permission-prompt-card"
+                            tone={props.canApprovePermissions && !answerWaits ? 'attention' : 'neutral'}
+                            title={t('session.planOutput.title')}
+                            subtitle={effectiveSubtitle}
+                            icon="list-checks"
+                            chrome={chrome}
+                            headerAccessory={<>{headerAction}{viewTool}</>}
+                            footer={footer}
+                        >
+                            {body}
+                        </ApprovalPromptChrome>
+                    )}
+                />
+            )} />
         </NativePlanApprovalScope>
     );
 });
+
+/** A plan is asked with its own card; every other request with its facts and permission row. */
+function PlanOrRequest(props: Readonly<{ requestId: string; request: React.ReactElement; plan: () => React.ReactElement }>) {
+    return useNativePlanAnsweredByCard(props.requestId) ? props.plan() : props.request;
+}
 
 const styles = StyleSheet.create((theme) => ({
     viewButton: {

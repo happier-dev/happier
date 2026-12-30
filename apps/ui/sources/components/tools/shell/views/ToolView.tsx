@@ -445,7 +445,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const coarsePrimaryPointer = useCoarsePrimaryPointer();
 
     return (
-        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}>
+        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}
+            answersWithCard={((showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits) && isBodyVisible && !headerModel.shouldHideBodyPermanently}>
         <TranscriptRowSeqProvider value={transcriptSeq}>
         <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === sessionId ? normalizeSessionAddress(transcriptSource.serverId, sessionId) : null}
@@ -579,7 +580,6 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 tool: toolForRendering, toolName: normalizedToolName, sessionId, serverId: props.serverId, messageId,
                 metadata: props.metadata, canApprovePermissions: viewerCanAnswer, disabledReason: interaction.permissionDisabledReason,
                 showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits,
-                hasPlanView: isBodyVisible && !headerModel.shouldHideBodyPermanently,
                 composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'card' : undefined,
             })}
             {normalizedToolName === 'Script' && sessionId ? (

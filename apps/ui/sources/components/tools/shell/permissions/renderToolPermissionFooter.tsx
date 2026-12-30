@@ -2,11 +2,14 @@ import type { ComponentProps } from 'react';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { Text } from '@/components/ui/text/Text';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
+import { isChangedPlan } from '@/components/sessions/plans/exitPlanApproval';
+import { t } from '@/text';
 import { PermissionFooter } from './PermissionFooter';
 import { PendingPromptPointer } from './PendingPromptPointer';
 
 type ToolPermissionFooterInput = Pick<ComponentProps<typeof PermissionFooter>,
-    'toolName' | 'serverId' | 'messageId' | 'metadata' | 'canApprovePermissions' | 'disabledReason' | 'hasPlanView'> & Readonly<{
+    'toolName' | 'serverId' | 'messageId' | 'metadata' | 'canApprovePermissions' | 'disabledReason'> & Readonly<{
     tool: ToolCall;
     sessionId?: string | null;
     showPrompt: boolean;
@@ -21,7 +24,10 @@ export function renderToolPermissionFooter({ tool, sessionId, showPrompt, compos
 
     const { nativeChoice, nativeChoices } = permission;
     if (permission.status === 'denied' && nativeChoice?.feedback) {
-        return <Text selectable variant="body" testID="tool-permission-feedback">{nativeChoice.feedback}</Text>;
+        return <Text selectable variant="body" testID="tool-permission-feedback">
+            {normalizeToolNameForView(tool.name) === 'ExitPlanMode' && isChangedPlan(nativeChoice.feedback)
+                ? t('session.planOutput.youChanged') : nativeChoice.feedback}
+        </Text>;
     }
     const hasCatalogReceipt = permission.status === 'approved' && permission.mcpTool !== undefined && nativeChoice !== undefined
         && nativeChoices?.requirementId === nativeChoice.requirementId

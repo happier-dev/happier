@@ -49,7 +49,9 @@ export type PlanCardProps = Readonly<{
     /** Source details that are outside the plan itself, such as a delivery notice. */
     supplement?: React.ReactNode;
     /** The Run page keeps the card's actions below its scroll view. */
-    renderFrame?: (body: React.ReactNode, footer?: React.ReactNode) => React.ReactNode;
+    renderFrame?: (body: React.ReactNode, footer?: React.ReactNode, headerAction?: React.ReactNode) => React.ReactNode;
+    /** The frame around it already names the plan and its Agent, and draws the card. */
+    framed?: boolean;
     primaryControlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
     testID?: string;
 }>;
@@ -87,7 +89,8 @@ export function PlanCard(props: PlanCardProps) {
     const field = props.renderField ?? ((_id, value, textProps) => <Text {...textProps}>{value}</Text>);
     const text = (value: string) => props.renderText ? props.renderText(value) : <MarkdownView markdown={value} profile="document" />;
 
-    const footer = (
+    const tasksWithStart = props.framed && model.taskSaveNews;
+    const planFooter = (
         <PlanFooter
             model={model}
             phone={phone}
@@ -105,16 +108,18 @@ export function PlanCard(props: PlanCardProps) {
             onHide={settled ? () => setShown(false) : undefined}
         />
     );
-    const body = (
-        <SurfaceCard testID={testID} padding="md" style={styles.card}>
-            <View style={styles.head}>
+    const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{props.tasks}{planFooter}</View> : planFooter;
+    const phoneEdit = phone && startEditing && !editing ? (
+        <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={startEditing} />
+    ) : null;
+    const contents = (
+        <>
+            {props.framed ? null : <View style={styles.head}>
                 <View style={styles.titleRow}>
                     {props.hideHeading ? null : field('header', t('session.planOutput.title'), { accessibilityRole: 'header', style: styles.title })}
                     {model.version !== undefined && model.version > 1 ? <Text style={styles.quiet}>{t('session.planOutput.version', { version: model.version })}</Text> : null}
                     <View style={styles.grow} />
-                    {phone && startEditing && !editing ? (
-                        <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={startEditing} />
-                    ) : null}
+                    {phoneEdit}
                 </View>
                 {model.lead ? (
                     <View style={styles.markRow}>
@@ -126,7 +131,7 @@ export function PlanCard(props: PlanCardProps) {
                         </Text>
                     </View>
                 ) : null}
-            </View>
+            </View>}
 
             {editing && draft ? (
                 <PlanCardEditor draft={draft} onChange={update => setDraft(current => current && update(current))} testID={testID} />
@@ -151,13 +156,16 @@ export function PlanCard(props: PlanCardProps) {
             )}
 
             {!editing && model.options.length > 0 ? <PlanOptions options={model.options} testID={testID} fixed={!open} /> : null}
-            {!editing ? props.tasks : null}
+            {!editing && !tasksWithStart ? props.tasks : null}
 
             {props.supplement}
             {props.renderFrame ? null : footer}
-        </SurfaceCard>
+        </>
     );
-    return props.renderFrame ? props.renderFrame(body, footer) : body;
+    const body = props.framed
+        ? <View testID={testID} style={styles.card}>{contents}</View>
+        : <SurfaceCard testID={testID} padding="md" style={styles.card}>{contents}</SurfaceCard>;
+    return props.renderFrame ? props.renderFrame(body, footer, phoneEdit) : body;
 }
 
 // Marks are drawn, never edited; only the words decide whether the plan changed.
@@ -392,7 +400,7 @@ function footerNote(model: PlanCardModel): string | null {
         case 'waiting': return t('session.planOutput.nothingStarted');
         case 'sending': return t('session.planOutput.starting');
         case 'queued': return t('session.planOutput.startQueued');
-        case 'delivered': return t('askRecord.sent');
+        case 'delivered': return t('session.askRecord.sent');
         case 'started': return null;
         case 'closed': return t('session.planOutput.closed');
         case 'overtaken': return t('session.planOutput.overtaken');

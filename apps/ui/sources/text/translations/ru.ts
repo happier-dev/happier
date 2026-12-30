@@ -11574,6 +11574,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       leads: ({ name }: { name: string }) => `Ведёт ${name}`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `Ведёт ${name}, помогает 1 агент` : `Ведёт ${name}, помощников: ${count}`,
       youStarted: 'Начато',
+      youChanged: 'Вы изменили этот план',
       howWeKnow: 'Как мы поймём, что всё получилось',
       options: 'Параметры',
       optionAgents: 'Кто работает',

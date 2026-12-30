@@ -23,9 +23,11 @@ import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissi
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
 import { readExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
-import { NativePlanApprovalScope, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
+import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { canSavePlanTasks } from '@/components/sessions/plans/planTaskSaveState';
+import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
+import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, isRefusingPermissionChoice, resolveSessionPermissionChoices, selectPrimaryPermissionChoice, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
@@ -63,25 +65,36 @@ export const ExitPlanToolView = React.memo<ToolViewProps>((props) => {
     </NativePlanApprovalScope>;
 });
 
-function ExitPlanToolBody(props: ToolViewProps) {
+/** The plan where the person is asked: the prompt's frame holds the card's title, body and answers. */
+export function ExitPlanPrompt({ renderFrame, ...props }: ToolViewProps & Pick<React.ComponentProps<typeof PlanCard>, 'renderFrame'>) {
+    return <ExitPlanToolBody {...props} renderFrame={renderFrame} />;
+}
+
+function ExitPlanToolBody({ renderFrame, ...props }: ToolViewProps & Pick<React.ComponentProps<typeof PlanCard>, 'renderFrame'>) {
     const { messageId } = props;
     const find = useToolFindState(messageId);
     const findActive = useTranscriptFindActive();
     const card = useNativePlanCardModel(props);
-    return (
-        <ToolSectionView>
-            <PlanCard
-                key={card.offerKey}
-                model={card.model}
-                primaryControlRef={card.primaryAnswerRef}
-                renderText={plan => <MarkdownView markdown={plan} findActive={findActive}
-                    findSourceRanges={find.ranges('tool-plan')} agentTexMath />}
-                renderField={(id, text, textProps) => <ToolFindText {...textProps} messageId={messageId} blockId={`tool-plan-${id}`} text={text} />}
-                tasks={card.tasks}
-                supplement={card.supplement}
-            />
-        </ToolSectionView>
+    const plan = (
+        <PlanCard
+            key={card.offerKey}
+            model={card.model}
+            framed={renderFrame !== undefined}
+            renderFrame={renderFrame}
+            primaryControlRef={card.primaryAnswerRef}
+            renderText={text => <MarkdownView markdown={text} findActive={findActive}
+                findSourceRanges={find.ranges('tool-plan')} agentTexMath />}
+            renderField={(id, text, textProps) => <ToolFindText {...textProps} messageId={messageId} blockId={`tool-plan-${id}`} text={text} />}
+            tasks={card.tasks}
+            supplement={card.supplement}
+        />
     );
+    return renderFrame ? plan : <ToolSectionView>{plan}</ToolSectionView>;
+}
+
+function answerOffered(choice: SessionPermissionChoice, feedback?: string) {
+    const { nativeChoice } = buildSessionPermissionChoiceActionAnswer(choice, feedback);
+    return { ...choice.response, ...(nativeChoice ? { nativeChoice } : {}) };
 }
 
 function useNativePlanCardModel({ tool, sessionId, messageId, interaction, executionRun }: ToolViewProps): Readonly<{
@@ -110,8 +123,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
 
     const isRunning = tool.state === 'running';
     const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false;
-    // A plan asked as a permission (an Agent that offers its own choices) is answered by its permission row, like any other tool.
-    const answersHere = !shouldShowGenericPermissionPromptForRequest({ toolName: tool.name,
+    // A plan asked as a permission is answered in the one place that asks for it; other rows only show it.
+    const answersHere = useNativePlanAnsweredByCard(permissionRequestId) || !shouldShowGenericPermissionPromptForRequest({ toolName: tool.name,
         requestKind: tool.permission?.kind ?? activeRequest?.kind });
     const hasActivePlanRequest = typeof activeRequest?.tool === 'string'
         && normalizeToolNameForView(activeRequest.tool) === 'ExitPlanMode';
@@ -123,6 +136,21 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && permissionRequestId
         ? { id: permissionRequestId, turnId } : null) ?? null;
     const canInteract = approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started' && answersHere && isRunning && !isResponded && !waitingAnswer && sessionId && canApprovePermissions && hasActivePlanRequest;
+    // Start and decline press the Agent's own offered answers. A lasting grant is no answer to a plan.
+    const nativeChoices = activeRequest?.nativeChoices ?? tool.permission?.nativeChoices;
+    const offered = React.useMemo(() => {
+        if (nativeChoices === undefined) return null;
+        const choices = resolveSessionPermissionChoices({ toolName: tool.name, toolInput: tool.input, nativeChoices,
+            nativeChoiceAvailability: tool.permission?.nativeChoiceAvailability });
+        const refusals = choices.filter(isRefusingPermissionChoice);
+        const start = selectPrimaryPermissionChoice(choices);
+        return {
+            start: choices.find(choice => choice.id === start),
+            decline: refusals.find(choice => getSessionPermissionChoiceKind(choice) === 'deny') ?? refusals[0],
+        };
+    }, [nativeChoices, tool.input, tool.name, tool.permission?.nativeChoiceAvailability]);
+    const takesFeedback = offered === null || offered.decline?.allowsFeedback === true;
+    const sleepingComputer = source.useSleepingComputer?.(Boolean(canInteract) && executionRun === undefined) ?? null;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
         canInteract && permissionRequestId && turnId ? { requestId: permissionRequestId, turnId } : null,
@@ -148,7 +176,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             if (!actions) return;
             const start = async () => {
                 const outcome = await actions.respondToPermission({
-                    id: permissionId, approved: true,
+                    id: permissionId, ...(offered?.start ? answerOffered(offered.start) : { approved: true }),
                     ...(turnId ? { turnId } : {}),
                     ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
                     ...(mode !== undefined ? { mode } : {}),
@@ -164,7 +192,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         } finally {
             setIsApproving(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts]);
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts, offered]);
 
     const handleApproveOptions = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -249,7 +277,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             if (!actions) return;
             await approval.decline(async () => {
                 const outcome = await actions.respondToPermission({
-                    id: permissionId, approved: false, ...(turnId ? { turnId } : {}),
+                    id: permissionId, ...(offered?.decline ? answerOffered(offered.decline) : { approved: false }), ...(turnId ? { turnId } : {}),
                     ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
                 });
                 markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
@@ -262,7 +290,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             setIsRejecting(false);
         }
     }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting,
-        redirectTarget, redirectsDraft, mountedComposer, turnId, requestCreatedAt, occurrenceFacts, approval]);
+        redirectTarget, redirectsDraft, mountedComposer, turnId, requestCreatedAt, occurrenceFacts, approval, offered]);
 
     const handleRequestChanges = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -294,7 +322,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             if (!actions) return;
             await approval.decline(async () => {
                 const outcome = await actions.respondToPermission({
-                    id: permissionId, approved: false, reason: trimmed, ...(turnId ? { turnId } : {}),
+                    id: permissionId, ...(offered?.decline ? answerOffered(offered.decline, trimmed) : { approved: false, reason: trimmed }), ...(turnId ? { turnId } : {}),
                     ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
                 });
                 markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
@@ -307,7 +335,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         } finally {
             setIsRejecting(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, occurrenceFacts, approval]);
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, occurrenceFacts, approval, offered]);
 
     const content: PlanCardContent = {
         text: plan,
@@ -361,9 +389,10 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         offerKey: approval?.offerKey, primaryAnswerRef,
         model: {
             ...context, content, state, primary: 'start', startSaves: Boolean(taskSave && taskSave.state.kind !== 'saved'), startHeld: approval?.startHeld,
-            onStart: hasDecision ? () => handleApprove() : undefined,
-            onDecline: hasDecision ? handleReject : undefined,
-            onEdit: hasDecision && !mountedComposer ? edit : undefined,
+            taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),
+            onStart: hasDecision && (offered === null || offered.start) ? () => handleApprove() : undefined,
+            onDecline: hasDecision && (offered === null || offered.decline) ? handleReject : undefined,
+            onEdit: hasDecision && takesFeedback ? edit : undefined,
             onSave: hasDecision && taskSave && canSavePlanTasks(taskSave.state) ? () => {
                 if (hasLivePlanRequest()) void taskSave.save();
             } : undefined,
@@ -372,9 +401,9 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         tasks: taskSave && tasks && (!overtaken || taskSave.state.kind === 'saved')
             ? <OfferedPlanTasks save={taskSave} count={tasks.length} fromEarlierPlan={overtaken} /> : null,
         supplement: <>
+            {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="exit-plan" /> : null}
             {answersHere && waitingAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
                 answer={t(waitingAnswer.approved ? 'tools.exitPlanMode.approve' : 'tools.exitPlanMode.reject')} /> : null}
-            {showAnswer ? <Text>{t('tools.exitPlanMode.responded')}</Text> : null}
             {canInteract && isRequestingChanges && !mountedComposer ? (
                 <View>
                     <PermissionFeedbackInput
@@ -392,11 +421,11 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
                 </View>
             ) : hasDecision ? (
                 <View>
-                    {!mountedComposer ? <RoundButton testID="exit-plan-request-changes" size="small" display="ghost"
+                    {!mountedComposer && takesFeedback ? <RoundButton testID="exit-plan-request-changes" size="small" display="ghost"
                         title={t('tools.exitPlanMode.requestChanges')} onPress={handleRequestChanges} disabled={busy} /> : null}
-                    <RoundButton testID="exit-plan-approve-menu" size="small" display="ghost"
+                    {offered ? null : <RoundButton testID="exit-plan-approve-menu" size="small" display="ghost"
                         title={t('tools.exitPlanMode.approve')} trailing={<Text>⌄</Text>}
-                        onPress={handleApproveOptions} disabled={busy} />
+                        onPress={handleApproveOptions} disabled={busy} />}
                     {declineOnly ? <Text>{t('agentInput.permissionRedirect.declineOnly')}</Text> : null}
                 </View>
             ) : null}

@@ -8,11 +8,18 @@ import { readExitPlanInput, useExitPlanApproval, type ExitPlanApproval, type Nat
 const NativePlanApprovalContext = React.createContext<Readonly<{
     requestId: string;
     approval: ExitPlanApproval;
+    answeredByCard: boolean;
 }> | null>(null);
 
 export function useScopedNativePlanApproval(requestId?: string | null) {
     const current = React.useContext(NativePlanApprovalContext);
     return current && current.requestId === requestId ? current.approval : null;
+}
+
+/** Whether the plan's own card answers here, so no permission row stands beside it. */
+export function useNativePlanAnsweredByCard(requestId?: string | null) {
+    const current = React.useContext(NativePlanApprovalContext);
+    return current !== null && current.requestId === requestId && current.answeredByCard;
 }
 
 /** The plan body and its separate native answer controls share the same attempt. */
@@ -24,9 +31,11 @@ export function NativePlanApprovalScope({ toolName, ...plan }: OfferedPlanProps 
 type OfferedPlanProps = React.PropsWithChildren<Readonly<{
     request?: (NativePlanRequest & Readonly<{ requestCreatedAt?: number | null }>) | null;
     input: unknown;
+    /** This place draws the plan and answers it. */
+    answersWithCard?: boolean;
 }>>;
 
-function OfferedPlanScope({ request, input, children }: OfferedPlanProps) {
+function OfferedPlanScope({ request, input, answersWithCard = false, children }: OfferedPlanProps) {
     const source = useOptionalSessionTranscriptSource();
     const existing = useScopedNativePlanApproval(request?.id);
     if (!source || !request || existing) return <>{children}</>;
@@ -35,10 +44,10 @@ function OfferedPlanScope({ request, input, children }: OfferedPlanProps) {
         sessionId: source.sessionId, serverId: source.serverId, requestId: request.id,
         turnId: request.turnId, requestCreatedAt: createdAt,
     });
-    return <NativePlanApprovalProvider key={key} request={{ id: request.id, turnId: request.turnId, createdAt }} input={input}>{children}</NativePlanApprovalProvider>;
+    return <NativePlanApprovalProvider key={key} request={{ id: request.id, turnId: request.turnId, createdAt }} input={input} answersWithCard={answersWithCard}>{children}</NativePlanApprovalProvider>;
 }
 
-function NativePlanApprovalProvider({ request, input, children }: React.PropsWithChildren<Readonly<{ request: NativePlanRequest; input: unknown }>>) {
+function NativePlanApprovalProvider({ request, input, answersWithCard, children }: React.PropsWithChildren<Readonly<{ request: NativePlanRequest; input: unknown; answersWithCard: boolean }>>) {
     const source = useSessionTranscriptSource();
     const active = source.useAgentStateSelection(state => state?.requests?.[request.id] ?? null);
     // Keep the occurrence the person saw when the pending request leaves the Session projection.
@@ -54,5 +63,7 @@ function NativePlanApprovalProvider({ request, input, children }: React.PropsWit
     };
     const plan = React.useMemo(() => readExitPlanInput(input), [input]);
     const approval = useExitPlanApproval(occurrence, plan);
-    return <NativePlanApprovalContext.Provider value={{ requestId: request.id, approval }}>{children}</NativePlanApprovalContext.Provider>;
+    return <NativePlanApprovalContext.Provider value={{ requestId: request.id, approval,
+        // Stored requests without offered choices keep the permission row, which still knows their answers.
+        answeredByCard: answersWithCard && (matching ?? captured)?.nativeChoices !== undefined }}>{children}</NativePlanApprovalContext.Provider>;
 }

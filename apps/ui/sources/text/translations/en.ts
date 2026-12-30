@@ -11807,6 +11807,7 @@ const enSession = {
     leads: ({ name }: { name: string }) => `${name} leads`,
     leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} leads, 1 agent helps` : `${name} leads, ${count} agents help`,
     youStarted: 'Started',
+    youChanged: 'You changed this plan',
     howWeKnow: 'How we’ll know it worked',
     options: 'Options',
     optionAgents: 'Who works on it',

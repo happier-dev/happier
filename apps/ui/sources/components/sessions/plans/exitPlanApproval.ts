@@ -34,6 +34,15 @@ export function readExitPlanInput(input: unknown): ExitPlanInput {
     };
 }
 
+/** Whether a refusal carries the person's changed plan, which goes to the Agent as the plan's own fields. */
+export function isChangedPlan(feedback: string): boolean {
+    try {
+        return readExitPlanInput(JSON.parse(feedback)).plan !== null;
+    } catch {
+        return false;
+    }
+}
+
 const NO_TASKS: readonly PlanOutputTaskV1[] = [];
 
 type SendAnswer = () => Promise<'waiting' | void>;

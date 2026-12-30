@@ -35,7 +35,7 @@ import { useMountedPermissionDecision } from '@/components/sessions/composer/ses
 import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { PermissionFooterCatalogChoice } from './PermissionFooterCatalogChoice';
 import { isOfferedPermissionChoice } from './offeredChoiceLayout';
-import { NativePlanApprovalScope, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
+import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -61,7 +61,6 @@ import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from './us
 
 
 type PermissionFooterProps = PromptResponseOrigin & {
-    hasPlanView?: boolean;
     permission: {
         id: string;
         turnId?: string;
@@ -275,9 +274,14 @@ const stylesheet = StyleSheet.create((theme) => ({
 export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo((props) => (
     <NativePlanApprovalScope toolName={props.toolName} input={props.toolInput}
         request={props.sessionId === undefined ? null : props.permission}>
-        <PermissionFooterBody {...props} />
+        <PermissionFooterAnswers {...props} />
     </NativePlanApprovalScope>
 ));
+
+/** A plan's own card answers it; every other request is answered here. */
+function PermissionFooterAnswers(props: PermissionFooterProps) {
+    return useNativePlanAnsweredByCard(props.permission.id) ? null : <PermissionFooterBody {...props} />;
+}
 
 const PermissionFooterBody = React.memo(({
     permission,
@@ -292,7 +296,6 @@ const PermissionFooterBody = React.memo(({
     disabledReason,
     embedded = false,
     alignFirstButtonToStart = false,
-    hasPlanView,
 }: PermissionFooterProps) => {
     const planApproval = useScopedNativePlanApproval(executionRun === undefined ? permission.id : null);
     const { theme } = useUnistyles();
@@ -864,7 +867,6 @@ const PermissionFooterBody = React.memo(({
     ) : null;
 
     if (planApproval?.state.status === 'overtaken') {
-        if (hasPlanView) return null;
         const address = normalizeSessionAddress(source.serverId, source.sessionId);
         const replacement = planApproval.currentRequestId;
         return (
@@ -989,7 +991,7 @@ const PermissionFooterBody = React.memo(({
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
                 {sleepingComputerNode}
-                {!hasPlanView && planApproval?.taskSave && planApproval.taskSave.state.kind !== 'unsaved'
+                {planApproval?.taskSave && planApproval.taskSave.state.kind !== 'unsaved'
                     ? <OfferedPlanTasks save={planApproval.taskSave} count={planApproval.taskCount} /> : null}
                 <View style={answerUnconfirmed ? styles.buttonContainerWithheld : null}>
                     {catalogConsent ?? <PermissionFooterOfferedChoices {...choicesProps} />}

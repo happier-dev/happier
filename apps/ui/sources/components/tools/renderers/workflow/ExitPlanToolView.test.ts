@@ -133,7 +133,7 @@ describe('ExitPlanToolView', () => {
         expect(sessionAllow).not.toHaveBeenCalled();
         expect(sessionDeny).not.toHaveBeenCalled();
         expect(tree.findAllByTestId('plan-card-start')).toHaveLength(0);
-        expect(collectHostText(tree)).not.toContain('tools.exitPlanMode.responded');
+        expect(collectHostText(tree)).not.toContain('session.askRecord.sent');
     });
 
     it('does not dispatch an approval menu choice after the source request retires', async () => {
@@ -142,7 +142,7 @@ describe('ExitPlanToolView', () => {
         await retirePlanRequest();
         await pressAlertChoice(tree, 'agentInput.permissionMode.acceptEdits');
         expect(sessionAllowWithPermissionUpdates).not.toHaveBeenCalled();
-        expect(collectHostText(tree)).not.toContain('tools.exitPlanMode.responded');
+        expect(collectHostText(tree)).not.toContain('session.askRecord.sent');
     });
 
     it('leaves a plan asked as a permission to its permission row, here and when the person may not answer', async () => {
@@ -169,7 +169,7 @@ describe('ExitPlanToolView', () => {
         expect(sessionAllow).toHaveBeenCalledTimes(1);
         expect(sessionAllow).toHaveBeenCalledWith({ id: 'perm1', approved: true, requestCreatedAt: 1 });
         expect(sendMessage).toHaveBeenCalledTimes(0);
-        expect(collectHostText(tree)).toContain('tools.exitPlanMode.responded');
+        expect(collectHostText(tree)).toContain('session.askRecord.sent');
     });
 
     it('shows proposed Task titles before the person approves the plan', async () => {

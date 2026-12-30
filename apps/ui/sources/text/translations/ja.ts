@@ -11337,6 +11337,7 @@ localTailscale: {
       leads: ({ name }: { name: string }) => `${name} が担当`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} が担当、エージェント 1 体が協力` : `${name} が担当、エージェント ${count} 体が協力`,
       youStarted: '開始済み',
+      youChanged: 'この計画を変更しました',
       howWeKnow: 'うまくいったと判断する基準',
       options: 'オプション',
       optionAgents: '担当するエージェント',
