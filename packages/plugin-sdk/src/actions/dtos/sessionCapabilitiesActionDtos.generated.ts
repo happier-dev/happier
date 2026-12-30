@@ -80,6 +80,7 @@ export type SessionCapabilitiesActionResultById = {
             result: ActionDtoShape_02028d7f6fcbc748 | {
                 ok: true;
                 result: ActionDtoShape_551dc84d64236dd0 | ActionDtoShape_191848d22038b7c6;
+                allowedInSession?: true | undefined;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };

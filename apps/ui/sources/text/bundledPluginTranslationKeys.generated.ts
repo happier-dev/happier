@@ -11310,6 +11310,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.moveDown'
     | 'plugins.triage.surface.actions.moveUp'
     | 'plugins.triage.surface.actions.noLongerAvailable'
+    | 'plugins.triage.surface.actions.openSession'
+    | 'plugins.triage.surface.actions.openTask'
     | 'plugins.triage.surface.actions.pluginUnavailable'
     | 'plugins.triage.surface.actions.profileReadFailed'
     | 'plugins.triage.surface.actions.promptReadFailed'
@@ -11330,6 +11332,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.sessionWorking'
     | 'plugins.triage.surface.actions.setUpDeployment'
     | 'plugins.triage.surface.actions.settled'
+    | 'plugins.triage.surface.actions.severalTasks'
     | 'plugins.triage.surface.actions.start'
     | 'plugins.triage.surface.actions.startNeedsTask'
     | 'plugins.triage.surface.actions.startUnavailable'
@@ -11403,6 +11406,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.accountError.notShared'
     | 'plugins.triage.surface.detail.accountError.permanent'
     | 'plugins.triage.surface.detail.accountError.title'
+    | 'plugins.triage.surface.detail.actionField.answers'
+    | 'plugins.triage.surface.detail.actionField.ask'
+    | 'plugins.triage.surface.detail.actionField.askPlaceholder'
+    | 'plugins.triage.surface.detail.actionField.findsOut'
+    | 'plugins.triage.surface.detail.actionField.fix'
+    | 'plugins.triage.surface.detail.actionField.fixPlaceholder'
+    | 'plugins.triage.surface.detail.actionField.investigate'
+    | 'plugins.triage.surface.detail.actionField.investigatePlaceholder'
+    | 'plugins.triage.surface.detail.actionField.other'
+    | 'plugins.triage.surface.detail.actionField.takes'
     | 'plugins.triage.surface.detail.activity.agentState'
     | 'plugins.triage.surface.detail.activity.next'
     | 'plugins.triage.surface.detail.activity.sessionWorked'
@@ -11419,6 +11432,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.agent.ready'
     | 'plugins.triage.surface.detail.agent.seeAll'
     | 'plugins.triage.surface.detail.agent.start'
+    | 'plugins.triage.surface.detail.agent.tookOn'
     | 'plugins.triage.surface.detail.agent.work'
     | 'plugins.triage.surface.detail.agent.workUnnamed'
     | 'plugins.triage.surface.detail.agent.working'
@@ -23884,6 +23898,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.moveDown",
   "plugins.triage.surface.actions.moveUp",
   "plugins.triage.surface.actions.noLongerAvailable",
+  "plugins.triage.surface.actions.openSession",
+  "plugins.triage.surface.actions.openTask",
   "plugins.triage.surface.actions.pluginUnavailable",
   "plugins.triage.surface.actions.profileReadFailed",
   "plugins.triage.surface.actions.promptReadFailed",
@@ -23904,6 +23920,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.sessionWorking",
   "plugins.triage.surface.actions.setUpDeployment",
   "plugins.triage.surface.actions.settled",
+  "plugins.triage.surface.actions.severalTasks",
   "plugins.triage.surface.actions.start",
   "plugins.triage.surface.actions.startNeedsTask",
   "plugins.triage.surface.actions.startUnavailable",
@@ -23977,6 +23994,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.accountError.notShared",
   "plugins.triage.surface.detail.accountError.permanent",
   "plugins.triage.surface.detail.accountError.title",
+  "plugins.triage.surface.detail.actionField.answers",
+  "plugins.triage.surface.detail.actionField.ask",
+  "plugins.triage.surface.detail.actionField.askPlaceholder",
+  "plugins.triage.surface.detail.actionField.findsOut",
+  "plugins.triage.surface.detail.actionField.fix",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder",
+  "plugins.triage.surface.detail.actionField.investigate",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder",
+  "plugins.triage.surface.detail.actionField.other",
+  "plugins.triage.surface.detail.actionField.takes",
   "plugins.triage.surface.detail.activity.agentState",
   "plugins.triage.surface.detail.activity.next",
   "plugins.triage.surface.detail.activity.sessionWorked",
@@ -23993,6 +24020,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.agent.ready",
   "plugins.triage.surface.detail.agent.seeAll",
   "plugins.triage.surface.detail.agent.start",
+  "plugins.triage.surface.detail.agent.tookOn",
   "plugins.triage.surface.detail.agent.work",
   "plugins.triage.surface.detail.agent.workUnnamed",
   "plugins.triage.surface.detail.agent.working",

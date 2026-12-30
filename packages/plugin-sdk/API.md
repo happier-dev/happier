@@ -3463,6 +3463,7 @@
 | `./protocol` | `readPaddedBase64DecodedLength` | value | any |
 | `./protocol` | `readSessionStartCheckoutChoiceV1` | value | any |
 | `./protocol` | `readTodoClaimedSessionIdV1` | value | any |
+| `./protocol` | `readTodoOutsideTakeWorkBlockV1` | value | any |
 | `./protocol` | `readTodoReturnAcceptanceV1` | value | any |
 | `./protocol` | `resolveAccountDisplayLabelV1` | value | any |
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
@@ -3470,6 +3471,7 @@
 | `./protocol` | `sameTriageEntryReference` | value | any |
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
+| `./protocol` | `selectTodoOutsideTakeV1` | value | any |
 | `./protocol` | `selectTodoStatusSessionsV1` | value | any |
 | `./protocol` | `startsOnlyPreviewDatabase` | value | any |
 | `./protocol` | `stripMarkdown` | value | any |

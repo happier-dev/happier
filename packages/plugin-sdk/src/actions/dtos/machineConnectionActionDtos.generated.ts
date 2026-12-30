@@ -593,6 +593,7 @@ export type MachineConnectionActionResultById = {
                 settledAt?: number | undefined;
                 progress?: ActionDtoShape_dfdd08aafc783bc6;
                 result?: unknown;
+                allowedInSession?: true | undefined;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 error?: undefined | ActionDtoShape_125960abbec41e05 | ActionDtoShape_3be47c046bce416a | ActionDtoShape_245fe62866605de0 | {
                     errorCode: string;

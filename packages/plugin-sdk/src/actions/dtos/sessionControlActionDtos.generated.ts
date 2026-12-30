@@ -552,6 +552,7 @@ export type SessionControlActionResultById = {
             result: ActionDtoShape_02028d7f6fcbc748 | {
                 ok: true;
                 result: ActionDtoShape_550967890db9b339;
+                allowedInSession?: true | undefined;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };
@@ -564,6 +565,7 @@ export type SessionControlActionResultById = {
             result: ActionDtoShape_02028d7f6fcbc748 | {
                 ok: true;
                 result: ActionDtoShape_412339d5979f5d0f;
+                allowedInSession?: true | undefined;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };
@@ -625,6 +627,7 @@ export type SessionControlActionResultById = {
             result: ActionDtoShape_02028d7f6fcbc748 | {
                 ok: true;
                 result: ActionDtoShape_ffea9e1e6b76ac40 | ActionDtoShape_595a6ee9a397bb3f | ActionDtoShape_df0060ffa2e19483 | ActionDtoShape_86732fcb4472de90;
+                allowedInSession?: true | undefined;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };
@@ -688,6 +691,7 @@ export type SessionControlActionResultById = {
             result: ActionDtoShape_02028d7f6fcbc748 | {
                 ok: true;
                 result: ActionDtoShape_51f5794bd3acd08f | ActionDtoShape_47e699a0da8ed4b3;
+                allowedInSession?: true | undefined;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };
@@ -780,6 +784,7 @@ export type SessionControlActionResultById = {
                 result: {
                     requested: true;
                 };
+                allowedInSession?: true | undefined;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };
