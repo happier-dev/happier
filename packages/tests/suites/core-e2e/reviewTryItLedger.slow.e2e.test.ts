@@ -96,7 +96,7 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
     ));
     const record = await runWithServerHttpBaseUrl(home.server.baseUrl, () => records.read(reviewId));
     const outcomes = record?.rounds.find(round => round.ordinal === roundOrdinal)?.reviewerOutcomes;
-    expect(get, JSON.stringify(outcomes?.map(({ reviewerId, outcome, reason }) => ({ reviewerId, outcome, reason: reason?.code }))))
+    expect(get, JSON.stringify(outcomes?.map(({ reviewerId, outcome, reason }) => ({ reviewerId, outcome, reason: reason?.errorCode }))))
       .toMatchObject({ review: { reviewId, state: 'completed' }, contentArtifact: { id: reviewId } });
     const report = outcomes?.find(item => item.reviewerId === 'step-1-reviewer-1')?.tryIt;
     expect(report).toMatchObject({
