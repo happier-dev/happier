@@ -40,7 +40,7 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'deletedComputer', 'startingComputer', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'deletedComputer', 'startingComputer', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'questionDeclined', 'questionAnswered', 'device',
   'workflowReason', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
@@ -192,6 +192,17 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
     return { ...base, actionId: 'projects.script.run', actionArgs, status: 'open',
       summary: buildApprovalPreviewSummary(getActionSpec('projects.script.run'), actionArgs),
       executionOriginV1: origin('projects.script.run') } as ApprovalRequest;
+  }
+  // An assistant answers a waiting question for the person, or only declines it: the question itself is on the card.
+  if (scene === 'questionDeclined' || scene === 'questionAnswered') {
+    const actionArgs = { sessionId: SESSION_ID, requestId: 'dev-price-question', requestCreatedAt: 1,
+      ...(scene === 'questionAnswered' ? { decision: 'approve', answers: [{ questionId: 'price', values: ['24'] }] } : { decision: 'reject' }) };
+    const summary = buildApprovalPreviewSummary(getActionSpec('session.user_action.answer'), actionArgs);
+    return { ...base, actionId: 'session.user_action.answer', actionArgs, status: 'open', summary,
+      preview: { actionId: 'session.user_action.answer', actionArgs, summary, sessionQuestions: { questions: [
+        { answerKey: 'price', question: 'What should the glazed mug cost in the spring sale?',
+          choices: [{ value: '24', label: '24 euros' }, { value: '28', label: '28 euros' }] }] } },
+      executionOriginV1: origin('session.user_action.answer') } as ApprovalRequest;
   }
   // An Agent's managed Create; `acquire` carries the reviewed sign-in effect, `acquireWithoutSignIn` is an older preview.
   if (scene === 'acquire' || scene === 'acquireWithoutSignIn') {

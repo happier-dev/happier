@@ -8,6 +8,7 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { encodeBase64 } from '@/api/encryption';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { describeApprovalRequestFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
@@ -794,6 +795,39 @@ describe('D3 native request producer → Workflow → registered permission owne
         expect(state?.completedRequests?.[requestId]).toBeUndefined();
         expect(state?.requests?.[requestId]).toBeDefined();
       }
+    } finally { await native.close(); }
+  });
+
+  it.each([false, true])('shows the question with a decision-only Workflow approval (explicit occurrence: %s)', async explicit => {
+    const native = await createPendingNativeRequest('user_action', 'plain', { kind: 'money' });
+    try {
+      const requestId = 'native-request';
+      const pending = native.session.getAgentStateSnapshot()!.requests![requestId]!;
+      const workflow = createCoordinator(native, createClassifierTransport('error').executeStep, false, true);
+      const definition: WorkflowDefinitionV1 = { version: 1, defaults: { agentTarget }, blocks: [{
+        kind: 'action', id: 'answer', actionId: 'session.user_action.answer', input: {
+          sessionId: { kind: 'literal', value: sessionId },
+          requestId: { kind: 'literal', value: requestId },
+          decision: { kind: 'literal', value: 'reject' },
+          ...(explicit ? { requestCreatedAt: { kind: 'literal', value: pending.createdAt } } : {}),
+        },
+      }] };
+
+      await expect(workflow.run(definition, true)).resolves.toMatchObject({ state: 'paused', reason: 'approval_required' });
+      const approval = ApprovalRequestV2Schema.parse(workflow.readApproval());
+      expect(approval).toMatchObject({ status: 'open', actionArgs: { requestCreatedAt: pending.createdAt, decision: 'reject' } });
+      expect(approval.actionArgs).not.toHaveProperty('answers');
+      expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(pending);
+
+      const presentation = describeApprovalRequestFields(approval);
+      expect(presentation.unrepresentable).toBeNull();
+      expect(presentation.rows).toContainEqual(expect.objectContaining({ kind: 'structuredAnswers',
+        answers: [{ question: 'What wording should I use?', values: [] }],
+      }));
+
+      await expect(workflow.approve()).resolves.toMatchObject({ ok: true });
+      expect(workflow.readApproval()).toMatchObject({ execution: { ok: true } });
+      expect(native.session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({ status: 'denied' });
     } finally { await native.close(); }
   });
 

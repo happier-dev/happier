@@ -1275,6 +1275,7 @@ const ApprovalSessionQuestionsSchema = lazyZodSchema(() => z.object({ questions:
 function wordApprovalAnswers(answers: readonly ApprovalStructuredAnswer[], captured: unknown): readonly ApprovalStructuredAnswer[] {
   const parsed = ApprovalSessionQuestionsSchema.safeParse(captured);
   if (!parsed.success) return answers;
+  if (answers.length === 0) return parsed.data.questions.map(({ question }) => ({ question, values: [] }));
   return answers.map(answer => {
     const asked = parsed.data.questions.find(({ answerKey }) => answerKey === answer.question);
     return asked ? { question: asked.question, ...(asked.isSecret ? { hidden: true as const } : {}),
@@ -1850,9 +1851,10 @@ export function describeApprovalActionFields(input: Readonly<{
       if (projection.kind === 'unrepresentable') {
         unrepresentable ??= { path: field.path, reason: projection.reason };
         rows.push({ kind: 'unrepresentable', path: field.path, title: field.title, reason: projection.reason });
-      } else if (projection.answers.length > 0) {
-        rows.push({ kind: 'structuredAnswers', path: field.path, title: field.title,
-          answers: wordApprovalAnswers(projection.answers, readApprovalPresentationPreview(input)?.sessionQuestions) });
+      } else if (projection.answers.length > 0 || (input.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
+        && getApprovalFieldValues(presentationInput, 'decision').length > 0)) {
+        const answers = wordApprovalAnswers(projection.answers, readApprovalPresentationPreview(input)?.sessionQuestions);
+        if (answers.length > 0) rows.push({ kind: 'structuredAnswers', path: field.path, title: field.title, answers });
       }
       continue;
     }

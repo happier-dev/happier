@@ -798,7 +798,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   let observedQuestionCreatedAt: number | undefined;
   let sessionPermissionRequest: Record<string, unknown> | null = null;
   let questions: ReturnType<typeof buildAgentRequestSemanticSummary>['questions'] = [];
-  if ((nativePermissionAnswer || questionAnswers || pendingRequest?.readQuestionCreatedAt) && params.deps.sessionStatusGet) {
+  if ((nativePermissionAnswer || questionAnswers || pendingRequest) && params.deps.sessionStatusGet) {
     const sessionId = resolveSessionIdFromInput(params.input, params.context);
     if (sessionId) {
       try {
@@ -815,9 +815,7 @@ export async function prepareApprovalRequest(params: Readonly<{
           if (request && isQuestionAnswer) {
             const createdAt = SessionQuestionRequestCreatedAtSchema.safeParse(status.data.selectedPendingQuestionCreatedAt);
             if (createdAt.success) observedQuestionCreatedAt = createdAt.data;
-            if (questionAnswers) {
-              questions = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: request.tool, toolInput: request.arguments }).questions;
-            }
+            questions = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: request.tool, toolInput: request.arguments }).questions;
           }
           if (request?.nativeChoices) sessionPermissionRequest = { sessionId, requestId: request.requestId,
             ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
@@ -1052,7 +1050,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...(teamCredentialSources.length ? { teamCredentialSources } : {}),
     // The host's scoped read owns these labels; custom previews cannot replace them.
     ...(nativePermissionAnswer ? { sessionPermissionRequest } : {}),
-    ...(questionAnswers ? { sessionQuestions } : {}),
+    ...(isQuestionAnswer ? { sessionQuestions } : {}),
     ...(widgetLibraryName ? { widgetLibraryName } : {}),
     ...(computerApprovalDisplay ? { computerApprovalDisplay } : {}),
     ...(widgetPresentation ? { widgetPresentation } : {}),

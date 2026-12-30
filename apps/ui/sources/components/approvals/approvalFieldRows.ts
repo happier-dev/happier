@@ -204,6 +204,11 @@ function scopeApprovalReferenceToHome(reference: ApprovalReference, serverId: st
     return reference;
 }
 
+/** The questions of a request that only declines them. */
+export function isUnansweredRow(row: Extract<ApprovalFieldRow, { kind: 'structuredAnswers' }>): boolean {
+    return row.answers.every(answer => answer.values.length === 0 && !answer.hidden);
+}
+
 /** The protocol's row in the shared fields' words: literal values formatted and localized here, references left to `Resolve`. */
 export function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactRead: boolean, actionId?: string,
     homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>, homeAlias?: string | null): HappierApprovalFieldRow<ApprovalValueSource> {
@@ -212,7 +217,7 @@ export function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null,
             body: t('approvals.unsafeDetailsBody'), testID: 'approvals.unrepresentable-details' };
     }
     if (row.kind === 'structuredAnswers') {
-        return { kind: 'answers', key: row.path, label: row.title, answers: row.answers.map(answer => ({ question: answer.question,
+        return { kind: 'answers', key: row.path, label: isUnansweredRow(row) ? t('workflowPreview.question') : row.title, answers: row.answers.map(answer => ({ question: answer.question,
             values: answer.hidden ? [t('tools.askUserQuestion.answerHidden')] : answer.values })) };
     }
     const governance = actionId !== undefined && (actionId.startsWith('teams.') || actionId.startsWith('home.')

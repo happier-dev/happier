@@ -66,6 +66,7 @@ import {
     type ApprovalFieldsRequest,
     type ApprovalReference,
     type ApprovalValueSource,
+    isUnansweredRow,
 } from './approvalFieldRows';
 import type { ApprovalHomeAccountSubject } from './approvalRequestTitle';
 import { useAutomation } from '@/sync/store/hooks';
@@ -96,6 +97,13 @@ function isStandingRow(row: ApprovalFieldRow): boolean {
         || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || row.path === 'agentTarget'
         || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess'
         || row.path === 'adminAccess.mode' || row.path === 'expectedAdminAccess.mode' || isPermissionRow(row);
+}
+/** An answer means nothing without its question: that comes first, and a decision that answers nothing stands beneath it. */
+function leadWithQuestion(rows: readonly ApprovalFieldRow[]): readonly ApprovalFieldRow[] {
+    const asked = rows.find(row => row.kind === 'structuredAnswers');
+    if (!asked) return rows;
+    const unanswered = isUnansweredRow(asked);
+    return [asked, ...rows.filter(row => row !== asked).map(row => unanswered && row.kind === 'value' && row.path === 'decision' ? { ...row, lead: true } : row)];
 }
 function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && (isPermissionFieldPath(row.path)
@@ -352,7 +360,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     // A kind with its own human presentation reads through it; its raw structure stays in Technical details.
     const postThreads = props.presentation.postThreads;
     const allRows = React.useMemo((): readonly ApprovalFieldRow[] => {
-        const rows = presentPluginInstallApprovalRows(props.presentation.rows);
+        const rows = leadWithQuestion(presentPluginInstallApprovalRows(props.presentation.rows));
         // The thread reads the operand; a second reading of the same parts as a fact would say it twice.
         if (!postThreads?.length) return rows;
         const threadPaths = new Set(postThreads.map(thread => thread.path));

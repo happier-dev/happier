@@ -300,6 +300,18 @@ it('reads nested push choices as localized answers on the explicit approval', as
     }
 });
 
+it('leads the folded card with the question that would be declined, and its decision beneath it', async () => {
+    const actionId = 'session.user_action.answer', actionArgs = { sessionId: 'session-1', requestId: 'price', decision: 'reject' };
+    const request = { actionId, actionArgs, preview: { actionId, actionArgs, summary: 'Answer the question', sessionQuestions: {
+        questions: [{ answerKey: 'price', question: 'What should the mug cost?', choices: [] }] } } };
+    const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="card" collapsed request={request}
+        presentation={describeApprovalActionFields(request)} />);
+    const lead = screen.getTextContent(screen.findByTestId('approvals.first-fact')!);
+    expect(lead).toMatch(/What should the mug cost\?.*Reject/);
+    expect(lead).toContain(t('workflowPreview.question'));
+    await screen.unmount();
+});
+
 it('names a readable document reference and retains its exact id only in Technical details', async () => {
     const home = await upsertServerProfile({ name: 'Personal', serverUrl: 'https://document-approval-title.test' });
     profiles.push(home.id);

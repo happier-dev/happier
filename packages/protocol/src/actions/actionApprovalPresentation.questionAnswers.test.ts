@@ -164,6 +164,33 @@ it.each([{}, { liveQuestionAnswer: true } as const])('requires current question 
   expect(store).not.toHaveBeenCalled();
 });
 
+it.each([
+  { input: { decision: 'reject' }, path: 'decision' },
+  { input: { disposition: 'pass_up' }, path: 'disposition' },
+] as const)('presents the $path when question text is unavailable', async ({ input, path }) => {
+  const present = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async () => true);
+  const deliver = vi.fn(async () => ({ ok: true }));
+  const readStatus = vi.fn(async () => { throw new Error('Session status unavailable'); });
+  const executor = createActionExecutor({
+    sessionStatusGet: readStatus,
+    presentUserActionConfirmation: present,
+    sessionUserActionAnswer: deliver,
+  });
+  const result = await executor.execute('session.user_action.answer', {
+    sessionId: session.id, requestId: question.requestId, ...input,
+  }, ownAppAsk);
+
+  expect(result).toMatchObject({ ok: true });
+  const review = present.mock.lastCall?.[0];
+  if (!review) throw new Error('Expected the App confirmation');
+  const presentation = describeApprovalActionFields({ actionId: review.actionId, actionArgs: review.input, preview: review.preview });
+  expect(presentation.unrepresentable).toBeNull();
+  expect(presentation.rows).toContainEqual(expect.objectContaining({ kind: 'value', path }));
+  expect(presentation.rows.some(row => row.kind === 'structuredAnswers')).toBe(false);
+  expect(deliver).toHaveBeenCalledWith(expect.objectContaining(input));
+  if (path === 'disposition') expect(readStatus).not.toHaveBeenCalled();
+});
+
 it('does not use a same-Turn replacement to review the previous answer', async () => {
   const replacement = { ...markedQuestion, arguments: { questions: [
     { ...markedQuestion.arguments.questions[1], isSecret: false },
