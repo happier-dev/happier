@@ -921,7 +921,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         expect(await alertRuns()).toBe(3);
                         expect(providerRequests).toHaveLength(3);
                         expect(providerRequests[2]).toMatchObject({ chat_id: destination.endpoint.id,
-                            text: expect.stringContaining(new Date(crossingDue).toISOString()) });
+                            text: expect.stringContaining(new Date(crossingDue).toISOString().slice(0, 16).replace('T', ' ') + ' UTC') });
                     } finally {
                         vi.useRealTimers();
                     }
@@ -1082,7 +1082,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const recoveryRequests = providerRequests.filter(request => (request as { text: string }).text.startsWith('Back to normal'));
             expect(recoveryRequests).toEqual([1, 5].map(period => ({
                 chat_id: destination.endpoint.id, link_preview_options: { is_disabled: true },
-                text: `Back to normal for period ending ${new Date(observedPeriodEnd + period * 3_600_000).toISOString()}. Observed value: 10.`,
+                text: `Back to normal for period ending ${new Date(observedPeriodEnd + period * 3_600_000).toISOString().slice(0, 16).replace('T', ' ')} UTC. Observed value: 10.`,
             })));
 
             if (mode === 'plain') {
