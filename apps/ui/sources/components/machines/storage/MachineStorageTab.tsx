@@ -44,6 +44,7 @@ import { getVersionSupportState } from '@/utils/system/versionUtils';
 
 import { StorageBreakdown } from './StorageBreakdown';
 import { StorageAgentSessionsBlock, StorageKeptReviewDate } from './StorageAgentSessionsBlock';
+import { formatAgentSessionsTotal, localHistorySourceKey } from './localHistoryPresentation';
 import { StorageAgentSessionsPage } from './StorageAgentSessionsPage';
 import { StorageCategoryPage } from './StorageCategoryPage';
 import { StorageDockerCleanup } from './StorageDockerCleanup';
@@ -336,7 +337,7 @@ function StorageMainView(
   const history = { target, totals, due };
 
   if (props.agentSessions) return <StorageAgentSessionsPage serverId={props.serverId} machineId={props.machineId}
-    machineName={props.machineName} storage={storage} history={history} dueAt={keptReviewDate}
+    machineName={props.machineName} storage={storage} history={history} dueAt={keptReviewDate} sourceKey={props.params.source}
     onBack={props.onBack} />;
 
   // The page header says it is offline; with nothing read yet, the tab says what that means here (one notice per tab).
@@ -446,7 +447,8 @@ function StorageMainView(
           prepared={props.params.prepare === 'lowDisk'}
           agentSessions={overviewHasHistory ? <StorageAgentSessionsBlock history={history}
             machineName={props.machineName} compact={layout.compact}
-            onOpen={() => props.onOpenCategory('agentSessions')} /> : null}
+            onOpen={source => props.setParams({ id: 'storage', page: 'agentSessions', ...(source ? { source: localHistorySourceKey(source) } : {}) })} /> : null}
+          agentsKeep={overviewHasHistory ? formatAgentSessionsTotal(totals.value?.sources) : null}
           onOpenCategory={props.onOpenCategory}
           setParams={props.setParams}
         />
@@ -474,6 +476,8 @@ function StorageHappierView(
     focusedVolume: StorageSummary['volumes'][number] | null;
     prepared: boolean;
     agentSessions: React.ReactNode;
+    /** What the Agents' own logs take beside Happier's files ("30.8 GB"). */
+    agentsKeep: string | null;
     onOpenCategory: (categoryId: HappierStorageCategoryIdV1) => void;
     setParams: (next: MachinePageTabParams) => void;
   }>,
@@ -489,6 +493,7 @@ function StorageHappierView(
           capacityKey={props.capacityKey}
           facts={sentence}
           machineName={props.machineName}
+          agentsKeep={props.agentsKeep}
         />
       )}
       {props.policyUnavailable ? <StoragePolicyNotice onRetry={props.onRetry} /> : null}
@@ -1044,6 +1049,7 @@ function StorageSentence(
     capacityKey: MachineStorageKey;
     facts: StorageSentenceFacts;
     machineName: string;
+    agentsKeep?: string | null;
   }>,
 ) {
   const { facts } = props;
@@ -1091,7 +1097,7 @@ function StorageSentence(
           ? facts.trashEmptiesAt !== null
             ? t('machineStorage.sentence.trashReturns', { amount: formatMachineBytes(facts.trashBytes, 'storage'), date: formatStorageDay(facts.trashEmptiesAt) })
             : t('machineStorage.sentence.trashReturnsLater', { amount: formatMachineBytes(facts.trashBytes, 'storage') })
-          : [uses, canGo].filter(Boolean).join(' ')
+          : [uses, canGo, props.agentsKeep ? t('machineStorage.localHistory.agentsKeepAnother', { amount: props.agentsKeep }) : null].filter(Boolean).join(' ')
       }
     />
   );

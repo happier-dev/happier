@@ -1,12 +1,105 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol';
+
+import { resolveExternalSessionTagLookupCandidates } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
+import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { createDeferred } from '@/testkit/async/deferred';
 import { createAgentSessionsInventory, type LocalHistorySource } from './inventory';
 
+vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
+    lookupSessionsByTags: vi.fn(),
+}));
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+    fetchAccountEncryptionCurrentnessFromServer: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain', version: 1, updatedAt: 1 }),
+}));
+
 describe('local history inventory', () => {
+    it('filters kept and linked before paging and facets the whole matching result without hydrating off-page logs', async () => {
+        const externalSource = { kind: 'codexHome', home: 'user' } as const;
+        const sourceKey = resolveExternalSessionsSourceKey(externalSource)!;
+        const key = { agentId: 'codex', sourceKey };
+        const machineId = 'machine';
+        const rows = [
+            { remoteSessionId: 'former-keep', cwd: '/excluded', updatedAtMs: 200 },
+            { remoteSessionId: 'unlinked', cwd: '/unlinked', updatedAtMs: 150 },
+            { remoteSessionId: 'first', cwd: '/work/repo', updatedAtMs: 120 },
+            { remoteSessionId: 'second', cwd: '/work/repo/sibling', updatedAtMs: 100 },
+            { remoteSessionId: 'third', cwd: '/work/repo/sibling', updatedAtMs: 90 },
+        ];
+        function tag(remoteSessionId: string) {
+            return resolveExternalSessionTagLookupCandidates({
+                machineId, agentId: 'codex', remoteSessionId, source: externalSource,
+                releasedPersistedSource: externalSource, sourceKey, releasedSourceKeys: [sourceKey],
+            })[0]!.tag;
+        }
+        const linked = new Map(rows.filter(row => row.remoteSessionId !== 'unlinked')
+            .map(({ remoteSessionId }) => [tag(remoteSessionId), createSessionRecordFixture({
+                id: `home-${remoteSessionId}`, encryptionMode: 'plain',
+            })]));
+        const lookup = vi.mocked(lookupSessionsByTags);
+        lookup.mockImplementation(async ({ tags }) => {
+            const sessions = tags.flatMap(value => linked.get(value) ?? []);
+            return { state: 'available', tags, sessions, externalIdentities: tags.flatMap(value => {
+                const session = linked.get(value);
+                return session ? [{ sessionId: session.id, externalIdentityTag: value, tagMatched: true }] : [];
+            }) };
+        });
+        const hydrated: string[] = [];
+        const source: LocalHistorySource = {
+            key, label: 'Codex', storage: 'files',
+            annotation: { credentials: { token: 'fixture', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+                machineId, agentId: 'codex', source: externalSource, sourceKeyOwner: { sourceKey, resolveSourceKey: resolveExternalSessionsSourceKey } },
+            async listMetadata() { return rows; },
+            async describe(candidates) {
+                return candidates.map(({ remoteSessionId }) => ({ remoteSessionId, exists: true, sizeBytes: 1,
+                    subagentTranscripts: 0, paths: null, mtimeMs: rows.find(row => row.remoteSessionId === remoteSessionId)!.updatedAtMs }));
+            },
+            async hydrate(candidates) {
+                hydrated.push(...candidates.map(row => row.remoteSessionId));
+                return candidates;
+            },
+        };
+        const inventory = createAgentSessionsInventory({
+            discover: async () => [source],
+            readKept: async () => rows.map(({ remoteSessionId, updatedAtMs }) => ({
+                ...key, remoteSessionId, activityMs: updatedAtMs, keptMs: updatedAtMs,
+                touchedMtimeMs: remoteSessionId === 'former-keep' ? updatedAtMs - 1 : updatedAtMs,
+            })),
+        });
+        const release = inventory.retainView();
+        try {
+            const query = { kept: true, linked: true, pageSize: 1 };
+            const page = await inventory.list(query);
+            expect(page).toMatchObject({
+                rows: [{ remoteSessionId: 'first', keptAtMs: 120, linkedSessionId: 'home-first' }], totalCount: 3, nextCursor: '1',
+                projectFacets: { paths: ['/work/repo', '/work/repo/sibling'], complete: true },
+            });
+            expect(lookup).toHaveBeenCalledTimes(1);
+            const next = await inventory.list({ ...query, cursor: page.nextCursor! });
+            expect(next).toMatchObject({
+                rows: [{ remoteSessionId: 'second' }], totalCount: 3, nextCursor: '2', projectFacets: page.projectFacets,
+            });
+            await expect(inventory.list({ ...query, projectPath: '/work/repo' })).resolves.toMatchObject({
+                rows: [{ remoteSessionId: 'first' }], totalCount: 1, nextCursor: null,
+            });
+            lookup.mockResolvedValueOnce({ state: 'unavailable' });
+            await expect(inventory.list({ linked: true })).resolves.toMatchObject({
+                rows: [], totalCount: 0, annotationsIncomplete: true, projectFacets: { paths: [], complete: false },
+            });
+            expect(hydrated).toEqual(['first', 'second']);
+        } finally {
+            lookup.mockReset();
+            release();
+        }
+    });
+
     it('adopts the first outstanding census when the Storage watch is admitted just after the request', async () => {
         const began = createDeferred();
         const enumerated = createDeferred();
@@ -177,17 +270,28 @@ describe('local history inventory', () => {
             await mkdir(control);
             // The test exec stands in for the Codex proxy and its control socket.
             await writeFile(join(control, 'app-server-control.sock'), '');
-            const [shown] = (await inventory.list({ source: source.key, pageSize: 1 })).rows;
+            const initial = await inventory.list({ source: source.key, pageSize: 1 });
+            const [shown] = initial.rows;
             expect(shown?.title).toBe('Title for first');
+            expect(initial.projectFacets).toEqual({ paths: ['/work/first'], complete: false });
+            expect(hydrated).toEqual(['first']);
             hydrated.length = 0;
             launches = 0;
+            await expect(inventory.list({ projectPath: '/work/first' })).resolves.toMatchObject({
+                rows: [{ remoteSessionId: 'first' }], totalCount: 1,
+                projectFacets: { paths: ['/work/first'], complete: false },
+            });
+            expect(hydrated).toEqual([]);
+            expect(launches).toBe(0);
             await expect(inventory.list({ search: shown!.title!.toUpperCase() })).resolves.toMatchObject({
-                rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 1 });
+                rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 1,
+                projectFacets: { paths: ['/work/first'], complete: true } });
             expect(hydrated.sort()).toEqual(ids.slice(1).sort());
             expect(launches).toBe(1);
             hydrated.length = 0;
             await expect(inventory.list({ project: 'SECOND' })).resolves.toMatchObject({
-                rows: [{ remoteSessionId: 'second', project: '/work/second' }], totalCount: 1 });
+                rows: [{ remoteSessionId: 'second', project: '/work/second' }], totalCount: 1,
+                projectFacets: { paths: ['/work/second'], complete: true } });
             expect(hydrated).toEqual([]);
             inventory.invalidate();
             await expect(inventory.list({ search: 'title for second' })).resolves.toMatchObject({

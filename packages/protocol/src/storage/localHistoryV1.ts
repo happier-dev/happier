@@ -58,6 +58,8 @@ export const LocalHistoryStatusResultV1Schema = lazyZodSchema(() => z.strictObje
         bulkRemove: z.optional(LocalHistoryManagementCapabilityV1Schema),
         cleanup: z.optional(LocalHistoryManagementCapabilityV1Schema),
         olderThanDays: z.nullable(days()), count: z.nullable(count()), sizeBytes: z.nullable(count()),
+        /** Omitted when the census or native retention is unknown, or totals were not requested. */
+        leavingSoonCount: z.optional(count()),
     })),
     keptDueAtMs: z.nullable(count()), retentionPreviewCount: z.optional(count()),
     leavingSoonCount: z.optional(count()),
@@ -66,12 +68,19 @@ export type LocalHistoryStatusResultV1 = z.infer<typeof LocalHistoryStatusResult
 
 export const LocalHistorySessionsListInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...target(), source: z.optional(LocalHistorySourceV1Schema), search: z.optional(z.string()), project: z.optional(z.string()),
-    leavingSoon: z.optional(z.boolean()), sort: z.optional(z.enum(['newest', 'oldest', 'largest', 'leaving'])),
+    /** A project facet value. The legacy `project` input searches by substring. */
+    projectPath: z.optional(text()),
+    kept: z.optional(z.boolean()), linked: z.optional(z.boolean()), leavingSoon: z.optional(z.boolean()),
+    sort: z.optional(z.enum(['newest', 'oldest', 'largest', 'leaving'])),
     cursor: z.optional(text()), pageSize: z.optional(count().check(z.minimum(1))),
 }));
 export type LocalHistorySessionsListInputV1 = z.infer<typeof LocalHistorySessionsListInputV1Schema>;
 export const LocalHistorySessionsListResultV1Schema = lazyZodSchema(() => z.strictObject({
     rows: z.array(LocalHistorySessionRowV1Schema), nextCursor: z.nullable(text()), totalCount: count(),
+    /** Observed project paths across the matching result, before paging. */
+    projectFacets: z.optional(z.strictObject({ paths: z.array(text()), complete: z.boolean() })),
+    /** Linked-only results contain proven matches, but the Account lookup did not cover every candidate. */
+    annotationsIncomplete: z.optional(z.literal(true)),
     unavailableSources: z.optional(z.array(z.strictObject({
         source: LocalHistorySourceV1Schema, label: text(), code: text(), retryable: z.boolean(),
     }))),

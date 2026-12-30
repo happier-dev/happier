@@ -1,16 +1,33 @@
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { LOCAL_HISTORY_NOTICE_DAYS, LocalHistoryDueListResultV1Schema, LocalHistorySessionsListResultV1Schema, LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
 import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
+import { resolveExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
+import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
 import { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers } from './storage';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...fs, open: vi.fn(fs.open) };
+});
+vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
+    lookupSessionsByTags: vi.fn(async () => ({ state: 'unavailable' })),
+}));
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+    fetchAccountEncryptionCurrentnessFromServer: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain', version: 1, updatedAt: 1 }),
+}));
 
 const identity = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
 const context = (): RpcHandlerContext => ({
@@ -121,7 +138,8 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
     const handlers: RpcHandlerMap = new Map();
     const routes = createDaemonStorageRoutes({ target: () => identity, readOwnSessionIds: () => new Set(), deps: async () => {
         const history = createLocalHistoryService({ machineId: identity.machineId, serverId: identity.serverId,
-            activeServerDir: root, keptSessionsFile, readCredentials: async () => null, now: () => now,
+            activeServerDir: root, keptSessionsFile, now: () => now,
+            readCredentials: async () => ({ token: 'fixture', encryption: { type: 'legacy', secret: new Uint8Array(32) } }),
             publishKeptDueAtMs: value => { published.push(value); } });
         return { resourcesPolicy: await createStoragePolicyFixture(),
             catalog: { happyHomeDir: root, activeServerDir: root, tempRoot: join(root, 'tmp') },
@@ -150,10 +168,41 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         const source = native?.source;
         expect(source).toBeDefined();
         expect(native?.retention).toMatchObject({ currentDays: 365, writable: true });
+        const readList = handlers.get(LOCAL_HISTORY_ACTION.list)!;
+        const beforePage = vi.mocked(open).mock.calls.length;
         const page = LocalHistorySessionsListResultV1Schema.parse(
-            await handlers.get(LOCAL_HISTORY_ACTION.list)!({ ...request, source }, context()));
-        expect(page.rows.find(row => row.remoteSessionId === remoteSessionId))
-            .toMatchObject({ remoteSessionId, sizeBytes: Buffer.byteLength(original), kept: false });
+            await readList({ ...request, source, pageSize: 1 }, context()));
+        expect(page).toMatchObject({
+            rows: [{ remoteSessionId, sizeBytes: Buffer.byteLength(original), kept: false }],
+            totalCount: 2, nextCursor: '1', projectFacets: { paths: ['/workspace'], complete: false },
+        });
+        expect(vi.mocked(open).mock.calls.slice(beforePage).flatMap(([file]) => {
+            if (typeof file !== 'string') return [];
+            const name = basename(file);
+            return name === basename(logPath) || name === basename(olderLogPath) ? [name] : [];
+        })).toEqual([basename(logPath), basename(logPath)]); // Claude already reads the selected log head and tail.
+        const rootSource = page.rows[0]?.externalSource;
+        if (rootSource?.kind !== 'claudeConfig') throw new Error('Expected Claude native source');
+        const selectorKey = resolveExternalSessionsSourceKey({ ...rootSource, projectId: basename(project) });
+        if (!selectorKey) throw new Error('Expected a Claude project selector');
+        const tag = resolveExternalSessionIdentityTag({ ...request, remoteSessionId, agentId: 'claude' }, selectorKey);
+        const accountSession = createSessionRecordFixture({ id: 'custodian-linked-session', encryptionMode: 'plain' });
+        vi.mocked(lookupSessionsByTags).mockImplementation(async ({ tags }) => ({
+            state: 'available', tags, sessions: tags.includes(tag) ? [accountSession] : [],
+            externalIdentities: tags.includes(tag) ? [{ sessionId: accountSession.id, externalIdentityTag: tag, tagMatched: true }] : [],
+        }));
+        const linkedOnly = createTargetedActionRpcRequestV1({ ...request, source, linked: true }, { kind: 'machine', machineId: identity.machineId });
+        expect(LocalHistorySessionsListResultV1Schema.parse(await readList(linkedOnly, context()))).toMatchObject({
+            rows: [{ remoteSessionId, linkedSessionId: accountSession.id }], totalCount: 1,
+        });
+        const foreignManager: RpcHandlerContext = {
+            ...context(), callerAuthority: 'account_automation',
+            machineAdmission: { ...identity, actorAccountId: 'agent-requester', role: 'manage', encryptionMode: 'plain' },
+        };
+        await expect(readList({ ...request, source, pageSize: 1 }, foreignManager)).resolves.toMatchObject({
+            rows: [{ remoteSessionId, linkedSessionId: null }], totalCount: 2,
+        });
+        await expect(readList(linkedOnly, foreignManager)).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
         await expect(handlers.get(LOCAL_HISTORY_ACTION.keep)!({ ...request, items: [{ source, remoteSessionId }] }, context()))
             .resolves.toEqual({ changed: 1 });
         const keptAtMs = (await stat(logPath)).mtimeMs;
@@ -211,6 +260,7 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         await claude!.applyAccountSettings!([{ id: 'native', directory: claudeHome }]);
         await vi.waitFor(() => expect(published.at(-1)).toBe(Math.floor(keptAtMs + (3650 - LOCAL_HISTORY_NOTICE_DAYS) * dayMs)));
     } finally {
+        vi.mocked(lookupSessionsByTags).mockReset();
         routes.dispose();
         await runtime?.dispose();
         env.restore();

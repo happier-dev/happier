@@ -159,6 +159,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             return { ...item('worktrees', path, verdict, { kind: 'worktree', title: worktree.title || opaqueItemTitle(path, 'Worktree'),
                 ...(worktree.facts?.lastActivityAt !== undefined ? { lastUsedAt: worktree.facts.lastActivityAt } : {}),
                 evidence: [retirementKind === 'orphan' ? 'scm_orphan_back_reference' : 'scm_registered_worktree'] }),
+                ...(retirementKind !== 'common' && worktree.worktreeBranch !== undefined ? { worktreeBranch: worktree.worktreeBranch } : {}),
                 ...(loses ? { loses } : {}), projectIds, repositoryRoot: worktree.repositoryRoot, fingerprintRequired: true,
                 ...(!trashAvailable ? { trashAvailable } : {}),
                 ...(limitation ? { reason: limitation } : {}),

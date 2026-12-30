@@ -300,28 +300,34 @@ export function createLocalHistoryService(deps: Readonly<{
                 retentionPreviewCount = (await row.source.listMetadata(signal)).filter(candidate => candidate.updatedAtMs <= cutoff).length;
             }
         }
-        const totals = new Map<string, { count: number; sizeBytes: number | null }>();
-        for (const outcome of snapshot) {
-            if ('failure' in outcome) continue;
-            let sizeBytes: number | null = 0;
-            for (const { candidate } of outcome.value) {
-                const bytes = candidate.logFacts?.sizeBytes;
-                if (bytes == null) {
-                    sizeBytes = null;
-                    break;
-                }
-                sizeBytes += bytes;
-            }
-            totals.set(localHistorySourceKey(outcome.source.key), { count: outcome.value.length, sizeBytes });
-        }
+        const totals = new Map<string, { count: number; sizeBytes: number | null; leavingSoonCount?: number }>();
         let leavingSoonCount: number | undefined;
         if (input.includeTotals) {
             const periods = periodsFromRows(retentionRows.flatMap(row => 'value' in row ? [{ source: row.source, retention: row.value }] : []));
             const records = new Map((await kept.read()).map(record => [keptSessionKey(record), record]));
             const soonAt = now() + noticeMs;
-            leavingSoonCount = snapshot.flatMap(outcome => 'value' in outcome ? outcome.value : []).filter(entry =>
-                readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
-                    (activity, record) => leavesAt(periods, entry.source.key, activity, record), soonAt).soon).length;
+            leavingSoonCount = 0;
+            for (const outcome of snapshot) {
+                if ('failure' in outcome) continue;
+                const key = localHistorySourceKey(outcome.source.key);
+                const period = periods.get(key);
+                const readLeavesAt = (activity: number, record?: KeptSession) =>
+                    leavesAt(periods, outcome.source.key, activity, record);
+                let sourceLeavingSoonCount = 0;
+                let sizeBytes: number | null = 0;
+                for (const entry of outcome.value) {
+                    const bytes = entry.candidate.logFacts?.sizeBytes;
+                    sizeBytes = bytes == null || sizeBytes === null ? null : sizeBytes + bytes;
+                    if (period != null && readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)), readLeavesAt, soonAt).soon) {
+                        sourceLeavingSoonCount++;
+                    }
+                }
+                totals.set(key, {
+                    count: outcome.value.length, sizeBytes,
+                    ...(period !== undefined && { leavingSoonCount: sourceLeavingSoonCount }),
+                });
+                leavingSoonCount += sourceLeavingSoonCount;
+            }
         }
         return {
             sources: retentionRows.map(outcome => {
@@ -339,6 +345,7 @@ export function createLocalHistoryService(deps: Readonly<{
                     }),
                     olderThanDays: readAgentCleanupDays(cleanupPeriods, source.key.agentId), count: total?.count ?? null,
                     sizeBytes: total?.sizeBytes ?? null,
+                    ...(total?.leavingSoonCount !== undefined && { leavingSoonCount: total.leavingSoonCount }),
                 };
             }),
             keptDueAtMs: kept.dueAtMs(),

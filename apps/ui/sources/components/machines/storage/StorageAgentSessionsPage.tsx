@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
-import type { LocalHistorySessionRowV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import { LOCAL_HISTORY_NOTICE_DAYS, type LocalHistorySessionRowV1, type LocalHistorySessionsListResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
@@ -35,7 +35,7 @@ import { t } from '@/text';
 import { AgentRetentionRow, type AgentCleanupResult } from './AgentRetentionRow';
 import { StorageDueReadNotice, StorageKeptReviewDate, type MachineStorageHistory } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
-import { describeLocalHistoryStay, formatLocalHistoryCount, localHistorySourceKey, presentLocalHistorySources, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import { describeLocalHistoryStay, formatLocalHistoryCount, localHistorySourceKey, presentLocalHistorySources, readLocalHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StorageCollectToggle, useStorageCollect, type StorageCollectController } from './StorageCollectToggle';
 import { StoragePileDock } from './StoragePileDock';
 import { StoragePageHead } from './StoragePageHead';
@@ -43,10 +43,20 @@ import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure, formatStorageSize } from './storageViewModel';
 
 type Sort = NonNullable<LocalHistoryQuery['sort']>;
+type Filter = 'all' | 'leavingSoon' | 'kept' | 'linked';
+type ProjectFacets = NonNullable<LocalHistorySessionsListResultV1['projectFacets']>;
 /** A log that leaves within a week asks for a look (lab `lhTable`: its date in the attention ink). */
-const LEAVES_SOON_MS = 7 * 86_400_000;
+const LEAVES_SOON_MS = LOCAL_HISTORY_NOTICE_DAYS * 86_400_000;
 const NO_ROWS: readonly LocalHistorySessionRowV1[] = [];
 const NO_SOURCES: readonly LocalHistorySourceStatus[] = [];
+
+/** Projects by folder name; two of one name also say where they are. */
+function presentProjectChoices(paths: readonly string[]) {
+    const names = paths.map(path => resolveWorkspacePathBasenameV1(path) ?? path);
+    const uses = new Map<string, number>();
+    for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
+    return paths.map((path, index) => ({ id: path, title: names[index]!, ...(uses.get(names[index]!)! > 1 ? { subtitle: path } : {}) }));
+}
 
 export function StorageAgentSessionsPage(props: Readonly<{
     serverId: string;
@@ -55,6 +65,8 @@ export function StorageAgentSessionsPage(props: Readonly<{
     storage: MachineStorageSummaryHookResult;
     history: MachineStorageHistory;
     dueAt: number | null;
+    /** The Agent store the page opens on (a Storage row was pressed). */
+    sourceKey?: string;
     onBack: () => void;
 }>) {
     const { storage, dueAt } = props;
@@ -64,9 +76,22 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const dueRows = due.value?.rows;
     const [searchDraft, setSearchDraft] = React.useState('');
     const [projectDraft, setProjectDraft] = React.useState('');
-    const [query, setQuery] = React.useState<LocalHistoryQuery>({ sort: 'newest' });
-    const [cursorHistory, setCursorHistory] = React.useState<readonly (string | undefined)[]>([]);
+    const [query, setQuery] = React.useState<LocalHistoryQuery>(() => {
+        const source = readLocalHistorySourceKey(props.sourceKey);
+        return { sort: 'newest', ...(source ? { source } : {}) };
+    });
+    const [cursorHistory, setCursorHistory] = React.useState<readonly Readonly<{ cursor: string | undefined; rows: number }>[]>([]);
     const list = useLocalHistoryPage(target, query);
+    // What the shown rows belong to: a read in flight has moved the query on while its last answer still stands. The
+    // Projects are those of the answer without one chosen, so choosing one never empties the choice.
+    const [answered, setAnswered] = React.useState<Readonly<{ value: typeof list.value; start: number; projects: ProjectFacets | undefined }>>(
+        { value: null, start: 0, projects: undefined });
+    if (list.value && list.value !== answered.value) setAnswered({ value: list.value,
+        start: cursorHistory.reduce((sum, page) => sum + page.rows, 0),
+        projects: query.projectPath && answered.projects ? answered.projects : list.value.projectFacets });
+    // A computer that lists its Projects also filters by Kept, Linked and one exact Project; an older one refuses them.
+    const { projects } = answered;
+    const projectChoices = React.useMemo(() => presentProjectChoices(projects?.paths ?? []), [projects]);
     const rows = list.value?.rows ?? NO_ROWS;
     const unavailable = list.value?.unavailableSources;
     const statuses = totals.value?.sources ?? NO_SOURCES;
@@ -82,7 +107,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
         // Another period leaves another number of Sessions, so the count is read again.
         totals.update(value => ({ ...value, leavingSoonCount: undefined, sources: value.sources.map(row =>
             row.retention && localHistorySourceKey(row.source) === key
-                ? { ...row, retention: { ...row.retention, ...change } }
+                ? { ...row, leavingSoonCount: undefined, retention: { ...row.retention, ...change } }
                 : row) }));
         refresh();
     };
@@ -118,14 +143,21 @@ export function StorageAgentSessionsPage(props: Readonly<{
                 && current.search?.toLowerCase() === next.search?.toLowerCase()
                 && current.project?.toLowerCase() === next.project?.toLowerCase()
                 && current.sort === next.sort
-                && current.leavingSoon === next.leavingSoon
+                && current.leavingSoon === next.leavingSoon && current.kept === next.kept && current.linked === next.linked
+                && current.projectPath === next.projectPath
                 && (current.source && localHistorySourceKey(current.source)) === (next.source && localHistorySourceKey(next.source))) return current;
             return next;
         });
     };
     const sort = query.sort ?? 'newest';
     const sourceValue = query.source ? localHistorySourceKey(query.source) : '';
-    const filter = query.leavingSoon ? 'leavingSoon' : 'all';
+    const filter: Filter = query.leavingSoon ? 'leavingSoon' : query.kept ? 'kept' : query.linked ? 'linked' : 'all';
+    const showFilter = (id: Filter) => editQuery({ leavingSoon: undefined, kept: undefined, linked: undefined, ...(id === 'all' ? {} : { [id]: true }),
+        // What leaves first is the oldest; the order returns with the rest of the list.
+        sort: id === 'leavingSoon' ? 'oldest' : filter === 'leavingSoon' && query.sort === 'oldest' ? 'newest' : query.sort });
+    // Only the open filter's own answer counts it: the computer totals neither Kept nor Linked. A store it could not read,
+    // or links it could not check, leave no exact number.
+    const openCount = !list.pending && !unavailable?.length && !(query.linked && list.value?.annotationsIncomplete) && !query.search && !query.source && !query.projectPath ? list.value?.totalCount.toString() : undefined;
     const count = sources.reduce((total, row) => total + (row.count ?? 0), 0);
     const allCounts = sources.length > 0 && sources.every(row => row.count !== null);
     const bytes = sources.reduce((total, row) => total + (row.sizeBytes ?? 0), 0);
@@ -138,13 +170,14 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const failure = totals.failure ?? list.failure
         ?? (storage.agentSessionsAvailable === null ? storage.failure : undefined);
     const pageEntryCount = list.value?.totalCount ?? rows.length;
-    const filtered = Boolean(query.search || query.project || query.source || query.leavingSoon);
+    const pageEnd = answered.start + rows.length;
+    const filtered = Boolean(query.search || query.project || query.projectPath || query.source || filter !== 'all');
 
     return (
         <View testID="machine-storage-agent-sessions" onLayout={layout.onLayout}>
             <StoragePageHead title={t('machineStorage.localHistory.title')} onBack={props.onBack}>
                 {headline ? <StorageSayLine lead={`${headline}.`} text={[
-                    totals.value?.leavingSoonCount ? `${t('machineStorage.localHistory.leavingSoonCount', { count: totals.value.leavingSoonCount })}.` : null,
+                    totals.value?.leavingSoonCount ? `${t('machineStorage.localHistory.leaveWithin', { count: totals.value.leavingSoonCount, days: LOCAL_HISTORY_NOTICE_DAYS })}.` : null,
                     // True only while no Agent here has Happier's cleanup on; a phone keeps the figures alone.
                     layout.compact || sources.some(row => row.olderThanDays !== null) ? null : t('machineStorage.localHistory.onlyByChoice'),
                 ].filter(Boolean).join(' ')} /> : null}
@@ -189,22 +222,33 @@ export function StorageAgentSessionsPage(props: Readonly<{
                                 onSubmitEditing={() => editQuery({ search: searchDraft.trim() || undefined })}
                                 style={layout.compact ? undefined : styles.search} />
                             {/* A phone finds and filters; the project, Agent and order stay with the table (lab `lhTable` phone). */}
-                            {layout.compact && !query.project ? null : <CompactSearchField testID="local-history-project" value={projectDraft} placeholder={t('machineStorage.localHistory.project')}
+                            {projects || (layout.compact && !query.project) ? null : <CompactSearchField testID="local-history-project" value={projectDraft} placeholder={t('machineStorage.localHistory.project')}
                                 onChangeText={text => { setProjectDraft(text); if (!text) editQuery({ project: undefined }); }}
                                 onSubmitEditing={() => editQuery({ project: projectDraft.trim() || undefined })}
                                 style={layout.compact ? undefined : styles.search} />}
-                            <SegmentedTabBar<'all' | 'leavingSoon'> segmentSizing={layout.compact ? 'equal' : 'content'} role="radiogroup"
+                            <SegmentedTabBar<Filter> segmentSizing={layout.compact ? 'equal' : 'content'} role="radiogroup"
                                 accessibilityLabel={t('machineStorage.localHistory.sessionsTitle')} testIDPrefix="local-history-filter"
                                 tabs={[
                                     { id: 'all', label: t('machineStorage.localHistory.all'), count: allCounts ? String(count) : undefined },
-                                    { id: 'leavingSoon', label: t('machineStorage.localHistory.leavingSoon'), count: totals.value?.leavingSoonCount?.toString() },
-                                ]} activeTabId={filter} onSelectTab={id => editQuery({ leavingSoon: id === 'leavingSoon' || undefined })} />
+                                    { id: 'leavingSoon', label: t(layout.compact && projects ? 'machineStorage.localHistory.soon' : 'machineStorage.localHistory.leavingSoon'),
+                                        count: totals.value?.leavingSoonCount?.toString() },
+                                    ...(!projects ? [] : [
+                                        { id: 'kept' as const, label: t('machineStorage.localHistory.keptFilter'), count: filter === 'kept' ? openCount : undefined },
+                                        { id: 'linked' as const, label: t('machineStorage.localHistory.linked'), count: filter === 'linked' ? openCount : undefined },
+                                    ]),
+                                ]} activeTabId={filter} onSelectTab={showFilter} />
                             {sources.length > 1 && (!layout.compact || query.source) ? <PolicyValueSelect testID="local-history-source"
                                 label={t('machineStorage.localHistory.allAgents')} value={sourcesByKey.get(sourceValue)?.label ?? t('machineStorage.localHistory.allAgents')}
                                 selectedId={sourceValue} choices={[
                                     { id: '', title: t('machineStorage.localHistory.allAgents') },
                                     ...sources.map(row => ({ id: localHistorySourceKey(row.source), title: row.label })),
                                 ]} onSelect={id => editQuery({ source: sourcesByKey.get(id)?.source })} /> : null}
+                            {projects && (projects.paths.length > 1 || query.projectPath) && (!layout.compact || query.projectPath) ? <PolicyValueSelect testID="local-history-project"
+                                label={t('capabilities.store.allProjects')} value={query.projectPath ? resolveWorkspacePathBasenameV1(query.projectPath) ?? query.projectPath : t('capabilities.store.allProjects')}
+                                selectedId={query.projectPath ?? ''} choices={[
+                                    { id: '', title: t('capabilities.store.allProjects'), ...(projects.complete ? {} : { subtitle: t('machineStorage.localHistory.projectsPartial') }) },
+                                    ...projectChoices,
+                                ]} onSelect={id => editQuery({ projectPath: id || undefined })} /> : null}
                         </View>
                     </ItemGroup>
                     {unavailable?.length ? (
@@ -213,6 +257,11 @@ export function StorageAgentSessionsPage(props: Readonly<{
                                 testID={`local-history-unavailable-${row.source.agentId}-${row.source.sourceKey}`}
                                 kind="warning" size="line" lineLayout="notice"
                                 title={sourcesByKey.get(localHistorySourceKey(row.source))?.label ?? row.label} reason={t('machineStorage.localHistory.sourceUnavailable')} diagnosticCode={row.code} />)}
+                        </ItemGroup>
+                    ) : null}
+                    {list.value?.annotationsIncomplete ? (
+                        <ItemGroup header="none">
+                            <SurfaceStateCard testID="local-history-links-partial" kind="warning" size="line" lineLayout="notice" title={t('machineStorage.localHistory.linksPartial')} />
                         </ItemGroup>
                     ) : null}
                     {rows.length || cursorHistory.length || list.value?.nextCursor ? (
@@ -232,16 +281,16 @@ export function StorageAgentSessionsPage(props: Readonly<{
                             })}
                             {cursorHistory.length || list.value?.nextCursor ? (
                                 <View style={styles.pageControls}>
-                                    <Text style={styles.meta}>{t('machineStorage.localHistory.shown', { shown: rows.length, total: pageEntryCount })}</Text>
+                                    <Text style={styles.meta}>{t('machineStorage.localHistory.range', { from: answered.start + 1, to: pageEnd, total: pageEntryCount })}</Text>
                                     <View style={styles.toolbar}>
                                         {cursorHistory.length ? <TextLinkButton label={t('common.back')} testID="local-history-previous" disabled={list.pending} onPress={() => {
                                             const previous = cursorHistory.at(-1);
                                             setCursorHistory(history => history.slice(0, -1));
-                                            setQuery(current => ({ ...current, cursor: previous }));
+                                            setQuery(current => ({ ...current, cursor: previous?.cursor }));
                                         }} /> : null}
-                                        {list.value?.nextCursor ? <TextLinkButton label={t('machineStorage.localHistory.showMore')}
+                                        {list.value?.nextCursor ? <TextLinkButton label={t('machineStorage.localHistory.showMore', { count: Math.min(rows.length, pageEntryCount - pageEnd) })}
                                             testID="local-history-next" disabled={list.pending} onPress={() => {
-                                                setCursorHistory(history => [...history, query.cursor]);
+                                                setCursorHistory(history => [...history, { cursor: query.cursor, rows: rows.length }]);
                                                 setQuery(current => ({ ...current, cursor: list.value?.nextCursor ?? undefined }));
                                             }} /> : null}
                                     </View>
@@ -274,7 +323,11 @@ function TickSpace() {
  * The columns' names, and the order: a column that can order the list says so (lab `lhTable`). A phone row carries its
  * facts beneath the title, so it has none to name.
  */
-function SessionTableHead(props: Readonly<{ ticks: boolean; sort: Sort; onSort: (sort: Sort) => void }>) {
+function SessionTableHead(props: Readonly<{
+    ticks: boolean;
+    sort: Sort;
+    onSort: (sort: Sort) => void;
+}>) {
     const { sort, onSort } = props;
     return (
         <View style={styles.tableHead}>

@@ -15625,6 +15625,20 @@ error text. Matching daemon and strict Action readers are required for partial
 responses. A complete result omits the array. Storage authority and retained
 Machine records keep their existing contracts.
 
+Local History status may include `sources[].leavingSoonCount` when totals and
+the source's retention are known. Local History sessions-list accepts optional
+`kept`, `linked`, and exact `projectPath` filters before paging. The existing
+`project` input still searches project text. Optional `projectFacets` reports
+known paths for the whole matching result, with `complete` indicating whether
+the paths are exhaustive. The Linked filter uses the custodian Account's link
+evidence and is available to that Account. When the evidence is incomplete,
+`annotationsIncomplete: true` identifies a partial linked result. Worktree
+rows can include `worktreeBranch`, whose explicit null means a detached
+checkout. New readers accept the absence of these fields. Daemons without the
+new list schema reject the new filters. Earlier strict Action/RPC readers need
+matching Protocol and SDK builds for enriched results. These changes leave
+persisted records in their existing formats.
+
 In unreleased 0.3, a Machine refusing Agent isolation Apply can return
 `kind: 'failed'`, `code: 'unavailable'` and an optional typed unavailable
 `status`. Use matching daemon, Protocol, SDK and strict UI readers for the

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiskScanStateV1, HappierStorageSummaryV1, MachineStorageCategoryListResultV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
-import type { LocalHistorySessionRowV1, LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import { LOCAL_HISTORY_NOTICE_DAYS, type LocalHistorySessionRowV1, type LocalHistorySessionsListResultV1, type LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -352,6 +352,141 @@ describe('MachineStorageTab', () => {
         expect(reads(LOCAL_HISTORY_ACTION.list)).toHaveLength(2);
     });
 
+    it('says on the Storage overview what each Agent is about to remove and opens its own sessions', async () => {
+        const store = (agentId: string, label: string, extra: Partial<LocalHistoryStatusResultV1['sources'][number]>) => ({
+            source: { agentId, sourceKey: 'native' }, label, storage: 'files' as const, canKeep: true, retention: null, olderThanDays: null,
+            count: 4, sizeBytes: GB, ...extra });
+        const retention = { currentDays: null, never: false, defaultDays: 30, minDays: 1, presets: [30, 90], neverDays: null, writable: true };
+        const dueAt = Date.now() - 10_000;
+        const kept: LocalHistorySessionRowV1 = {
+            source: { agentId: 'claude', sourceKey: 'native' }, remoteSessionId: 'kept', title: 'Kept Session', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null };
+        const { screen } = await mount({ id: 'storage' }, { metadata: { ...machine().metadata!, keptDueAtMs: dueAt } }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { keptDueAtMs: dueAt, sources: [
+                store('claude', 'Claude Code', { retention, leavingSoonCount: 14, sizeBytes: 3 * GB }),
+                store('codex', 'Codex', { leavingSoonCount: 0, sizeBytes: 2 * GB }),
+                // A computer that does not report the count: the row says nothing rather than none.
+                store('gemini', 'Gemini CLI', { retention }),
+            ] } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: [kept] };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [], nextCursor: null, totalCount: 0 };
+        }, true);
+        const row = (agentId: string, index: number) => screen.getTextContent(screen.findByTestId(`machine-storage-agent-sessions-${agentId}-${index}`)!);
+        const leaveSoon = t('machineStorage.localHistory.leaveSoon', { count: 14 });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-agent-sessions-claude-0')).not.toBeNull(); });
+        expect(row('claude', 0)).toMatch(new RegExp(`14\\s*${leaveSoon}`, 'u'));
+        expect(row('codex', 1)).toContain(t('machineStorage.localHistory.agentStays'));
+        expect(row('gemini', 2)).not.toContain(leaveSoon);
+        expect(screen.getTextContent(screen.findByTestId('machine-storage-sentence')!))
+            .toContain(t('machineStorage.localHistory.agentsKeepAnother', { amount: '6 GB' }));
+
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-kept-review')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-storage-kept-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { props: { rows: LocalHistorySessionRowV1[] } };
+        expect(shown.props.rows.map(entry => entry.remoteSessionId)).toEqual(['kept']);
+
+        await screen.pressByTestIdAsync('machine-storage-agent-sessions-codex-1');
+        const lists = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list).map(([rpc]) => rpc.payload);
+        await vi.waitFor(() => expect(lists()).toMatchObject([{ source: { agentId: 'codex', sourceKey: 'native' } }]));
+    });
+
+    it('filters by Kept, Linked and one Project where the computer lists its Projects, and pages with a range', async () => {
+        const source = { agentId: 'claude', sourceKey: 'native' };
+        const row = (id: string): LocalHistorySessionRowV1 => ({ source, remoteSessionId: id, title: id, project: '/work/one/app',
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null, leavesAtMs: null, kept: false, ref: null, item: null });
+        let unavailableSources: LocalHistorySessionsListResultV1['unavailableSources'];
+        const projectFacets = { paths: ['/work/one/app', '/work/two/app', '/work/site'], complete: false };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true,
+                retention: null, olderThanDays: null, count: 5, sizeBytes: GB }], keptDueAtMs: null } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method !== LOCAL_HISTORY_ACTION.list) return undefined;
+            const query = rpc.payload!;
+            if (query.linked) return { rows: [row('l1')], nextCursor: null, totalCount: 1, projectFacets, annotationsIncomplete: true };
+            if (query.projectPath) return { rows: [row('p1')], nextCursor: null, totalCount: 1, projectFacets: { paths: [query.projectPath], complete: true } };
+            if (query.kept) return { rows: [row('k1')], nextCursor: null, totalCount: 1, projectFacets, ...(unavailableSources && { unavailableSources }) };
+            if (query.cursor === '4') return { rows: [row('s5')], nextCursor: null, totalCount: 5, projectFacets };
+            if (query.cursor === '2') return { rows: [row('s3'), row('s4')], nextCursor: '4', totalCount: 5, projectFacets };
+            return { rows: [row('s1'), row('s2')], nextCursor: '2', totalCount: 5, projectFacets };
+        });
+        const lists = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list).map(([rpc]) => rpc.payload);
+        const shows = (id: string) => vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId(`local-history-session-${id}`)).not.toBeNull(); });
+        const range = (from: number, to: number) => t('machineStorage.localHistory.range', { from, to, total: 5 });
+        await shows('s1');
+        expect(screen.getTextContent()).toContain(range(1, 2));
+        expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.showMore', { count: 2 }));
+        await screen.pressByTestIdAsync('local-history-next');
+        await shows('s3');
+        expect(screen.getTextContent()).toContain(range(3, 4));
+        // One is left, whatever the page before it held.
+        expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.showMore', { count: 1 }));
+        await screen.pressByTestIdAsync('local-history-next');
+        await shows('s5');
+        expect(screen.getTextContent()).toContain(range(5, 5));
+        await screen.pressByTestIdAsync('local-history-previous');
+        await shows('s3');
+        expect(screen.getTextContent()).toContain(range(3, 4));
+
+        await screen.pressByTestIdAsync('local-history-filter:kept');
+        await shows('k1');
+        expect(lists().at(-1)).toMatchObject({ kept: true });
+        const filterText = (id: string) => screen.getTextContent(screen.findByTestId(`local-history-filter:${id}`)!);
+        expect(filterText('kept')).toContain('1');
+        expect(lists().at(-1)?.cursor).toBeUndefined();
+        await screen.pressByTestIdAsync('local-history-filter:linked');
+        await shows('l1');
+        expect(lists().at(-1)?.kept).toBeUndefined();
+        // Some links could not be checked: the list says it may be short.
+        expect(screen.findByTestId('local-history-links-partial')).not.toBeNull();
+        expect(filterText('linked')).not.toContain('1');
+        await act(async () => {
+            screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 390 } } });
+        });
+        await screen.pressByTestIdAsync('local-history-filter:all');
+        await shows('s1');
+        // A phone offers every filter, open or not.
+        expect(screen.findByTestId('local-history-filter:kept')).not.toBeNull();
+        expect(screen.findByTestId('local-history-filter:linked')).not.toBeNull();
+        await act(async () => {
+            screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 1000 } } });
+        });
+        // A store that could not be read leaves Kept without an exact number.
+        unavailableSources = [{ source, label: 'Claude Code', code: 'unavailable', retryable: true }];
+        await screen.pressByTestIdAsync('local-history-filter:kept');
+        await shows('k1');
+        expect(filterText('kept')).not.toContain('1');
+        await screen.pressByTestIdAsync('local-history-filter:all');
+        await shows('s1');
+
+        await screen.pressByTestIdAsync('local-history-project.trigger');
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('local-history-project:/work/two/app')).not.toBeNull(); });
+        await screen.pressByTestIdAsync('local-history-project:/work/two/app');
+        await shows('p1');
+        expect(lists().at(-1)).toMatchObject({ projectPath: '/work/two/app' });
+        // The chosen Project's own answer names it alone; the others stay to be chosen.
+        await screen.pressByTestIdAsync('local-history-project.trigger');
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('local-history-project:/work/site')).not.toBeNull(); });
+    });
+
+    it('offers a computer that lists no Projects only what it can filter by', async () => {
+        const source = { agentId: 'claude', sourceKey: 'native' };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [{ source, remoteSessionId: 's1', title: 's1', project: null,
+                updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null, leavesAtMs: null, kept: false, ref: null, item: null }],
+                nextCursor: null, totalCount: 1 };
+        });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('local-history-session-s1')).not.toBeNull(); });
+        expect(screen.findByTestId('local-history-filter:leavingSoon')).not.toBeNull();
+        expect(screen.findByTestId('local-history-filter:kept')).toBeNull();
+        expect(screen.findByTestId('local-history-filter:linked')).toBeNull();
+        expect(screen.findByTestId('local-history-project.trigger')).toBeNull();
+        expect(screen.findHostByTestId('local-history-project')).not.toBeNull();
+    });
+
     it('lists only Agents with sessions or a period to set, and tells two stores of one Agent apart', async () => {
         const store = (agentId: string, sourceKey: string, label: string, count: number): LocalHistoryStatusResultV1['sources'][number] => ({
             source: { agentId, sourceKey }, label, storage: 'files', canKeep: false, retention: null, olderThanDays: null, count, sizeBytes: null,
@@ -556,7 +691,7 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(30))));
         expect(modal.current!.spies.confirm).toHaveBeenCalledTimes(2);
         // The shorter period leaves two logs leaving soon; the page says so without being left and opened again.
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.leavingSoonCount', { count: 2 })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.leaveWithin', { count: 2, days: LOCAL_HISTORY_NOTICE_DAYS })));
     });
 
     it('says Claude retention changed, shows the new period and saves against it on the next choice', async () => {
@@ -1637,6 +1772,22 @@ describe('MachineStorageTab', () => {
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-worktrees-empty')).not.toBeNull()); });
         expect(screen.getTextContent()).not.toContain(t('machineStorage.worktrees.none'));
         expect(screen.findByTestId('machine-storage-worktrees-find')).toBeNull();
+    });
+    it('names a worktree by its branch, and says when it has none', async () => {
+        const tree = (id: string, extra: Partial<StorageItemV1>): StorageItemV1 => ({ ...item(id, id, GB, 'safe', 'merged_clean'),
+            kind: 'worktree', categoryId: 'worktrees', evidence: ['scm_registered_worktree'], path: `/Users/leeroy/dev/project/.dev/worktree/${id}`, ...extra });
+        const { screen } = await mount({ id: 'storage', page: 'worktrees' }, {}, ({ method }) => method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST
+            ? { revision: 1, items: [tree('named', { worktreeBranch: 'issues/282-pi-contract' }), tree('detached', { worktreeBranch: null }), tree('unknown', {})] } : undefined);
+        const text = (id: string) => screen.getTextContent(screen.findByTestId(`machine-storage-worktree-${id}`)!);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-worktree-named')).not.toBeNull(); });
+        const registered = t('machineStorage.evidence.scm_registered_worktree');
+        expect(text('named')).toContain('issues/282-pi-contract');
+        expect(text('named')).not.toContain(registered);
+        expect(text('detached')).toContain(t('files.detachedHead'));
+        expect(text('unknown')).toContain(registered);
+        await act(async () => { screen.changeTextByTestId('machine-storage-worktrees-find', '282-PI'); });
+        expect(screen.findByTestId('machine-storage-worktree-named')).not.toBeNull();
+        expect(screen.findByTestId('machine-storage-worktree-unknown')).toBeNull();
     });
     it('refreshes mounted worktree evidence search when the language changes', async () => {
         await preloadTranslationsForSettings('fr');

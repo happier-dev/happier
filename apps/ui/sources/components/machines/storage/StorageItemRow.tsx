@@ -6,6 +6,7 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { StorageSizeBar } from '@/components/storage/StorageSizeBar';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { Icon } from '@/components/ui/icons/Icon';
+import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { Item } from '@/components/ui/lists/Item';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
@@ -31,6 +32,8 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
     /** A quiet word on the title's line ("main checkout"). */
     qualifier?: string;
     evidence: string;
+    /** The mark of what the evidence names first (a worktree's branch). */
+    evidenceIcon?: IconName;
     notice?: string;
     /** Null when the owner did not measure it: the row draws no bar and no size, never a zero. */
     bytes: number | null;
@@ -49,6 +52,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
     trailing?: React.ReactNode;
     dim?: boolean;
 }>) {
+    const { theme } = useUnistyles();
     const sizeText = props.bytes === null ? '' : formatStorageSize(props.bytes, props.atLeast);
     const bar = props.bytes === null ? null : (
         <StorageSizeBar label={props.title} bytes={props.bytes} largest={props.largest} compact={props.compact}
@@ -67,7 +71,12 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
         subtitleLines: 2,
         accessibilityHint: props.notice,
         accessibilityLiveRegion: 'polite' as const,
-    } : { subtitle: props.evidence || undefined, subtitleLines: 1 };
+    } : { subtitle: props.evidenceIcon ? (
+        <View style={styles.evidence}>
+            <Icon name={props.evidenceIcon} size={12} color={theme.colors.text.tertiary} />
+            <Text style={styles.evidenceText} numberOfLines={1}>{props.evidence}</Text>
+        </View>
+    ) : props.evidence || undefined, subtitleLines: 1 };
     if (props.compact) {
         return (
             <Item testID={props.testID} title={props.title} titleQualifier={props.qualifier} {...description} mode="info"
@@ -146,6 +155,17 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         fontVariant: ['tabular-nums'],
         textAlign: 'right',
+    },
+    evidence: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+    },
+    evidenceText: {
+        ...Typography.default(),
+        ...happierPageTextMetrics('rowDescription'),
+        color: theme.colors.text.secondary,
+        flexShrink: 1,
     },
     dim: {
         opacity: 0.6,

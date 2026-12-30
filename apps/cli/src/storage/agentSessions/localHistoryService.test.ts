@@ -74,7 +74,7 @@ describe('Local History native keep', () => {
         const source: LocalHistorySource = {
             key: { agentId: 'fixture', sourceKey: 'native' }, label: 'Fixture', storage: 'files',
             async listMetadata() {
-                return [{ remoteSessionId: 'old', updatedAtMs: now - 29 * dayMs }, { remoteSessionId: 'older', updatedAtMs: now - 28 * dayMs },
+                return [{ remoteSessionId: 'old', updatedAtMs: now - 29 * dayMs }, { remoteSessionId: 'at-boundary', updatedAtMs: now - 23 * dayMs },
                     { remoteSessionId: 'recent', updatedAtMs: now - 2 * dayMs }];
             },
             async describe(candidates) {
@@ -84,13 +84,25 @@ describe('Local History native keep', () => {
                 return { currentDays: 30, never: false, defaultDays: 30, minDays: 1, neverDays: 36500, presets: [30], writable: true };
             } },
         };
+        const unknown: LocalHistorySource = { ...source, key: { ...source.key, sourceKey: 'unknown' }, retention: undefined };
+        const never: LocalHistorySource = { ...source, key: { ...source.key, sourceKey: 'never' },
+            retention: { async read() {
+                return { currentDays: null, never: true, defaultDays: 30, minDays: 1, neverDays: 36500, presets: [30], writable: true };
+            } },
+        };
         const service = createLocalHistoryService({
-            machineId: 'machine', activeServerDir: directory, now: () => now, discover: async () => [source], publishKeptDueAtMs() {},
+            machineId: 'machine', activeServerDir: directory, now: () => now,
+            discover: async () => [source, unknown, never], publishKeptDueAtMs() {},
         });
         try {
             const listed = await service.list({ leavingSoon: true });
             expect(listed).toMatchObject({ totalCount: 2, rows: [{ kept: false }, { kept: false }] });
-            await expect(service.status({ includeTotals: true })).resolves.toMatchObject({ leavingSoonCount: listed.totalCount });
+            const status = await service.status({ includeTotals: true });
+            expect(status).toMatchObject({ leavingSoonCount: listed.totalCount,
+                sources: [{ source: source.key, leavingSoonCount: 2 }, { source: unknown.key }, { source: never.key, leavingSoonCount: 0 }],
+            });
+            expect(status.sources[1]).not.toHaveProperty('leavingSoonCount');
+            expect((await service.status({})).sources.every(row => !Object.hasOwn(row, 'leavingSoonCount'))).toBe(true);
         } finally {
             service.dispose();
             await rm(directory, { force: true, recursive: true });

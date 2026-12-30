@@ -2117,7 +2117,9 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         await git(repo, 'remote', 'add', 'origin', remote);
         await git(repo, 'push', '-u', 'origin', 'main');
         await git(repo, 'remote', 'set-head', 'origin', 'main');
-        for (const [name, checkout] of Object.entries(paths)) await git(repo, 'worktree', 'add', '-b', name, checkout);
+        for (const [name, checkout] of Object.entries(paths)) {
+            await git(repo, 'worktree', 'add', '-b', name === 'running' ? 'feature/running' : name, checkout);
+        }
         await writeFile(join(paths.dirty, 'tracked.txt'), 'Unsaved changes\n');
         await git(paths.ahead, 'commit', '--allow-empty', '-m', 'Unpublished commit');
 
@@ -2150,6 +2152,9 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect.soft(worktrees.items.map(item => item.path)).not.toContain(join(repo, '.git'));
             const category = await service.categoryList('worktrees', { actor });
             expect.soft(category.items.map(item => item.path)).not.toContain(join(repo, '.git'));
+            for (const list of [worktrees.items, category.items]) {
+                expect.soft(list.find(item => item.path === paths.running)?.worktreeBranch).toBe('feature/running');
+            }
             const verdicts = Object.fromEntries(worktrees.items
                 .filter(item => checkoutPaths.includes(item.path))
                 .map(item => [item.path, [item.verdict, item.reason.code]]));
@@ -2163,6 +2168,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const suggestions = await service.suggestionsList({ machineId: 'machine', quickestForVolume: 'fixture' }, { actor });
             expect(suggestions.items.map(item => item.path)).toEqual([paths.clean]);
             expect(suggestions.items[0]?.size.freesBytes).toBeGreaterThan(0);
+            expect.soft(suggestions.items[0]?.worktreeBranch).toBe('clean');
             const collected = await service.pileSet({ machineId: 'machine', add: suggestions.items }, { actor });
             const review = await service.itemsCheck(collected.items, { actor });
             expect(review.items.map(item => [item.ref.path, item.verdict])).toEqual([[paths.clean, 'safe']]);

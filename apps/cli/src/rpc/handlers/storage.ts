@@ -121,10 +121,12 @@ function projectSummary(summary: HappierStorageSummaryV1, canManage: boolean): H
         wholeDisk: { enabled: false, scans: [] } };
 }
 
-function projectLocalHistoryRows<T extends Readonly<{ rows: LocalHistorySessionRowV1[] }>>(
-    result: T, actor: StorageOperationActor,
-): T {
-    if (actor.accountId === actor.custodianAccountId) return result;
+async function projectLocalHistoryRows<T extends Readonly<{ rows: LocalHistorySessionRowV1[] }>>(
+    read: () => Promise<T>, isCustodian: boolean, linkedOnly?: boolean,
+): Promise<T> {
+    if (linkedOnly && !isCustodian) throw new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
+    const result = await read();
+    if (isCustodian) return result;
     // Link lookup uses the daemon's custodian Account credentials. Manage
     // admits the native Machine records, but does not grant that Account's Sessions.
     return { ...result, rows: result.rows.map(({ externalSource: _externalSource, ...row }) => ({ ...row, linkedSessionId: null })) };
@@ -286,7 +288,9 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     });
     function registerOperation<I extends Readonly<{ serverId?: string; machineId: string; skipCleanup?: boolean; storageOpen?: true }>, O>(
         method: string, requestSchema: Readonly<{ parse(raw: unknown): I }>,
-        invoke: (service: StorageService, request: I, options: Readonly<{ actor: StorageOperationActor; signal?: AbortSignal }>) => Promise<O>,
+        invoke: (service: StorageService, request: I, options: Readonly<{
+            actor: StorageOperationActor; isCustodian: boolean; signal?: AbortSignal;
+        }>) => Promise<O>,
         manageOnly = false, effect = false, removalActionId?: ActionId,
     ) {
         register(method, async (raw, context) => {
@@ -309,7 +313,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
                         serverId: access.target.serverId });
                     const outcome = await runHostActionOperation(options.observeActionExecution, {
                         actionId: removalActionId, input: request, context: actionContext,
-                        execute: async current => ({ ok: true, result: await invoke(service, request, { actor: { ...actor,
+                        execute: async current => ({ ok: true, result: await invoke(service, request, { isCustodian: access.isCustodian, actor: { ...actor,
                             removalContext: { ingress: context, context: current, operation: requireProjectCheckoutRemovalOperation(current),
                                 skipCleanup: request.skipCleanup === true },
                         } }) }),
@@ -318,7 +322,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
                     return outcome.result;
                 }
                 if (request.storageOpen) await service.waitForActiveMeasurement(context?.signal);
-                return invoke(service, request, { actor, ...(effect ? {} : { signal: context?.signal }) });
+                return invoke(service, request, { actor, isCustodian: access.isCustodian, ...(effect ? {} : { signal: context?.signal }) });
             }, effect ? access.assertTarget : access.assertCurrent);
             return result;
         });
@@ -335,11 +339,11 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     registerOperation(LOCAL_HISTORY_ACTION.setCleanup, LocalHistoryCleanupSetInputV1Schema,
         (service, request, operation) => service.localHistoryCleanupSet(request, operation), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.due, LocalHistoryDueListInputV1Schema,
-        async (service, request, { actor, signal }) =>
-            projectLocalHistoryRows(await (await requireLocalHistory(service)).due(request, signal), actor), true);
+        (service, request, { isCustodian, signal }) =>
+            projectLocalHistoryRows(async () => (await requireLocalHistory(service)).due(request, signal), isCustodian), true);
     registerOperation(LOCAL_HISTORY_ACTION.list, LocalHistorySessionsListInputV1Schema,
-        async (service, request, { actor, signal }) =>
-            projectLocalHistoryRows(await (await requireLocalHistory(service)).list(request, signal), actor), true);
+        (service, request, { isCustodian, signal }) =>
+            projectLocalHistoryRows(async () => (await requireLocalHistory(service)).list(request, signal), isCustodian, request.linked), true);
     registerOperation(LOCAL_HISTORY_ACTION.keep, LocalHistoryItemsInputV1Schema,
         async (service, request, { signal }) => (await requireLocalHistory(service)).keep(request, signal), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.letGo, LocalHistoryItemsInputV1Schema,

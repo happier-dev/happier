@@ -68,7 +68,8 @@ export type StorageCategoryDiscoverySnapshot = Readonly<{
     incomplete?: readonly StorageReadIssueV1[];
 }>;
 export type StorageWorktree = Readonly<{ path: string; repositoryRoot: string; title?: string;
-    isMain?: boolean; facts?: ScmWorktreeEnrichmentEntry; pullRequestState?: 'open' | 'closed' | 'merged' | null;
+    isMain?: boolean; worktreeBranch?: StorageItemV1['worktreeBranch'];
+    facts?: ScmWorktreeEnrichmentEntry; pullRequestState?: 'open' | 'closed' | 'merged' | null;
     retentionSupported?: boolean; fingerprint?: string; retentionKind?: 'main' | 'common' | 'orphan' }>;
 export type StorageCategoryCatalogDeps = Readonly<{
     happyHomeDir: string;

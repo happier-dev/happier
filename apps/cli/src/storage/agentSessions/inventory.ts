@@ -111,7 +111,8 @@ export function readLeavesSoon(
 ) {
     const kept = currentKeep(entry.candidate, record);
     const dueAt = readLeavesAt?.(entry.candidate.updatedAtMs, kept) ?? null;
-    return { activity: kept?.activityMs ?? entry.candidate.updatedAtMs, dueAt, soon: dueAt !== null && dueAt <= beforeMs };
+    return { activity: kept?.activityMs ?? entry.candidate.updatedAtMs, kept: kept !== undefined, dueAt,
+        soon: dueAt !== null && dueAt <= beforeMs };
 }
 
 export function candidateLocator(candidate: IndexedExternalSessionCandidate): CandidateLocator {
@@ -249,6 +250,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
             /** hydrate: a page's rows, releasing stale Keeps. annotate: only the links and titles a move to Trash needs. */
             hydrate: boolean; annotate?: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
             dates?: ReadonlyMap<LocalHistorySource, ReadLeavesAt>;
+            annotations?: ReadonlyMap<string, Annotation>;
             onSourceFailure?: (outcome: SourceFailure) => void;
             useCensusDetails?: true;
         }>,
@@ -256,9 +258,9 @@ export function createAgentSessionsInventory(deps: Readonly<{
         if (!selected.length) return [];
         const records = keptIndex(options.records ?? await deps.readKept());
         const groups = bySource(selected);
-        const annotations = options.hydrate || options.annotate
+        const annotations = options.annotations ?? (options.hydrate || options.annotate
             ? await timeWebLatencyPhase('storage.history.page-links', () => annotateInventoryRows(groups, options.signal))
-            : new Map<string, Annotation>();
+            : new Map<string, Annotation>());
         const items = new Map<string, AgentSessionInventoryItem>();
         const stale: KeptSession[] = [];
         for (const [source, sourceRows] of groups) {
@@ -327,7 +329,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
             const hydrated = await source.hydrate(unread, signal);
             signal?.throwIfAborted();
             for (const [index, candidate] of unread.entries()) {
-                const { title, cwd, updatedAtMs } = hydrated[index] ?? candidate;
+                const { title = candidate.title, cwd = candidate.cwd, updatedAtMs } = hydrated[index] ?? candidate;
                 censusDetails.set(candidate, { title, cwd, updatedAtMs });
             }
         }
@@ -434,17 +436,35 @@ export function createAgentSessionsInventory(deps: Readonly<{
             return outcome.value;
         })));
         const now = (deps.now ?? Date.now)();
-        const matches = ({ candidate }: InventoryEntry) => {
-            const { title = candidate.title, cwd = candidate.cwd } = censusDetails.get(candidate) ?? {};
-            return (!project || cwd?.toLowerCase().includes(project) === true)
+        const details = ({ candidate }: InventoryEntry) => censusDetails.get(candidate) ?? candidate;
+        const matches = (entry: InventoryEntry) => {
+            const { candidate } = entry;
+            const { title, cwd } = details(entry);
+            return (!input.projectPath || cwd === input.projectPath)
+                && (!project || cwd?.toLowerCase().includes(project) === true)
                 && (!search || [candidate.remoteSessionId, cwd, title, candidate.logFacts?.primaryPath]
                     .some(value => value?.toLowerCase().includes(search)));
         };
-        const inventoried = prepared.flat().flatMap(entry => {
-            const { soon, ...facts } = readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
+        let inventoried = prepared.flat().flatMap(entry => {
+            const cwd = details(entry).cwd;
+            if (input.projectPath && cwd && cwd !== input.projectPath) return [];
+            const { soon, kept, ...facts } = readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
                 dates.get(entry.source), now + (deps.noticeMs ?? 0));
-            return input.leavingSoon && !soon ? [] : [{ entry, ...facts }];
+            return (input.leavingSoon && !soon) || (input.kept && !kept) ? [] : [{ entry, ...facts }];
         });
+        let annotations: ReadonlyMap<string, Annotation> | undefined;
+        let annotationsIncomplete = false;
+        if (input.linked) {
+            const linked = await timeWebLatencyPhase('storage.history.filter-links', () =>
+                annotateInventoryRows(bySource(inventoried.map(row => row.entry)), signal));
+            annotations = linked;
+            inventoried = inventoried.filter(({ entry }) => {
+                const facts = linked.get(localHistoryEntryKey(entry));
+                if (facts?.linkedSessionId != null) return true;
+                if (!facts || facts.annotation === 'unknown') annotationsIncomplete = true;
+                return false;
+            });
+        }
         if (search || project) {
             await timeWebLatencyPhase('storage.history.search-titles', () =>
                 readSearchDetails(inventoried.flatMap(({ entry }) => matches(entry) ? [] : [entry]), noteFailure, signal));
@@ -466,10 +486,21 @@ export function createAgentSessionsInventory(deps: Readonly<{
         }
         const end = offset + Math.min(input.pageSize ?? pageLimit, pageLimit);
         const page = await enrich(rows.slice(offset, end).map(row => row.entry), {
-            hydrate: true, records: kept, signal, dates, onSourceFailure: noteFailure, useCensusDetails: true,
+            hydrate: true, records: kept, signal, dates, annotations, onSourceFailure: noteFailure, useCensusDetails: true,
         });
+        // Use the census and details already read for search or the selected page.
+        const paths = new Set<string>();
+        let complete = failures.size === 0 && !annotationsIncomplete
+            && (!(project || input.projectPath) || inventoried.every(({ entry }) => Boolean(details(entry).cwd)));
+        for (const { entry } of rows) {
+            const cwd = details(entry).cwd;
+            if (cwd) paths.add(cwd);
+            else complete = false;
+        }
         return {
             rows: page, nextCursor: end < rows.length ? String(end) : null, totalCount: rows.length,
+            projectFacets: { paths: [...paths].sort(), complete },
+            ...(annotationsIncomplete && { annotationsIncomplete: true }),
             ...(failures.size > 0 && { unavailableSources: census.flatMap(({ source }) => {
                 const row = failures.get(source);
                 return row ? [row] : [];

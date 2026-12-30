@@ -202,10 +202,15 @@ export async function readStorageWorktrees(input: Readonly<{
             const gitMissingWorktreePaths = new Set(enriched.gitMissingWorktreePaths);
             let main: StorageWorktree | undefined;
             await runBounded(registered, STORAGE_WORKTREE_SCAN_CONCURRENCY, async worktree => {
-                const fingerprint = gitMissingWorktreePaths.has(worktree.path) ? undefined : await readFingerprint(worktree.path);
+                const missing = gitMissingWorktreePaths.has(worktree.path);
+                const fingerprint = missing ? undefined : await readFingerprint(worktree.path);
                 const facts = factsByPath.get(worktree.path);
                 const hidden = fingerprint?.kind === 'available' ? fingerprint.statusHiddenPaths?.length ?? 0 : 0;
+                // Git inventory also gives bare repositories a null branch. A successful checkout
+                // status distinguishes detached checkouts using a read Storage already has.
+                const branchKnown = !missing && (worktree.branch !== null || listedStatuses.has(worktree.path));
                 const entry: StorageWorktree = { path: worktree.path, repositoryRoot, isMain: worktree.isMain,
+                    ...(branchKnown ? { worktreeBranch: worktree.branch } : {}),
                     facts: facts && hidden ? { ...facts, changeCount: (facts.changeCount ?? 0) + hidden } : facts, pullRequestState: pullRequestStates.get(worktree.path),
                     retentionSupported: snapshot.capabilities.worktreeRetention === true,
                     ...(fingerprint?.kind === 'available' ? { fingerprint: fingerprint.fingerprint } : {}),

@@ -41,6 +41,11 @@ type Sort = 'size' | 'used' | 'name';
 /** Rows shown per Project before "Show all"; the rest stay one press away. */
 const GROUP_PREVIEW_ROWS = 12;
 
+/** What a worktree is known by: its branch, which says more than that Git knows the folder; without that fact, its evidence. */
+function worktreeEvidence(row: StorageItemV1): readonly string[] {
+  return row.worktreeBranch === undefined ? row.evidence.map(storageEvidenceLabel) : [row.worktreeBranch ?? t('files.detachedHead')];
+}
+
 /** A worktree's Project: the repository its `.dev/worktree` folder sits in (the main checkout is itself). */
 export function repositoryOf(path: string): string {
   const match = /^(.*?)[\\/]\.dev[\\/]worktree[\\/]/u.exec(path);
@@ -97,7 +102,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
         (filter === 'all' || (filter === 'canDelete' ? canDelete(item) : keep(item))) &&
         (!needle ||
           item.title.toLowerCase().includes(needle) ||
-          item.evidence.some((line) => storageEvidenceLabel(line).toLowerCase().includes(needle))),
+          worktreeEvidence(item).some((line) => line.toLowerCase().includes(needle))),
     );
     const order = (a: StorageItemV1, b: StorageItemV1) =>
       sort === 'name'
@@ -347,7 +352,7 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
   const chip = describeStorageVerdict(row);
   const used = row.lastUsedAt ?? row.lastChangedAt;
   const evidence = [
-    ...row.evidence.map(storageEvidenceLabel),
+    ...worktreeEvidence(row),
     ...(used === undefined ? [] : [t('machineStorage.page.used', { when: formatRelativeTime(used) })]),
   ].join(' · ');
   const needsCheck = row.verdict === 'check';
@@ -358,6 +363,7 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
       title={row.title}
       qualifier={row.reason.code === 'main_checkout' ? t('machineStorage.reasons.main_checkout') : undefined}
       evidence={evidence}
+      evidenceIcon={row.worktreeBranch === undefined ? undefined : 'git-branch'}
       notice={needsCheck ? failureText || reason || chip.detail : undefined}
       bytes={row.size.allocatedBytes}
       atLeast={row.size.atLeast}

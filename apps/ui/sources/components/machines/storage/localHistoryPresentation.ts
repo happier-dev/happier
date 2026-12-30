@@ -1,16 +1,33 @@
-import type { LocalHistorySessionRowV1, LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import { LocalHistorySourceV1Schema, type LocalHistorySessionRowV1, type LocalHistorySourceV1, type LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageFailure } from '@/sync/domains/machines/storage/machineRpc';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { t } from '@/text';
 import { formatStorageDay } from './storageCategoryText';
-import { describeStorageFailure } from './storageViewModel';
+import { describeStorageFailure, formatStorageSize } from './storageViewModel';
 
 export type LocalHistorySourceStatus = LocalHistoryStatusResultV1['sources'][number];
 
 export function localHistorySourceKey(source: LocalHistorySourceStatus['source']): string {
     return JSON.stringify([source.agentId, source.sourceKey]);
+}
+
+/** The source a link names, or null when it names none. */
+export function readLocalHistorySourceKey(key: string | undefined): LocalHistorySourceV1 | null {
+    try {
+        const [agentId, sourceKey] = JSON.parse(key ?? 'null') as [unknown, unknown];
+        const parsed = LocalHistorySourceV1Schema.safeParse({ agentId, sourceKey });
+        return parsed.success ? parsed.data : null;
+    } catch {
+        return null;
+    }
+}
+
+/** What the Agents keep here together, or null while nothing is sized; "≥" where a store gives no size. */
+export function formatAgentSessionsTotal(sources: readonly LocalHistorySourceStatus[] | undefined): string | null {
+    const total = sources?.reduce((sum, row) => sum + (row.sizeBytes ?? 0), 0) ?? 0;
+    return total > 0 ? formatStorageSize(total, sources!.some(row => row.sizeBytes === null)) : null;
 }
 
 /** The sources worth a row: those with sessions or a period to set. Two stores of one Agent carry their own names. */
