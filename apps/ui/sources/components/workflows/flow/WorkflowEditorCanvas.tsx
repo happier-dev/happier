@@ -62,7 +62,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
-import { parseThemeColor } from '@/theme/parseThemeColor';
+import { fadeThemeColor, parseThemeColor } from '@/theme/parseThemeColor';
 
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
@@ -1066,7 +1066,7 @@ const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
   });
   const over = useEntityDropTargetState(carry.runtime, targetId)?.admission?.status === 'allowed';
   return (
-    <View ref={hostRef as React.Ref<View>}>
+    <View ref={hostRef as React.Ref<View>} style={over && props.empty ? styles.dropFillsPlace : null}>
       {props.carrying
         ? <WorkflowCanvasDropPlace testID={props.testID} over={over} empty={props.empty} />
         : props.children}
@@ -1085,11 +1085,12 @@ const WorkflowCanvasDropPlace = React.memo(function WorkflowCanvasDropPlace(
   const words = props.over ? t('workflows.canvas.dropHere') : props.empty ? t('workflows.page.blocks.paletteTitle') : null;
   return (
     <View testID={props.testID} style={[props.empty ? workflowEditorStyles.placeAdd : workflowEditorStyles.connectionAdd,
-      words === null ? null : styles.dropWords, props.over ? styles.dropOver : styles.dropResting]}>
+      words === null || props.empty ? null : styles.dropWords, props.over ? styles.dropOver : props.empty ? null : styles.dropResting,
+      props.over && props.empty ? styles.dropOverPlace : null]}>
       <Icon name="plus" size={props.empty ? ICON_SIZE.xs : ICON_SIZE.xxs}
         color={props.over ? theme.colors.text.primary : theme.colors.text.secondary} />
       {words === null ? null : (
-        <Text numberOfLines={1} style={[workflowEditorStyles.placeAddLabel, props.over ? styles.dropOverLabel : null]}>{words}</Text>
+        <Text numberOfLines={1} style={[props.empty ? workflowEditorStyles.emptyPlaceLabel : workflowEditorStyles.placeAddLabel, props.over ? styles.dropOverLabel : null]}>{words}</Text>
       )}
     </View>
   );
@@ -1292,7 +1293,7 @@ const styles = StyleSheet.create((theme) => ({
   // How an error branch ends (lab `.wc-grp.err .then`).
   thenPill: { minHeight: 22, borderWidth: 1, borderColor: theme.colors.border.divider, backgroundColor: theme.colors.surface.base },
   thenPillStop: {
-    borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.25).rgb().string() ?? theme.colors.state.danger.border,
+    borderColor: fadeThemeColor(theme.colors.state.danger.foreground, 0.25),
   },
   // The zoom controls' own row. Fit measures only the scroll area above it.
   scrollToolbar: {
@@ -1345,8 +1346,16 @@ const styles = StyleSheet.create((theme) => ({
   dropWords: { flexDirection: 'row', gap: theme.space.s6, minWidth: 132, width: 'auto', paddingHorizontal: theme.space.s12 },
   dropOver: {
     borderWidth: 1.5,
-    borderColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.62).rgb().string() ?? theme.colors.border.strong,
-    backgroundColor: theme.colors.surface.base,
+    borderColor: fadeThemeColor(theme.colors.text.primary, 0.62),
+    backgroundColor: theme.colors.surface.pressed,
+  },
+  // An empty list's whole place takes the step: solid, over the dashed edge the map draws (lab `.wc-slot.hot`).
+  dropFillsPlace: { position: 'absolute', top: -1, right: -1, bottom: -1, left: -1 },
+  dropOverPlace: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: fadeThemeColor(theme.colors.text.primary, 0.06),
   },
   dropOverLabel: { color: theme.colors.text.primary },
   startsHead: {

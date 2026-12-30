@@ -27315,6 +27315,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         confirmingWaitDetails: "Vérification que cette étape attend toujours votre réponse…",
         evidenceStale: 'Affichage des derniers détails connus. Happier n’a pas pu confirmer qu’ils sont à jour.',
         pauseAtBoundary: 'Mettre en pause après cette étape',
+        failedThenContinued: ({ count }) => count === 1 ? '1 échec · sa branche d’erreur s’est exécutée, puis la suite' : `${count} échecs · leurs branches d’erreur se sont exécutées, puis la suite`,
         pausePending: 'L’exécution se met en pause une fois le travail en cours terminé, y compris les réponses aux messages déjà envoyés à une session.',
         paused: 'Aucun nouveau travail ne démarre avant la reprise.',
         resume: 'Reprendre',

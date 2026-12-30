@@ -138,7 +138,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                 >
                     <Icon name="plus" size={place ? ICON_SIZE.xs : ICON_SIZE.xxs}
                         color={!place && props.onFailurePath ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />
-                    {place ? <Text style={workflowEditorStyles.placeAddLabel}>{t('workflows.page.blocks.paletteTitle')}</Text> : null}
+                    {place ? <Text style={workflowEditorStyles.emptyPlaceLabel}>{t('workflows.page.blocks.paletteTitle')}</Text> : null}
                 </HappierPressable>
                 {open ? (
                     <WorkflowAddBlockMenuPopover

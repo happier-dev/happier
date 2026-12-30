@@ -48,6 +48,7 @@ const { useWorkflowCanvasRunStates } =
   await import('./useWorkflowCanvasRunStates');
 const { listWorkflowFlowNotTakenNodeIds, projectWorkflowFlow } = await import('./workflowFlowProjection');
 const { useWorkflowEditorRun } = await import('../editor/useWorkflowEditorRun');
+const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
 const { useWorkflowRunStepOutput } =
   await import('../editor/useWorkflowTestRunPresentation');
 const { useWorkflowRunInvocationHistory } =
@@ -256,11 +257,11 @@ describe('canvas run status', () => {
     });
 
     const hook = await renderHook(() => {
-      const { detail, history, lifetime } = useWorkflowEditorRun(run.id, undefined, { canvasShown: true });
+      const { detail, history, lifetime, run: shownRun } = useWorkflowEditorRun(run.id, undefined, { canvasShown: true });
       const states = useWorkflowCanvasRunStates({
         runId: run.id, definition: detail?.definition ?? null, scope: lifetime?.scope,
       });
-      return { detail, history, states };
+      return { detail, history, states, shownRun };
     });
     const projection = projectWorkflowFlow(nestedDefinition);
     try {
@@ -281,6 +282,11 @@ describe('canvas run status', () => {
         expect(notTaken.has('inner-taken')).toBe(false);
         expect(notTaken.has('loop-taken')).toBe(false);
       });
+      // A live update writes the Run's lean row; the opened detail stays as it was read.
+      await act(async () => storage.getState().upsertWorkflowRuns([
+        workflowRunRowFromSummary({ ...run, state: 'failed', revision: run.revision + 1 }),
+      ], { serverId, accountId: 'canvas-owner' }));
+      expect(hook.getCurrent()!.shownRun).toMatchObject({ state: 'failed', revision: run.revision + 1 });
     } finally {
       await hook.unmount();
     }

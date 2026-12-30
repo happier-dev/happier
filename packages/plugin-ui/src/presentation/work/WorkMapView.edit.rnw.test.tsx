@@ -163,6 +163,34 @@ describe('Work map edit mode', () => {
     }
   });
 
+  it('heads a frame that branches wide at its steps, not at its far edge', () => {
+    const child = (nodeId: string, parentNodeId: string | null) => ({ nodeId, label: nodeId, parentNodeId });
+    const mounted = mountThroughReactNativeWeb(inSurface(
+      <HappierWorkMapView
+        map={buildHappierWorkMap({ relationships: 'authored', nodes: [
+          child('loop', null), child('ask', 'loop'), child('if', 'loop'),
+          child('then', 'if'), child('one', 'then'), child('otherwise', 'if'), child('two', 'otherwise'),
+        ] })}
+        mode="edit" rootLayout="sequence" selectedNodeId={null} testIDPrefix="map"
+        accessibilityLabelForNode={(node) => node.label}
+        presentNode={(node) => node.nodeId === 'loop' ? { appearance: 'frame', slots: true }
+          : node.nodeId === 'if' ? { childLayout: 'lanes' }
+            : node.nodeId === 'then' || node.nodeId === 'otherwise' ? { appearance: 'lane', slots: true } : {}}
+        renderSlot={(slot) => <View testID={`slot:${slot.parentNodeId ?? 'root'}:${slot.index}`} />}
+      />,
+    ));
+    try {
+      const at = (id: string) => mounted.container.querySelector<HTMLElement>(`[data-testid="map-${id}"]`)!;
+      const indent = (element: HTMLElement, until: HTMLElement): number =>
+        element === until ? 0 : (parseFloat(getComputedStyle(element).marginLeft) || 0) + indent(element.parentElement!, until);
+      const frame = at('item-loop');
+      expect(indent(at('node-ask'), frame)).toBeGreaterThan(0);
+      expect(indent(at('node-loop'), frame)).toBe(indent(at('node-ask'), frame));
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('draws no slot outside edit mode, and none the producer declines', () => {
     const view = mountThroughReactNativeWeb(
       inSurface(

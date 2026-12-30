@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { parseThemeColor, readThemeDocumentColor } from './parseThemeColor';
+import { fadeThemeColor, parseThemeColor, readThemeDocumentColor } from './parseThemeColor';
 import { resolveHeatmapColor } from '@/components/ui/charts/heatmapColorScale';
 import { resolveXtermFindColors } from '@/components/terminal/xterm/findColors';
 import { atmospherePageRgb } from '@/components/atmosphere/atmospherePage';
@@ -15,6 +15,12 @@ describe('theme colour parsing boundary', () => {
         expect(readThemeDocumentColor(document, 'var(--colors-surface-elevated)')).toBe('#221c1c');
         expect(parseThemeColor('#112233')?.hex().toLowerCase()).toBe('#112233');
         expect(parseThemeColor('var(--colors-surface-elevated)')?.hex().toLowerCase()).toBe('#221c1c');
+    });
+
+    it('fades a token without fixing it to the theme that was shown first', () => {
+        document.documentElement.style.setProperty('--colors-text-primary', '#121212');
+        expect(fadeThemeColor('var(--colors-text-primary)', 0.2)).toContain('var(--colors-text-primary)');
+        expect(parseThemeColor(fadeThemeColor('#ff0000', 0.2))?.alpha()).toBe(0.2);
     });
 
     it('does not invent a colour when a variable or literal cannot be parsed', () => {

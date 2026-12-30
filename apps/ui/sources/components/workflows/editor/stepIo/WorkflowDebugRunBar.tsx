@@ -65,7 +65,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // The sentence keeps a readable line; short of it the actions wrap under it.
   copy: { flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0 },
-  title: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary },
+  title: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
   detail: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
   links: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, paddingTop: theme.space.s4 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginLeft: 'auto' },

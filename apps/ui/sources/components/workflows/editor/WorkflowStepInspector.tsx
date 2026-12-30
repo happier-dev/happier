@@ -20,7 +20,7 @@ import { WorkflowNumberField } from './WorkflowNumberField';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { workflowEditorStyles } from './workflowEditorStyles';
 import { Typography } from '@/constants/Typography';
-import { parseThemeColor } from '@/theme/parseThemeColor';
+import { fadeThemeColor } from '@/theme/parseThemeColor';
 
 /**
  * A step's own options beside the workflow's: which Session fields form its engine, whether the step
@@ -87,10 +87,10 @@ const styles = StyleSheet.create((theme) => ({
         paddingEnd: theme.space.s10,
         borderRadius: theme.borderRadius.md,
         borderStyle: 'dashed',
-        borderColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.24).rgb().string() ?? theme.colors.border.strong,
+        borderColor: fadeThemeColor(theme.colors.text.primary, 0.24),
     },
     placeFailure: {
-        borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.32).rgb().string() ?? theme.colors.state.danger.border,
+        borderColor: fadeThemeColor(theme.colors.state.danger.foreground, 0.32),
     },
     placeLabel: { ...Typography.variant('meta', 'medium') },
 }));

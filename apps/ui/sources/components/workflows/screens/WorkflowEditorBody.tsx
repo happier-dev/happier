@@ -1748,7 +1748,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     );
     const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
     const [runBarHeight, setRunBarHeight] = React.useState(0);
-    const shownRun = explicitRunId !== null && explicitRunId === stepIoRunId ? inspectedRun.detail?.run : undefined;
+    const shownRun = explicitRunId !== null && explicitRunId === stepIoRunId ? inspectedRun.run : undefined;
     const unreachedLabel = shownRun === undefined || !isTerminalWorkflowRunState(shownRun.state) ? undefined
         : workflowUnreachedStepLabel(shownRun.state, { historyComplete: !inspectedRun.history.pending && inspectedRun.history.failure === null });
     // A test that still runs, or a debugged Run until Exit, is what the Canvas draws: no places to add between its steps.
@@ -1760,10 +1760,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const testRunBar = !testRunSelected || shownRun === undefined || inspectedLifetime === null ? null : (
         <WorkflowTestRunBar key={shownRun.id} testID={`${testIDPrefix}-test-run-bar`} run={shownRun}
             canEdit={inspectedRun.detail?.callerAccess.canEdit === true} accountLifetime={inspectedLifetime}
+            floats={desktopCanvasFullBleed} definition={inspectedRun.detail?.definition ?? null}
+            frozenChildren={inspectedRun.detail?.acceptedContext?.frozenChildren}
             onOpenRun={() => router.push(createWorkflowRunRoute(shownRun.id, inspectedLifetime.scope.serverId) as never)} />
     );
     // The shown Run's bar floats over the wide Canvas and names the Run, so the zoom need not (lab `run-running`, `run-debug`).
     const debugNoticeFloats = desktopCanvasFullBleed && props.debugRun != null && props.reviewNotice != null;
+    const pageNotice = props.debugRun == null || props.reviewNotice == null ? props.reviewNotice : <View style={styles.runBarOnPage}>{props.reviewNotice}</View>;
     const runBarFloats = desktopCanvasFullBleed && testRunBar !== null || debugNoticeFloats;
     const runDefinition = inspectedRun.detail?.definition ?? (testRunSelected ? props.testRunDefinition ?? null : null);
     const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRunSelected && !stepsHidden ? stepIoRunId : null,
@@ -2431,7 +2434,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     <View style={[styles.bodyColumn, maxWidthStyle]}>
                         {canvasAlone ? null : props.createOwnerField}
                         {runBarFloats || testRunBar === null ? null : <View style={styles.runBarOnPage}>{testRunBar}</View>}
-                        {debugNoticeFloats ? null : props.reviewNotice}
+                        {debugNoticeFloats ? null : pageNotice}
                         {toolBand ? null : pageTabsNode}
                         {stepsPresentation}
                     </View>
@@ -2460,7 +2463,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     <View style={[styles.bodyColumn, maxWidthStyle]}>
                         {props.createOwnerField}
                         {testRunBar === null ? null : <View style={styles.runBarOnPage}>{testRunBar}</View>}
-                        {props.reviewNotice}
+                        {pageNotice}
                         {toolBand ? null : pageTabsNode}
                         {suitePageContent ?? stepsPresentation}
                         {sentenceContent === null ? null : <View style={[styles.document, phoneNavigation ? null : styles.onTitleEdge]}>{sentenceContent}</View>}

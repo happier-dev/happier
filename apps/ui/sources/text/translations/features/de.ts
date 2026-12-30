@@ -26746,6 +26746,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         confirmingWaitDetails: "Es wird geprüft, ob dieser Schritt noch auf deine Antwort wartet…",
         evidenceStale: 'Zeigt die zuletzt bekannten Details. Happier konnte nicht bestätigen, dass sie aktuell sind.',
         pauseAtBoundary: 'Nach diesem Schritt pausieren',
+        failedThenContinued: ({ count }) => count === 1 ? '1 fehlgeschlagen · Fehlerzweig ausgeführt, dann fortgesetzt' : `${count} fehlgeschlagen · Fehlerzweige ausgeführt, dann fortgesetzt`,
         pausePending: 'Der Lauf pausiert, sobald die laufende Arbeit abgeschlossen ist, einschließlich der Antworten auf bereits an eine Sitzung gesendete Nachrichten.',
         paused: 'Neue Arbeit beginnt erst, wenn du fortsetzt.',
         resume: 'Fortsetzen',

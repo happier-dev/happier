@@ -5,7 +5,7 @@ import { resolveAgentInputPanelLayoutStyle } from '@/components/sessions/agentIn
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
-import { parseThemeColor } from '@/theme/parseThemeColor';
+import { fadeThemeColor } from '@/theme/parseThemeColor';
 import { HAPPIER_FILTER_CHIP_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -636,13 +636,13 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         borderWidth: 1,
         // Stands on the line it belongs to, so its edge is as strong as the line (lab `.wc-plus`).
-        borderColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.2).rgb().string() ?? theme.colors.border.strong,
+        borderColor: fadeThemeColor(theme.colors.text.primary, 0.2),
         backgroundColor: theme.colors.surface.base,
         ...shadowLevelStyle(theme.colors.shadowLevels[1]),
     },
     /** The same inside a failure path: its rose, as its lines (lab `.wc-plus.err`). */
     connectionAddFailure: {
-        borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.35).rgb().string() ?? theme.colors.state.danger.border,
+        borderColor: fadeThemeColor(theme.colors.state.danger.foreground, 0.35),
     },
     /** A connection that takes the block being moved: the same disc, in the ink of a choice. */
     connectionTarget: {
@@ -659,6 +659,8 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     },
     /** The retry count on a step: outlined, so it reads as a setting and never as a state (lab `.wc-rt`). */
     retryPill: { borderWidth: 1, borderColor: theme.colors.border.divider, backgroundColor: 'transparent' },
+    /** An empty list's own words, at a step's size (lab `.wc-slot`). */
+    emptyPlaceLabel: { ...Typography.variant('body', 'medium'), color: theme.colors.text.secondary },
     placeAddLabel: {
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,

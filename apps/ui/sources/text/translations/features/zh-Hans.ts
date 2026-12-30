@@ -27114,6 +27114,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         confirmingWaitDetails: "正在确认此步骤是否仍在等待你的回答…",
         evidenceStale: '显示的是最后一次已知的详情。Happier 无法确认它们是否是最新的。',
         pauseAtBoundary: '在此步骤后暂停',
+        failedThenContinued: ({ count }) => `${count} 个失败 · 已运行错误分支，然后继续`,
         pausePending: '当前工作完成后，运行将暂停，其中包括等待会话回复已发送的消息。',
         paused: '在你继续之前不会开始新的工作。',
         resume: '继续',

@@ -2,11 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { useWorkflowCanvasRunStates } from '@/components/workflows/flow/useWorkflowCanvasRunStates';
 import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { canResumeWorkflowRunBoundary, describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
@@ -27,10 +29,14 @@ export function WorkflowTestRunBar(props: Readonly<{
   run: WorkflowRunSummaryV1;
   canEdit: boolean;
   accountLifetime: ServerAccountScopeLifetime;
+  /** Over the wide Canvas it is a pill with its facts apart; on the page it is a card of quiet lines. */
+  floats: boolean;
+  definition: WorkflowDefinitionV1 | null;
+  frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>> | undefined;
   onOpenRun: () => void;
   testID: string;
 }>): React.ReactElement {
-  const { run, canEdit, testID } = props;
+  const { run, canEdit, floats, testID } = props;
   const { theme } = useUnistyles();
   const { submitControl, pendingControl, controlError, cancelRequestReceipt } = useWorkflowRunControlSubmit({
     runId: run.id, revision: run.revision, accountLifetime: props.accountLifetime, canEdit,
@@ -48,20 +54,26 @@ export function WorkflowTestRunBar(props: Readonly<{
   const pending = pendingControl !== null;
   const tinted = state.variant === 'neutral' ? theme.colors.text.primary : theme.colors.state[state.variant].textForeground;
   return (
-    <WorkflowFloatingBar radius={theme.borderRadius.lg}>
-      <View testID={testID} style={styles.row}>
+    <WorkflowFloatingBar radius={floats ? BAR_HEIGHT / 2 : theme.borderRadius.lg}>
+      <View testID={testID} style={[styles.row, floats ? null : styles.rowOnPage]}>
         <WorkflowRunStateMark presentation={state} size={16} />
-        <View style={styles.copy}>
+        <View style={[styles.copy, floats ? null : styles.copyOnPage]}>
           <View accessibilityLiveRegion="polite">
-            <Text testID={`${testID}-state`} style={[styles.title, { color: tinted }]}>{state.label}</Text>
+            <Text testID={`${testID}-state`} style={[styles.title, floats ? null : styles.titleOnPage, { color: tinted }]}>{state.label}</Text>
           </View>
-          {facts.map((fact) => <Text key={fact} style={styles.fact}>{fact}</Text>)}
+          {facts.map((fact, index) => (
+            <React.Fragment key={fact}>
+              {floats && index > 0 ? <View style={styles.divider} /> : null}
+              <Text style={[styles.fact, floats ? null : styles.onPage]}>{fact}</Text>
+            </React.Fragment>
+          ))}
+          {state.terminal ? null : <HandledFailures {...props} />}
           {controlError === null ? null : <Text accessibilityRole="alert" style={styles.problem}>{controlError.title}</Text>}
         </View>
         <View style={styles.actions}>
           {/* Its answer is given on the Run page. */}
           {state.attentionLabel === null ? null : (
-            <TextLinkButton testID={`${testID}-needs-you`} label={t('workflows.run.needsYou')} size="meta" onPress={props.onOpenRun} />
+            <TextLinkButton testID={`${testID}-needs-you`} label={run.heldCount ? `${t('workflows.run.needsYou')} · ${run.heldCount}` : t('workflows.run.needsYou')} size="meta" onPress={props.onOpenRun} />
           )}
           {!state.terminal ? null : (
             <RoundButton testID={`${testID}-open`} size="small" display="inverted" title={t('workflows.events.openRun')} onPress={props.onOpenRun} />
@@ -85,6 +97,23 @@ export function WorkflowTestRunBar(props: Readonly<{
   );
 }
 
+/** The steps that failed while the Run went on through their error branch. */
+function HandledFailures(props: React.ComponentProps<typeof WorkflowTestRunBar>): React.ReactElement | null {
+  const { definition, frozenChildren, run, floats } = props;
+  const states = useWorkflowCanvasRunStates({ runId: run.id, definition, frozenChildren, scope: props.accountLifetime.scope });
+  const handled = React.useMemo(() => definition === null ? [] : walkWorkflowBlocks(definition.blocks)
+    .filter((block) => 'onFailure' in block && block.onFailure?.then === 'continue' && (block.onFailure.steps?.length ?? 0) > 0), [definition]);
+  const count = handled.filter((block) => states?.get(block.id)?.at(-1)?.lifecycle === 'failed').length;
+  return count === 0 ? null : (
+    <>
+      {floats ? <View style={styles.divider} /> : null}
+      <Text testID={`${props.testID}-failed`} style={[styles.problem, floats ? null : styles.onPage]}>{t('workflows.run.failedThenContinued', { count })}</Text>
+    </>
+  );
+}
+
+const BAR_HEIGHT = 40;
+
 const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: 'row',
@@ -92,15 +121,20 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     columnGap: theme.space.s12,
     rowGap: theme.space.s8,
-    minHeight: 40,
+    minHeight: BAR_HEIGHT,
     paddingVertical: theme.space.s6,
     paddingLeft: theme.space.s16,
-    paddingRight: theme.space.s8,
+    paddingRight: theme.space.s12,
   },
+  rowOnPage: { paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s14 },
   // One line while there is room; a phone puts each fact on its own.
-  copy: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s12, flexShrink: 1, minWidth: 0 },
-  title: { ...Typography.variant('label', 'semiBold') },
-  fact: { ...Typography.variant('meta'), ...Typography.tabular(), color: theme.colors.text.secondary },
-  problem: { ...Typography.variant('meta'), color: theme.colors.text.destructive },
+  copy: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s10, flexShrink: 1, minWidth: 0 },
+  copyOnPage: { rowGap: theme.space.s2 },
+  divider: { width: 1, height: 14, backgroundColor: theme.colors.border.divider },
+  title: { ...Typography.variant('body', 'semiBold') },
+  titleOnPage: { ...Typography.variant('meta', 'semiBold') },
+  onPage: { ...Typography.variant('meta') },
+  fact: { ...Typography.variant('body'), ...Typography.tabular(), color: theme.colors.text.secondary },
+  problem: { ...Typography.variant('body'), color: theme.colors.text.destructive },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8, minHeight: 28, marginLeft: 'auto' },
 }));

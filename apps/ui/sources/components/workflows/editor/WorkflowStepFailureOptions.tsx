@@ -19,7 +19,7 @@ import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { parseThemeColor } from '@/theme/parseThemeColor';
+import { fadeThemeColor } from '@/theme/parseThemeColor';
 import { workflowBlockGlyph } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { insertWorkflowEditorBlock, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -347,8 +347,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s10,
     borderWidth: 1,
     borderRadius: theme.borderRadius.md,
-    borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.2).rgb().string() ?? theme.colors.state.danger.border,
-    backgroundColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.05).rgb().string(),
+    borderColor: fadeThemeColor(theme.colors.state.danger.foreground, 0.2),
+    backgroundColor: fadeThemeColor(theme.colors.state.danger.foreground, 0.05),
   },
   branchName: { ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.primary, flexShrink: 1 },
 }));

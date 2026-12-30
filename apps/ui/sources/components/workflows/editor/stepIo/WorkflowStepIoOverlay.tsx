@@ -54,7 +54,7 @@ import { workflowBlockKindLabel, workflowBlockReferenceLabel, workflowBlockShown
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { t } from '@/text';
-import { parseThemeColor } from '@/theme/parseThemeColor';
+import { fadeThemeColor } from '@/theme/parseThemeColor';
 import { joinList } from '@/utils/text/joinList';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
@@ -1070,7 +1070,7 @@ const styles = StyleSheet.create((theme) => ({
   // A breath of ink over the raised plane, apart from what the step does with the values (lab `.ioc.in`), so their
   // marks and counts still read on it.
   inputPaneFrame: {
-    backgroundColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.015).rgb().string() ?? theme.colors.surface.inset,
+    backgroundColor: fadeThemeColor(theme.colors.text.primary, 0.015),
     borderRightWidth: RNStyleSheet.hairlineWidth,
     borderRightColor: theme.colors.border.default,
   },

@@ -21,3 +21,10 @@ export function resolveThemeColor(value: string): ColorInstance {
 export function parseThemeColor(value: string): ColorInstance | null {
     try { return resolveThemeColor(value); } catch { return null; }
 }
+
+/** A theme colour at a share of its strength. A web theme variable stays one, so it follows a change of theme. */
+export function fadeThemeColor(value: string, share: number): string {
+    return value.trim().startsWith('var(')
+        ? `color-mix(in srgb, ${value} ${share * 100}%, transparent)`
+        : parseThemeColor(value)?.alpha(share).rgb().string() ?? value;
+}

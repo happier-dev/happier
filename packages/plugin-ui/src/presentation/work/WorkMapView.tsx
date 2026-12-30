@@ -988,7 +988,9 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
     if (appearance === 'frame') {
       return nodeItem(node, {
         presentation,
-        rowWidth: extent.l + extent.r - 2 * S.framePadding,
+        // The heading stands over the frame's steps: a frame that branches wide would lead with it off a phone's screen.
+        rowWidth: S.card,
+        rowStyle: { marginLeft: extent.l - S.framePadding - S.card / 2, width: S.card },
         frameStyle: [styles.frame, spineStyles.frame, ...spineRunFrame(presentation)],
         // A step's frame (a loop) holds a place before its first step; what runs after the run leads straight in.
         children: renderSpineColumn(node.nodeId, label, node.childNodeIds,

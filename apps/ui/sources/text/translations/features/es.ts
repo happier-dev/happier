@@ -27177,6 +27177,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         confirmingWaitDetails: "Comprobando si este paso sigue esperando tu respuesta…",
         evidenceStale: 'Mostrando los últimos detalles conocidos. Happier no pudo confirmar que sean actuales.',
         pauseAtBoundary: 'Pausar después de este paso',
+        failedThenContinued: ({ count }) => count === 1 ? '1 falló · se ejecutó su rama de error y continuó' : `${count} fallaron · se ejecutaron sus ramas de error y continuó`,
         pausePending: 'La ejecución se pausa cuando termina el trabajo en curso, incluidas las respuestas a los mensajes ya enviados a una sesión.',
         paused: 'No empieza ningún trabajo nuevo hasta que reanudes.',
         resume: 'Reanudar',

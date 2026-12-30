@@ -1076,6 +1076,7 @@ export const en = {
         confirmingWaitDetails: 'Checking that this step is still waiting for your answer…',
         evidenceStale: 'Showing the last known details. Happier could not confirm they are current.',
         pauseAtBoundary: 'Pause after this step',
+        failedThenContinued: ({ count }: { count: number }) => count === 1 ? '1 failed · its error branch ran, then continued' : `${count} failed · their error branches ran, then continued`,
         pausePending: 'Current work finishes before the Run pauses, including replies to messages already sent to a Session.',
         paused: 'No new work starts until you resume.',
         resume: 'Resume',
