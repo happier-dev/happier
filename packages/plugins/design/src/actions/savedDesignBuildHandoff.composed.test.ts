@@ -1,16 +1,19 @@
 import { expect, it } from 'vitest';
+import { z } from 'zod/v4';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { createDesignMixFixture, pinned, revision, session, work } from '../../testkit/designMixFixture.js';
-import { DesignBuildManifestV1Schema } from '../artifacts/designBuildManifestV1.js';
+import { DesignBuildManifestV1Schema, type DesignBuildSaveInputV1Schema } from '../artifacts/designBuildManifestV1.js';
 import { createSavedDesignBuildHandoff } from '../ui/built/savedDesignBuildHandoff.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { designBuildActions } from './designBuildActions.js';
 import { DESIGN_BUILD_FOLLOWUP_INSTRUCTION, DESIGN_BUILD_INSTRUCTION, DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
 
 type BuildService = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
 type SavedBuild = Awaited<ReturnType<BuildService['read']>>;
+type Observations = NonNullable<z.input<typeof DesignBuildSaveInputV1Schema>['observations']>;
 
 const designArtifactRef = { kind: 'artifact' as const, serverId: session.serverId, artifactId: 'destination' };
 const source = { workFolder: '/home/person/saved-checkout', commit: '1c2d3e4' };
@@ -30,8 +33,9 @@ const savedBuild = { designArtifactRef, number: 1, viewId: 'mobile', intent: 're
     feedback: { kind: 'observation' as const, observationId: mobileObservation.id } };
 
 async function fixture({ legacyPersonSave = false, includeSource = false, viewer = false,
-    beforeAction, sessionSendRefusal, reviewedHandoffInput, observationText = mobileObservation.text }: Pick<NonNullable<Parameters<typeof createDesignMixFixture>[0]>, 'beforeAction' | 'sessionSendRefusal' | 'reviewedHandoffInput'>
-    & { legacyPersonSave?: boolean; includeSource?: boolean; viewer?: boolean; observationText?: string } = {}) {
+    beforeAction, sessionSendRefusal, reviewedHandoffInput, observationText = mobileObservation.text, firstObservations, saveSecond = true }: Pick<NonNullable<Parameters<typeof createDesignMixFixture>[0]>, 'beforeAction' | 'sessionSendRefusal' | 'reviewedHandoffInput'>
+    & { legacyPersonSave?: boolean; includeSource?: boolean; viewer?: boolean; observationText?: string;
+        firstObservations?: Observations; saveSecond?: boolean } = {}) {
     // The test transport retains the exact manifest produced by built/save. Dispatch
     // passes through the real contributed action and the native Session handoff.
     const retained: SavedBuild[] = [];
@@ -59,9 +63,21 @@ async function fixture({ legacyPersonSave = false, includeSource = false, viewer
             if (!result || ref.artifactId !== designArtifactRef.artifactId || ref.serverId !== session.serverId) {
                 throw new PluginError({ code: 'artifact_design_build_not_found' });
             }
-            return options?.includeDecisions
-                ? { ...result, decisionSnapshot: decisions.get(number) ?? { version: 0, decisions: undefined } }
-                : result;
+            return {
+                ...result,
+                ...(options?.includeDecisions ? {
+                    decisionSnapshot: decisions.get(number) ?? { version: 0 },
+                    decisionHistory: { incomplete: false, earlier: retained.flatMap(build => {
+                        const earlierDecisions = decisions.get(build.number)?.decisions;
+                        return build.number < number && earlierDecisions !== undefined
+                            ? [{ number: build.number, manifest: build.manifest, decisions: earlierDecisions }]
+                            : [];
+                    }) },
+                } : {}),
+                ...(options?.includeLaterBuilds ? {
+                    laterBuilds: { incomplete: false, entries: retained.filter(build => build.number > number) },
+                } : {}),
+            };
         },
         async delete(_ref, number) { return { number }; },
     };
@@ -69,15 +85,17 @@ async function fixture({ legacyPersonSave = false, includeSource = false, viewer
     const first = {
         designArtifactRef, sessionId: session.sessionId, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3b',
         selection: { kind: 'revision', revision }, ...(includeSource ? { source } : {}), views: [desktop, mobile],
-        observations: [{ ...mobileObservation, text: observationText }, { ...mobileObservation, id: 'desktop-padding', number: 3, viewId: 'desktop' }],
+        observations: firstObservations ?? [{ ...mobileObservation, text: observationText }, { ...mobileObservation, id: 'desktop-padding', number: 3, viewId: 'desktop' }],
     };
     await f.invoke(DESIGN_ACTION_IDS.builtSave, first);
-    f.advance('destination', work('Changed design'));
-    await f.invoke(DESIGN_ACTION_IDS.builtSave, {
-        ...first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3c',
-        selection: { kind: 'revision', revision: f.revisions.get('destination')! },
-        ...(includeSource ? { source: { workFolder: '/home/person/later-checkout' } } : {}),
-    });
+    if (saveSecond) {
+        f.advance('destination', work('Changed design'));
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3c',
+            selection: { kind: 'revision', revision: f.revisions.get('destination')! },
+            ...(includeSource ? { source: { workFolder: '/home/person/later-checkout' } } : {}),
+        });
+    }
     return Object.assign(f, { first });
 }
 
@@ -99,6 +117,53 @@ it('delivers the old pair and its observation to the Session of a person-authore
             savedBuild: { designArtifactRef, number: 1, viewId: 'mobile', intent: 'repair',
                 feedback: { kind: 'observation', observation: mobileObservation } },
         }]);
+    } finally { await f.dispose(); }
+});
+
+it('carries a person’s answer into the next Built using continuity read by the Session', async () => {
+    const repaired = { id: 'desktop-padding', viewId: 'desktop', number: 2, text: 'Desktop header is too wide',
+        continuity: { placeId: 'desktop-header', conditionId: 'too-wide' } };
+    const f = await fixture({ saveSecond: false, firstObservations: [
+        { ...mobileObservation, continuity: { placeId: 'mobile-header', conditionId: 'gap' } }, repaired,
+    ] });
+    try {
+        await f.invoke(DESIGN_ACTION_IDS.builtAccept, {
+            designArtifactRef, number: 1, observationId: mobileObservation.id, accepted: true,
+        });
+        await f.invoke(DESIGN_ACTION_IDS.mixHandoff, {
+            savedBuild: { ...savedBuild, viewId: repaired.viewId, feedback: { ...savedBuild.feedback, observationId: repaired.id } },
+            sessionId: session.sessionId, idempotencyKey: 'repair-with-prior-answer',
+        });
+        const resolved = await f.resolveAttachment(f.sends[0]!.input.attachments![0]!);
+        const [attachment] = resolved.attachments;
+        const instruction = attachment?.status === 'ready' ? attachment.instruction : undefined;
+
+        const agent = { surface: 'agent', sessionId: session.sessionId } as const;
+        const { builds: [previous] } = z.object({ builds: z.array(z.object({ number: z.number() })) })
+            .parse(await f.invoke(DESIGN_ACTION_IDS.builtList, { designArtifactRef }, agent));
+        expect(previous?.number).toBe(1);
+        const { manifest, decisions } = z.object({
+            manifest: DesignBuildManifestV1Schema,
+            decisions: z.record(z.string(), z.object({ state: z.string() })),
+        }).parse(await f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: previous!.number }, agent));
+        const accepted = manifest.observations?.find(({ id }) => decisions[id]?.state === 'accepted');
+        expect(accepted?.id).toBe(mobileObservation.id);
+        expect(accepted?.continuity).toBeDefined();
+        const recurring = { ...accepted!, id: 'mobile-header-gap', text: 'The header still has extra space' };
+
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3c', observations: [recurring],
+        }, agent)).resolves.toEqual({ number: 2 });
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 2 }, agent))
+            .resolves.toMatchObject({ decisions: { [recurring.id]: { state: 'accepted', fromBuild: 1 } } });
+        const firstBuild = z.object({ rightSinceByObservation: z.record(z.string(), z.number()) })
+            .parse(await f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 1 }, agent));
+        expect(firstBuild.rightSinceByObservation).toEqual({ [repaired.id]: 2 });
+
+        expect(instruction).toMatch(/built\/list[^.]*built\/read/u);
+        expect(instruction).toMatch(/continuity[^.]*unchanged/u);
+        expect(designBuildActions[DESIGN_ACTION_IDS.builtSave].inputSchema)
+            .toHaveProperty('properties.observations.items.properties.continuity.description', expect.stringContaining('built/read'));
     } finally { await f.dispose(); }
 });
 

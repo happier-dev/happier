@@ -333,7 +333,9 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
     const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage, ...(designBuilds ? { designBuilds } : {}) } });
     return {
-        invoke: (action: string, input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(action, input, { accountScope, sessionTargetsV1 }),
+        invoke: (action: string, input: Parameters<typeof kit.invokeAction>[1],
+            caller?: Pick<NonNullable<Parameters<typeof kit.invokeAction>[2]>, 'surface' | 'sessionId'>) =>
+            kit.invokeAction(action, input, { accountScope, sessionTargetsV1, ...caller }),
         executeNative: actions.execute, selection: currentSelection, rows, titles, revisions, advance, storedBodyAt, decideProposal, inaccessible, proposals, messageWrites, artifactReads, dispose: () => kit.dispose(),
         get sends() {
             return messageWrites.map(write => ({

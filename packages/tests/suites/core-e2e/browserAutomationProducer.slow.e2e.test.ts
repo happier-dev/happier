@@ -716,8 +716,11 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
     const { imageRef: reference } = parsedScreenshot.data;
     const referenceBytes = await stage('read written Design Session media', () => original(reference));
     expect(referenceBytes.equals(builtBytes)).toBe(false);
+    const observation = { id: 'save-filter-position', number: 1, viewId: 'ledger', text: 'Save filter is too far to the right',
+      continuity: { placeId: 'save-filter', conditionId: 'too-far-right' } };
     const input = {
       designArtifactRef, requestId: randomUUID(), sessionId: session.sessionId, selection: { kind: 'revision', revision: created.revision },
+      observations: [observation],
       views: [{
         id: 'ledger', frameId: renderTarget.frameId, viewportId: renderTarget.viewportId, modeId: renderTarget.modeId,
         label: 'Ledger', reference, built,
@@ -745,7 +748,15 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
     const readBuild = async (number: number) => z.object({ manifest: DesignBuildManifestV1Schema }).parse(
       await designAction(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number }),
     ).manifest;
-    const signed = await readBuild(number);
+    await designAction(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, number, observationId: observation.id, accepted: true });
+    const { builds: [latest] } = z.object({ builds: z.array(z.object({ number: z.number() })) })
+      .parse(await sessionDesignAction(DESIGN_ACTION_IDS.builtList, { designArtifactRef }));
+    expect(latest?.number).toBe(number);
+    const signedRead = z.object({ manifest: DesignBuildManifestV1Schema, decisions: z.record(z.string(), z.unknown()) })
+      .parse(await sessionDesignAction(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: latest!.number }));
+    expect(signedRead.decisions).toMatchObject({ [observation.id]: { state: 'accepted', fromBuild: number } });
+    const signed = signedRead.manifest;
+    expect(signed.observations).toEqual([observation]);
     expect(signed.author).toMatchObject({ kind: 'agent', accountId: ownerId, sessionId });
     if (mode === 'e2ee') {
       const first = await readBuild(1);

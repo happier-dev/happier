@@ -41,7 +41,8 @@ export const DesignBuildObservationV1Schema = z.strictObject({
     look: look.optional(), designLook: look.optional(),
     also: z.array(z.strictObject({ viewId: designId, place })).optional(),
     next: z.literal('repair').optional(),
-    continuity: z.strictObject({ placeId: designId, conditionId: designId }).optional(),
+    continuity: z.strictObject({ placeId: designId, conditionId: designId }).optional()
+        .describe("Give each new observation a placeId and conditionId. For a recurring observation, copy continuity unchanged from built/read. Keep reporting differences the person marked fine without changing them."),
 });
 const buildFacts = {
     selection: z.discriminatedUnion('kind', [
