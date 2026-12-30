@@ -1061,31 +1061,48 @@ it('reconciles an unconfirmed Undo against the newly read bytes and permits expl
     page.action.mockRejectedValueOnce(Object.assign(new Error(), { code: 'reply_lost' }));
     page.action.mockResolvedValueOnce({ kind: 'review', state: 'original', change });
     await act(async () => { await page.view().undo(); });
-    expect(page.view().review).toMatchObject({ state: 'original', code: 'reply_lost', busy: false });
+    expect(page.view().review).toMatchObject({ state: 'original', code: 'reply_lost', busy: null });
     expect(page.action.mock.calls.map(([, input]) => input)).toEqual([
         expect.objectContaining({ source }), { changeId, operation: { kind: 'undo' } },
         expect.objectContaining({ source, changeId }),
     ]);
 });
 
-it('closes the acknowledged Undo review while the restored edition is still loading', async () => {
+it('shows Undo at work from the press until the restored edition is drawn', async () => {
     const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
     page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
-    await page.mount();
-    await settle(() => expect(page.view().review?.state).toBe('prepared'));
-    let finishRead!: () => void;
-    page.stat.mockImplementationOnce(() => new Promise(resolve => {
-        finishRead = () => resolve({ status: 'ready', sizeBytes: workbook.length,
-            contentClass: 'binary', mimeType: 'application/octet-stream', revision: 'rev2' });
-    }));
-    page.action.mockResolvedValueOnce({ kind: 'undone', change });
-    let undo!: Promise<void>;
-    await act(async () => { undo = page.view().undo(); });
-    try {
-        expect(page.view().review).toBeNull();
-    } finally {
-        await act(async () => { finishRead(); await undo; });
-    }
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ file: page.options.file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }), plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal, hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>(),
+            async watchContext() { return { async dispose() {} }; } } as RenderContext['hostApi'],
+    })));
+    const find = (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    await settle(() => expect(find('office-change-undo')).not.toBeNull());
+
+    const answered = Promise.withResolvers<{ kind: 'undone'; change: typeof change }>();
+    const drawn = Promise.withResolvers<void>();
+    page.action.mockImplementationOnce(() => answered.promise);
+    // Nobody watches this file: the page has to read it again by itself.
+    await page.changeFile();
+    page.open.mockImplementationOnce(() => drawn.promise);
+    const working = () => {
+        expect(find('office-change-undo')?.getAttribute('aria-busy')).toBe('true');
+        expect(find('office-change-keep')?.getAttribute('aria-busy')).not.toBe('true');
+    };
+    const actions = page.action.mock.calls.length;
+    await act(async () => { find('office-change-undo')!.click(); });
+    working();
+    await act(async () => { answered.resolve({ kind: 'undone', change }); });
+    await settle(() => expect(page.open).toHaveBeenCalledTimes(2));
+    working();
+    await act(async () => { find('office-change-undo')!.click(); find('office-change-keep')!.click(); });
+    expect(page.action.mock.calls.slice(actions).filter(([, input]) => input && typeof input === 'object' && 'operation' in input)).toHaveLength(1);
+    await act(async () => { drawn.resolve(); });
+    await settle(() => expect(find('office-change-card')).toBeNull());
 });
 
 it('keeps the ready Word viewer visible until the newer edition is drawn', async () => {

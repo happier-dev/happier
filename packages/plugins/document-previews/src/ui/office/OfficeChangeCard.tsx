@@ -12,7 +12,7 @@ export type OfficeReview = Readonly<{
     change?: OfficeChange;
     code?: string;
     index: number;
-    busy: boolean;
+    busy: 'undo' | 'keep' | 'applyAgain' | null;
 }>;
 
 /** Marks where the new value stands in the translated sentence, so that it can be set in bold there. */
@@ -47,10 +47,10 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
         return <section className="office-card" data-testid="office-review-state" data-state={state} role="status">
             <div className="office-card-words"><p className="office-card-line">{copy(words)}</p></div>
             <div className="office-card-answers">
-                {state === 'original' ? <Button title={copy('officePage.leaveIt')} variant="secondary" disabled={busy || readOnly} onPress={onKeep} /> : null}
-                {state === 'original' ? <Button title={copy('officePage.applyAgain')} variant="primary" busy={busy} disabled={readOnly} onPress={onApplyAgain} testID="office-change-apply-again" />
-                    : state === 'could_not_check' ? <Button title={copy('officePage.checkAgain')} variant="primary" busy={busy} onPress={onCheckAgain} testID="office-change-check-again" />
-                        : <Button title={copy('officePage.ok')} variant="primary" busy={busy} disabled={readOnly} onPress={onKeep} />}
+                {state === 'original' ? <Button title={copy('officePage.leaveIt')} variant="secondary" busy={busy === 'keep'} disabled={busy !== null || readOnly} onPress={onKeep} /> : null}
+                {state === 'original' ? <Button title={copy('officePage.applyAgain')} variant="primary" busy={busy === 'applyAgain'} disabled={busy !== null || readOnly} onPress={onApplyAgain} testID="office-change-apply-again" />
+                    : state === 'could_not_check' ? <Button title={copy('officePage.checkAgain')} variant="primary" busy={busy !== null} onPress={onCheckAgain} testID="office-change-check-again" />
+                        : <Button title={copy('officePage.ok')} variant="primary" busy={busy !== null} disabled={readOnly} onPress={onKeep} />}
             </div>
         </section>;
     }
@@ -88,8 +88,8 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
         </div>
         {review.code && !earlierVersionGone ? <p className="office-card-problem" role="status">{copy(letterChanged ? 'word.letterChanged' : 'officePage.notUndone')}</p> : null}
         <div className="office-card-answers">
-            {!earlierVersionGone ? <Button title={copy(count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" disabled={busy || readOnly} onPress={onUndo} testID="office-change-undo" /> : null}
-            <Button title={copy(count > 1 ? 'officePage.keepAll' : 'officePage.keep')} variant="primary" disabled={busy || readOnly} onPress={onKeep} testID="office-change-keep" />
+            {!earlierVersionGone ? <Button title={copy(count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" busy={busy === 'undo'} disabled={busy !== null || readOnly} onPress={onUndo} testID="office-change-undo" /> : null}
+            <Button title={copy(count > 1 ? 'officePage.keepAll' : 'officePage.keep')} variant="primary" busy={busy === 'keep'} disabled={busy !== null || readOnly} onPress={onKeep} testID="office-change-keep" />
         </div>
     </section>;
 }

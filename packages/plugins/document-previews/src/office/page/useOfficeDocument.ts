@@ -53,7 +53,8 @@ type Review = {
     change?: OfficeChange;
     code?: string;
     index: number;
-    busy: boolean;
+    /** What was pressed and is still being done. */
+    busy: ReviewOperation | null;
 };
 
 type TrackedCopyPointer = NonNullable<Extract<OfficeInspectResult, { kind: 'no_review' }>['trackedCopy']>;
@@ -113,7 +114,9 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let opening: Promise<void> | undefined;
         let dirty = false;
         let computerAway = false;
-        let actionPending = false;
+        let actionPending: ReviewOperation | null = null;
+        /** The answered change of an Undo: its card stays until the words from before are drawn. */
+        let undoing: Review | null = null;
         setState(empty);
 
         function publish(patch: Partial<typeof empty> | ((previous: typeof empty) => Partial<typeof empty>)) {
@@ -158,7 +161,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
 
         function showReview(next: Review | null) {
             review = next?.state === 'could_not_check' && !changeId ? null : next;
-            publish({ review });
+            publish({ review: review ?? undoing });
             const change = next?.state === 'prepared' ? next.change : undefined;
             const gone = file.format === 'docx' && change?.notices.includes('earlier_version_gone');
             const place = next && change?.changes[next.index]?.place;
@@ -304,6 +307,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     const typedAt = typedWords?.revision === edition.revision ? typedWords.words.at(-1)?.place : undefined;
                     if (typedAt) void adapter.goTo(typedAt).catch(() => undefined);
                 }
+                undoing = null;
                 publish({ viewer: { status: 'ready' }, typing, find: adapter.find ?? null });
                 showReview(review);
             } catch (error) {
@@ -353,8 +357,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 if (kind === 'undo' && (review.state !== 'prepared' || review.change?.notices.includes('earlier_version_gone'))) return;
                 if (kind === 'applyAgain' && review.state !== 'original') return;
                 const requested = changeId;
-                actionPending = true;
-                showReview({ ...review, busy: true });
+                actionPending = kind;
+                showReview({ ...review, busy: kind });
                 try {
                     const result = OfficeEditResultSchema.parse(
                         await host.executeAction(OFFICE_ACTION_REFS.edit, { changeId: requested, operation: { kind } }, { signal }),
@@ -363,6 +367,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     if (result.kind === 'kept' || result.kind === 'undone') {
                         changeId = result.kind === 'kept' && file.source.kind === 'workspaceFile' && file.format === 'docx'
                             ? requested : undefined;
+                        if (result.kind === 'undone') undoing = review;
                         showReview(null);
                     }
                     if (result.kind === 'undone') publish({ trackedCopy: null });
@@ -382,8 +387,10 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                         }
                     }
                 } finally {
-                    actionPending = false;
-                    if (review?.busy) showReview({ ...review, busy: false });
+                    actionPending = null;
+                    undoing = null;
+                    if (review?.busy) showReview({ ...review, busy: null });
+                    else publish({ review });
                 }
             },
             checkReview: () => refresh(),

@@ -118,7 +118,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const [said, setSaid] = useState<Readonly<{ text: string; turn: number; stays?: boolean; kept?: boolean }> | null>(null);
     const say = useCallback((text: string, stays = false) => setSaid(last => ({ text, stays, turn: (last?.turn ?? 0) + 1 })), []);
     useEffect(() => {
-        if (review) { setSaid(last => last?.kept ? null : last); keeping.current &&= review.busy; }
+        if (review) { setSaid(last => last?.kept ? null : last); keeping.current &&= review.busy === 'keep'; }
         else if (keeping.current) { keeping.current = false; setSaid({ text: copy('officePage.kept'), turn: 0, kept: true }); }
     }, [copy, review]);
     useEffect(() => {
