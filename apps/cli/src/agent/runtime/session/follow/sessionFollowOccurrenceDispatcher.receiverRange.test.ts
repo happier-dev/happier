@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import axios from 'axios';
+import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import type { AgentState } from '@/api/types';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -49,15 +50,21 @@ const unrelatedFactsRule = { ruleId: 'unrelated-home-rule', version: 1, receiver
 it.each([
   ['follower', { preset: 'quiet' }, 'next_turn'],
   ['manager', { preset: 'important' }, 'wake'],
-] as const)('admits one source Turn to its %s when publication overlaps recovery and duplicate delivery',
-  async (relation, policy, delivery) => {
+  ['manager', { preset: 'important' }, 'wake', true],
+] as const)('admits distinct originals once (%s, %j, %s, report: %s)',
+  async (relation, policy, delivery, withReport = false) => {
   const sourceSessionId = 'c111111111111111111111111';
   const destinationSessionId = 'c222222222222222222222222';
   const sourceTurn = { id: 'one-native-turn', status: 'completed' as const };
   let currentTurn = sourceTurn;
+  const reportLocalId = 'worker-report:one-native-turn';
+  const report = { id: 'report-row', seq: 1, localId: reportLocalId, createdAt: 1,
+    content: { t: 'plain', v: TranscriptRawRecordV1Schema.parse({ role: 'agent', content: {
+      type: 'event', id: reportLocalId, data: { type: 'worker-report', summary: 'A finding before completion' },
+    } }) } };
   const observation = SessionFollowSessionPendingObservationV1Schema.parse({ sourceSessionId, destinationSessionId,
     relation, policy, ...(relation === 'manager' ? { attachedAt: 1 } : {}), delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
-    observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, turn: sourceTurn } });
+    observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, turn: sourceTurn, transcriptSeq: withReport ? 1 : 0 } });
   const occurrence = { sourceSessionId, sourceTurn,
     sourcePublisher: { publisherGeneration: '1', machineId: 'machine', committedFenceMs: 1 },
     evidence: { v: 1 as const, ownerAccountId: 'account-1', event: { kind: 'finished' as const },
@@ -72,10 +79,12 @@ it.each([
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
     if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+    if (path === `/v1/sessions/${sourceSessionId}/messages`) return { status: 200,
+      data: { messages: withReport ? [report] : [], hasMore: false } };
     for (const id of [sourceSessionId, destinationSessionId]) if (path === `/v2/sessions/${id}`) return { status: 200,
       data: { session: { ...createSessionNotificationContextFixture(id), ...createSessionRecordFixture({ id,
         ownerAccountId: 'account-1', encryptionMode: 'plain', dataEncryptionKey: null, active: true, archivedAt: null,
-        metadata: JSON.stringify({ machineId: 'machine', path: '/work', host: 'host' }), origin: { kind: 'none' }, seq: 0,
+        metadata: JSON.stringify({ machineId: 'machine', path: '/work', host: 'host' }), origin: { kind: 'none' }, seq: id === sourceSessionId && withReport ? 1 : 0,
         ...(id === sourceSessionId ? { latestTurnId: currentTurn.id, latestTurnStatus: currentTurn.status } : {}) }) } } };
     throw new Error(`Unexpected GET ${path}`);
   });
@@ -107,23 +116,25 @@ it.each([
   const recover = () => receiver.dispatchReceiverRange({ destinationSessionId, sourceSessionId, observations: [observation] });
   try {
     await Promise.all([source.dispatch(occurrence), recover()]);
-    expect(rows.size, 'idempotent transport must retain exactly one receiver input').toBe(1);
-    expect(admissions, 'one original must cross Pending admission once across both producers').toBe(1);
-    expect([...rows.values()]).toEqual([expect.objectContaining({
-      followDeliveryV1: expect.objectContaining({ delivery, original: { sourceSessionId, sourceTurn }, event: { kind: 'finished' } }),
-    })]);
+    const expected = [...(withReport ? [{
+      original: { sourceSessionId, sourceMessage: { seq: 1, localId: reportLocalId } }, event: { kind: 'update_posted' },
+    }] : []), { original: { sourceSessionId, sourceTurn }, event: { kind: 'finished' } }];
+    expect([...rows.values()]).toEqual(expected.map(event => expect.objectContaining({
+      followDeliveryV1: expect.objectContaining({ delivery, ...event }),
+    })));
+    expect(admissions, 'one admission per distinct original').toBe(expected.length);
     source.dispose();
     source = createProductionDispatcher({ ...input, dispatchReceiverRange });
     await Promise.all([source.dispatch(occurrence), recover(), recover()]);
-    expect(rows.size).toBe(1);
-    expect(admissions, 'duplicate delivery must reuse receiver scheduling custody').toBe(1);
+    expect(rows.size).toBe(expected.length);
+    expect(admissions, 'duplicate delivery must reuse receiver scheduling custody').toBe(expected.length);
     currentTurn = { ...sourceTurn, id: 'next-native-turn' };
     const nextObservation = { ...observation, observed: { ...observation.observed, turn: currentTurn } };
     await Promise.all([source.dispatch({ ...occurrence, sourceTurn: currentTurn }), receiver.dispatchReceiverRange({
       destinationSessionId, sourceSessionId, observations: [nextObservation],
     })]);
-    expect(rows.size, 'a distinct Turn must still reach the receiving Session').toBe(2);
-    expect(admissions).toBe(2);
+    expect(rows.size, 'a distinct Turn must still reach the receiving Session').toBe(expected.length + 1);
+    expect(admissions).toBe(expected.length + 1);
   } finally { source.dispose(); receiver.dispose(); }
 });
 

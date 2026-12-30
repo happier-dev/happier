@@ -60,6 +60,13 @@ function setEvent(policy: Extract<FollowPolicyV1, { preset: 'custom' }>, event: 
     : { ...policy.events, [event.kind]: { delivery: setting.delivery, voice: setting.voice } } };
 }
 
+/** A fresh Workflow step reports its urgent events to the origin; the Run reports its own outcome. */
+export function narrowWorkflowStepFollowPolicyV1(policy: FollowPolicyV1): FollowPolicyV1 {
+  if (policy.preset === 'quiet') return policy;
+  const { update_posted: _report, finished: _success, ...events } = customPolicy(policy).events;
+  return { preset: 'custom', events };
+}
+
 /** Immutable form edit; persistence and delivery continue through the existing owners. */
 export function editFollowPolicyV1(policy: FollowPolicyV1, edit: FollowPolicyEditorEditV1): FollowPolicyV1 {
   const value = FollowPolicyV1Schema.parse(policy);

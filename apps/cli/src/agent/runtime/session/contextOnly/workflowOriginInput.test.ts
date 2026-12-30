@@ -79,17 +79,18 @@ describe('origin workflow current-state pull', () => {
   };
 
   it.each([
-    { startedBy: 'agent', reportPolicy: { preset: 'important' }, wakes: true },
-    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, wakes: false },
-    { startedBy: 'trigger', reportPolicy: { preset: 'important' }, wakes: false },
-  ] as const)('reports a finished Workflow once, waking for work its own Session started ($startedBy, $reportPolicy.preset)', async ({ startedBy, reportPolicy, wakes }) => {
+    { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: true },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: false },
+    { startedBy: 'trigger', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'cancelled', wakes: true },
+  ] as const)('reports a Workflow outcome after reopen and remembers acceptance ($state, $startedBy, $reportPolicy.preset)', async ({ startedBy, reportPolicy, state, wakes }) => {
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
     if (opened.kind !== 'available') throw new Error('expected accepted snapshot');
     const startedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: { ...opened.content, startedBy,
         resultDelivery: { kind: 'originating_session', originSessionId: 'origin', reportPolicy } } }));
-    let current = { ...run };
+    let current: WorkflowRunSummaryV1 = { ...run, state };
     let acknowledged = 0;
     const acknowledgements: number[] = [];
     const openPort = () => createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
@@ -107,13 +108,18 @@ describe('origin workflow current-state pull', () => {
         throw new Error('unexpected source mutation');
       } }, onError: error => { throw error; } });
     const signal = new AbortController().signal;
+    const beforeRestart = await openPort().take(signal);
     const port = openPort();
     const taken = await port.take(signal);
-    if (wakes) expect(taken).toMatchObject({ kind: 'worker_update', update: { ownerState: 'succeeded' } });
+    if (wakes) {
+      const expected = { kind: 'worker_update', localId: `workflow-run:${runId}:${run.revision}`, update: { ownerState: state } };
+      expect(beforeRestart).toMatchObject(expected);
+      expect(taken).toMatchObject(expected);
+    }
     else expect(taken).toBeNull();
     const [report, ...others] = await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 });
     expect(others).toEqual([]);
-    expect(report?.update.ownerState).toBe('succeeded');
+    expect(report?.update.ownerState).toBe(state);
     expect(acknowledgements).toEqual([]);
     report!.acknowledgeAccepted();
     expect(await port.take(signal)).toBeNull();

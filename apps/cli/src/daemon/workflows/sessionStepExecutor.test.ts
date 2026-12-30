@@ -4261,6 +4261,7 @@ describe('workflow Session step executor', () => {
     await expect(execute({ ...base, invocation: { ...base.invocation, logicalInvocationRecordId: 'inv-2' }, execution: { conversation: { kind: 'fresh' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } as never)).resolves.toMatchObject({ result: 'new-session' });
     await expect(execute({ ...base, invocation: { ...base.invocation, logicalInvocationRecordId: 'inv-3' }, execution: { conversation: { kind: 'from_step', producer: { blockId: 'prior', scope: { kind: 'current' } } } } } as never)).resolves.toMatchObject({ result: 'producer-session' });
     await expect(execute({ ...base, invocation: { ...base.invocation, logicalInvocationRecordId: 'inv-4' }, execution: { conversation: { kind: 'existing_session', sessionId: 'existing-session', machineId: 'machine-1' } } } as never)).resolves.toMatchObject({ result: 'existing-session' });
+    expect(createFreshConversation).toHaveBeenCalledTimes(1);
     expect(createFreshConversation).toHaveBeenCalledWith(expect.objectContaining({
       creationKey: 'workflow:run-1:inv-2',
       workspace: { machineId: 'machine-1', directory: '/repo/subdir', checkoutRootPath: '/repo' },
@@ -4486,7 +4487,10 @@ describe('workflow Session step executor', () => {
       return;
     }
     // Only a Run that the Session's own Agent started may wake that Session.
-    expect(launches[0]?.manager).toEqual({ sessionId: originSessionId, ...(teamModel ? {} : { policy: { preset: 'quiet' } }) });
+    expect(launches[0]).toMatchObject({ originKind: 'run_step', originRunId: 'run-1', originSessionId });
+    const manager = launches[0]?.manager;
+    expect(manager?.sessionId).toBe(originSessionId);
+    expect(manager?.policy).toEqual(teamModel ? undefined : { preset: 'quiet' });
     expect(launches).toMatchObject([{ originSessionId,
       ...(teamModel ? { teamCredentialBindings: [teamBinding] } : { modelSelection, connectedServices }),
       sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'low' } } } }]);

@@ -575,6 +575,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(discussionParticipant ? { originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: launch }
         : { originKind: 'run_step', originRunId: deps.originRunId,
           ...(deps.originSessionId ? { originSessionId: deps.originSessionId,
+            // Home narrows this fresh step's Follow to its origin after resolving any omitted Account choice.
             manager: { sessionId: deps.originSessionId,
               ...(deps.startedByOriginAgent ? {} : { policy: { preset: 'quiet' as const } }) } } : {}) }),
       ...(team ? {

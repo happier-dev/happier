@@ -189,6 +189,23 @@ describe('Follow policy receiver projections', () => {
       .toMatchObject({ person: { inbox: true, push: false }, session: { nextTurn: true, wake: false } });
   });
 
+  it('keeps the existing Quiet helper-idle and Important question-mode routes', () => {
+    const route = (policy: FollowPolicyV1, event: FollowEventV1) =>
+      resolveFollowDeliveryV1({ policies: [FollowPolicyV1Schema.parse(policy)], event, ownWorker: true }).session;
+    const helperIdle = { kind: 'helper_quiet' } as const;
+    expect(route({ preset: 'quiet' }, helperIdle)).toEqual({ nextTurn: true, wake: false });
+    expect(route({ preset: 'custom', events: {} }, helperIdle)).toEqual({ nextTurn: false, wake: true });
+
+    const blocking = { kind: 'needs_you', type: 'decision', mode: 'wait' } as const;
+    const nonblocking = { ...blocking, mode: 'continue' } as const;
+    expect(route({ preset: 'important' }, blocking)).toEqual({ nextTurn: false, wake: true });
+    expect(route({ preset: 'important' }, nonblocking)).toEqual({ nextTurn: true, wake: false });
+    for (const delivery of ['off', 'quiet', 'interrupt'] as const) {
+      const policy: FollowPolicyV1 = { preset: 'custom', events: { needs_you: { decision: { delivery } } } };
+      expect(route(policy, blocking)).toEqual(route(policy, nonblocking));
+    }
+  });
+
   it('keeps manager-handled requests visible and quiet for the person, with delivery to the manager', () => {
     expect(resolveFollowDeliveryV1({ policies: [{ preset: 'everything', voice: true }], event: {
       kind: 'needs_you', type: 'decision', handling: 'manager',
