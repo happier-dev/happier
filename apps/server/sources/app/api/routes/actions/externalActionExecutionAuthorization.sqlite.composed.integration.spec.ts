@@ -7506,7 +7506,7 @@ describe("external Action execution authorization", () => {
                     });
                 };
                 retainRestrictedSessionBirthCarrier(authorization, { birth: sealed, startValues: { secretEnvironmentNames: ['OPENAI_API_KEY'] },
-                    workflowStep: { runId, workDepth: 1, recipientFingerprint: recipient.bindingFingerprint, publishKey: publishProviderKey } });
+                    workflowStep: { runId, workDepth: 1, recipientFingerprint: recipient.bindingFingerprint, publish: publishProviderKey } });
                 let birthStatus: number | undefined;
                 const birth = await commitRestrictedDaemonSessionBirth({
                     authorization, authority, token: installedBearer, metadata: { path: '/tmp', host: 'fixture' },
