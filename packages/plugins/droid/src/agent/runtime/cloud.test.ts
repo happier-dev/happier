@@ -329,7 +329,7 @@ describe('Factory hosted Droid Session', () => {
       await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
       factory.answerInterrupt(401, { status: 401, title: 'Unauthorized' });
       await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
-        .resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+        .resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'factory_cloud_http_401' } });
       expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
         classification: expect.objectContaining({ kind: 'auth_expired', profileId: 'first-key' }),
       }), expect.anything());
@@ -491,13 +491,18 @@ describe('Factory hosted Droid Session', () => {
     } finally { await session.dispose(); }
   });
 
-  it.each([403, 503])('says that Factory may still work when it does not confirm the Stop (%i)', async status => {
+  it.each([403, 503])('returns Factory’s refusal without ending the turn (%i)', async status => {
     const { factory, session, events } = await openRunningTurn();
     try {
-      factory.answerInterrupt(status, {});
-      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      factory.answerInterrupt(status, { title: 'Access denied', detail: 'Only admins can interrupt this session.' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toMatchObject({
+        status: 'unavailable', diagnostic: {
+          code: `factory_cloud_http_${status}`, details: { status },
+          ...(status === 403 ? { message: 'Only admins can interrupt this session.' } : {}),
+        },
+      });
       expect(events.map(event => event.kind)).not.toContain('turn-cancelled');
-      expect(events.at(-1)).toMatchObject({ kind: 'transcript-message-committed', role: 'assistant', text: expect.stringContaining('did not confirm the Stop') });
+      expect(events.map(event => event.kind)).not.toContain('transcript-message-committed');
     } finally { await session.dispose(); }
   });
 

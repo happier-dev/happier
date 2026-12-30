@@ -338,14 +338,12 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         return { status: 'requested', turnId, providerStopAccepted: true };
                     } catch (error) {
                         await leaveRefusedKey(error, account, signal);
-                        context.services.logger?.warn('Devin did not confirm the Stop.', {
-                            code: isPluginError(error) ? error.code : 'outcome_unknown',
-                        });
-                        // Closing the Session here must still work.
-                        emit({ kind: 'transcript-message-committed', messageId: `devin-stop:${turnId}`, role: 'assistant',
-                            text: 'Devin did not confirm the Stop. Open Devin to check this turn.' });
+                        if (stopped !== activeTurn || stopped.end) return { status: 'requested', turnId };
+                        const diagnostic = isPluginError(error) ? {
+                            ...issue(error.code, error.message), details: error.details,
+                        } : issue('outcome_unknown', 'Devin did not confirm the Stop. Open Devin to check this turn.');
+                        return { status: 'unavailable', diagnostic };
                     }
-                    return { status: 'requested', turnId };
                 },
                 takeUpCloudTurn({ turnId, agentTurnId, providerStopAccepted }) {
                     activeTurn = { id: turnId, ...parseAgentTurnId(agentTurnId), replied: false,

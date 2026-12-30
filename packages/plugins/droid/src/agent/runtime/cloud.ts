@@ -1,4 +1,4 @@
-import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   AGENT_STARTUP_FAILURE_PREVIEWS,
   buildAgentProviderAuthDiagnostic,
@@ -166,7 +166,17 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       }, ...(body ? { body: new TextEncoder().encode(JSON.stringify(body)) } : {}) }, { signal });
     if (response.status !== (body ? 202 : 200)) {
       const spentUsage = readSpentUsage(response);
-      throw new PluginError({ code: `factory_cloud_http_${response.status}`, message: `Factory returned HTTP ${response.status}.`,
+      let reason: string | undefined;
+      if (payload === 'interrupt' && response.status >= 400 && response.status < 500) {
+        try {
+          const refusal: unknown = JSON.parse(new TextDecoder().decode(response.body));
+          if (isRecord(refusal)) {
+            const detail = typeof refusal.detail === 'string' ? refusal.detail : refusal.title;
+            if (typeof detail === 'string') reason = redactBugReportSensitiveText(detail).trim();
+          }
+        } catch { /* The vendor may return a response without JSON. */ }
+      }
+      throw new PluginError({ code: `factory_cloud_http_${response.status}`, message: reason || `Factory returned HTTP ${response.status}.`,
         details: { status: response.status, retryAfter: response.headers['retry-after'] ?? null, ...(spentUsage ? { spentUsage } : {}) } });
     }
     try { return JSON.parse(new TextDecoder().decode(response.body)); }
@@ -291,14 +301,12 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         return { status: 'requested', turnId, providerStopAccepted: true };
       } catch (error) {
         await leaveRefusedAccount(error, account, signal);
-        context.services.logger?.warn('Factory did not confirm the Stop.', {
-            code: isPluginError(error) ? error.code : 'outcome_unknown',
-        });
-        // Factory offers this Stop only to some organizations. Closing the Session here must still work.
-        emit({ kind: 'transcript-message-committed', messageId: `factory-stop:${turn.messageId}`, role: 'assistant',
-          text: 'Factory did not confirm the Stop. Open Factory to check this turn.' });
+        if (turn !== active || turn.terminalTurn) return { status: 'requested', turnId };
+        const diagnostic = isPluginError(error) ? {
+          ...issue(error.code, error.message), details: error.details,
+        } : issue('outcome_unknown', 'Factory did not confirm the Stop. Open Factory to check this turn.');
+        return { status: 'unavailable', diagnostic };
       }
-      return { status: 'requested', turnId };
     },
     takeUpCloudTurn({ turnId, agentTurnId, providerStopAccepted }) {
       active = { turnId, messageId: agentTurnId, stopAccepted: providerStopAccepted === true };

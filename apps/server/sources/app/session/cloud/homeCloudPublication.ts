@@ -5,6 +5,7 @@ import {
 import { prepareCloudTranscriptProjection } from '@happier-dev/agent-session-host/cloudTranscriptObservation';
 import {
     buildForegroundStreamKey,
+    commitRequiredRuntimeTranscriptMessage,
     createRuntimeTranscriptProjector,
     isForegroundAssistantAnswer,
     RuntimeTranscriptRequiredAdmissionError,
@@ -14,6 +15,7 @@ import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/ru
 import { createSessionTurnLifecycle, type SessionTurnLifecycleParams } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
 import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { runtimeFailureDiagnosticLocalId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { BundledAgentId } from '@happier-dev/agents';
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -173,6 +175,19 @@ export function createHomeCloudPublication(params: Readonly<{
             });
             return {
                 confirmOpened: lifecycle.confirmSessionOpened,
+                async publishStopRefusal(error: Readonly<{ code: string; message: string }>, requestId: string) {
+                    const runtimeIssue = {
+                        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                        code: error.code, occurredAt: Date.now(), agentId,
+                    } satisfies SessionRuntimeIssueV1;
+                    await commitRequiredRuntimeTranscriptMessage({
+                        session, provider, body: { type: 'message', message: error.message },
+                        localId: runtimeFailureDiagnosticLocalId(`stop:${requestId}`),
+                        meta: { source: 'runtime', runtimeIssueV1: runtimeIssue, runtimeIssueHasNativeReason: true },
+                        provenance: { kind: 'non_dependent', source: 'background' },
+                        eventKind: 'stop-refusal', admission: { signal, requireDelivery: true },
+                    });
+                },
                 async restoreTurnTranscript({ turnId, agentTurnId }: Readonly<{ turnId: string; agentTurnId: string }>) {
                     if (!params.checkpointDirectStreams) return;
                     const { open, closed, tools } = await readHomeCloudTranscriptCheckpoints(publisher, turnId, signal);

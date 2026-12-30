@@ -104,25 +104,51 @@ export function createHomeCloudPublisherHost(
         return current && !publisher.signal.aborted ? publisher : undefined;
     }
 
-    function beginCancellation(publisher: Publisher, requester: HomeCloudRequester, signal: AbortSignal, waitForStart = false) {
+    function beginCancellation(publisher: Publisher, requester: HomeCloudRequester, signal: AbortSignal,
+        scope: 'turn' | 'session', waitForStart = false) {
         const { opened } = publisher;
         const dispatched = opened.canObserveStopDispatch ? Promise.withResolvers<void>() : undefined;
         let providerStopAccepted = false;
-        let result: { status: 'answered' } | { status: 'failed'; error: unknown } | undefined;
-        const cancellation = opened.runAdmittedEffect(requester, signal,
-            () => opened.runtime.cancelTurn('user', { waitForStart }), dispatched && {
-                onHttpDispatch: dispatched.resolve,
-                onProviderStopAccepted: () => { providerStopAccepted = true; },
-            }).then(
-            () => (result = { status: 'answered' }),
-            (error: unknown) => (result = { status: 'failed', error }),
+        let reply: 'acknowledged' | 'answered' | undefined;
+        const cancellation = opened.runAdmittedEffect(requester, signal, async () => {
+            const turnId = opened.runtime.readActiveTurnId();
+            try {
+                await opened.runtime.cancelTurn('user', { waitForStart });
+            } catch (error) {
+                const late = reply === 'acknowledged';
+                reply = 'answered';
+                if ((scope === 'session' || late) && isPluginError(error)
+                    && error.code !== 'session_publisher_authority_lost') {
+                    // The invocation still owns the credentials used to redact the vendor's reply.
+                    if (turnId && opened.runtime.readActiveTurnId() === turnId) {
+                        await opened.publication.publishStopRefusal(error, requester.requestId).catch(params.reportCleanupFailure);
+                    }
+                    // Session-wide Stop for pause-based vendors retires Home and lets the next publisher observe the turn.
+                    if (scope === 'turn' || !opened.stopTargetsRun) return;
+                }
+                throw error;
+            }
+        }, dispatched && {
+            onHttpDispatch: dispatched.resolve,
+            onProviderStopAccepted: () => { providerStopAccepted = true; },
+        }).then(
+            () => {
+                reply = 'answered';
+                return { status: 'answered' } as const;
+            },
+            (error: unknown) => {
+                reply = 'answered';
+                return { status: 'failed', error } as const;
+            },
         );
         return {
             // The direct transport reports when Stop reaches the vendor. The Broker reports its result.
             dispatched: dispatched ? Promise.race([dispatched.promise, cancellation]) : cancellation,
             async outcome() {
                 // Once accepted, finish the local receipt write.
-                return !dispatched || providerStopAccepted ? await cancellation : result ?? { status: 'pending' } as const;
+                if (!dispatched || providerStopAccepted || reply === 'answered') return await cancellation;
+                reply = 'acknowledged';
+                return { status: 'pending' } as const;
             },
             async finish() {
                 const outcome = await cancellation;
@@ -137,7 +163,7 @@ export function createHomeCloudPublisherHost(
         const { opened } = publisher;
         const { sessionId } = publisher.authority;
         // Closing the Session would lose a person's Stop that still waits for its turn to start.
-        const cancellation = beginCancellation(publisher, requester, publisher.signal, stop !== undefined);
+        const cancellation = beginCancellation(publisher, requester, publisher.signal, 'session', stop !== undefined);
         await cancellation.dispatched;
         await opened.publishTurnProgress(null);
         await opened.publication.drain().catch(params.reportCleanupFailure);
@@ -235,7 +261,7 @@ export function createHomeCloudPublisherHost(
                     });
                     await opened.publication.drain().catch(params.reportCleanupFailure);
                 } else {
-                    const cancellation = beginCancellation(publisher, input.requester, input.signal ?? signal);
+                    const cancellation = beginCancellation(publisher, input.requester, input.signal ?? signal, 'turn');
                     await cancellation.dispatched;
                     await opened.publication.drain().catch(params.reportCleanupFailure);
                     const outcome = await cancellation.outcome();

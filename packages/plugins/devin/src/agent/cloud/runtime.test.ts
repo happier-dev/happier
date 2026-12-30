@@ -189,7 +189,7 @@ async function openOnPool(kind: 'create' | 'resume') {
     let state: Readonly<{ status: string; status_detail?: string }> = { status: 'running' };
     const accepted: string[] = [];
     const sleeps: string[] = [];
-    let sleepAnswer = { status: 200 };
+    let sleepAnswer: { status: number; body?: unknown } = { status: 200 };
     const history: Array<Record<string, string | number>> = [];
     let deferPrompt = false;
     let paginated = false;
@@ -203,7 +203,7 @@ async function openOnPool(kind: 'create' | 'resume') {
         if (refusal?.key === key) return reply(refusal.status, {});
         if (input.method === 'POST' && input.url.endsWith('/sessions/devin-retained/sleep')) {
             sleeps.push(key);
-            if (sleepAnswer.status !== 200) return reply(sleepAnswer.status, {});
+            if (sleepAnswer.status !== 200) return reply(sleepAnswer.status, sleepAnswer.body ?? {});
         } else if (input.method === 'POST') {
             accepted.push(key);
             if (!deferPrompt) addMessage('user', 'Go on', 'api');
@@ -250,7 +250,7 @@ async function openOnPool(kind: 'create' | 'resume') {
         });
         return { read: () => reader.observe(), projected, terminal };
     }
-    return { session, accepted, sleeps, answerSleep: (status: number) => { sleepAnswer = { status }; }, reopen: () => open('resume'), observeWithCore,
+    return { session, accepted, sleeps, answerSleep: (status: number, body?: unknown) => { sleepAnswer = { status, body }; }, reopen: () => open('resume'), observeWithCore,
         say: (message: string) => addMessage('devin', message),
         askInDevin: () => addMessage('user', 'Asked in Devin', 'webapp'),
         delayPrompt: () => { deferPrompt = true; },
@@ -473,7 +473,7 @@ it('moves the pool when Devin refuses the key during Stop', async () => {
         await expect(send('turn-one')).resolves.toEqual({ status: 'admitted' });
         answerSleep(401);
         await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
-            .resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+            .resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'credential_unavailable' } });
         expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
             classification: expect.objectContaining({ kind: 'auth_expired', profileId: 'first-key' }),
         }), expect.anything());
@@ -528,15 +528,22 @@ it('ends a follow-up at once when Devin answers the Stop as paused', async () =>
     } finally { await session.dispose(); }
 });
 
-it.each([403, 503])('says that Devin may still work when it does not confirm the Stop (%i)', async status => {
+it.each([403, 503])('returns Devin’s refusal without ending the turn (%i)', async status => {
     const { session, answerSleep, send } = await openOnPool('create');
     const events: AgentSessionRuntimeEvent[] = [];
     session.watch(event => events.push(event));
     try {
         await send('turn-one');
-        answerSleep(status);
-        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
-        expect(events.at(-1)).toMatchObject({ kind: 'transcript-message-committed', role: 'assistant', text: expect.stringContaining('did not confirm the Stop') });
+        const reason = 'Only admins can stop this session.';
+        answerSleep(status, { detail: reason });
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toMatchObject({
+            status: 'unavailable', diagnostic: {
+                code: status === 403 ? 'permission_denied' : 'devin_rest_request_rejected',
+                ...(status === 403 ? { message: reason } : {}),
+                details: { status },
+            },
+        });
+        expect(events.map(event => event.kind)).not.toContain('transcript-message-committed');
         expect(events.map(event => event.kind)).not.toContain('turn-cancelled');
     } finally { await session.dispose(); }
 });

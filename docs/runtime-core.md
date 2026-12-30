@@ -1437,8 +1437,11 @@ can unarchive the Session and wake its publisher. Stop Turn acknowledges the
 request once dispatched to the direct vendor. Its transcript records the
 stopped Turn when the runtime confirms cancellation, including when a reopened
 publisher takes up that run. An immediate refusal reports the cause and leaves
-the Turn active. Stop Session retires the publisher after
-admission, even if the vendor refuses cancellation or the connection is gone.
+the Turn active. A refusal after acknowledgement records the vendor's reason
+in the Session transcript while that Turn is still active, so a person can
+read it after reopening the Session and retry Stop. Stop Session retires the
+publisher after admission, even if the vendor refuses cancellation or the
+connection is gone.
 When that happens, Home settles the Turn as cancelled and the transcript
 shows that the vendor may still be working. Reopening can recover a later
 vendor reply while the Turn stays cancelled.

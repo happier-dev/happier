@@ -2230,7 +2230,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
         { name: 'cancels a direct Cursor follow-up before reporting the Session stopped', branch: 'cancel_before_receipt' },
         { name: 'sends a waiting Cursor message with the latest saved mode', branch: 'live_mode' },
-        { name: 'acknowledges Cursor turn Stop even when the vendor stays silent', branch: 'turn_stop_silent' },
+        { name: 'publishes a delayed Cursor turn Stop refusal and lets the person retry', branch: 'turn_stop_silent' },
+        { name: 'omits a delayed Cursor turn Stop refusal after the answer completes', branch: 'turn_stop_completed' },
         { name: 'confirms Cursor turn Stop in the App and publishes the stopped marker', branch: 'turn_stop' },
         { name: 'delivers a fresh Cursor prompt after Archive without a separate Resume', branch: 'archive_send' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
@@ -2415,7 +2416,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const readsCursor = branch === 'read_refused' || removesKey;
         const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
-        const stopsCursor = branch === 'live_mode' || branch === 'turn_stop_silent' || branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
+        const refusesCursorTurnStop = branch === 'turn_stop_silent' || branch === 'turn_stop_completed';
+        const stopsCursor = branch === 'live_mode' || refusesCursorTurnStop || branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
         const restartsDuringReply = branch === 'take_up_replay' || branch === 'take_up_no_replay';
         const restartsAfterTools = branch === 'take_up_tools_replay' || branch === 'take_up_tools_no_replay' || branch === 'take_up_tool_last';
         const openingPushes = restartsDuringReply || restartsAfterTools ? vi.spyOn(eventRouter, 'emitEphemeral') : undefined;
@@ -2462,6 +2464,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const installedCanary = 'cursor-installed-fake-boundary-key';
         const vendorRequests: string[] = [];
         const finishCursorCancellation = Promise.withResolvers<void>();
+        const cursorCancelRefusalRead = Promise.withResolvers<void>();
+        const cursorStopRefusal = 'Only a workspace admin can stop this answer.';
         const releaseFollowUpReceipt = Promise.withResolvers<void>();
         let followUpReceived = false;
         const usedOwnerCredential: boolean[] = [];
@@ -2539,7 +2543,20 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ id: 'run-2' }, { status: 202 });
             }
             if (init?.method === 'POST' && url.pathname === agentPath + '/runs/run-1/cancel') {
-                if (branch === 'cancel_silent' || branch === 'turn_stop_silent') {
+                if (refusesCursorTurnStop && vendorRequests.filter(path => path === url.pathname).length === 1) {
+                    await finishCursorCancellation.promise;
+                    const body = new ReadableStream<Uint8Array>({
+                        pull(controller) {
+                            controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: {
+                                code: 'FORBIDDEN', message: cursorStopRefusal + ' ' + syntheticVendorCanary,
+                            } })));
+                            controller.close();
+                            cursorCancelRefusalRead.resolve();
+                        },
+                    }, { highWaterMark: 0 });
+                    return new Response(body, { status: 403, headers: { 'content-type': 'application/json' } });
+                }
+                if (branch === 'cancel_silent') {
                     await finishCursorCancellation.promise;
                     return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
                 }
@@ -2628,7 +2645,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     firstCursorStreamSignal = signal ?? undefined;
                     void releaseCursorStream.promise.then(close);
                 }
-                if ((branch === 'turn_stop' || branch === 'archive_send') && stream[1] === 'run-1') {
+                if (branch === 'turn_stop_completed' && stream[1] === 'run-1') {
+                    void releaseCursorStream.promise.then(async () => {
+                        await writer.write(new TextEncoder().encode('event: result\ndata: {"runId":"run-1","status":"FINISHED","text":"Completed answer"}\n\n'));
+                        close();
+                    }).catch(() => undefined);
+                }
+                if ((branch === 'turn_stop' || branch === 'turn_stop_silent' || branch === 'archive_send') && stream[1] === 'run-1') {
                     void cursorCancelAccepted.promise.then(async () => {
                         await writer.write(new TextEncoder().encode('event: result\ndata: {"runId":"run-1","status":"CANCELLED"}\n\n'));
                         close();
@@ -3280,21 +3303,77 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(vendorSubmissions).toHaveLength(2);
                     return;
                 }
-                if (branch === 'turn_stop_silent') {
+                if (refusesCursorTurnStop) {
+                    const secondSocket = createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                        userId: requester.id, clientType: 'session-scoped', authAuthority: 'present_user',
+                        accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
+                            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                        ).evaluation,
+                    } });
+                    const secondConnection = {
+                        connectionType: 'session-scoped' as const, userId: requester.id, sessionId,
+                        socket: secondSocket as unknown as Socket,
+                    };
+                    eventRouter.addConnection(requester.id, secondConnection);
+                    onTestFinished(() => eventRouter.removeConnection(requester.id, secondConnection));
                     const acknowledgement = vi.fn();
-                    const stopping = triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
+                    const stop = (reply: typeof acknowledgement) => triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
                         method: `${sessionId}:abort`, params: {},
-                    }, acknowledgement);
+                    }, reply);
+                    const readMessages = async (headers = startHeaders) => {
+                        const messages = await app.inject({
+                            method: 'GET', url: `/v1/sessions/${sessionId}/messages`, headers,
+                        });
+                        expect(messages.statusCode, messages.body).toBe(200);
+                        return messages;
+                    };
+                    const stopping = stop(acknowledgement);
                     try {
                         await vi.waitFor(() => expect(cancelRequests()).toHaveLength(1));
                         await vi.waitFor(() => expect(acknowledgement).toHaveBeenCalledExactlyOnceWith({
                             ok: true, result: { requested: true },
                         }));
                         await expect(readTurns()).resolves.toMatchObject([{ status: 'in_progress' }]);
+                        expect((await readMessages()).body).not.toContain(cursorStopRefusal);
+                        if (branch === 'turn_stop_completed') {
+                            releaseCursorStream.resolve();
+                            await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ status: 'completed' }]), { timeout: 5000 });
+                        }
                     } finally {
                         finishCursorCancellation.resolve();
                         await stopping;
                     }
+                    await cursorCancelRefusalRead.promise;
+                    if (branch === 'turn_stop_completed') {
+                        const { body } = await readMessages();
+                        expect(body).toContain('Completed answer');
+                        expect(body).not.toContain(cursorStopRefusal);
+                        expect(await readTurns()).toMatchObject([{ status: 'completed' }]);
+                        return;
+                    }
+                    const notice = expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                        meta: expect.objectContaining({
+                            runtimeIssueV1: expect.objectContaining({ code: 'provider_endpoint_auth_required' }),
+                            runtimeIssueHasNativeReason: true,
+                        }),
+                    }) } });
+                    await vi.waitFor(() => {
+                        expect(secondSocket.emit).toHaveBeenCalledWith('update', expect.objectContaining({
+                            body: expect.objectContaining({ t: 'new-message', sid: sessionId, message: notice }),
+                        }));
+                    }, { timeout: 5000 });
+                    for (const headers of [startHeaders, reopenHeaders]) {
+                        const messages = await readMessages(headers);
+                        expect(messages.json().messages).toEqual(expect.arrayContaining([notice]));
+                        expect(messages.body).toContain(cursorStopRefusal);
+                        expect(messages.body).not.toContain(syntheticVendorCanary);
+                    }
+                    await expect(readTurns()).resolves.toMatchObject([{ status: 'in_progress' }]);
+                    const retry = vi.fn();
+                    await stop(retry);
+                    expect(retry).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { requested: true } });
+                    expect(cancelRequests()).toHaveLength(2);
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ status: 'cancelled' }]), { timeout: 5000 });
                     return;
                 }
                 if (branch === 'turn_stop') {
