@@ -331,7 +331,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             .toEqual([403, 403, 403]);
     });
 
-    it.each(["acknowledgement", "revocation", "signOutEverywhere", "replacement", "restriction"] as const)(
+    it.each(["acknowledgement", "revocation", "signOutEverywhere", "replacement", "removal", "restriction"] as const)(
         "enforces access to the exact admitted capsule after %s",
         async outcome => {
             const recoverySecret = randomBytes(32);
@@ -347,7 +347,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const offlineMachineId = randomUUID();
             const offlineInstallationId = randomUUID();
             const offlineInstallation = tweetnacl.sign.keyPair();
-            if (outcome === "replacement") {
+            if (outcome === "replacement" || outcome === "removal") {
                 await db.machine.create({ data: {
                     id: offlineMachineId, accountId: f.account.id, metadata: "offline-predecessor",
                     active: false, installationKeyIsPredecessor: true,
@@ -498,6 +498,15 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 expect(devices.json().upgradeBlockingMachineIds).toEqual([]);
             }
             expect(await readSwitch()).toEqual(outcome === "acknowledgement" ? expect.any(Date) : null);
+            if (outcome === "removal") {
+                // The confirmed computer is not enough: the one never seen again holds the switch until the person removes it.
+                expect((await readSignIns("?includeUpgradeBlockers=1")).json().upgradeBlockingMachineIds).toEqual([offlineMachineId]);
+                const removed = await app.inject({ method: "POST", url: `/v1/machines/${offlineMachineId}/revoke`,
+                    headers: { authorization: `Bearer ${holder}` } });
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect(await readSwitch()).toEqual(expect.any(Date));
+                expect((await readSignIns("?includeUpgradeBlockers=1")).json().upgradeBlockingMachineIds).toEqual([]);
+            }
             if (outcome === "replacement") {
                 await inTx(tx => applyMachineReplacement({
                     tx, accountId, oldMachineId: offlineMachineId, replacementMachineId: f.id,

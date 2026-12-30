@@ -96,7 +96,7 @@ import { useInboxDiscussionSource } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactItems, type InboxArtifactSource } from './useInboxArtifactSource';
 import { WorkflowAttentionSourceBoundary, type WorkflowAttentionSource } from './useWorkflowAttentionSource';
-import { useAccountSignIns } from '@/components/settings/account/useAccountSignIns';
+import { useAccountSignIns, useAccountUpgradeBlockingMachineIds } from '@/components/settings/account/useAccountSignIns';
 import { describeAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -149,6 +149,8 @@ export type InboxModel = Readonly<{
     actionOperationEntries: readonly InboxActionOperationEntry[];
     /** Updates data; operation custody and actual reachability are independent facts. */
     machineReachabilityEntries: readonly InboxMachineReachabilityEntry[];
+    /** The Machines this Account's encryption upgrade waits for: one Updates line for all of them, `null` for none. */
+    encryptionUpgradeWait: Readonly<{ serverId: string; machineIds: readonly string[] }> | null;
     machineDeletionEntries: ReturnType<typeof useManagedMachineDeletionAttention>;
     /** Answers one pending machine sign-in through the member-client approval, on the active Account. */
     confirmMachineSignIn: (target: InboxMachineSignInTarget) => Promise<ActionExecuteResult>;
@@ -395,6 +397,10 @@ function useCreateInboxModel(
     const machineDeletionEntries = useManagedMachineDeletionAttention(profileScope?.serverId ?? null);
     const signInLifetime = useActiveServerAccountScopeLifetime();
     const signInOccurrences = useInboxMachineSignInRead(signInLifetime);
+    const upgradeBlockingMachineIds = useAccountUpgradeBlockingMachineIds(signInLifetime);
+    const upgradeServerId = signInLifetime?.scope.serverId;
+    const encryptionUpgradeWait = React.useMemo(() => upgradeServerId && upgradeBlockingMachineIds.length > 0
+        ? { serverId: upgradeServerId, machineIds: upgradeBlockingMachineIds } : null, [upgradeServerId, upgradeBlockingMachineIds]);
     const machineSignIns = useInboxMachineSignInRows(signInOccurrences.items, signInLifetime);
     const confirmMachineSignIn = React.useCallback(async (target: InboxMachineSignInTarget): Promise<ActionExecuteResult> => signInLifetime
         ? openInboxMachineSignInTarget({ target, binding: signInLifetime })
@@ -518,7 +524,8 @@ function useCreateInboxModel(
         || friends.requests.length > 0
         || actionOperationEntries.length > 0
         || machineReachabilityEntries.length > 0
-        || machineDeletionEntries.length > 0;
+        || machineDeletionEntries.length > 0
+        || encryptionUpgradeWait !== null;
     const isComplete = !isLoading
         && projection.membership.isComplete
         && !signInNoticesPending
@@ -696,6 +703,7 @@ function useCreateInboxModel(
         actionOperationEntries,
         machineReachabilityEntries,
         machineDeletionEntries,
+        encryptionUpgradeWait,
         confirmMachineSignIn,
         pendingReadKeys,
         readUnavailableReasonBySessionAddress,
@@ -728,6 +736,7 @@ function useCreateInboxModel(
         actionOperationEntries,
         machineReachabilityEntries,
         machineDeletionEntries,
+        encryptionUpgradeWait,
         confirmMachineSignIn,
         friends.requests,
         hasPrimaryAttention,

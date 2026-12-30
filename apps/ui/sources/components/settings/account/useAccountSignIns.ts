@@ -11,6 +11,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { Modal } from '@/modal';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     accountSecurityProjectionScopeKey,
     applyAccountSignInRevocation,
@@ -19,13 +20,15 @@ import {
     readAccountSignInsProjection,
     refreshAccountSignInsForNotices,
 } from './accountSecurityProjectionStore';
+import { isScopedAccountEncryptionUpgraded, useAccountEncryptionMode } from './useAccountEncryptionMode';
 import { t } from '@/text';
 
 const EMPTY_IDS: readonly string[] = [];
 export type AccountSignInsLoadFailure = Readonly<{ cause: unknown }>;
 
 /** Account devices load when a mounted consumer needs them, and share the same confirmed sign-out. */
-export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSignInIds = EMPTY_IDS, includeUpgradeBlockers = true) {
+export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSignInIds = EMPTY_IDS, includeUpgradeBlockers = true,
+    refreshOnOpen = includeUpgradeBlockers) {
     const { executeForPresentation, isCurrent, ready, getSignal, binding } = useMountedActionExecution(scope);
     const scopeKey = scope ? accountSecurityProjectionScopeKey(scope.serverId, scope.accountId) : null;
     const credentialKey = binding?.credentialKey;
@@ -68,10 +71,10 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
     React.useEffect(() => {
         if (!ready) return;
         // Devices shows when each was last seen, which no change announces: it reads once when opened, over the kept rows.
-        const opening = includeUpgradeBlockers && openedScopeKey.current !== scopeKey;
+        const opening = refreshOnOpen && openedScopeKey.current !== scopeKey;
         openedScopeKey.current = scopeKey;
         void load(opening, getNoticeIds());
-    }, [getNoticeIds, includeUpgradeBlockers, load, ready, scopeKey]);
+    }, [getNoticeIds, refreshOnOpen, load, ready, scopeKey]);
     React.useEffect(() => {
         if (ready && scopeKey && activeSnapshot && noticedSignInIds.length > 0) {
             refreshAccountSignInsForNotices(scopeKey, credentialKey, noticedSignInIds, refresh);
@@ -108,4 +111,14 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
     return { signIns: activeSnapshot?.rows ?? null, legacySignIns: activeSnapshot?.legacySignIns ?? 'none' as const,
         upgradeBlockingMachineIds: activeSnapshot?.upgradeBlockingMachineIds ?? EMPTY_IDS,
         loadFailure: scopeKey !== null && loadFailure?.scopeKey === scopeKey ? loadFailure : null, ready, refresh, signOut };
+}
+
+/**
+ * The Machines the encryption upgrade of the focused Home's Account waits for, live with that Home's changes. Only an
+ * encrypted Account that has not finished the upgrade asks for them.
+ */
+export function useAccountUpgradeBlockingMachineIds(binding: ServerAccountScopeLifetime | null): readonly string[] {
+    const mode = useAccountEncryptionMode({ binding });
+    const scope = binding && mode === 'e2ee' && !isScopedAccountEncryptionUpgraded(binding.scope) ? binding.scope : null;
+    return useAccountSignIns(scope, EMPTY_IDS, true, false).upgradeBlockingMachineIds;
 }

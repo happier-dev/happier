@@ -83,6 +83,7 @@ import { buildInboxSessionContextLine } from './workGroups/inboxSessionContextLi
 import { createInboxItemRoute, isFocusedInboxWorkItem, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute } from './inboxItemFocus';
 import { inboxNeedsYouSections } from './inboxItemSelection';
 import { inboxNeedsYouGroupOf, selectInboxItemsForView, type InboxItem, type InboxItemType, type InboxItemView, type InboxNeedsYouGroup } from './inboxItems';
+import { InboxEncryptionUpgradeRow } from './InboxEncryptionUpgradeRow';
 import { InboxWorkRow } from './InboxWorkRow';
 import { InboxPluginSessionLines } from './InboxPluginSessionLines';
 import type { InboxPluginSessionRow } from './inboxItemProjection';
@@ -597,7 +598,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
 
     // What this view itself shows. A partial or failed source is told against this, never against another
     // view's rows: an empty Mentions tab beside a full Needs you is still a tab with nothing retained.
-    const hasMachineRows = notices.machines.length > 0 || model.machineReachabilityEntries.length > 0;
+    const hasMachineRows = notices.machines.length > 0 || model.machineReachabilityEntries.length > 0 || model.encryptionUpgradeWait !== null;
     const viewHasRows = view === 'needs_you'
         ? needsYouSections.length > 0 || loneInvestigations.length > 0 || model.sharedCauses.length > 0 || model.actionOperationEntries.length > 0
         : daySections.length > 0
@@ -943,16 +944,18 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                                         : entry.reachability === 'unreachable' ? t('settingsOverview.machineUnreachableFromHome') : t('common.unknown'),
                                         ...(entry.expectedDuring === 'reboot' ? [t('machineDetailPage.security.restartingReason')] : [])]}
                                     mark={<Icon name="desktop" size={18} color={theme.colors.text.secondary} />}
-                                    showDivider={index < model.machineReachabilityEntries.length - 1}
+                                    showDivider={index < model.machineReachabilityEntries.length - 1 || model.encryptionUpgradeWait !== null}
                                     onPress={() => navigate(machinePageHref({ door: 'rail',
                                         target: { machineId: entry.machineId, serverId: entry.serverId } }))} />
                             ))}
+                            {model.encryptionUpgradeWait ? <InboxEncryptionUpgradeRow {...model.encryptionUpgradeWait}
+                                navigate={navigate} narrow={!wide} /> : null}
                         </InboxSection>
                     ) : null}
 
                     {view === 'updates' && notices.usage.length > 0 ? (
                         <InboxSection testID="inbox.section.usage" title={t('settings.usage')}
-                            surface={sectionSurface} spacingBefore={daySections.length > 0 || notices.machines.length > 0 || model.machineReachabilityEntries.length > 0 ? 'separated' : undefined}>
+                            surface={sectionSurface} spacingBefore={daySections.length > 0 || hasMachineRows ? 'separated' : undefined}>
                             {notices.usage.map((entry) => (
                                 <UsageNoticeInboxRow key={entry.artifact.id} entry={entry}
                                     onOpen={openUsage} narrow={!wide}
@@ -966,7 +969,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                         <InboxSection
                             testID="inbox.section.friends"
                             title={t('inbox.friendRequests')}
-                            spacingBefore={daySections.length > 0 || model.openUsageNotices.length > 0 || model.machineReachabilityEntries.length > 0 ? 'separated' : undefined}
+                            spacingBefore={daySections.length > 0 || model.openUsageNotices.length > 0 || hasMachineRows ? 'separated' : undefined}
                             surface={sectionSurface}
                         >
                             {model.friendRequests.map((friend) => (

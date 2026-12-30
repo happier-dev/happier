@@ -13,6 +13,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import {
     fetchAccountEncryptionMode,
     getAccountEncryptionModeCacheRevision,
+    getCachedAccountEncryptionIdentity,
     getCachedAccountEncryptionMode,
     subscribeAccountEncryptionModeCacheInvalidation,
 } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -29,11 +30,20 @@ export function useAccountEncryptionModeRevision(serverId: string | null | undef
     return React.useSyncExternalStore(subscribe, getRevision, getRevision);
 }
 
-export function peekScopedAccountEncryptionMode(scope: ServerAccountScope) {
+function peekScopedAccountEncryptionIdentity(scope: ServerAccountScope) {
     const resolution = readCurrentServerCredentialAccountScopeResolution(scope.serverId);
     if (resolution?.scope.accountId !== scope.accountId) return null;
     const credentials = readBoundServerCredentials(resolution);
-    return credentials ? getCachedAccountEncryptionMode(credentials, scope.serverId) : null;
+    return credentials ? getCachedAccountEncryptionIdentity(credentials, scope.serverId) : null;
+}
+
+export function peekScopedAccountEncryptionMode(scope: ServerAccountScope) {
+    return peekScopedAccountEncryptionIdentity(scope)?.mode ?? null;
+}
+
+/** The Home has finished this Account's encryption upgrade. It never goes back, so no Machine can hold it up any more. */
+export function isScopedAccountEncryptionUpgraded(scope: ServerAccountScope): boolean {
+    return (peekScopedAccountEncryptionIdentity(scope)?.accountScopedWriteV2At ?? null) !== null;
 }
 
 export async function readScopedAccountEncryptionMode(scope: ServerAccountScope, signal: AbortSignal) {

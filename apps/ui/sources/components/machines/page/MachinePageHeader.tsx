@@ -12,6 +12,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MachineAttachedPresetsChip } from './MachineAttachedPresetsChip';
 import { beginMachinePageTabIntent } from './machinePageIntent';
 import { machinePageTabRouteParams } from './machinePageTabQuery';
+import { useAccountUpgradeBlockingMachineIds } from '@/components/settings/account/useAccountSignIns';
+import { useMachineRemoval } from '@/components/machines/details/useMachineRemoval';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { MachineReplacementOutputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -335,6 +337,10 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const managedPowerWord = props.managedIdentity?.presence && runtimePresence?.showStatus ? runtimePresence.label || null : null;
     // The visible elapsed-time fact reuses the shared clock, with no Machine read.
     const pairingRequired = machine?.pairingRequired === true;
+    // The Account's encryption upgrade waits for this Machine: the page says so and offers what ends the wait.
+    const upgradeBlockingMachineIds = useAccountUpgradeBlockingMachineIds(binding && activeAccountScope
+        && areServerProfileIdentifiersEquivalent(activeAccountScope.serverId, target.serverId) ? binding : null);
+    const holdsEncryptionUpgrade = !pairingRequired && machine !== null && upgradeBlockingMachineIds.includes(machine.id);
     const lastSeenAt = pairingRequired ? null : runtimePresence?.lastSeenAt ?? null;
     const factsOnline = !pairingRequired && online && !runtimePresence?.showStatus;
     const bootedAt = factsOnline ? published?.host?.bootedAt ?? null : null;
@@ -367,7 +373,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
 
     // Entity-header anatomy: presence in the meta, every machine action in one `⋯`.
     const needsYou = needsYouAction !== null || passwordOperationId !== null;
-    const terminalInMenu = needsYou && canOpenTerminal;
+    const terminalInMenu = (needsYou || holdsEncryptionUpgrade) && canOpenTerminal;
     const headerPrimary = machineHeaderPrimary({ tab: props.tab ?? 'overview', online: online === true, needsYou });
     // The header's own controls, each shown only when it applies. With none of them (an offline machine), "⋯" is all
     // the header keeps, and a phone's navigation bar draws it.
@@ -375,7 +381,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const showStartSession = !pairingRequired && headerPrimary !== 'startSession' && startReadiness?.status !== 'offline';
     const showOpenTerminal = canOpenTerminal && !terminalInMenu;
     const needsYouBeside = needsYou && (pairingRequired || headerPrimary !== 'needsYou');
-    const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || needsYouBeside;
+    const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || needsYouBeside || holdsEncryptionUpgrade;
     // Start session can lead or the needs-you action does (`machineHeaderPrimary`).
     const needsYouControl = {
         testID: 'machine-detail-needs-you-action',
@@ -438,6 +444,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             title={identified ? machineName : t('machineDetailPage.placeholderTitle')}
             titlePending={namePending}
             description={pairingRequired ? t('machineDetailPage.pairAgain.signedOut')
+                : identified && holdsEncryptionUpgrade ? t('settingsAccount.deviceSignIns.encryptionUpgradeWaitingForMachine')
                 : identified && machine && !managedPowerWord && (published || runtimePresence?.showStatus) ? (
                 <MachineSentence serverId={target.serverId} machineId={machine.id} attention={published?.attention ?? null}
                     online={online && !runtimePresence?.showStatus} offlineLine={runtimePresence?.label}
@@ -502,12 +509,28 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                         <RoundButton testID={needsYouControl.testID} display="secondary" title={needsYouControl.title}
                             onPress={needsYouControl.onPress} />
                     ) : null}
+                    {holdsEncryptionUpgrade ? (
+                        <>
+                            <MachineHeaderRemoveButton machine={machine} serverId={target.serverId} />
+                            <RoundButton testID="machine-detail-pair-again" display="secondary"
+                                title={t('machineDetailPage.pairAgain.action')} onPress={openMachinePairingHelp} />
+                        </>
+                    ) : null}
                 </View>
             ) : undefined}
             menu={identified ? <PageHeaderMenu testID="machine-detail-menu" actions={menuActions} /> : undefined}
         />
     );
 });
+
+/** Remove machine from its one owner, beside the reason to use it. */
+function MachineHeaderRemoveButton(props: Readonly<{ machine: Machine; serverId: string }>) {
+    const removal = useMachineRemoval(props);
+    return removal.offered ? (
+        <RoundButton testID="machine-detail-remove" display="secondary" title={t('machine.actions.removeMachine')}
+            accessibilityHint={removal.consequence} disabled={removal.disabled} loading={removal.loading} onPress={removal.remove} />
+    ) : null;
+}
 
 /**
  * The header's entrance from a popover row (MPG-32, §4.12): its mark and its title are the two members of one

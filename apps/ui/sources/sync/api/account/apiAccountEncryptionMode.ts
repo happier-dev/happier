@@ -1240,6 +1240,10 @@ async function readSharedAccountEncryptionMode(
 /**
  * The live admitted Account socket's identity, without issuing a request.
  */
+export function getCachedAccountEncryptionIdentity(credentials: AuthCredentials, serverId?: string) {
+    return sync?.getAccountEncryptionObservationBinding(credentials, serverId)?.peek() ?? null;
+}
+
 export function getCachedAccountEncryptionMode(credentials: AuthCredentials, serverId?: string): AccountEncryptionMode | null {
-    return sync?.getAccountEncryptionObservationBinding(credentials, serverId)?.peek()?.mode ?? null;
+    return getCachedAccountEncryptionIdentity(credentials, serverId)?.mode ?? null;
 }

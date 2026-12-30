@@ -4,6 +4,9 @@ import { useUnistyles } from 'react-native-unistyles';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AccountSignIn, LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
@@ -90,13 +93,17 @@ function AccountUpgradeBlockingMachineRow({ id, serverId, name }: Readonly<{
     name?: string;
 }>) {
     const label = useServerScopedMachineLabel(serverId, serverId ? id : undefined);
+    const router = useRouter();
+    const door = useMachinesDoor();
+    const { theme } = useUnistyles();
     return (
         <Item
             testID={`settings-account-upgrade-blocker:${id}`}
             title={name ?? label ?? getMachineDisplayName({ id, absence: 'unlisted' })}
             subtitle={t('settingsAccount.deviceSignIns.encryptionUpgradeWaitingForMachine')}
-            mode="info"
-            showChevron={false}
+            subtitleLines={0}
+            icon={<Icon name="desktop" size={20} color={theme.colors.text.secondary} />}
+            onPress={() => router.push(machinePageHref({ door, target: { machineId: id, serverId } }) as never)}
         />
     );
 }

@@ -32,6 +32,9 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
   } };
 });
 
+const push = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push } }).module);
+
 afterEach(() => standardCleanup());
 
 const { AccountDevicesPageList, AccountDevicesSection } = await import('./AccountDevicesSection');
@@ -80,12 +83,13 @@ describe('Account → Devices', () => {
     expect(screen.findByTestId('settings-account-devices-loading')).not.toBeNull();
   });
 
-  it('names the specific Machine blocking the upgrade even without a recorded sign-in', async () => {
+  it('names the Machine blocking the upgrade, even without a recorded sign-in, and opens its page', async () => {
     const screen = await renderScreen(
       <AccountDevicesPageList
         signIns={[]}
         legacySignIns="possible"
         upgradeBlockingMachineIds={['offline-incumbent']}
+        homeServerIds={['home-a']}
         machineNames={{ 'offline-incumbent': 'Home workstation' }}
         onSignOutLegacy={vi.fn(async () => {})}
         onLogout={vi.fn()}
@@ -95,6 +99,8 @@ describe('Account → Devices', () => {
     const blocker = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-upgrade-blocker:offline-incumbent' });
     expect(blocker?.props.title).toBe('Home workstation');
     expect(blocker?.props.subtitle).toContain('encryption upgrade');
+    await screen.pressByTestIdAsync('settings-account-upgrade-blocker:offline-incumbent');
+    expect(push).toHaveBeenCalledExactlyOnceWith('/settings/machines/offline-incumbent?serverId=home-a');
   });
 
   it('uses the Machine inventory label when a blocking Machine is unlisted', async () => {
