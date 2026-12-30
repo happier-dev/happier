@@ -236,7 +236,7 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         { issuer: null, eligibilityStatus: "eligible", outcome: "refused" },
         { issuer: "CN=Previous Test CA", eligibilityStatus: "eligible", outcome: "refused" },
         { issuer: null, eligibilityStatus: "ineligible", outcome: "applied" },
-    ])("protects only a potentially usable certificate link (issuer: $issuer, status: $eligibilityStatus)", async ({
+    ] as const)("protects only a potentially usable certificate link (issuer: $issuer, status: $eligibilityStatus)", async ({
         issuer, eligibilityStatus, outcome,
     }) => {
         const { enter, restart, saveGateway, withdraw } = await startHomeWithSavedGateway(false, { allowedIssuers: "cn=allowed test ca" });
