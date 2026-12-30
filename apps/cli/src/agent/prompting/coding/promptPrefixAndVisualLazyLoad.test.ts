@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ActionDefinitionV1Schema, createActionExecutor, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol';
 import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
+import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
@@ -59,7 +60,7 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
     expect(prefixA).toContain('## Showing visuals');
   });
 
-  it('keeps the first-turn prompt and tool list for an ordinary Session byte-identical', async () => {
+  it('keeps the ordinary first-turn prompt and tool schemas stable and defers visual authoring to discovery', async () => {
     const plan = await resolveEffectiveCodingPromptPlan({
       toolDelivery: 'native_mcp', settings: {}, profileId: null, agentId: 'claude', memoryRecallGuidanceEnabled: false,
     });
@@ -67,16 +68,24 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
       accountSettings: {}, sessionId: 'ordinary-session', sessionMachineId: 'machine-1',
       memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: false, isServerFeatureEnabled: () => true,
     });
+    expect(tools.map((tool) => tool.name)).not.toContain(SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1['session.board.item.upsert']);
+    const advertisedTools = JSON.stringify(tools);
+    expect(advertisedTools).not.toContain('countedGroups');
+    expect(advertisedTools).not.toContain('happier-toggle');
+    expect(advertisedTools).not.toContain('agent_html_network_off');
+
+    // Action descriptions evolve with their Actions. Snapshot the names and complete input schemas.
+    const toolSchemas = tools.map(({ description: _description, ...tool }) => tool);
     const bytes = (value: string) => ({ length: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex') });
-    expect({ firstTurn: bytes(plan.text), toolList: bytes(JSON.stringify(tools)) }).toMatchInlineSnapshot(`
+    expect({ firstTurn: bytes(plan.text), toolSchemas: bytes(JSON.stringify(toolSchemas)) }).toMatchInlineSnapshot(`
       {
         "firstTurn": {
           "length": 4523,
           "sha256": "730071921b6ad0774544f0a82ef354b6c9a11b18bc54b579d9e2f4085ffa07ad",
         },
-        "toolList": {
-          "length": 4091,
-          "sha256": "5ded160b43be60912f8f580a0a3c8c20f546db5852cd55ad75ef941d01e7c67f",
+        "toolSchemas": {
+          "length": 2278,
+          "sha256": "93f3189596fc4b8e65de30a1df87ac06920ceab15f11374664d4448398da7f46",
         },
       }
     `);
