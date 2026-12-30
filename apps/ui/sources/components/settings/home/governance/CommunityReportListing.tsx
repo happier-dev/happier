@@ -45,13 +45,15 @@ function ListingPreview({ item, lifetime }: Readonly<{
   if (item) {
     const { payload, summary } = item;
     if (payload.kind === 'asset' || isStoreArtifactPayload(payload) || isStoreExactDocumentPayload(payload)) {
-      return <StorePayloadPreview
-        payload={payload}
-        title={summary.title}
-        exact
-        exactLabel={t('tools.agentTeamView.content')}
-        bounded
-      />;
+      return <Item title={null} showChevron={false} mode="info" accessoryLayout="stacked" rightElement={
+        <StorePayloadPreview
+          payload={payload}
+          title={summary.title}
+          exact
+          exactLabel={t('tools.agentTeamView.content')}
+          bounded
+        />
+      } />;
     }
     const crew = openStoreCrewCopy(payload);
     if (crew) return <PortableCrewContents copy={crew} scope={lifetime.scope} testID="home-community-report-crew" />;
