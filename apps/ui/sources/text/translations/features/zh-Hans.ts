@@ -27574,6 +27574,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         replayEarlierStepChanged: '自那次运行以来，前面的某个步骤已更改，因此无法重用其结果。请从该步骤或更早的步骤开始，或从头运行工作流。',
         replayValueChanged: '前面步骤使用的某个值已更改，因此无法重用它们的结果。请恢复原来的值，或从头运行工作流。',
         replayStepNotContinuable: '此步骤要在一个从先前运行中重用的步骤的会话或文件夹中继续，但已无法使用。请改为从那个更早的步骤开始。',
+        testEventValueMissing: '此步骤使用了事件中的值。请选择一个事件来测试，或输入该值。',
         databaseFindingTriggerChanged: "再次启动服务以使用修改后的触发器",
         databaseFindingUnreadable: "这台电脑无法打开数据库检测结果。如果你更改了恢复密钥，请再次启动服务。",
         databaseFindingAlertsInactive: "这次服务的提醒未启用。",

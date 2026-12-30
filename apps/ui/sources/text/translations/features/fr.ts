@@ -27775,6 +27775,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         replayEarlierStepChanged: 'Une étape précédente a changé depuis cette exécution, son résultat ne peut donc pas être réutilisé. Repartez de cette étape ou d’une étape antérieure, ou exécutez le workflow depuis le début.',
         replayValueChanged: 'Une valeur utilisée par les étapes précédentes a changé, leurs résultats ne peuvent donc pas être réutilisés. Rétablissez la valeur précédente ou exécutez le workflow depuis le début.',
         replayStepNotContinuable: 'Cette étape continue dans la session ou le dossier d’une étape reprise d’une exécution antérieure, auxquels elle n’a plus accès. Repartez plutôt de cette étape antérieure.',
+        testEventValueMissing: 'Cette étape utilise une valeur issue d’un événement. Choisissez un événement pour la tester ou saisissez la valeur.',
         databaseFindingTriggerChanged: "Redémarrez le service pour utiliser le déclencheur modifié",
         databaseFindingUnreadable: "Cet ordinateur n’a pas pu ouvrir le constat de la base de données. Si vous avez changé votre clé de récupération, redémarrez le service.",
         databaseFindingAlertsInactive: "Ses alertes ne sont pas actives cette fois.",

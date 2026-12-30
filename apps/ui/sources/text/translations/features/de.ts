@@ -27206,6 +27206,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         replayEarlierStepChanged: 'Ein früherer Schritt hat sich seit diesem Lauf geändert, deshalb kann sein Ergebnis nicht wiederverwendet werden. Starte bei diesem oder einem früheren Schritt oder führe den Workflow von Anfang an aus.',
         replayValueChanged: 'Ein Wert, den frühere Schritte verwendet haben, hat sich geändert, deshalb können ihre Ergebnisse nicht wiederverwendet werden. Setze den früheren Wert wieder ein oder führe den Workflow von Anfang an aus.',
         replayStepNotContinuable: 'Dieser Schritt arbeitet in der Sitzung oder im Ordner eines Schritts weiter, der aus einem früheren Lauf übernommen wurde und ihm nicht mehr offensteht. Starte stattdessen bei diesem früheren Schritt.',
+        testEventValueMissing: 'Dieser Schritt verwendet einen Wert aus einem Ereignis. Wähle ein Ereignis zum Testen oder gib den Wert ein.',
         databaseFindingTriggerChanged: "Starte den Dienst erneut, um den geänderten Auslöser zu verwenden",
         databaseFindingUnreadable: "Dieser Computer konnte den Datenbankbefund nicht öffnen. Starte den Dienst erneut, wenn du deinen Wiederherstellungsschlüssel geändert hast.",
         databaseFindingAlertsInactive: "Die Benachrichtigungen für diesen Dienst sind diesmal nicht aktiv.",

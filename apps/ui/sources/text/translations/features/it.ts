@@ -27698,6 +27698,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         replayEarlierStepChanged: 'Un passaggio precedente è cambiato dopo quell’esecuzione, quindi il suo risultato non può essere riutilizzato. Parti da quel passaggio o da uno precedente, oppure esegui il flusso di lavoro dall’inizio.',
         replayValueChanged: 'Un valore usato dai passaggi precedenti è cambiato, quindi i loro risultati non possono essere riutilizzati. Ripristina il valore precedente oppure esegui il flusso di lavoro dall’inizio.',
         replayStepNotContinuable: 'Questo passaggio continua nella sessione o nella cartella di un passaggio riutilizzato da un’esecuzione precedente, a cui non può più accedere. Parti invece da quel passaggio precedente.',
+        testEventValueMissing: 'Questo passaggio usa un valore di un evento. Scegli un evento con cui provarlo o inserisci il valore.',
         databaseFindingTriggerChanged: "Avvia di nuovo il servizio per usare il trigger modificato",
         databaseFindingUnreadable: "Questo computer non ha potuto aprire il rilevamento del database. Se hai cambiato la chiave di recupero, riavvia il servizio.",
         databaseFindingAlertsInactive: "Questa volta i suoi avvisi non sono attivi.",

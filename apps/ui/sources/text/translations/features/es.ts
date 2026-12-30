@@ -27637,6 +27637,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         replayEarlierStepChanged: 'Un paso anterior ha cambiado desde esa ejecución, así que su resultado no se puede reutilizar. Empieza desde ese paso o uno anterior, o ejecuta el flujo de trabajo desde el principio.',
         replayValueChanged: 'Un valor que usaron los pasos anteriores ha cambiado, así que sus resultados no se pueden reutilizar. Vuelve a poner el valor anterior o ejecuta el flujo de trabajo desde el principio.',
         replayStepNotContinuable: 'Este paso continúa en la sesión o la carpeta de un paso reutilizado de una ejecución anterior, a la que ya no puede acceder. Empieza desde ese paso anterior.',
+        testEventValueMissing: 'Este paso usa un valor de un evento. Elige un evento para probarlo o introduce el valor.',
         databaseFindingTriggerChanged: "Vuelve a iniciar el servicio para usar el disparador modificado",
         databaseFindingUnreadable: "Este ordenador no pudo abrir el hallazgo de la base de datos. Si has cambiado la clave de recuperación, vuelve a iniciar el servicio.",
         databaseFindingAlertsInactive: "Sus alertas no están activas esta vez.",

@@ -1456,6 +1456,7 @@ export const en = {
         replayEarlierStepChanged: 'An earlier step has changed since that Run, so its result can’t be reused. Start from that step or an earlier one, or run the Workflow from the beginning.',
         replayValueChanged: 'A value the earlier steps used has changed, so their results can’t be reused. Put the earlier value back, or run the Workflow from the beginning.',
         replayStepNotContinuable: 'This step continues in the Session or folder of a step reused from an earlier Run, which is no longer open to it. Start from that earlier step instead.',
+        testEventValueMissing: 'This step uses a value from an event. Choose an event to test with, or enter the value.',
         databaseFindingTriggerChanged: "Start the Service again to use the changed trigger",
         databaseFindingUnreadable: "This computer could not open the database finding. If you changed your recovery key, start the Service again.",
         databaseFindingAlertsInactive: "Its alerts are not active this time.",

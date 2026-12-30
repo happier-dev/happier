@@ -27634,6 +27634,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         replayEarlierStepChanged: 'その実行のあとで前のステップが変更されたため、結果を再利用できません。そのステップかそれより前から開始するか、ワークフローを最初から実行してください。',
         replayValueChanged: '前のステップが使った値が変わったため、結果を再利用できません。値を元に戻すか、ワークフローを最初から実行してください。',
         replayStepNotContinuable: 'このステップは、以前の実行から再利用したステップのセッションまたはフォルダーで続行しますが、もう利用できません。その前のステップから開始してください。',
+        testEventValueMissing: 'このステップはイベントの値を使います。テストに使うイベントを選択するか、値を入力してください。',
         databaseFindingTriggerChanged: "変更したトリガーを使用するには、サービスを再起動してください",
         databaseFindingUnreadable: "このコンピューターではデータベースの検出結果を開けませんでした。復旧キーを変更した場合は、サービスを再起動してください。",
         databaseFindingAlertsInactive: "今回はこのサービスのアラートが無効です。",

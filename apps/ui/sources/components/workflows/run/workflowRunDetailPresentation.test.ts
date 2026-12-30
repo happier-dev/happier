@@ -888,8 +888,9 @@ describe('managed workflow Run presentation', () => {
     it('preserves the missing Event value cause in the Test result and Run failure', () => {
         const code = 'workflow_test_event_value_missing';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
-        expect(describeKnownWorkflowRunFailure(code)).toMatchObject({ code, repair: 'none' });
-        expect(resolveWorkflowRunProblemPresentation(run)).toMatchObject({ code, repair: 'none' });
+        const message = t('workflows.problem.testEventValueMissing');
+        expect(describeKnownWorkflowRunFailure(code)).toMatchObject({ code, repair: 'none', message });
+        expect(resolveWorkflowRunProblemPresentation(run)).toMatchObject({ code, repair: 'none', message });
     });
 
     it.each([

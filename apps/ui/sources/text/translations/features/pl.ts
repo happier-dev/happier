@@ -27726,6 +27726,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         replayEarlierStepChanged: 'Wcześniejszy krok zmienił się od tamtego uruchomienia, więc jego wyniku nie można użyć ponownie. Zacznij od tego lub wcześniejszego kroku albo uruchom przepływ pracy od początku.',
         replayValueChanged: 'Wartość użyta przez wcześniejsze kroki zmieniła się, więc ich wyników nie można użyć ponownie. Przywróć poprzednią wartość albo uruchom przepływ pracy od początku.',
         replayStepNotContinuable: 'Ten krok jest kontynuowany w sesji lub folderze kroku przejętego z wcześniejszego uruchomienia, do których nie ma już dostępu. Zacznij od tamtego wcześniejszego kroku.',
+        testEventValueMissing: 'Ten krok używa wartości ze zdarzenia. Wybierz zdarzenie do testu albo wpisz wartość.',
         databaseFindingTriggerChanged: "Uruchom usługę ponownie, aby użyć zmienionego wyzwalacza",
         databaseFindingUnreadable: "Ten komputer nie mógł otworzyć wyniku analizy bazy danych. Jeśli zmieniono klucz odzyskiwania, uruchom usługę ponownie.",
         databaseFindingAlertsInactive: "Tym razem alerty tej usługi są nieaktywne.",
