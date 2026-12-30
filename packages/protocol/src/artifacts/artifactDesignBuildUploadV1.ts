@@ -11,7 +11,7 @@ export const ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1 = '/v1/artifacts/:id/design-bu
 const blobId = z.string().check(z.uuid());
 export const ArtifactDesignBuildUploadV1Schema = lazyZodSchema(() => z.strictObject({
     requestId: z.string().check(z.uuid()),
-    sessionId: z.string().check(z.minLength(1)),
+    sessionId: z.optional(z.string().check(z.minLength(1))),
     manifest: StoredJsonContentEnvelopeSchema,
     blobs: z.array(z.strictObject({ blobId,
         upload: z.optional(z.strictObject({ t: BinaryBlobContentKindV1Schema,

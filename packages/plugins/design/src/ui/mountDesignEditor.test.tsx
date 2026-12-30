@@ -43,6 +43,7 @@ import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
+import { designBuildActions } from '../actions/designBuildActions.js';
 import { designCommentActions } from '../actions/designCommentActions.js';
 import { publishedDiscussions } from '../testkit/publishedDiscussions.js';
 import { designExportActions } from '../actions/designExportActions.js';
@@ -3868,9 +3869,12 @@ describe('hosted Studio parity', () => {
             await act(async () => button('Export / Code', menu()).click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode, expect.objectContaining({ ref }), expect.anything());
             await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Export]')!).click());
+            await act(async () => more().click());
+            await act(async () => button('Version history', menu()).click());
+        } else {
+            await act(async () => button('Pricing: rename or link to a Project').click());
+            await act(async () => button('Version history').click());
         }
-        await act(async () => button('Pricing: rename or link to a Project').click());
-        await act(async () => button('Version history').click());
         expect(executeAction).toHaveBeenCalledWith('artifact.revisions.list', { artifactId: 'work', projection: 'headers' }, expect.anything());
         const history = host.querySelector('[role=dialog][aria-label=History]')!;
         // On a desk the versions stand in the Inspector's rail and the open one is handled over the canvas.
@@ -4904,6 +4908,140 @@ describe('Studio tools on a brand-new Work', () => {
         versions = [];
         const afterDelete = await openSaved();
         expect(afterDelete.querySelector('section[aria-label="Built 1"]')?.textContent).toContain('Built 1 was deleted');
+    });
+
+    it.each(['an older Built', 'Nothing built yet'])('adds a picture from %s and keeps every size when the Built opens', async (start) => {
+        const existing = start === 'an older Built';
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = {
+            ...createPricingWork(),
+            viewports: [{ id: 'desk', name: 'Desk', width: 1100, height: 660 }, { id: 'mobile', name: 'Phone', width: 390, height: 800 }],
+        };
+        const frameId = Object.keys(work.frames)[0]!;
+        const designArtifactRef = { serverId: 'home', artifactId: 'work' };
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==';
+        const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0));
+        const retained = (number: number) => ({
+            blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: bytes.length, sha256: 'a'.repeat(64), width: 300 * number, height: 600,
+        });
+        const records = new Map((existing ? [1, 2] : []).map(number => [number, {
+            v: 1, design: designArtifactRef, author: { kind: 'person', accountId: 'me' },
+            selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: number } },
+            views: [
+                { id: 'phone', frameId, viewportId: 'mobile', modeId: 'light', label: `Phone ${number}`,
+                    reference: retained(number), built: retained(number) },
+                { id: 'tall', frameId, viewportId: 'tall', modeId: 'light', label: `Tall ${number}`,
+                    reference: retained(number + 2), built: retained(number + 2) },
+            ],
+        }]));
+        const pickedFile = new File([Uint8Array.of(255, 216, 255)], 'picked.jpg', { type: 'image/jpeg' });
+        const pngBlob = new Blob([bytes], { type: 'image/png' });
+        Object.defineProperty(pngBlob, 'arrayBuffer', { value: async () => bytes.buffer });
+        const decodePicked = vi.fn(async () => ({ width: 320, height: 160, close() {} }));
+        vi.stubGlobal('createImageBitmap', decodePicked);
+        const createElement = document.createElement.bind(document);
+        const createElementSpy = vi.spyOn(document, 'createElement').mockImplementation((tag, options) => {
+            const element = createElement(tag, options);
+            if (tag === 'img') Object.defineProperty(element, 'decode', { value: async () => {} });
+            return element;
+        });
+        const drawImage = vi.fn();
+        const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage, fillRect() {} } as unknown as CanvasRenderingContext2D);
+        const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done, mime) {
+            expect(mime).toBe('image/png');
+            done(pngBlob);
+        });
+        const designBuilds = {
+            async read(_design: unknown, number: number, selectPicture?: (manifest: unknown) => unknown) {
+                const manifest = records.get(number);
+                selectPicture?.(manifest);
+                return { number, createdAt: number, bytes: 42, manifest, ...(selectPicture ? { picture: bytes } : {}) };
+            },
+            async savePicked(input: { manifest(author: unknown, images: unknown[]): unknown; images: unknown[] }) {
+                type Record = typeof records extends Map<number, infer M> ? M : never;
+                type Picture = Record['views'][0]['reference'];
+                const pictures = (input.images as (Picture | { bytes: Uint8Array; width: number; height: number })[]).map(image => {
+                    if (!('bytes' in image)) return image;
+                    expect(image.bytes).toEqual(bytes);
+                    return { ...retained(1), width: image.width, height: image.height };
+                });
+                const number = records.size + 1;
+                records.set(number, input.manifest({ kind: 'person', accountId: 'me' }, pictures) as Record);
+                return { number };
+            },
+        };
+        const executeAction = vi.fn(async (id: string, input: JsonValue) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [...records.keys()].reverse().map(number => ({ number, createdAt: number, bytes: 42 })) };
+            if (id === DESIGN_ACTION_IDS.builtSave || id === DESIGN_ACTION_IDS.builtRead) {
+                const action = designBuildActions[id];
+                return action.run(input, { services: { designBuilds }, signal: lifetime.signal } as unknown as PluginAccountActionContext);
+            }
+            return {};
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); createElementSpy.mockRestore(); getContext.mockRestore(); toBlob.mockRestore(); vi.unstubAllGlobals(); });
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 3 }, title: 'Mug', work, canEdit: true };
+        const mount = () => mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'touch',
+            editorOptions: { initialBuilt: 1 }, selfAccountId: 'me', opened, reopen: async () => opened, onStatus() {} });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        await act(async () => { detach = mount(); });
+        await settle();
+        const page = (number: number) => host.querySelector<HTMLElement>(`section[aria-label="Built ${number}"]`)!;
+        const button = (parent: Element, words: string) => [...parent.querySelectorAll('button')]
+            .find(item => item.textContent?.trim() === words)!;
+        async function pickPicture(container: Element, picker: HTMLInputElement) {
+            const addPicture = [...container.querySelectorAll('button')]
+                .find(item => item.textContent?.trim().startsWith('Add a picture'));
+            expect(addPicture).toBeDefined();
+            const openPicker = vi.spyOn(picker, 'click');
+            await act(async () => addPicture!.click());
+            expect(openPicker).toHaveBeenCalledOnce();
+            Object.defineProperty(picker, 'files', { value: [pickedFile] });
+            await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+            await settle();
+        }
+
+        if (existing) {
+            await act(async () => button(page(1), 'Tall 1').click());
+            expect(page(1).querySelector('.dce-propbar input[type="file"]')).toBeNull();
+            const versions = host.querySelector<HTMLButtonElement>('.dce-builtswitch button[aria-haspopup="dialog"]')!;
+            await act(async () => versions.click());
+            const sheet = host.querySelector('[role="dialog"][aria-label="What was built"]')!;
+            await pickPicture(sheet, host.querySelector<HTMLInputElement>('.dce-builtswitch input[type="file"]')!);
+            const prior = records.get(1)!;
+            expect(records.get(3)).toMatchObject({ pictureBy: 'person', selection: prior.selection,
+                views: [prior.views[0], { label: 'Tall 1', reference: prior.views[1]!.reference,
+                    built: { mime: 'image/png', width: 320, height: 160 } }] });
+            expect(page(3)).not.toBeNull();
+            expect(toBlob).toHaveBeenCalledTimes(1);
+            expect(decodePicked).toHaveBeenCalledOnce();
+        } else {
+            const empty = host.querySelector('.dce-builtempty')!;
+            expect(empty.textContent).toContain('Nothing built yet');
+            await pickPicture(empty, empty.querySelector('input[type="file"]')!);
+            const first = records.get(1)!;
+            expect(first.views).toMatchObject([
+                { id: 'desk', reference: { width: 1100, height: 660 } },
+                { id: 'mobile', reference: { width: 390, height: 800 }, built: { width: 320, height: 160 } },
+            ]);
+            expect(first.views[0]).not.toHaveProperty('built');
+            await act(async () => button(page(1), 'Desk').click());
+            const missing = page(1).querySelector('[aria-label="No picture of this size yet"]')!;
+            expect(missing.textContent).toContain('You added one from a phone.');
+            await pickPicture(missing, missing.querySelector('input[type="file"]')!);
+            expect(records.get(2)).toMatchObject({ selection: first.selection, views: [
+                { id: 'desk', reference: first.views[0]!.reference, built: { width: 320, height: 160 } },
+                first.views[1],
+            ] });
+            expect(page(2)).not.toBeNull();
+            expect(page(2).querySelector('[aria-label="No picture of this size yet"]')).toBeNull();
+            expect(decodePicked).toHaveBeenCalledTimes(2);
+            expect(toBlob.mock.contexts.filter(canvas => (canvas as HTMLCanvasElement).width === 320)).toHaveLength(2);
+        }
     });
 
     it('repairs in the Session that built it, and offers a new one when that Session is gone', async () => {

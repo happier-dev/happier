@@ -2,15 +2,16 @@ import { z } from 'zod/v4';
 import { DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, encodeBase64, pluginJsonValuesEqual, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
 import { designSessionImageAccess } from './designSourceActions.js';
+import { isRasterImage } from '../artifacts/designMediaImport.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { readBuildObservationDispositions, readBuildRightSince, setBuildFollowup, setBuildObservationDecision,
     type BuildDecisionBasis, type DesignBuildDisposition, type LaterBuildDecisionBasis } from '../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
-    DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
+    DesignBuildPickedSaveInputV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
 
 const readInput = DesignBuildNumberAddressV1Schema.extend({
     projection: z.literal('manifest').optional(),
@@ -37,7 +38,91 @@ function readManifest(value: unknown) {
     return manifest.success ? manifest.data : fail('artifact_content_unavailable');
 }
 
+type PickedSave = z.infer<typeof DesignBuildPickedSaveInputV1Schema>;
+
+function openPickedImage({ data, ...image }: PickedSave['pickedPicture'], failure: string) {
+    if (readPaddedBase64DecodedLength(data) === null) return fail(failure);
+    const bytes = decodeBase64(data);
+    if (!isRasterImage(image.mime, bytes)) return fail(failure);
+    return { ...image, bytes };
+}
+
+type PickedImage = ReturnType<typeof openPickedImage>;
+type SavedBuildView = DesignBuildManifestV1['views'][number];
+type PickedBuildView = Omit<SavedBuildView, 'reference'> & { reference?: SavedBuildView['reference'] | PickedImage };
+
+async function openPickedReference(host: BuildHost, input: PickedSave): Promise<{
+    selection: DesignBuildManifestV1['selection'];
+    views: readonly PickedBuildView[];
+    observations?: DesignBuildManifestV1['observations'];
+}> {
+    const { reference } = input;
+    if (reference.kind === 'rendered') {
+        return {
+            selection: reference.selection,
+            views: reference.views.map(({ reference: picture, ...view }) => ({
+                ...view, reference: openPickedImage(picture, 'artifact_design_build_reference_unavailable'),
+            })),
+        };
+    }
+    const opened = await host.read(input.designArtifactRef, reference.number);
+    return readManifest(opened.manifest);
+}
+
+function keepSiblingObservations(observations: DesignBuildManifestV1['observations'], viewId: string) {
+    return observations?.flatMap(({ also, next: _next, ...item }) => {
+        const siblings = also?.filter(other => other.viewId !== viewId) ?? [];
+        if (item.viewId !== viewId) return [{ ...item, ...(siblings.length ? { also: siblings } : {}) }];
+        const [first, ...others] = siblings;
+        if (!first) return [];
+        const { at: _at, look: _look, designLook: _designLook, ...shared } = item;
+        return [{ ...shared, ...first, ...(others.length ? { also: others } : {}) }];
+    });
+}
+
+async function savePickedBuild(input: PickedSave, context: PluginAccountActionContext) {
+    const host = buildHost(context);
+    const save = host.savePicked;
+    if (!save) return fail('artifact_content_unavailable');
+    const picture = openPickedImage(input.pickedPicture, 'artifact_design_build_picture_unusable');
+    const { viewId } = input.reference;
+    const exact = await openPickedReference(host, input);
+    const chosen = exact.views.find(view => view.id === viewId);
+    if (!chosen?.reference || new Set(exact.views.map(view => view.id)).size !== exact.views.length) {
+        return fail('artifact_design_build_reference_unavailable');
+    }
+    const measuredViewport = chosen.built?.measuredViewport ?? {
+        width: chosen.reference.width, height: chosen.reference.height,
+    };
+    const observations = keepSiblingObservations(exact.observations, viewId);
+    const images = exact.views.flatMap(({ id, reference, built }) => [
+        ...(reference ? [reference] : []),
+        ...(id === viewId ? [picture] : built ? [built] : []),
+    ]);
+    return save({
+        design: input.designArtifactRef,
+        requestId: input.requestId,
+        images,
+        manifest(author, pictures) {
+            let at = 0;
+            return DesignBuildManifestV1Schema.parse({
+                v: 1, design: input.designArtifactRef, author, pictureBy: 'person', selection: exact.selection,
+                ...(observations?.length ? { observations } : {}),
+                views: exact.views.map(({ id, missing, reference, built, ...view }) => {
+                    const keptReference = reference ? pictures[at++] : undefined;
+                    if (id !== viewId) return {
+                        id, ...view, reference: keptReference, ...(missing ? { missing } : {}),
+                        ...(built ? { built: { ...built, ...pictures[at++] } } : {}),
+                    };
+                    return { id, ...view, reference: keptReference, built: { ...pictures[at++], measuredViewport } };
+                }),
+            });
+        },
+    });
+}
+
 async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schema>, context: PluginAccountActionContext): Promise<z.output<typeof DesignBuildSaveResultV1Schema>> {
+    if ('pickedPicture' in input) return savePickedBuild(input, context);
     const { requestId, designArtifactRef, sessionId, views, failedLook, ...facts } = input;
     const viewIds = new Set(views.map(view => view.id));
     const observations = facts.observations ?? [];

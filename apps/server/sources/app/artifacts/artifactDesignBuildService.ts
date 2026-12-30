@@ -27,7 +27,7 @@ type BuildRequest = Readonly<{
 
 export type BuildBlob = Readonly<{ blobId: string; content?: PrivateBinaryContentInput }>;
 
-type AdmittedBuildSources = Readonly<{
+type AdmittedBuildSources = 'direct_picture' | Readonly<{
     admittedSourceAudiences: readonly (readonly PrincipalRefV1[])[];
     approvedAudience?: readonly PrincipalRefV1[];
 }>;
@@ -68,10 +68,12 @@ async function prepareDesignBuildAppendInTx(tx: Tx, input: BuildAppendMetadata, 
         || input.pictureModes.some(mode => ('plain' === artifact.encryptionMode) !== ('plain' === mode))) return unavailable;
     const sources = admittedSources ?? await input.admitSourcesInTx(tx);
     if (!sources) return unavailable;
-    const audience = await isArtifactAudienceContainedInTx(tx, { ...sources, destination: 'designBuild',
-        artifactId: input.artifactId, actorAccountId: input.actorAccountId });
-    if (audience.kind === 'unavailable') return unavailable;
-    if (audience.kind === 'widened') return { ok: false as const, error: 'artifact_design_build_audience_widened' as const, readers: audience.readers };
+    if (sources !== 'direct_picture') {
+        const audience = await isArtifactAudienceContainedInTx(tx, { ...sources, destination: 'designBuild',
+            artifactId: input.artifactId, actorAccountId: input.actorAccountId });
+        if (audience.kind === 'unavailable') return unavailable;
+        if (audience.kind === 'widened') return { ok: false as const, error: 'artifact_design_build_audience_widened' as const, readers: audience.readers };
+    }
     const references = input.manifest.t === 'plain' ? readArtifactDesignBuildManifestBlobReferences(input.manifest, blobIds) : undefined;
     if (references === null || references?.some(reference => reference.mime !== 'image/png')) return unavailable;
     return { artifact, references, sources };

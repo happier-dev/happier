@@ -16,6 +16,7 @@ import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/worksp
 import { fingerprintPluginAccountActionConfirmation, pluginActionConfirmationDependsOnInput, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, resolveActionExecutionPlacementForInput, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -2199,6 +2200,12 @@ async function executeClientContributedAction(
             const signal = observationLifetime?.signal ?? accountExecutionLifetime?.signal ?? handlerSignal;
             const observationRetirement = observationController
                 ? current.registration.accountLifetime?.onRetire(() => observationController.abort()) : undefined;
+            const presentDesignPicturePress = identity.pluginId === DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId
+                && identity.localId === DESIGN_BUILD_SAVE_ACTION_REF_V1.localId
+                && isPluginActionInputRecord(actionInput) && 'pickedPicture' in actionInput
+                && activeOwnMountedUi && pressedOnOwnPage && declarationAuthority === 'present_user'
+                && !input.hostAction?.context?.approvedActionReplay
+                && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, current.registration.accountLifetime?.scope);
             const currentUiContext = current.action.execution.target === 'account' ? undefined : readClientActionCurrentUiContext(current);
             const executeHandler = (messageAction?: MessageActionAvailableSnapshotV1) => {
                 if (signal.aborted || !isCurrent()) throw new PluginError({ code: 'plugin_action_generation_retired' });
@@ -2263,6 +2270,7 @@ async function executeClientContributedAction(
                     sessionId: hostContext.sessionTargetsV1?.targets[0]?.sessionId
                         ?? input.contributedAction?.sessionId,
                     ...(socialSchedulePress ? { socialSchedulePress: true } : {}),
+                    ...(presentDesignPicturePress ? { presentDesignPicturePress: true } : {}),
                     // Native review can carry review facts in this field. A deferred replay carries its Artifact ID.
                     ...(exactReview && personDecisionContext && !hostContext.approvedActionReplay?.artifactId
                         && (!requester || areServerAccountScopesEqual(requester, accountLifetime.scope))
@@ -2617,7 +2625,7 @@ async function executeClientContributedAction(
             };
             const invokeHandler = (messageAction?: MessageActionAvailableSnapshotV1) => {
                 // Read observations and selected files have custody on this runtime.
-                if (current.action.execution.target !== 'account' || localAccountPlacement || input.readObservation || input.actionFile
+                if (current.action.execution.target !== 'account' || localAccountPlacement || presentDesignPicturePress || input.readObservation || input.actionFile
                     || preparation.accountReadSetPlacement === 'local') return executeHandler(messageAction);
                 const accountLifetime = current.registration.accountLifetime;
                 if (!accountLifetime) throw new PluginError({ code: 'plugin_surface_account_action_unavailable' });

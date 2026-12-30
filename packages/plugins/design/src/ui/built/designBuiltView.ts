@@ -21,6 +21,8 @@ export type DesignBuiltVersion = Readonly<{
 }>;
 
 export type DesignBuiltPicture = Readonly<{ width: number; height: number }>;
+export type DesignBuiltPictureTarget = Readonly<{ number: number; viewId: string }>
+    | Readonly<{ frameId: string; viewportId?: string; modeId?: string }>;
 export type DesignBuiltSide = 'design' | 'built';
 
 /** The screen recorded with a pair, with retained picture dimensions for earlier records. */
@@ -111,7 +113,8 @@ export type DesignBuiltControls = Readonly<{
     onBuild?: () => Promise<void>;
     onTryAgain?: () => Promise<void>;
     /** Saves the picture as a new version and names its number. */
-    onAddPicture?: (file: File, viewId: string | undefined) => Promise<number>;
+    onAddPicture?: (file: File, target?: DesignBuiltPictureTarget) => Promise<number>;
+    canAddCurrentPicture?: true;
     onRepair?: (number: number, observationId: string) => Promise<void>;
     onFine?: (number: number, observationId: string, fine: boolean) => Promise<void>;
     onChangeDesign?: (number: number, observationId: string) => Promise<void>;

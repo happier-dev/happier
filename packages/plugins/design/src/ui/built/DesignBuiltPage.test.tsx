@@ -167,7 +167,7 @@ it('asks before a version goes and deletes only then', async () => {
 
 it('starts with Build this or an own picture when nothing was built', async () => {
     const onBuild = vi.fn(async () => {});
-    const page = await open({ versions: [], lastNumber: 0, onBuild, onAddPicture: async () => 1 });
+    const page = await open({ versions: [], lastNumber: 0, onBuild, onAddPicture: async () => 1, canAddCurrentPicture: true });
     await page.press('Built');
     expect(page.text()).toContain('Nothing built yet');
     expect(page.button('Add a picture')).toBeDefined();

@@ -76,8 +76,15 @@ export function registerArtifactDesignBuildUpload(app: Fastify, receiver: Receiv
                     const authentication = readSessionAccessAuthenticationFromRequest(request);
                     const capturedSessionId = authentication.contentDisclosureSessionId;
                     const signedPresentUser = request.externalActionExecutionAuthorized === true && request.authAuthority === 'present_user';
+                    const { sessionId } = value;
+                    const presentPicture = sessionId === undefined && authentication.verifiedPresentAccountCredential
+                        && !capturedSessionId && request.externalActionExecutionAuthorized !== true && !asksWithLimitedAccess(authentication);
+                    if (sessionId === undefined && !presentPicture) {
+                        throw new AppendRefused({ ok: false, error: 'artifact_content_unavailable' });
+                    }
                     const admitSourcesInTx = async (tx: Tx) => {
-                        const { sessionId } = value;
+                        // This picture came directly from the editor, and retained references already belong to this Design.
+                        if (sessionId === undefined) return 'direct_picture' as const;
                         if (asksWithLimitedAccess(authentication)
                             || (capturedSessionId ? capturedSessionId !== sessionId || !authentication.contentDisclosureForOwnAccount
                                 : !authentication.verifiedPresentAccountCredential && !signedPresentUser)) return null;

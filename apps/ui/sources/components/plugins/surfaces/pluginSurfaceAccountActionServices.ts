@@ -63,6 +63,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     reviewedDatabaseLoginShare?: ReviewedDatabaseLoginShare;
     reviewedDatabaseReadOnlyShare?: ReviewedDatabaseReadOnlyShare;
     socialSchedulePress?: true;
+    presentDesignPicturePress?: true;
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
     managedBootstrapCredential?: ManagedBootstrapCredentialInvocationBinding;
     occurrenceId: string;
@@ -435,7 +436,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     };
     const services: PluginAccountActionContext['services'] = {
-        designBuilds: createPluginSurfaceDesignBuildsService(input.accountLifetime.scope, invocation.signal),
+        designBuilds: createPluginSurfaceDesignBuildsService(input.accountLifetime.scope, invocation.signal, input.presentDesignPicturePress),
         homeMedia: createHomeMediaService({
             surface: input.surface,
             readAskBeforeLoadingExternalGifs: () => readHeldAccountSettings(input.accountLifetime.scope)?.askBeforeLoadingExternalGifs,

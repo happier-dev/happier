@@ -75,11 +75,40 @@ export const DesignBuildSaveResultV1Schema = z.union([
     z.strictObject({ number: z.int().positive().optional(), failedLook: failedLookFacts }),
 ]);
 
-export const DesignBuildSaveInputV1Schema = z.strictObject({
+const capturedSave = z.strictObject({
     designArtifactRef: artifact, requestId: z.uuid(), sessionId: designId, ...buildFacts,
     failedLook: failedLookFacts.optional(),
     views: z.array(z.strictObject({ ...viewFacts, reference: image.optional(), built: image.optional(), ...builtPictureFacts })),
 });
+
+const pickedPicture = z.strictObject({
+    ...dimensions,
+    mime: z.literal('image/png'),
+    data: z.string(),
+});
+export const DesignBuildPickedSaveInputV1Schema = z.strictObject({
+    designArtifactRef: artifact,
+    requestId: z.uuid(),
+    pickedPicture,
+    reference: z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('saved'), number: z.int().positive(), viewId: designId }),
+        z.strictObject({
+            kind: z.literal('rendered'), selection: DesignBuildManifestV1Schema.shape.selection, viewId: designId,
+            views: z.array(z.strictObject({ ...viewFacts, reference: pickedPicture })),
+        }),
+    ]),
+});
+// The public Action advertises one object to agents. At execution one complete save path is required.
+const saveFields = z.strictObject({
+    ...capturedSave.partial().shape,
+    ...DesignBuildPickedSaveInputV1Schema.partial().shape,
+    designArtifactRef: artifact,
+    requestId: z.uuid(),
+});
+export const DesignBuildSaveInputV1Schema = saveFields.pipe(z.preprocess(
+    (input: z.output<typeof saveFields>) => input,
+    z.union([capturedSave, DesignBuildPickedSaveInputV1Schema]),
+));
 
 export const DesignBuildAddressV1Schema = z.strictObject({ designArtifactRef: artifact });
 export const DesignBuildNumberAddressV1Schema = DesignBuildAddressV1Schema.extend({ number: z.int().positive() });

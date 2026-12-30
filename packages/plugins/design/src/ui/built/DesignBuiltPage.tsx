@@ -23,6 +23,7 @@ type PageProps = Readonly<{
     onNumber: (number: number) => void;
     /** The size to open at, from a link to one picture. */
     viewId?: string;
+    onPictureTarget?: (target: Readonly<{ number: number; viewId: string }> | undefined) => void;
     /** The design's version now. */
     designVersion: number;
     /** The design as it is today, drawn in the frame of one pair; nothing when that screen is gone. */
@@ -116,7 +117,7 @@ function AddPicture(props: Readonly<{ className: string; disabled?: boolean; onF
     </>;
 }
 
-function NothingBuilt({ controls, onNumber }: PageProps) {
+function NothingBuilt({ controls }: PageProps) {
     const { busy, failure, run } = useOperation();
     const { working } = controls;
     if (working) return <Empty icon="split" title={say('plugins.design.built.isBuilding', '{agent} is building it', { agent: working.agent })}
@@ -127,7 +128,7 @@ function NothingBuilt({ controls, onNumber }: PageProps) {
         text={controls.missed?.reason ?? say('plugins.design.built.nothingYetText', 'An agent builds it in your project, looks at it and puts the pictures here, beside the design.')}>
         {controls.missed && controls.onTryAgain ? <button type="button" className="dce-btn primary" disabled={Boolean(busy)} onClick={() => void run('again', controls.onTryAgain!)}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button>
             : controls.onBuild ? <button type="button" className="dce-btn primary" disabled={Boolean(busy)} onClick={() => void run('build', controls.onBuild!)}>{say('plugins.design.built.buildThis', 'Build this')}</button> : null}
-        {controls.onAddPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={(file) => void run('add', async () => onNumber(await controls.onAddPicture!(file, undefined)))} /> : null}
+        {controls.canAddCurrentPicture && controls.onAddPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={(file) => void run('add', () => controls.onAddPicture!(file, undefined))} /> : null}
     </Empty>;
 }
 
@@ -238,7 +239,16 @@ function BuiltVersion(props: PageProps & Readonly<{
         setDrawn(null);
         if (phone && view === 'before') setView(undefined);
     };
-    const addPicture = (file: File) => void run('add', async () => props.onNumber(await controls.onAddPicture!(file, pair?.id)));
+    const { onAddPicture } = controls;
+    const { onPictureTarget } = props;
+    const pictureViewId = onAddPicture && pair?.design ? pair.id : undefined;
+    useLayoutEffect(() => {
+        onPictureTarget?.(pictureViewId === undefined ? undefined : { number, viewId: pictureViewId });
+        return () => onPictureTarget?.(undefined);
+    }, [number, onPictureTarget, pictureViewId]);
+    const addPicture = onAddPicture && pictureViewId !== undefined ? (file: File) => void run('add', async () => {
+        await onAddPicture(file, { number, viewId: pictureViewId });
+    }) : undefined;
 
     const count = observations.length;
     const heading = !opened ? designBuiltName(number)
@@ -290,7 +300,7 @@ function BuiltVersion(props: PageProps & Readonly<{
         const caption = phone && shown !== 'slider' ? { caption: null } : {};
         if (!built) return { label, detail: say('plugins.design.built.noPicture', 'no picture yet'), size: of.screen, ...caption,
             placeholder: nothing(of.missing?.built ?? (version.added ? say('plugins.design.built.addedFromPhone', 'You added one from a phone.') : undefined),
-                controls.onAddPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={addPicture} /> : null) };
+                addPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={addPicture} /> : null) };
         const { source } = built;
         const name = source?.name;
         const drawings = drawn ? [drawn] : drawing ? [] : observations.flatMap(({ viewId, drawing: lines }) => viewId === of.id && lines ? [lines] : []);
@@ -361,7 +371,7 @@ function BuiltVersion(props: PageProps & Readonly<{
                 <button type="button" className="dce-btn secondary danger" autoFocus disabled={Boolean(busy)} onClick={() => void run('delete', async () => { await controls.onDelete!(number); props.onDeletingChange(false); })}>{say('plugins.design.built.deleteIt', 'Delete {built}', { built: designBuiltName(number) })}</button>
             </Note> : null}
             {missed ? <Note icon="note" role="status" title={missed.title} text={missed.reason}>
-                {controls.onAddPicture ? <AddPicture className="ghost" disabled={Boolean(busy)} onFile={addPicture} /> : null}
+                {addPicture ? <AddPicture className="ghost" disabled={Boolean(busy)} onFile={addPicture} /> : null}
                 {controls.onTryAgain ? <button type="button" className="dce-btn primary" disabled={Boolean(busy)} onClick={() => void run('again', controls.onTryAgain!)}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button> : null}
             </Note> : null}
             {opened?.answersMissing && observations.length && !drawn ? <Note icon="note" role="status" text={say('plugins.design.built.answersMissing', 'Answers from other versions could not all be read. Something accepted or repaired may show as open.')} /> : null}

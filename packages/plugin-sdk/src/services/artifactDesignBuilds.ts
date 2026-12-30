@@ -15,6 +15,7 @@ export type ArtifactDesignBuildAddress = Readonly<{ serverId: string; artifactId
 export type ArtifactDesignBuildImageSource = SessionImageMediaReferenceV1 &
     Readonly<{ file: NonNullable<SessionImageMediaReferenceV1['file']> }>;
 export type ArtifactDesignBuildImage = ArtifactBlobReferenceV1 & Readonly<{ width: number; height: number }>;
+export type ArtifactDesignBuildPickedImage = Readonly<{ bytes: Uint8Array; width: number; height: number; mime: string }>;
 export type OpenedArtifactDesignBuild = Readonly<{
     number: number;
     createdAt: number;
@@ -39,6 +40,12 @@ export type ArtifactDesignBuildsService = Readonly<{
         sessionId: string;
         images: readonly ArtifactDesignBuildImageSource[];
         reusableReferences?: (manifest: unknown) => readonly (ArtifactDesignBuildImage | undefined)[];
+        manifest: (author: ArtifactSavedByV1, pictures: readonly ArtifactDesignBuildImage[]) => JsonValue;
+    }>): Promise<Readonly<{ number: number }>>;
+    savePicked?(input: Readonly<{
+        design: ArtifactDesignBuildAddress;
+        requestId: string;
+        images: readonly (ArtifactDesignBuildImage | ArtifactDesignBuildPickedImage)[];
         manifest: (author: ArtifactSavedByV1, pictures: readonly ArtifactDesignBuildImage[]) => JsonValue;
     }>): Promise<Readonly<{ number: number }>>;
     list(design: ArtifactDesignBuildAddress): Promise<readonly OpenedArtifactDesignBuild[]>;

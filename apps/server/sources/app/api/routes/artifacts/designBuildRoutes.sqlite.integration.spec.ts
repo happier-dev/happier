@@ -28,7 +28,7 @@ import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1 } from '@ha
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { artifactKeyFields, createEncryptionFixtureAccount } from '@/app/deployments/deploymentAccountRecipient.testkit';
+import { artifactKeyFields, createEncryptionFixtureAccount, sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
@@ -137,6 +137,73 @@ it('refuses widening before writes and returns typed states when the owner saves
         expect(reopened.json()).toEqual({ error: 'artifact_design_build_deleted' });
         expect((await app.inject({ url })).json()).toEqual({ builds: [] });
         expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(0);
+    } finally {
+        await app.close();
+        restoreEnvironment();
+    }
+}, 60_000);
+
+it.each(['plain', 'e2ee'] as const)('accepts a %s person upload without a Session under the Design grant', async mode => {
+    const owner = await createEncryptionFixtureAccount(mode);
+    const viewer = await createEncryptionFixtureAccount(mode);
+    const artifactId = randomUUID();
+    const key = randomBytes(32);
+    const plain = (value: unknown) => decodeBase64(encodePlainArtifactStoredContent(value));
+    const store = (value: unknown) => mode === 'plain' ? plain(value) : sealSessionDataKeyBundleV0(value, key);
+    expect(await createArtifact({
+        actorUserId: owner.id, artifactId, kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        header: await store({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Ledger' }),
+        body: await store({ body: 'work' }), ...await artifactKeyFields(mode, owner.id, key),
+    })).toMatchObject({ ok: true });
+    await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: viewer.id,
+        accessLevel: 'view', createdByAccountId: owner.id } });
+    if (mode === 'e2ee') {
+        const envelope = await sealEnrolledRecipientKey(viewer.id, key, 'artifact');
+        await db.artifactKeyEnvelope.create({ data: { artifactId, recipientAccountId: viewer.id,
+            encryptedDataKey: decodeBase64(envelope.encryptedDataKey),
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+    }
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+    const payloadBytes = mode === 'plain' ? bytes : frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(bytes, key));
+    const references = Array.from({ length: 2 }, () => ({
+        blobId: randomUUID(), width: 1, height: 1, mime: 'image/png',
+        sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    }));
+    const [reference, built] = references;
+    const manifest = { views: [{ reference, built }], pictureBy: 'person' };
+    const stored = mode === 'plain' ? { t: 'plain', v: manifest } : { t: 'encrypted', c: encodeBase64(await store(manifest)) };
+    const metadata = { requestId: randomUUID(), manifest: stored,
+        blobs: references.map(({ blobId }) => ({ blobId, upload: {
+            t: mode === 'plain' ? 'plain' : 'encrypted', storedSizeBytes: payloadBytes.length,
+        } })) };
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of iterateBinaryUploadFrameV1(metadata,
+        references.map(() => ({ bytes: payloadBytes, storedSizeBytes: payloadBytes.length })))) chunks.push(chunk);
+
+    let accountId = viewer.id;
+    let present = true;
+    const { app, restoreEnvironment } = createAttachmentApp(() => accountId, {
+        authenticate: request => { request.authTokenLegacy = !present; },
+    });
+    artifactsRoutes(app);
+    const url = ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', artifactId);
+    const append = () => app.inject({ method: 'POST', url,
+        headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat(chunks) });
+    try {
+        expect((await append()).statusCode).toBe(403);
+        accountId = owner.id;
+        present = false;
+        expect((await append()).statusCode).toBe(503);
+        expect(await db.artifactDesignBuild.count({ where: { artifactId } })).toBe(0);
+        present = true;
+        const saved = await append();
+        expect(saved.statusCode, saved.body).toBe(200);
+        expect(saved.json()).toEqual({ number: 1 });
+        expect((await append()).json()).toEqual({ number: 1 });
+        accountId = viewer.id;
+        const opened = await app.inject({ url: url + '/1' });
+        expect(opened.statusCode, opened.body).toBe(200);
+        expect(opened.json()).toMatchObject({ number: 1, manifest: stored });
     } finally {
         await app.close();
         restoreEnvironment();

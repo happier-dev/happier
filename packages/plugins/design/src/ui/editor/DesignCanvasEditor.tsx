@@ -674,10 +674,21 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const filling = fillable && surface === 'fill';
   const builtOpen = built !== undefined && surface === 'built';
   const openBuilt = builtNumber ?? built?.versions[0]?.number;
+  const [builtPictureTarget, setBuiltPictureTarget] = useState<Readonly<{ number: number; viewId: string }>>();
+  const addsToOpenBuilt = builtOpen && openBuilt !== undefined;
+  const canAddPictureFromList = addsToOpenBuilt ? builtPictureTarget?.number === openBuilt : built?.canAddCurrentPicture;
+  const onAddPicture = built?.onAddPicture;
   const showBuilt = (number: number, viewId?: string) => {
     if (props.elsewhere?.built) { props.elsewhere.built(number, viewId); return; }
     setDeletingBuilt(false); setBuiltNumber(number); setBuiltView(viewId); setSurface('built');
   };
+  const saveBuiltPicture = onAddPicture && (async (file: File, target?: Parameters<typeof onAddPicture>[1]) => {
+    const selection = target ?? currentBuildPictureTarget();
+    const number = await onAddPicture(file, selection);
+    const viewId = selection && ('number' in selection ? selection.viewId : selection.viewportId);
+    showBuilt(number, viewId);
+    return number;
+  });
   const pickSurface = (next: 'fill' | 'design' | 'built') => {
     if (next === 'built' && props.elsewhere?.built) { props.elsewhere.built(openBuilt); return; }
     if (next === 'design' && props.elsewhere?.design) { props.elsewhere.design(); return; }
@@ -687,8 +698,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   };
   const surfaceSwitch = built ? <DesignBuiltSwitch surface={surface} surfaces={fillable ? SURFACES : SURFACES.slice(1)} onSurface={id => pickSurface(id as typeof surface)}
     versions={built.versions} number={openBuilt} onNumber={showBuilt} touch={chrome === 'touch'} listOpen={builtList} onListOpen={setBuiltList}
-    {...(built.onAddPicture ? { onAddPicture: (file: File) => { void built.onAddPicture!(file, undefined).then(showBuilt)
-      .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.built.pictureNotAdded', 'The picture couldn’t be added.')))); } } : {})}
+    {...(saveBuiltPicture && canAddPictureFromList ? { onAddPicture: (file: File) => {
+      void saveBuiltPicture(file, addsToOpenBuilt ? builtPictureTarget : undefined)
+        .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.built.pictureNotAdded', 'The picture couldn’t be added.'))));
+    } } : {})}
     {...(built.onDelete && built.versions.some(({ number }) => number === openBuilt) ? { onDelete: () => setDeletingBuilt(true) } : {})} />
     : fillable ? <Segmented name={say('plugins.design.ui.fillOrDesign', 'Fill or Design')} value={surface === 'fill' ? 'fill' : 'design'} options={SURFACES} onPick={pickSurface} /> : null;
   const [inspectorTab, setInspectorTab] = useState<'auto' | 'tokens' | 'style' | 'code' | 'export'>(
@@ -1590,6 +1603,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     placement => placement.viewport, selectedViewport?.frameId === activeFrameId ? selectedViewport.id : undefined,
     chrome === 'touch');
 
+  const currentBuildPictureTarget = () => exportPlacement ? {
+    frameId: exportPlacement.frameId, viewportId: exportPlacement.viewport.id,
+    modeId: modeForFrame(work.frames[exportPlacement.frameId]?.modeId),
+  } : undefined;
   const exportBody = (close: () => void) => exportPlacement && (
     <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} presentFailure={props.presentExportFailure} revision={props.exportRevision}
       modeForFrame={modeForFrame} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
@@ -1999,8 +2016,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     );
   }
   // The change comes to the canvas, as a proposal.
-  const builtControls = built?.onChangeDesign && { ...built, onChangeDesign: async (number: number, observationId: string) => { await built.onChangeDesign!(number, observationId); pickSurface('design'); } };
-  const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage key="built" controls={builtControls ?? built} number={openBuilt} viewId={builtView} onNumber={showBuilt} placement={chrome === 'touch' ? 'phone' : 'page'}
+  const builtControls = built && {
+    ...built,
+    ...(built.onChangeDesign ? { onChangeDesign: async (number: number, observationId: string) => { await built.onChangeDesign!(number, observationId); pickSurface('design'); } } : {}),
+    ...(saveBuiltPicture ? { onAddPicture: saveBuiltPicture } : {}),
+  };
+  const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage key="built" controls={builtControls ?? built} number={openBuilt} viewId={builtView} onNumber={showBuilt} onPictureTarget={setBuiltPictureTarget} placement={chrome === 'touch' ? 'phone' : 'page'}
     designVersion={typeof exportRevision === 'number' ? exportRevision : 0} deleting={deletingBuilt} onDeletingChange={setDeletingBuilt} onNotice={props.onNotice}
     drawToday={pair => {
       if (!work.frames[pair.frameId]) return null;

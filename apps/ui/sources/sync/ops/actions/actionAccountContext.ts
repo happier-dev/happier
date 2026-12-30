@@ -16,6 +16,7 @@ import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRe
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { createBinaryContentEncryption, sealBinaryBytes } from '@/sync/encryption/binaryContent';
 import { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
@@ -171,6 +172,7 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
     /** Local capability bound to this admitted resource's exact mode/key; never serialized. */
     openAssociatedContent?: (content: Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>) => Promise<unknown>;
     sealAssociatedContent?: (value: unknown) => Promise<Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>>;
+    sealAssociatedBinary?: (bytes: Uint8Array) => Promise<Uint8Array>;
     sealArtifactJsonBody?: (body: string, savedBy?: ArtifactSavedByV1) => Promise<string>;
     associatedContentCommitment?: (domain: string, components: readonly string[]) => string;
     storageMode: 'plain' | 'e2ee';
@@ -1258,6 +1260,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const c = await new ArtifactEncryption(associatedDataKey).encryptHeader(value as Record<string, unknown>);
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 return { t: 'encrypted' as const, c };
+            }, sealAssociatedBinary: async (bytes: Uint8Array) => {
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                const encryption = associatedDataKey ? createBinaryContentEncryption(associatedDataKey) : null;
+                const sealed = await sealBinaryBytes(bytes, storageMode, encryption);
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                return sealed;
             }, sealArtifactJsonBody: async (body: string, savedBy?: ArtifactSavedByV1) => {
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 if (storageMode !== 'e2ee' || !associatedDataKey) throw artifactContentUnavailable();

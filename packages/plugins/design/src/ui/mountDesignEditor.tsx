@@ -78,7 +78,9 @@ import {
   type DesignLayerTreeV1,
   type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
-import type { connectMountedDesignRender } from '../render/mountedDesignRender.js';
+import { rasterizeMountedDesignFrame, type connectMountedDesignRender } from '../render/mountedDesignRender.js';
+import { DesignBuildPickedSaveInputV1Schema, DesignBuildSaveResultV1Schema } from '../artifacts/designBuildManifestV1.js';
+import type { DesignBuiltPictureTarget } from './built/designBuiltView.js';
 import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens, editLinkedDesignLayers, resolveDesignFrameModeId, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import {
   DesignCanvasEditor,
@@ -92,7 +94,7 @@ import { createDesignFillDraft, type DesignFillControls, type DesignFillCreateRe
 import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
 import { DesignPhotosPage } from './editor/DesignPhotosPage.js';
-import { designViewports, designWorkWithEffectiveViewports, readDesignReviewAlbum, type DesignFramePlacement } from './editor/designWorkProjection.js';
+import { designFrameViewports, designViewports, designWorkWithEffectiveViewports, readDesignReviewAlbum, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
   buildDesignCommentParts,
   createDesignPresenceStore,
@@ -2877,6 +2879,82 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return fill.controls;
   };
 
+  function canAddCurrentPicture() {
+    return editable() && canWrite() && writes === 0 && work === committed && Object.keys(work.frames).length > 0;
+  }
+
+  async function pickBuildPng(file: File) {
+    try {
+      const document = input.element.ownerDocument;
+      const bitmap = await createImageBitmap(file);
+      try {
+        const { width, height } = bitmap;
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error();
+        context.drawImage(bitmap, 0, 0);
+        const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (png?.type !== 'image/png') throw new Error();
+        return { width, height, mime: 'image/png' as const, data: encodeBase64(new Uint8Array(await png.arrayBuffer())) };
+      } finally { bitmap.close(); }
+    } catch (cause) {
+      input.signal.throwIfAborted();
+      throw new PluginError({ code: 'artifact_design_build_picture_unusable' }, { cause });
+    }
+  }
+
+  async function addBuildPicture(file: File, target?: DesignBuiltPictureTarget) {
+    const refused = () => new PluginError({ code: 'artifact_design_build_reference_unavailable' });
+    if (!artifact || !canEdit || (input.readOnly && !input.repoHistoryOnly) || !canWrite()) throw refused();
+    type Reference = typeof DesignBuildPickedSaveInputV1Schema._output.reference;
+    let reference: Reference;
+    if (target && 'number' in target) {
+      reference = { kind: 'saved', number: target.number, viewId: target.viewId };
+    } else {
+      if (!canAddCurrentPicture()) throw refused();
+      const snapshot = displayWork;
+      const renderMedia = media;
+      const modeTokenProjection = repoTokenModes;
+      const frameId = target?.frameId ?? Object.keys(snapshot.frames)[0]!;
+      const frame = snapshot.frames[frameId];
+      const revision = artifact.revision;
+      if (!frame || (!renderMedia && snapshot.assets.length > 0)) throw refused();
+      const sizes = designFrameViewports(snapshot, frameId);
+      const viewId = target?.viewportId ?? sizes[0]?.id;
+      if (!viewId || !sizes.some(size => size.id === viewId)) throw refused();
+      const frameTitle = snapshot.nodes[frameId]?.title;
+      try {
+        const views = await Promise.all(sizes.map(async ({ id: viewportId, name: label }) => {
+          const render = resolveDesignRenderScene(snapshot,
+            { frameId, frameRevision: frame.frameRevision, viewportId, modeId: target?.modeId }, undefined, modeTokenProjection);
+          if (!render.ok) throw refused();
+          const { viewport, modeId } = render;
+          const png = await rasterizeMountedDesignFrame(input.element.ownerDocument, {
+            frame: render.frame, viewport, tokens: render.tokens ?? {},
+            ...(renderMedia ? { assets: renderMedia.assets, fontFaces: renderMedia.fontFaces } : {}),
+          }, { scale: 1, mime: 'image/png', signal: input.signal });
+          return { id: viewportId, frameId, viewportId, modeId, label, frameTitle,
+            reference: { width: Math.round(viewport.width), height: Math.round(viewport.height), mime: 'image/png' as const,
+              data: encodeBase64(new Uint8Array(await png.arrayBuffer())) } };
+        }));
+        reference = { kind: 'rendered', selection: { kind: 'revision', revision }, viewId, views };
+      } catch {
+        input.signal.throwIfAborted();
+        throw refused();
+      }
+    }
+    const pickedPicture = await pickBuildPng(file);
+    input.signal.throwIfAborted();
+    const result = await input.executeAction(DESIGN_ACTION_IDS.builtSave,
+      projectNativeJsonValueForTransport({ designArtifactRef: artifact.ref, requestId: globalThis.crypto.randomUUID(), pickedPicture, reference }), options);
+    const parsed = DesignBuildSaveResultV1Schema.safeParse(result);
+    if (!parsed.success || parsed.data.number === undefined) throw new PluginError({ code: 'artifact_content_unavailable' });
+    await builtSource?.refresh().catch(() => {});
+    return parsed.data.number;
+  }
+
   function present(placements: readonly DesignFramePlacement[], modeForFrame: (savedModeId?: string) => string | undefined) {
     if (!artifact || !input.mountedRender || !root || input.signal.aborted || writes > 0 || !committed) return;
     const { ref, revision } = artifact;
@@ -3226,7 +3304,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(input.sessionId ? { watchReconnect: watchPanelReconnect } : { choosePlacement: choosePanelPlacement }),
             } } : {}),
           } } : {})}
-          built={builtSource?.controls(input.onImplement && editable() && canWrite() ? implementFrame : undefined, !input.repoHistoryOnly && !editable())}
+          built={builtSource?.controls(input.onImplement && editable() && canWrite() ? implementFrame : undefined, !input.repoHistoryOnly && !editable(),
+            artifact && canEdit && (!input.readOnly || input.repoHistoryOnly) && canWrite() ? {
+              onAddPicture: addBuildPicture, ...(canAddCurrentPicture() ? { canAddCurrentPicture: true } : {}),
+            } : undefined)}
           {...(builtHistory ? { elsewhere: { built: (number?: number) => reportOperation(() => builtHistory.open(number), say('plugins.design.built.couldNotOpenIt', '{built} couldn’t be opened', { built: number === undefined ? say('plugins.design.built.built', 'Built') : designBuiltName(number) }))() } }
             : input.openEditableRepo ? { elsewhere: { design: reportOperation(input.openEditableRepo, say('plugins.design.ui.couldNotOpenThisCheckout', 'Could not open this checkout file.')) } }
             : input.openBuiltFromDetails ? { elsewhere: { built: (number?: number, viewId?: string) => {

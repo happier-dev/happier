@@ -158,7 +158,8 @@ type SourceInput = Readonly<{
 
 export type DesignBuiltSource = Readonly<{
     /** Nothing until the saved builds are known, or on a Home that keeps none. */
-    controls(build?: (frameId: string) => Promise<void>, onlyLook?: boolean): DesignBuiltControls | undefined;
+    controls(build?: (frameId: string) => Promise<void>, onlyLook?: boolean,
+        picture?: Pick<DesignBuiltControls, 'onAddPicture' | 'canAddCurrentPicture'>): DesignBuiltControls | undefined;
     refresh(): Promise<void>;
     /** The discussions about pictures changed. */
     commented(): void;
@@ -296,7 +297,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         if (!signal.aborted) input.onChange();
     }
     return {
-        controls(build, onlyLook) {
+        controls(build, onlyLook, picture) {
             const { frames } = input.work();
             const frameId = Object.keys(frames)[0];
             const anew = actions.ask && input.pin && latest && latest.number === controls?.versions[0]?.number ? latest : undefined;
@@ -307,9 +308,9 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
                 if (sessionId) input.session?.open?.(sessionId);
             });
             // Nothing was built and nothing can be: there is no other side to turn to.
-            if (!controls || !controls.versions.length && !controls.lastNumber && !build) return;
+            if (!controls || !controls.versions.length && !controls.lastNumber && !build && !picture?.canAddCurrentPicture) return;
             return {
-                ...controls, ...(onlyLook ? { onlyLook } : {}), ...(build && frameId ? { onBuild: again ?? (() => build(frameId)) } : {}),
+                ...controls, ...picture, ...(onlyLook ? { onlyLook } : {}), ...(build && frameId ? { onBuild: again ?? (() => build(frameId)) } : {}),
                 ...(own && own.version === input.designVersion?.() ? { designChanged: { at: own.at, by: { name: '', you: true }, takenOver: true as const } } : {}),
             };
         },

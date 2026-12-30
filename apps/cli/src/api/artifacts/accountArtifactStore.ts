@@ -2735,7 +2735,10 @@ export function createAccountArtifactStore(params: Readonly<{
       authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
       mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders;
       sessionId?: string;
-    }>): Required<NonNullable<PluginAccountActionContext['services']['designBuilds']>> => {
+    }>): Required<Pick<
+      NonNullable<PluginAccountActionContext['services']['designBuilds']>,
+      'save' | 'list' | 'read' | 'putDecisions' | 'delete'
+    >> => {
       const openBuildCodec = async (artifactId: string) => {
         const opened = await readOpenedKeyholdingHeader(artifactId, options);
         if (!opened) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });

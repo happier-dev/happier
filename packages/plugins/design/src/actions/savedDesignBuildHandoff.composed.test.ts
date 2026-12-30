@@ -163,6 +163,8 @@ it('carries a person’s answer into the next Built using continuity read by the
         expect(instruction).toMatch(/built\/list[^.]*built\/read/u);
         expect(instruction).toMatch(/continuity[^.]*unchanged/u);
         expect(designBuildActions[DESIGN_ACTION_IDS.builtSave].inputSchema)
+            .toHaveProperty('properties.pickedPicture.properties.mime');
+        expect(designBuildActions[DESIGN_ACTION_IDS.builtSave].inputSchema)
             .toHaveProperty('properties.observations.items.properties.continuity.description', expect.stringContaining('built/read'));
     } finally { await f.dispose(); }
 });
