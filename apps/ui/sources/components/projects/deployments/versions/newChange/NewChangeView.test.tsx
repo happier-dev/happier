@@ -61,6 +61,15 @@ describe('starting a test or a flag', () => {
         expect(inView.at(-1)).toEqual([]);
     });
 
+    it('opens the live site to point at the page', async () => {
+        const opened: string[] = [];
+        const { screen } = await show('test', { onChangePage: (address) => opened.push(address) });
+        await screen.pressByTestIdAsync('new-change.agent');
+        await measure(screen);
+        await screen.pressByTestIdAsync('new-change.point');
+        expect(opened).toEqual(['https://shop.example.com/']);
+    });
+
     it('shows every picture of a finished design, and lets an agent build it', async () => {
         const built: string[] = [];
         const uris = ['data:image/svg+xml,a', 'data:image/svg+xml,b', 'data:image/svg+xml,c'];

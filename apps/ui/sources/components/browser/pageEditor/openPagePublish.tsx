@@ -136,9 +136,9 @@ function PublishSheet({ editor, pictures, path, name: givenName, flag, publish, 
             {audience === 'share' ? (
                 <View style={styles.share}>
                     <View style={styles.shareRow}>
-                        <View style={styles.shareField}><FieldTextInput testID="page-publish.share" value={String(share)} accessibilityLabel={t('pageEditor.ofHundred')} keyboardType="number-pad" inputMode="numeric" textAlign="center" maxLength={2} selectTextOnFocus
+                        <View style={styles.shareField}><FieldTextInput testID="page-publish.share" strong value={String(share)} accessibilityLabel={t('pageEditor.ofHundred')} keyboardType="number-pad" inputMode="numeric" textAlign="center" maxLength={2} selectTextOnFocus
                             onChangeText={(text) => { const next = Number(text.replace(/\D/g, '')); if (next >= 1 && next <= 99) setShare(next); }} /></View>
-                        <Text variant="body" style={styles.words}>{t('pageEditor.ofHundred')}</Text>
+                        <Text variant="body" style={styles.title}>{t('pageEditor.ofHundred')}</Text>
                         <View style={styles.slider}><Slider testID="page-publish.slider" value={share} min={1} max={99} step={1} onValueChange={setShare} accessibilityLabel={t('pageEditor.ofHundred')} formatValueText={(value) => `${value}`} /></View>
                     </View>
                         <View style={styles.compare}>

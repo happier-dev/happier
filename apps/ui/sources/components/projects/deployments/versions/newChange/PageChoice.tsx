@@ -31,13 +31,15 @@ export function weekWords(page: Readonly<{ visitorsPerWeek: number | null }>): s
 }
 
 /** Which page it is about: the ones people open, or any address. */
-export const PageChoice = React.memo(function PageChoice({ pages, pictures, typed, onTyped, onChoose, onTurnOnInsights }: Readonly<{
+export const PageChoice = React.memo(function PageChoice({ pages, pictures, typed, onTyped, onChoose, onPoint, onTurnOnInsights }: Readonly<{
     pages: DeploymentPages;
     /** A page without one is a line with its address. */
     pictures: PagePictures;
     typed: string;
     onTyped: (typed: string) => void;
     onChoose: (path: string) => void;
+    /** Opens the live site, to go to the page and press what should change. */
+    onPoint?: () => void;
     onTurnOnInsights: () => void;
 }>) {
     const { theme } = useUnistyles();
@@ -65,6 +67,8 @@ export const PageChoice = React.memo(function PageChoice({ pages, pictures, type
                         <HappierFieldBoxHeightScope heightPx={SEARCH_HEIGHT_PX}><FieldTextInput testID="new-change.page-search" value={typed} onChangeText={onTyped} placeholder={t('pageChanges.searchPage')} accessibilityLabel={t('pageChanges.searchPage')}
                             onSubmitEditing={submit} autoCapitalize="none" leading={<View style={styles.glass}><Icon name="magnifying-glass" size={16} color={theme.colors.text.secondary} /></View>} /></HappierFieldBoxHeightScope>
                     </View>
+                    {onPoint ? <RoundButton testID="new-change.point" size="normal" display="secondary" title={t('pageChanges.pointAtIt')} onPress={onPoint}
+                        leading={<Icon name="cursor-click" size={16} color={theme.colors.text.primary} />} /> : null}
                 </View>
                 {offered ? (
                     <Pressable testID="new-change.typed" accessibilityRole="button" accessibilityLabel={t('pageChanges.takeAddress', { address: offered })} onPress={() => onChoose(offered)}

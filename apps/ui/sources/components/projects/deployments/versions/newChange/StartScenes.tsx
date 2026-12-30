@@ -48,9 +48,9 @@ function Wish({ words, compact }: Readonly<{ words: string; compact: boolean }>)
 }
 
 const Versions = ({ compact }: SceneProps) => (<>
-    <Paper compact={compact} art="address" place={compact ? { left: -14, top: 84, width: 97, turn: -5 } : { left: 16, top: 119, width: 163, turn: -5 }} mark="A" />
-    <Paper compact={compact} art="letter" place={compact ? { left: 66, top: 84, width: 97, turn: 5 } : { left: 147, top: 119, width: 163, turn: 5 }} mark="C" />
-    <Paper compact={compact} art="shelf" place={compact ? { left: 26, top: 75, width: 97 } : { left: 82, top: 108, width: 163 }} mark="B" />
+    <Paper compact={compact} art="address" place={compact ? { left: 0, top: 81, width: 97, turn: -5 } : { left: 16, top: 119, width: 163, turn: -5 }} mark="A" />
+    <Paper compact={compact} art="letter" place={compact ? { left: 50, top: 81, width: 97, turn: 5 } : { left: 147, top: 119, width: 163, turn: 5 }} mark="C" />
+    <Paper compact={compact} art="shelf" place={compact ? { left: 25, top: 74, width: 97 } : { left: 82, top: 108, width: 163 }} mark="B" />
     <Wish words={t('pageChanges.sceneWish')} compact={compact} />
 </>);
 
@@ -144,7 +144,7 @@ const styles = StyleSheet.create((theme) => ({
     markWords: { ...Typography.default('semiBold'), fontSize: 12, lineHeight: 16, color: theme.colors.button.primary.tint },
     wishRow: { position: 'absolute', left: 8, right: 8, alignItems: 'center' },
     wish: { maxWidth: '100%', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16, borderBottomRightRadius: 5, backgroundColor: theme.colors.text.primary },
-    wishCompact: { maxWidth: 116, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 13 },
+    wishCompact: { maxWidth: 116, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 },
     wishWords: { ...Typography.default('medium'), fontSize: 15, lineHeight: 20, color: theme.colors.surface.base, textAlign: 'center' },
     wishWordsCompact: { fontSize: 13, lineHeight: 18 },
     site: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 304, paddingLeft: 30, overflow: 'hidden', backgroundColor: SITE_PAPER },

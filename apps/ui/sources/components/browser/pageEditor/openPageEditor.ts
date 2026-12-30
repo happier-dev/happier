@@ -24,6 +24,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { selectMostRecentSourceCheckout, selectSourceCheckoutWorkspaceRefs } from '@/sync/domains/workspaces/workspaceRefs';
 import { isProjectAccountRowsCensusComplete, readCurrentProjectAccountRows, readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { t } from '@/text';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 export type OpenPageEditorRequest = Readonly<{
     projectSourceId: string;
@@ -133,7 +134,7 @@ function openPageEditorInProject(request: OpenPageEditorRequest, reader: ServerA
     if (checkouts.length === 0) {
         // Rows that are still read, or could not be, don't say that there is no checkout.
         if (!isProjectAccountRowsCensusComplete(readCurrentProjectAccountRows(state))) return unavailable;
-        void Modal.confirm(t('pageChanges.noFolder'), undefined, { confirmText: t('pageChanges.toProject') }).then(confirmed => {
+        void Modal.confirm(t('pageChanges.noFolder'), t('pageChanges.noFolderBody'), { confirmText: t('pageChanges.toProject') }).then(confirmed => {
             if (confirmed && lifetime.isCurrent()) open(projectSourceRoute(request.projectSourceId, serverId));
         });
         return { kind: 'ok' };
@@ -141,7 +142,11 @@ function openPageEditorInProject(request: OpenPageEditorRequest, reader: ServerA
     const newest = (online: boolean | null) => selectMostRecentSourceCheckout(
         checkouts.filter(checkout => checkout.online === online).map(checkout => checkout.ref), request.projectSourceId, serverId);
     const checkout = newest(true) ?? newest(null);
-    if (!checkout) return { kind: 'refused', failure: { ok: false, errorCode: 'machine_offline', error: 'machine_offline' } };
+    if (!checkout) {
+        const computer = machines[newest(false)!.machineId]!;
+        void Modal.alert(t('pageChanges.computerOffline', { computer: getMachineDisplayName(computer, Object.values(machines)) }), t('pageChanges.computerOfflineBody'));
+        return { kind: 'ok' };
+    }
     const token = randomUUID();
     const retirement = lifetime.onRetire(() => projectRequests.delete(token));
     projectRequests.set(token, { lifetime, request, dispose: () => { retirement.dispose(); projectRequests.delete(token); } });

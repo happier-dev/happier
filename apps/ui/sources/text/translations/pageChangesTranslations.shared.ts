@@ -54,6 +54,8 @@ export type PageChangesCopy = Readonly<{
     composerFailed: string;
     noFolder: string;
     noFolderBody: string;
+    computerOffline: string;
+    computerOfflineBody: string;
     toProject: string;
     designNotOpened: string;
     designNotOpenedBody: string;
@@ -108,6 +110,7 @@ export function createPageChangesTranslations({ personAWeek, oneVersion, manyVer
             takeAddress: fillTranslation<{ address: string }>(copy.takeAddress),
             forExample: fillTranslation<{ example: string }>(copy.forExample),
             valueNow: fillTranslation<{ value: string }>(copy.valueNow),
+            computerOffline: fillTranslation<{ computer: string }>(copy.computerOffline),
         },
     } as const;
 }

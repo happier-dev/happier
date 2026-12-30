@@ -160,7 +160,8 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
                             : step === 'say' ? (
                                 <SayWhat host={pages.address === null ? null : new URL(pages.address).host} page={page} picture={page ? pictures[page.path] : undefined}
                                     onAnotherPage={() => setStep('pageForVersions')}>{renderComposer(say, around)}</SayWhat>
-                            ) : <PageChoice pages={pages} pictures={pictures} typed={search} onTyped={setSearch} onChoose={choose} onTurnOnInsights={onTurnOnInsights} />}
+                            ) : <PageChoice pages={pages} pictures={pictures} typed={search} onTyped={setSearch} onChoose={choose}
+                                {...(onChangePage && pages.address !== null ? { onPoint: () => onChangePage(new URL(pages.address!).href) } : {})} onTurnOnInsights={onTurnOnInsights} />}
                     </View>
                 </BareSectionContent></ItemGroup>
             </ItemList>
