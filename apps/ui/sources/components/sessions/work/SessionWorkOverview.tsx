@@ -5,17 +5,18 @@ import { PiecePicture, type PiecePictureGroup } from '@happier-dev/plugin-ui/pre
 
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
+import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { t } from '@/text';
 
-import { groupWorkForBoard } from './workBoardProjection';
+import { groupWorkForBoard, indexWorkItems, readPieceWorkers } from './workBoardEntries';
+import { useOpenWorkPiece } from './WorkPieceRow';
+import { WORK_OVERVIEW_MIN } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
-
-/** From here on a list no longer says at one look how far the whole is. */
-export const WORK_OVERVIEW_MIN = 7;
+import { readWorkPieceNoun } from './WorkShowFilter';
 
 /**
- * At a glance: how many of the Session's agents are done, and every one of them as a mark in the state its owner
- * reports. A round mark is an agent. Workflows and commands stay cards on the Board below.
+ * At a glance: how far the job is, one square mark for each piece in the state its owner reports, and how many agents
+ * work on it. A job without pieces counts its agents, drawn round. Workflows and commands stay cards on the Board below.
  */
 export const SessionWorkOverview = React.memo(function SessionWorkOverview(props: Readonly<{
     projection: WorkProjection;
@@ -24,27 +25,31 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
 }>) {
     const { onOpenItem, projection } = props;
     const theme = useWorkTheme();
-    const agents = React.useMemo(() => {
-        const keys = new Set([...projection.sessions, ...projection.backgroundRuns, ...projection.agents].map((item) => item.key));
-        return new Map(groupWorkForBoard(projection).filter((entry) => keys.has(entry.key)).map((entry) => [entry.key, entry]));
-    }, [projection]);
+    const agents = React.useMemo(() => groupWorkForBoard(projection, 'agents'), [projection]);
+    const { pieces } = projection;
+    const marks = pieces.length > 0 ? pieces : agents;
+    const markByKey = React.useMemo(() => new Map(marks.map((mark) => [mark.key, mark])), [marks]);
     const groups = React.useMemo((): readonly PiecePictureGroup[] => [{
         key: 'agents', title: '', summary: '', progress: 'now',
-        marks: [...agents.values()].map(({ key, group }) => ({ key, state: group, step: 0, outside: true })),
-    }], [agents]);
+        marks: marks.map(({ key, group }) => ({ key, state: group, step: 0, outside: pieces.length === 0 })),
+    }], [marks, pieces.length]);
     const describe = React.useCallback((key: string) => {
-        const entry = agents.get(key)!;
-        return { title: entry.item.title, state: entry.item.status.word };
-    }, [agents]);
+        const mark = markByKey.get(key)!;
+        return 'item' in mark && mark.item ? { title: mark.item.title, state: mark.item.status.word }
+            : { title: 'title' in mark ? mark.title : '', state: describePieceGroup(mark.group) };
+    }, [markByKey]);
+    const openPiece = useOpenWorkPiece(onOpenItem);
     const open = React.useCallback((key: string) => {
-        const entry = agents.get(key);
-        if (entry) onOpenItem(entry.item);
-    }, [agents, onOpenItem]);
-    if (agents.size < WORK_OVERVIEW_MIN) return null;
-    const count = (group: string) => [...agents.values()].reduce((sum, entry) => sum + (entry.group === group ? 1 : 0), 0);
-    const done = String(count('done'));
-    const working = count('working');
-    const sentence = t('sessionWork.overview.ofAgents', { total: String(agents.size) });
+        const mark = markByKey.get(key);
+        if (mark && 'ref' in mark) openPiece(mark, readPieceWorkers(mark, indexWorkItems(projection)));
+        else if (mark && 'item' in mark && mark.item) onOpenItem(mark.item);
+    }, [markByKey, onOpenItem, openPiece, projection]);
+    if (marks.length < WORK_OVERVIEW_MIN) return null;
+    const done = String(marks.filter(({ group }) => group === 'done').length);
+    const working = agents.filter(({ group }) => group === 'working').length;
+    const total = String(marks.length);
+    const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })
+        : t(OF_PIECES[readWorkPieceNoun(pieces)], { total });
     return (
         <View testID="session-work-overview" style={props.size === 'page' ? styles.page : styles.pane}>
             <View style={styles.numbers}>
@@ -52,15 +57,17 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                     <Text variant={props.size === 'page' ? 'display' : 'title'} emphasis="semiBold" style={styles.figure}>{done}</Text>
                     <Text variant="body" style={styles.sentence}>{sentence}</Text>
                 </View>
-                {working === 0 ? null : <Text variant="meta" style={styles.quiet}>{t('sessionWork.overview.working', { count: String(working) })}</Text>}
+                {working === 0 ? null : <Text variant="meta" style={styles.quiet}>{pieces.length > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : t('sessionWork.overview.working', { count: String(working) })}</Text>}
             </View>
-            <View style={styles.picture}>
+            <View style={props.size === 'page' ? styles.pagePicture : null}>
                 <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} onOpen={open}
                     emptyLabel="" theme={theme} testID="session-work-overview-picture" />
             </View>
         </View>
     );
 });
+
+const OF_PIECES = { tasks: 'sessionWork.overview.ofTasks', issues: 'sessionWork.overview.ofIssues', pieces: 'sessionWork.overview.ofPieces' } as const;
 
 const styles = StyleSheet.create((theme) => ({
     pane: { gap: theme.space.s12, paddingHorizontal: theme.space.s16 },
@@ -70,5 +77,5 @@ const styles = StyleSheet.create((theme) => ({
     figure: { fontVariant: ['tabular-nums'] },
     sentence: { flexShrink: 1 },
     quiet: { color: theme.colors.text.secondary },
-    picture: { flexGrow: 1, flexBasis: 320, minWidth: 0 },
+    pagePicture: { flexGrow: 1, flexBasis: 320, minWidth: 0 },
 }));

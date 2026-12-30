@@ -85,7 +85,10 @@ import { useSessionWorkMap } from './useSessionWorkMap';
 import { showPutUnderSessionModal } from './PutUnderSessionModal';
 import { SessionCrewRowSheet } from './SessionCrewRowSheet';
 import { SessionWorkBoard } from './SessionWorkBoard';
-import { SessionWorkOverview, WORK_OVERVIEW_MIN } from './SessionWorkOverview';
+import { SessionWorkOverview } from './SessionWorkOverview';
+import { WorkPieceSection } from './WorkPieceRow';
+import { filterWorkProjection, isOnWorkPiece, selectWorkPieces } from './workPieces';
+import { useWorkShow } from './WorkShowFilter';
 import { SessionWorkMapView } from './SessionWorkMapView';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
 import { useWorkViewPreference, type WorkViewKind } from './workViewPreference';
@@ -178,7 +181,9 @@ const stylesheet = StyleSheet.create(() => ({
         paddingHorizontal: HAPPIER_WORK_PANE_METRICS.contentInsetPx,
         paddingTop: 4,
         paddingBottom: 8,
+        gap: 8,
     },
+    showFilter: { flexDirection: 'row' },
     headerActions: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -304,7 +309,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // List | Board | Map | Timeline are views of the same work; the choice stays for this Session on this device. Before
     // one is made a larger job starts with its Board, where a long list no longer says at a glance where things stand.
     const [preferredView, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId,
-        projection && countWork(projection) >= WORK_OVERVIEW_MIN ? 'board' : 'list');
+        projection && selectWorkPieces(projection, 'everything').defaultView === 'board' ? 'board' : 'list');
+    const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
+    const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);
     const pane = useAppPaneScope(props.scopeId, selectSessionWorkDetailsStructure);
     const details = React.useMemo(
         () => (pane.scopeState ? buildDetailsWorkspaceStateView({ ...pane.scopeState, tabState: EMPTY_DETAILS_TAB_STATE }) : undefined),
@@ -400,7 +407,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         subagents,
         agentActivity,
         session,
-        projection,
+        projection: shownWork,
         active: view === 'map',
     });
 
@@ -669,7 +676,12 @@ export const SessionWorkView = React.memo((props: Readonly<{
         () => ({ line: headerLine, action: headerAction, menuActions: usedAction ? [usedAction, ...menuActions] : menuActions }),
         [headerAction, headerLine, menuActions, usedAction],
     ));
-    const stateGroups = React.useMemo(() => listWaitingFirst(crewTree?.groups ?? fullStateGroups), [crewTree, fullStateGroups]);
+    const listed = React.useMemo(() => listWaitingFirst(crewTree?.groups ?? fullStateGroups), [crewTree, fullStateGroups]);
+    // A piece's row names who is on it, so they have no second row beside it. A Crew keeps its own list whole.
+    const piecesByWorkerKey = projection?.piecesByWorkerKey;
+    const stateGroups = React.useMemo(() => listed && piecesByWorkerKey && piecesByWorkerKey.size > 0 && show === 'everything' && crewTree === null
+        ? { ...listed, working: listed.working.filter(item => !isOnWorkPiece({ piecesByWorkerKey }, item.key)), recent: listed.recent.filter(item => !isOnWorkPiece({ piecesByWorkerKey }, item.key)) }
+        : listed, [crewTree, listed, piecesByWorkerKey, show]);
     const recentCount = stateGroups?.recent.length ?? 0;
     // The digest repeats a Session row only where the lab does: one that needs you. A Working or Recent
     // row the list above already shows is not drawn twice (the Map shows no rows, so there it is).
@@ -818,7 +830,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
             <WriteToLeadContext.Provider value={onRevealComposer ?? null}>
             {/* The views stand on their own line above the work, and stay there while it scrolls: beside the title there is
                 no room for four of them and what is going on. */}
-            {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}</View>}
+            {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter ? <View style={styles.showFilter}>{showFilter}</View> : null}</View>}
             <PluginUiScrollActivityProvider tracker={nearViewport}>
             <WorkViewportContext.Provider value={workViewport.viewport}>
                 <ScrollView
@@ -906,7 +918,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     {/* With no work yet the invite stands where the list will be (lab `convo-ST`). */}
                     {nothingStarted && !sources?.recordingPrivacyWithheld ? (
                         // In flow above Automations, the invite fits its content: no optical lift to fill the pane.
-                        <HappierSurfaceStateFit.Provider value="content">
+                        <><HappierSurfaceStateFit.Provider value="content">
                         <View style={styles.empty}>
                             {/* The invite (lab `convo-ST`, "Nothing started yet"): the Agents that can take work
                                 here, one way to start and the asks. Without a way to start, the plain empty. */}
@@ -942,17 +954,19 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             )}
                         </View>
                         </HappierSurfaceStateFit.Provider>
-                    ) : showsBoard && projection ? (<>
+                        {projection ? <WorkPieceSection projection={projection} onOpenItem={pressItem} /> : null}
+                    </>) : showsBoard && projection ? (<>
                         <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} />
-                        <SessionWorkBoard projection={projection} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
+                        <SessionWorkBoard projection={projection} show={show} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
                     </>) : showsTimeline && projection ? (
-                        <SessionWorkTimeline lead={timelineLead} live={projection.summary.outstanding > 0} projection={projection}
+                        <SessionWorkTimeline lead={timelineLead} live={projection.summary.outstanding > 0} projection={shownWork ?? projection}
                             sessionId={props.sessionId} serverId={sessionServerId} lifetime={presented ? lifetime ?? null : null}
                             size={phone ? 'phone' : 'pane'} onOpenItem={pressItem} canOpenItem={canOpenItem} />
                     ) : view === 'map' && workMap && projection ? (
-                        <SessionWorkMapView map={workMap} projection={projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
-                    ) : stateGroups ? (
-                        WORK_STATE_SECTIONS.map((section) => (
+                        <SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
+                    ) : stateGroups ? (<>
+                        {projection && show !== 'agents' ? <WorkPieceSection projection={projection} onOpenItem={pressItem} /> : null}
+                        {show === 'work' ? null : WORK_STATE_SECTIONS.map((section) => (
                             <WorkStateSection
                                 key={section.key}
                                 section={section}
@@ -965,8 +979,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                 titleTailStartByKey={titleTailStartByKey}
                                 roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId) ? liveRoster : stableRoster}
                             />
-                        ))
-                    ) : null}
+                        ))}
+                    </>) : null}
                     {/* After the list, as the lab's coordinator Work ends (P1 `W_COORD`): what the work adds up to. */}
                     {isCoordinator ? (
                         <SessionWorkDigest sessionId={props.sessionId} serverId={sessionServerId} sessionItemById={sessionItemById} listedQuietSessionIds={listedQuietSessionIds} onOpenItem={openItem} />
@@ -1002,9 +1016,6 @@ export const SessionWorkView = React.memo((props: Readonly<{
         </View>
     );
 });
-
-const countWork = (projection: WorkProjection) =>
-    projection.sessions.length + projection.workflows.length + projection.backgroundRuns.length + projection.agents.length;
 
 const INVITE_ASKS = ['review', 'plan', 'delegate'] as const;
 

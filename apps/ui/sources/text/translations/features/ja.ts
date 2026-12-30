@@ -19381,6 +19381,14 @@ const ja: typeof en = {
         timeline: 'タイムライン',
         expand: '全幅で開く',
     },
+    show: {
+        label: '表示',
+        everything: 'すべて',
+        tasks: 'タスク',
+        issues: 'Issue',
+        pieces: '項目',
+        agents: 'エージェント',
+    },
     timeline: {
         began: ({ names }: { names: string }) => `${names} が開始`,
         beganWith: ({ starter, names }: { starter: string; names: string }) => `${starter} が ${names} に依頼`,
@@ -19397,6 +19405,10 @@ const ja: typeof en = {
     },
     overview: {
         ofAgents: ({ total }: { total: string }) => `/ ${total} エージェントが完了`,
+        ofTasks: ({ total }: { total: string }) => `/ ${total} 件のタスクが完了`,
+        ofIssues: ({ total }: { total: string }) => `/ ${total} 件の Issue が完了`,
+        ofPieces: ({ total }: { total: string }) => `/ ${total} 件の項目が完了`,
+        agentsWorking: ({ count }: { count: number }) => `作業中のエージェント: ${count}`,
         working: ({ count }: { count: string }) => `${count} 件が作業中`,
         label: '全体',
     },

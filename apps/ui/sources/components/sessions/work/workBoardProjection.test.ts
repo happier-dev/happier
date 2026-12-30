@@ -8,7 +8,7 @@ import {
     type AgentActivityEntry,
 } from '@/sync/domains/session/agentActivity';
 import { projectWork, type WorkProjectionInput } from './workProjection';
-import { groupWorkForBoard } from './workBoardProjection';
+import { groupWorkForBoard } from './workBoardEntries';
 
 function agent(id: string, status: AgentActivityEntry['status']): AgentActivityEntry {
     return {
@@ -47,12 +47,26 @@ describe('Session Work Board projection', () => {
         const updated = projectWork(workInput([
             agent('one', 'running'), agent('two', 'succeeded'), agent('three', 'blocked'),
         ]), initial);
-        const next = groupWorkForBoard(updated, first);
+        const next = groupWorkForBoard(updated, 'everything', first);
         expect(next[0]).toBe(first[0]);
         expect(next[2]).toBe(first[2]);
         expect(next[1]).toMatchObject({ item: updated.agents[1], group: 'done' });
         expect(next[1]).not.toBe(first[1]);
-        expect(groupWorkForBoard(updated, next)).toBe(next);
+        expect(groupWorkForBoard(updated, 'everything', next)).toBe(next);
+    });
+
+    it('counts a Session that came back as done, also before anybody read it', () => {
+        const now = 100;
+        const report = (sessionId: string, unread: boolean) => ({
+            sessionId, managerSessionId: 'lead', title: sessionId, agentId: null, facts: [], stalled: false, archived: false,
+            statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+                id: sessionId, active: true, activeAt: now, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now,
+                ...(unread ? { viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' } }) } : {}),
+            }), now),
+        });
+        const work = projectWork({ ...workInput([]), reportSessions: [report('unread', true), report('read', false)] });
+        expect(work.sessions.map(({ status }) => status.state)).toContain('unread');
+        expect(groupWorkForBoard(work).map(({ group }) => group)).toEqual(['done', 'done']);
     });
 
     it('keeps an archived Session off the Board and uses the Run owner’s failures and review state', () => {

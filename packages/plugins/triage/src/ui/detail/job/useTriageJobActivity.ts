@@ -16,6 +16,7 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
     const required = new Set<string>();
     for (const piece of pieces) {
       for (const id of piece.linkedSessionIds) if (!listReads?.has(id)) required.add(id);
+      if (piece.assignedSessionId !== undefined && !listReads?.has(piece.assignedSessionId)) required.add(piece.assignedSessionId);
     }
     return [...required];
   }, [pieces, listReads, visible]);
@@ -24,7 +25,14 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
     const activity = new Map<string, TriageJobPieceActivity>();
     for (const piece of pieces ?? []) {
       const firstLink = piece.linkedSessionIds[0];
-      if (firstLink === undefined) continue;
+      if (firstLink === undefined) {
+        // Until the Session takes the Task it only lends its mark: what it does elsewhere is not this piece's state.
+        const sessionId = piece.assignedSessionId;
+        if (sessionId === undefined) continue;
+        const agent = (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state?.agent;
+        activity.set(piece.key, { sessionId, agentId: agent?.agentId, brandPluginId: agent?.brand?.pluginId });
+        continue;
+      }
       const states = piece.linkedSessionIds.flatMap(sessionId => {
         const state = (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state;
         return state == null ? [] : [{ ...state, sessionId }];

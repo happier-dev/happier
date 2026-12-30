@@ -29,6 +29,8 @@ export type WorkPieceSource = Readonly<{
     classification: PieceGroupInput;
     href?: string;
     workerKeys?: readonly string[];
+    /** Given to this worker, who has not taken it: a name on the piece that says nothing about its state. */
+    assignedKey?: string;
     savedFrom?: Exclude<WorkPieceRef, { kind: 'task' }>;
     phaseKey?: string;
     picture?: WorkPiecePicture;
@@ -45,6 +47,7 @@ export type WorkPiece = Readonly<{
     group: PieceGroup;
     href?: string;
     workerKeys: readonly string[];
+    assignedKey?: string;
     phaseKey: string | null;
     picture: WorkPiecePicture | null;
     attention?: WorkPieceCause;
@@ -126,6 +129,8 @@ export function projectWorkPieces(
             group: group !== 'waiting' || (source.classification.state ?? 'started') !== 'started' ? group
                 : asks ? 'needs_you' : active.length > 0 ? 'working' : group,
             workerKeys: [...active, ...others],
+            ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerGroups.has(source.assignedKey)
+                ? { assignedKey: source.assignedKey } : {}),
             ...(source.href === undefined ? {} : { href: source.href }),
             phaseKey: source.phaseKey ?? origin?.phaseKey ?? null, picture: source.picture ?? origin?.picture ?? null,
             ...(source.attention === undefined ? {} : { attention: source.attention }),
@@ -141,7 +146,7 @@ export function projectWorkPieces(
     const dependencies: WorkPiece[] = [];
     for (const piece of pieces) {
         counts[piece.group] = (counts[piece.group] ?? 0) + 1;
-        for (const workerKey of piece.workerKeys) {
+        for (const workerKey of piece.assignedKey === undefined ? piece.workerKeys : [...piece.workerKeys, piece.assignedKey]) {
             const workerPieces = piecesByWorkerKey.get(workerKey);
             if (workerPieces) workerPieces.push(piece);
             else piecesByWorkerKey.set(workerKey, [piece]);
@@ -166,17 +171,39 @@ export function projectWorkPieces(
     };
 }
 
+/** Whether a piece already stands for this worker. One that was only given a piece still shows what it does itself. */
+export function isOnWorkPiece({ piecesByWorkerKey }: Pick<WorkPieceProjection, 'piecesByWorkerKey'>, workerKey: string): boolean {
+    return piecesByWorkerKey.get(workerKey)?.some(piece => piece.assignedKey !== workerKey) === true;
+}
+
 export function selectWorkPieces(projection: WorkProjection, filter: WorkPieceFilter): Readonly<{
     entries: readonly (WorkPiece | WorkItem)[];
     agentCount: number;
     headlineCount: number;
     defaultView: WorkViewKind;
 }> {
-    const { pieces, piecesByWorkerKey, sessions, workflows, backgroundRuns, agents, projectCommands } = projection;
+    const { pieces, sessions, workflows, backgroundRuns, agents, projectCommands } = projection;
     const workers = [...sessions, ...backgroundRuns, ...agents];
-    const rows = [...workers, ...workflows, ...projectCommands];
+    const rows = [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands];
     const entries = filter === 'work' ? pieces : filter === 'agents' ? workers : pieces.length === 0
-        ? rows : [...pieces, ...rows.filter(({ key }) => !piecesByWorkerKey.has(key))];
+        ? rows : [...pieces, ...rows.filter(({ key }) => !isOnWorkPiece(projection, key))];
     const headlineCount = pieces.length || rows.length;
     return { entries, agentCount: workers.length, headlineCount, defaultView: headlineCount >= WORK_OVERVIEW_MIN ? 'board' : 'list' };
+}
+
+/** The agents Show leaves in views that draw who works for whom: whoever leads one of them keeps their place. */
+export function filterWorkProjection(projection: WorkProjection, filter: WorkPieceFilter): WorkProjection {
+    if (filter === 'everything') return projection;
+    if (filter === 'agents') return { ...projection, workflows: [], projectCommands: [] };
+    const sections = [projection.sessions, projection.workflows, projection.backgroundRuns, projection.agents, projection.projectCommands];
+    const itemByKey = new Map(sections.flatMap(section => section.map(item => [item.key, item] as const)));
+    const kept = new Set<string>();
+    for (const workerKey of projection.piecesByWorkerKey.keys()) {
+        for (let key: string | null = workerKey; key !== null && !kept.has(key); key = itemByKey.get(key)?.parentKey ?? null) kept.add(key);
+    }
+    const keep = (items: readonly WorkItem[]) => items.filter(({ key }) => kept.has(key));
+    return {
+        ...projection, sessions: keep(projection.sessions), workflows: keep(projection.workflows), backgroundRuns: keep(projection.backgroundRuns),
+        agents: keep(projection.agents), projectCommands: keep(projection.projectCommands),
+    };
 }

@@ -19321,6 +19321,14 @@ const zhHans: typeof en = {
         timeline: '时间线',
         expand: '以整个宽度打开',
     },
+    show: {
+        label: '显示',
+        everything: '全部',
+        tasks: '任务',
+        issues: '议题',
+        pieces: '部分',
+        agents: '代理',
+    },
     timeline: {
         began: ({ names }: { names: string }) => `${names} 已开始`,
         beganWith: ({ starter, names }: { starter: string; names: string }) => `${starter} 让 ${names} 开始工作`,
@@ -19337,6 +19345,10 @@ const zhHans: typeof en = {
     },
     overview: {
         ofAgents: ({ total }: { total: string }) => `/ ${total} 个代理已完成`,
+        ofTasks: ({ total }: { total: string }) => `/ ${total} 个任务已完成`,
+        ofIssues: ({ total }: { total: string }) => `/ ${total} 个议题已完成`,
+        ofPieces: ({ total }: { total: string }) => `/ ${total} 个部分已完成`,
+        agentsWorking: ({ count }: { count: number }) => `正在工作的代理：${count}`,
         working: ({ count }: { count: string }) => `${count} 个正在工作`,
         label: '全部',
     },

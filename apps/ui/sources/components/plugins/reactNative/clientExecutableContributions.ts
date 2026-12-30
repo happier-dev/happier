@@ -1604,7 +1604,9 @@ export type PluginUiClientDragSourceRegistration = Readonly<{
 export type PluginUiClientWorkItemsRegistration = Readonly<{
     registration: PluginUiClientExecutableRegistration;
     pluginVersion: string;
-    read(request: Readonly<{ serverId: string; itemIds: readonly string[]; sessionIds?: readonly string[] }>,
+    read(request: Readonly<{
+        serverId: string; itemIds: readonly string[]; sessionIds?: readonly string[]; includeNativeTaskFacts?: true;
+    }>,
         context: Parameters<PluginWorkItemsRuntime['resolve']>[1]): Promise<Readonly<{
             discovery: Awaited<ReturnType<NonNullable<PluginWorkItemsRuntime['findLinked']>>>;
             resolved: Awaited<ReturnType<PluginWorkItemsRuntime['resolve']>>;
@@ -1629,7 +1631,7 @@ export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
             throw new Error('Work items read must use its admitted Home');
         }
     };
-    const read: PluginUiClientWorkItemsRegistration['read'] = async ({ serverId, sessionIds, itemIds }, context) => {
+    const read: PluginUiClientWorkItemsRegistration['read'] = async ({ serverId, sessionIds, itemIds, includeNativeTaskFacts }, context) => {
         assertCurrent();
         assertHome(serverId);
         const merged = mergeAbortSignals([context.signal, registration.lifecycle.signal]);
@@ -1643,7 +1645,8 @@ export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
             assertCurrent();
             throwIfAborted(merged.signal);
             const ids = [...new Set([...itemIds, ...discovery.itemIds])];
-            const resolved = ids.length > 0 ? await captured.resolve({ serverId, itemIds: ids }, readContext) : {};
+            const resolved = ids.length > 0 ? await captured.resolve({ serverId, itemIds: ids,
+                ...(includeNativeTaskFacts ? { includeNativeTaskFacts } : {}) }, readContext) : {};
             throwIfAborted(merged.signal);
             assertCurrent();
             return { discovery, resolved };

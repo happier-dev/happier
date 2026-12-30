@@ -19436,6 +19436,14 @@ const ca: typeof en = {
         timeline: 'Cronologia',
         expand: 'Obre a tota l’amplada',
     },
+    show: {
+        label: 'Mostra',
+        everything: 'Tot',
+        tasks: 'Tasques',
+        issues: 'Incidències',
+        pieces: 'Parts',
+        agents: 'Agents',
+    },
     timeline: {
         began: ({ names }: { names: string }) => `Inici: ${names}`,
         beganWith: ({ starter, names }: { starter: string; names: string }) => `${starter} ha començat amb ${names}`,
@@ -19452,6 +19460,10 @@ const ca: typeof en = {
     },
     overview: {
         ofAgents: ({ total }: { total: string }) => `de ${total} agents han acabat`,
+        ofTasks: ({ total }: { total: string }) => `de ${total} tasques estan fetes`,
+        ofIssues: ({ total }: { total: string }) => `de ${total} incidències estan fetes`,
+        ofPieces: ({ total }: { total: string }) => `de ${total} parts estan fetes`,
+        agentsWorking: ({ count }: { count: number }) => `Agents treballant: ${count}`,
         working: ({ count }: { count: string }) => `${count} treballant`,
         label: 'Tot plegat',
     },

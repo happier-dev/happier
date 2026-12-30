@@ -1549,6 +1549,7 @@ export {
   type PieceGroupInput,
 } from './work/pieces/pieceGroup.js';
 export {
+  PieceMark,
   PiecePicture,
   PiecePictureMini,
   type PiecePictureGroup,

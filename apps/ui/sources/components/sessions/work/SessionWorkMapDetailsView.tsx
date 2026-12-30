@@ -17,6 +17,8 @@ import { SessionWorkBoard } from './SessionWorkBoard';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
 import { useSessionWorkMap } from './useSessionWorkMap';
+import { filterWorkProjection } from './workPieces';
+import { useWorkShow } from './WorkShowFilter';
 import { useWorkViewPreference } from './workViewPreference';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 
@@ -45,7 +47,7 @@ const WIDE_WORK_MIN = 640;
 const stylesheet = StyleSheet.create(() => ({
     scroll: { flex: 1, minHeight: 0 },
     content: { paddingHorizontal: 16, paddingBottom: 16, gap: 16 },
-    tabs: { alignSelf: 'flex-start' },
+    tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
 }));
 
 export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
@@ -62,6 +64,8 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const lifetime = useSessionViewerSourceAccountLifetime() ?? null;
     const [preferred, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId, 'board');
     const view = preferred === 'map' || preferred === 'timeline' ? preferred : 'board';
+    const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
+    const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);
     const scrollRef = React.useRef<ScrollView>(null);
     const page = usePageScroller({ presentation: 'page', style: styles.scroll, scrollRef });
     const { map, leadTitle, leadAgentId, openItem, canOpenItem } = useSessionWorkMap({
@@ -71,7 +75,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
         subagents: sources?.agentActivity.subagents ?? [],
         agentActivity: sources?.agentActivity,
         session,
-        projection,
+        projection: shownWork,
         active: view === 'map',
     });
     // Beside an open chat this tab is as narrow as the pane, and its views take the pane's form.
@@ -81,7 +85,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const startedAtMs = session?.createdAt ?? null;
     const lead = React.useMemo(() => ({ key: `session:${props.sessionId}`, title: leadTitle, agentId: leadAgentId, startedAtMs }),
         [leadAgentId, leadTitle, props.sessionId, startedAtMs]);
-    if (!projection || (view === 'map' && !map)) {
+    if (!projection || !shownWork || (view === 'map' && !map)) {
         return (
             <View style={styles.content}>
                 <SurfaceStateCard testID="session-work-map-unavailable" kind="empty" title={t('sessionWork.empty.title')} />
@@ -105,15 +109,16 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
                     activeTabId={view}
                     onSelectTab={setView}
                 />
+                {showFilter}
             </View>
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 && view !== 'map' ? null : view === 'board' ? <>
                 <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} onOpenItem={openItem} />
-                <SessionWorkBoard projection={projection} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
+                <SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
             </>
-                : view === 'timeline' ? <SessionWorkTimeline lead={lead} live={projection.summary.outstanding > 0} projection={projection} size={wide ? 'page' : 'pane'}
+                : view === 'timeline' ? <SessionWorkTimeline lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
                     sessionId={props.sessionId} serverId={props.serverId ?? null} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} />
-                : map ? <SessionWorkMapView map={map} projection={projection} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
+                : map ? <SessionWorkMapView map={map} projection={shownWork} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
                 : null}
         </ScrollView>,
     );

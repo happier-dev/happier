@@ -16,7 +16,7 @@ export const BoardTaskRefreshContext = React.createContext<(() => void) | undefi
 
 /** Visit-local reads of the plugin's live owner, retired with the Account and exact registrations. */
 export function useBoardTaskItems(serverId: string | null, refs: readonly BoardItemRefV1[],
-    filtered: readonly BoardItemRefV1[] | null | undefined, enabled = true): BoardTaskItems {
+    filtered: readonly BoardItemRefV1[] | null | undefined, enabled = true, includeNativeTaskFacts?: true): BoardTaskItems {
     const refreshCurrent = React.useRef<(() => Promise<void>) | null>(null);
     const refreshItems = React.useCallback(() => { void refreshCurrent.current?.(); }, []);
     const projection = useAppShellPluginUiProjection(view => ({ accountLifetime: view.accountLifetime,
@@ -64,7 +64,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
             ? [{ serverId: ref.qualifiedId.serverId, sessionId: ref.qualifiedId.id }] : []);
         const retirement = accountLifetime.onRetire(() => controller.abort());
         const subscription = subscribeBoardTaskItems({ serverId, refs, sessions, sources: Object.values(sources),
-            platform, signal: controller.signal, accountLifetime }, value => {
+            platform, signal: controller.signal, accountLifetime, includeNativeTaskFacts }, value => {
             if (!controller.signal.aborted && accountLifetime.isCurrent()) setState({ selectionKey, serverId,
                 lifetime: accountLifetime, sources, registrations, value });
         });
@@ -75,7 +75,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
             retirement.dispose();
             subscription.stop();
         };
-    }, [accountLifetime, demanded, projection.interactionEnabled, platform, registrations, selectionKey, serverId, sources]);
+    }, [accountLifetime, demanded, includeNativeTaskFacts, projection.interactionEnabled, platform, registrations, selectionKey, serverId, sources]);
     const value = !demanded ? EMPTY : state?.selectionKey === selectionKey && state.serverId === serverId && state.lifetime === accountLifetime
         && accountLifetime?.isCurrent() && state.sources === sources && state.registrations === registrations && projection.interactionEnabled
         ? state.value : unanswered;

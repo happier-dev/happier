@@ -14,6 +14,44 @@ import { useTriageJobEdits } from './useTriageJobEdits.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+it('takes the state of a piece from a Session only once it has taken the Task', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
+  const assignee = { kind: 'session', sessionId: 'busy' } as const;
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true },
+    { ...root, id: 'taken', parentId: 'job', state: 'started', assignee, attemptBinding: { sessionId: 'busy' }, claimedAt: 2 },
+    { ...root, id: 'given', parentId: 'job', assignee },
+  ] };
+  let current: ReturnType<typeof useTriageJob>;
+  function Probe() {
+    current = useTriageJob({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') }, hasChildren: true, presented: true });
+    return null;
+  }
+  const dataClient = { async watchAccountData() { return { dispose() {} }; } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
+  const surface = defineUiSurface(() => <Probe />);
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'job-assigned' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: renderContext => React.cloneElement(surface({ ...renderContext, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+      { dataClient: dataClient as PluginUiDataClient }),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readSession: ({ sessionId }) => ({ sessionId, agent: { agentId: 'codex', displayName: 'Codex' }, lifecycle: 'active',
+        runtime: 'working', operational: 'working', workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral',
+          attentionType: null, word: 'Working' }, pendingPermissions: [] }),
+      executeAction: async () => list,
+    },
+  }); });
+  try {
+    const pieces = current!.model!.pieces;
+    expect(pieces.map(piece => [piece.ref.entryId, piece.group])).toEqual([['taken', 'working'], ['given', 'can_start']]);
+    for (const piece of pieces) expect(current!.activity.get(piece.key)).toMatchObject({ sessionId: 'busy', agentId: 'codex' });
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
 it('uses the real source child evidence, reads once on presentation, and retains the graph until a pushed refresh settles', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('phase') };

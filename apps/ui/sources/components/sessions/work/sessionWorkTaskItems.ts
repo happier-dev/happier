@@ -1,0 +1,69 @@
+import * as React from 'react';
+import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions';
+
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import type { BoardTaskItems } from '@/components/boards/model/boardTaskItems';
+import { useBoardTaskItems } from '@/components/boards/model/useBoardTaskItems';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
+import type { WorkPieceSource } from './workPieces';
+import { readWorkSessionKey } from './workProjection';
+
+const EMPTY_REFS: readonly BoardItemRefV1[] = Object.freeze([]);
+const NO_PRESENCE_SUBSCRIPTION = () => () => {};
+
+export type PresentedSessionTaskItems = Readonly<{
+    sessionId: string;
+    scope: ServerAccountScope;
+    items: BoardTaskItems;
+}>;
+
+export const PresentedSessionTaskItemsContext = React.createContext<PresentedSessionTaskItems | null>(null);
+
+/** One live Work Items subscription for the lead and its admitted reports, in the same Home and Account. */
+export function usePresentedSessionTaskItems(
+    scope: ServerAccountScope | null | undefined,
+    sessionId: string | undefined,
+    reportIds: readonly string[],
+    enabled: boolean,
+    includeNativeTaskFacts?: true,
+): PresentedSessionTaskItems | null {
+    const presence = useOptionalSessionSurfacePresenceSignal();
+    const readPresented = () => enabled && presence?.get().presented === true;
+    const presented = React.useSyncExternalStore(enabled ? presence?.subscribe ?? NO_PRESENCE_SUBSCRIPTION : NO_PRESENCE_SUBSCRIPTION,
+        readPresented, readPresented);
+    const inAppScope = useAppShellPluginUiProjection(view => areServerAccountScopesEqual(view.accountLifetime?.scope, scope), presented);
+    const serverId = scope?.serverId ?? null;
+    const sessions = React.useMemo<readonly BoardItemRefV1[]>(() => presented && serverId && sessionId
+        ? [sessionId, ...reportIds].map(id => ({ kind: 'session', qualifiedId: { id, serverId } }))
+        : EMPTY_REFS, [presented, reportIds, serverId, sessionId]);
+    const items = useBoardTaskItems(serverId, EMPTY_REFS, sessions, inAppScope && sessions.length > 0, includeNativeTaskFacts);
+    return React.useMemo(() => scope && sessionId && enabled ? { sessionId, scope, items } : null,
+        [enabled, items, scope, sessionId]);
+}
+
+export function readWorkItemTaskHref(pluginId: string, page: NonNullable<PluginWorkItemV1['page']>): string {
+    return buildPluginAppPageRoutePath({ pluginId, localId: page.pageId, subPath: page.subPath });
+}
+
+export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItems | null): readonly WorkPieceSource[] | undefined {
+    if (!taskItems || taskItems.items.linkedRefs.length === 0) return undefined;
+    const { items, linkedRefs } = taskItems.items;
+    return linkedRefs.flatMap((ref): WorkPieceSource[] => {
+        if (ref.kind !== 'task') return [];
+        const item = items.get(buildWorkBoardItemKeyV1(ref));
+        if (!item?.task) return [];
+        const { address, state, readiness, claim, assigneeSessionId } = item.task;
+        return [{
+            ref: { kind: 'task', ...address },
+            title: item.title,
+            classification: { state: state ?? item.category ?? undefined, readiness },
+            ...(claim === undefined ? {} : { workerKeys: [readWorkSessionKey(claim.sessionId)] }),
+            ...(assigneeSessionId === undefined ? {} : { assignedKey: readWorkSessionKey(assigneeSessionId) }),
+            ...(item.page === undefined ? {} : { href: readWorkItemTaskHref(ref.pluginId, item.page) }),
+        }];
+    });
+}

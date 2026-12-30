@@ -257,6 +257,9 @@ export type WorkProjection = WorkPieceProjection & Readonly<{
 }>;
 
 /** A Session in the store, reduced to what the projection reads. */
+/** The one row key of a Session, wherever Work names it. */
+export const readWorkSessionKey = (sessionId: string): string => `session:${sessionId}`;
+
 export type WorkReportSessionSource = Readonly<{
     sessionId: string;
     /** The run that started this Session as a Workflow step, when the owner supplied it. */
@@ -432,7 +435,7 @@ function projectReportSessions(
                 runs += subtree.runs;
                 continue;
             }
-            const key = `session:${source.sessionId}`;
+            const key = readWorkSessionKey(source.sessionId);
             const stopAddress = source.canStop ? createWorkStopAddress(input, key, {
                 kind: 'session', sessionId: source.sessionId,
             }) : undefined;
@@ -494,7 +497,7 @@ function projectReportSessions(
 
 function archivedWorkItem(source: WorkReportSessionSource): WorkItem {
     return {
-        key: `session:${source.sessionId}`,
+        key: readWorkSessionKey(source.sessionId),
         kind: 'session',
         title: source.title,
         agentId: source.agentId,
@@ -590,6 +593,8 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         }
         const status = classifyAgentActivity(entry, input.describeAgentStatus(entry));
         const timeline = {
+            // Work inside this Session was started by it, or by the agent it runs under.
+            timelineStarterKey: entry.parentId !== null ? `agent:${entry.parentId}` : readWorkSessionKey(input.sessionId),
             timelineStartedAtMs: entry.startedAtMs,
             ...(isTerminalAgentActivityStatus(entry.status) ? { timelineEndedAtMs: entry.endedAtMs } : {}),
         };

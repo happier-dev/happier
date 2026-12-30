@@ -66,6 +66,10 @@ import { isPendingOutboxProjectionVisible } from '@/sync/engine/pending/pendingO
 import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
 export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 
+import {
+    PresentedSessionTaskItemsContext, projectSessionWorkTaskPieces, usePresentedSessionTaskItems,
+    type PresentedSessionTaskItems,
+} from './sessionWorkTaskItems';
 import { readSessionRelationRecord, selectSessionAncestorIds, selectSessionReports } from './reportSubtree';
 import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { readOwnTriggerRunIds } from './workflowRunTriggerScope';
@@ -105,6 +109,7 @@ export type SessionWorkSources = Readonly<{
     workflowActivity: SessionWorkflowActivityState;
     managedRuns: SessionManagedWorkflowRunsState;
     agentActivity: SessionAgentActivityState;
+    taskItems?: PresentedSessionTaskItems | null;
     projection: WorkProjection;
 }>;
 
@@ -128,7 +133,9 @@ export function SessionWorkSourcesProvider(props: Readonly<{ value: SessionWorkS
         <SessionWorkSourcesContext.Provider value={props.value}>
             <SessionWorkPresentationContext.Provider value={presentationRef}>
                 <WorkStopsProvider sessionId={props.value?.sessionId} binding={props.value?.operationBinding} rows={rows}>
-                    <WorkSelectionProvider rowKeys={rowKeys}>{props.children}</WorkSelectionProvider>
+                    <PresentedSessionTaskItemsContext.Provider value={props.value?.taskItems ?? null}>
+                        <WorkSelectionProvider rowKeys={rowKeys}>{props.children}</WorkSelectionProvider>
+                    </PresentedSessionTaskItemsContext.Provider>
                 </WorkStopsProvider>
             </SessionWorkPresentationContext.Provider>
         </SessionWorkSourcesContext.Provider>
@@ -328,6 +335,8 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     const isSessionVisible = useSessionRecordingVisibility(enabled);
     const { reportIds, recordingPrivacyWithheld } = React.useMemo(() => selectSessionReports(relations, params.sessionId, { serverId: params.serverId, isSessionVisible }),
         [isSessionVisible, params.serverId, params.sessionId, relations]);
+    const taskItems = usePresentedSessionTaskItems(params.accountScope, params.sessionId, reportIds, enabled, true);
+    const pieceSources = React.useMemo(() => projectSessionWorkTaskPieces(taskItems), [taskItems]);
     const reportSessionsScope = React.useMemo<StorageSubscriptionScope>(
         () => (enabled && reportIds.length > 0
             ? { sessions: reportIds, sessionListRowsByServerId: homeKeys, artifactListedOpenApprovals: true }
@@ -459,6 +468,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
                 : undefined,
             canSendAgentMessages: leadCanWrite,
             readAgentTakesMessages: (entryId) => readSubagentForEntry(entryId)?.capabilities.canSend,
+            pieceSources,
             workflowHeadlineRuns: workflowActivity.activeRuns,
             managedRuns: toManagedRunSources(managedRuns),
             ownTriggerRunIds,
@@ -469,7 +479,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             ? previous.projection : null);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, lastWords, leadCanWrite, leadLocation, managedRuns, operationAccountId, operationBinding, operationServerId, ownTriggerRunIds, params.sessionId, readSubagentForEntry, reportContexts, reportSessions, subagents, workerUpdates, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, lastWords, leadCanWrite, leadLocation, managedRuns, operationAccountId, operationBinding, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readSubagentForEntry, reportContexts, reportSessions, subagents, workerUpdates, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({
@@ -498,8 +508,9 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         reportIds,
         runningWorkCount: params.runningWorkCount,
         leadStatus,
+        taskItems,
         projection,
-    }), [leadStatus, managedRuns, operationBinding, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, reportIds, workflowActivity]);
+    }), [leadStatus, managedRuns, operationBinding, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, reportIds, taskItems, workflowActivity]);
 }
 
 /**

@@ -2,7 +2,7 @@ import type { AppShellPluginUiProjectionValue } from '@/components/appShell/plug
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { TaskResourceV1Schema, TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { buildTaskResourceChangeEntityIdV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import {
     normalizePluginAccountCollectionContractsV1,
     PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
@@ -18,7 +18,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { answerSourceDeclaredAccountPluginForHome } from '@/dev/testkit/harness/portableAccountPlugin';
-import { createDeferred, createMachineFixture, createSessionFixture, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createSessionFixture, createSessionOwnerViewerFixture, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -61,7 +61,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 afterEach(async () => { await standardCleanup(); await homes.reset(); });
 
-it.each([false, true])('exposes the linked Task on the direct Session route (different Machine version: %s)', async (versionSkew) => {
+it.each([false, true])('reads linked and assigned Work Tasks together, including after reopen (different Machine version: %s)', async (versionSkew) => {
     const { prepareAuthenticationInventory } = await import('@/dev/testkit/fixtures/connectedAccountAuthentication');
     const { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } =
         await import('../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
@@ -201,16 +201,51 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
                 });
             } finally { await warm.unmount(); }
         }
-        const destination = { ...account.scope, sessionId };
-        const task = { id: taskId, title, done: false, createdAt: 1, updatedAt: 1,
-            linkedSessions: { [buildTodoSessionLinkKeyV1(destination)]: { title, linkedAt: 1, session: destination } } };
-        homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: [TaskResourceV1Schema.parse({
-            ownerAccountId: accountId, taskId, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
-            version: 1, content: { t: 'plain', v: task },
-        })] }) });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
+        const { SessionWorkSourcesProvider, useSessionWorkSourcesOwner } =
+            await import('@/components/sessions/work/sessionWorkSources');
+        const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
+        const helperA = 'helper-a';
+        const helperB = 'helper-b';
+        const hiddenTaskId = 'loses-access';
+        const hiddenTitle = 'Unavailable after reopening';
+        const assignedTitle = 'Ship the result';
+        const pushedTitle = 'Ship the reviewed result';
+        let hasHiddenTaskAccess = true;
+        let assignedToHelper = false;
+        let currentAssignedTitle = assignedTitle;
+        const task = (id: string, title: string, linkedTo: string | undefined, assignment?: Pick<
+            import('@happier-dev/protocol/todos/todoSessionLinkV1').TodoItemV1, 'state' | 'assignee' | 'attemptBinding' | 'claimedAt'
+        >) => {
+            const destination = linkedTo === undefined ? undefined : { ...account.scope, sessionId: linkedTo };
+            return TaskResourceV1Schema.parse({ ownerAccountId: accountId, taskId: id, access: 'owner',
+                encryptionMode: 'plain', encryptedDataKey: null, version: 1, content: { t: 'plain', v: {
+                    id, title, done: false, createdAt: 1, updatedAt: 1,
+                    ...(destination ? { linkedSessions: { [buildTodoSessionLinkKeyV1(destination)]: { title, linkedAt: 1, session: destination } } } : {}),
+                    ...assignment,
+                } },
+            });
+        };
+        homes.answer(serverId, 'GET /v1/tasks', { select: () => ({ body: TaskResourcesListResponseV1Schema.parse({
+            tasks: [
+                task(taskId, title, sessionId, { state: 'started', attemptBinding: { sessionId: helperA }, claimedAt: 2 }),
+                task('assigned-task', currentAssignedTitle, undefined, { state: 'ready_for_review',
+                    ...(assignedToHelper ? { assignee: { kind: 'session', sessionId: helperB } } : {}), }),
+                ...(hasHiddenTaskAccess ? [task(hiddenTaskId, hiddenTitle, helperA)] : []),
+            ],
+            ...(!hasHiddenTaskAccess ? { unavailableTasks: [{ ownerAccountId: accountId, taskId: hiddenTaskId,
+                error: 'task_content_unavailable', reason: 'resource_encryption_material_unavailable' }] } : {}),
+        }) }) });
         homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
 
-        const session = createSessionFixture({ id: sessionId, serverId, active: true, metadata: { path: '/fixture', host: 'test-host' } });
+        const session = createSessionFixture({ id: sessionId, serverId, active: true, encryptionMode: 'plain',
+            metadata: { path: '/fixture', host: 'test-host' } });
+        const sessionHelper = (id: string) => {
+            const worker = createSessionFixture({ id, serverId, manager: { sessionId }, encryptionMode: 'plain' });
+            return { ...worker, viewer: createSessionOwnerViewerFixture(worker) };
+        };
+        await act(async () => { storage.getState().applySessions([session, sessionHelper(helperA), sessionHelper(helperB)]); });
         const taskReads = () => homes.requests.filter(request => request.method === 'GET' && request.path === '/v1/tasks').length;
         const readsBeforeMount = taskReads();
         const header = resolveSessionViewHeaderProps({
@@ -226,15 +261,26 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
         });
         let projection: AppShellPluginUiProjectionValue | undefined;
         function ProjectionProbe() { projection = useAppShellPluginUiProjection(value => value); return null; }
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+        let beforeUnmount: ReturnType<typeof useSessionWorkSourcesOwner> | undefined;
+        function WorkHost() {
+            const agentActivity = useSessionAgentActivity({ sessionId, serverId, session });
+            const sources = useSessionWorkSourcesOwner({ sessionId, serverId, ownerMetadata: session.metadata,
+                accountScope: account.scope, agentActivity });
+            beforeUnmount = sources;
+            return <SessionWorkSourcesProvider value={sources}>
+                <SessionViewLiveStatusPaneHeader {...header} />
+            </SessionWorkSourcesProvider>;
+        }
+        const mount = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
             <AppShellPluginUiProjectionProvider>
                 <ProjectionProbe />
                 <SessionSurfacePresenceProvider sessionId={sessionId} focusedOverride visibleOverride sceneActive
                     routeAnchorOverride={null} presentedWhileVisible>
-                    <SessionViewLiveStatusPaneHeader {...header} />
+                    <WorkHost />
                 </SessionSurfacePresenceProvider>
             </AppShellPluginUiProjectionProvider>
         </InjectedAuthProvider>);
+        const screen = await mount();
         const waitForTaskChip = () => vi.waitFor(() => {
             const chips = screen.findAll(node => node.props.accessibilityLabel === title && node.props.accessibilityRole === 'link');
             expect(chips.length).toBeGreaterThan(0);
@@ -281,6 +327,15 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
                 throw new Error(JSON.stringify({ result, paths, assetReads: packaged.reads,
                     activation: projection?.clientExecutableActivation }), { cause: error });
             }
+            await vi.waitFor(() => {
+                const pieces = beforeUnmount?.projection.pieces;
+                expect(pieces?.map(({ title }) => title)).toEqual(expect.arrayContaining([title, hiddenTitle]));
+                expect(pieces?.find(piece => piece.title === title)).toMatchObject({
+                    workerKeys: [`session:${helperA}`], href: expect.stringContaining('/plugins/'),
+                });
+                expect(pieces?.find(piece => piece.title === assignedTitle)).toBeUndefined();
+                expect(pieces?.find(piece => piece.title === hiddenTitle)?.workerKeys).toEqual([]);
+            });
             const layout = async (testId: string, width: number) => {
                 await act(async () => {
                     for (const node of screen.findAllByTestId(testId)) node.props.onLayout?.({
@@ -300,7 +355,30 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
             // A new Account can invalidate once when the Work Items watch meets a cold Collection writer.
             expect(readsBeforeFold - readsBeforeMount).toBeLessThanOrEqual(2);
             expect(taskReads() - readsBeforeFold).toBe(0);
+            assignedToHelper = true;
+            currentAssignedTitle = pushedTitle;
+            const beforePush = taskReads();
+            await act(async () => {
+                publishActivePluginCollectionChanges([{ kind: 'kv',
+                    entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: accountId, taskId: 'assigned-task' }),
+                    changedAt: 2, cursor: 101 }]);
+            });
+            await vi.waitFor(() => expect(beforeUnmount?.projection.piecesByWorkerKey.get(`session:${helperB}`)?.[0])
+                .toMatchObject({ title: pushedTitle, group: 'ready_for_review' }));
+            expect(taskReads() - beforePush).toBe(1);
         } finally { await screen.unmount(); }
+
+        hasHiddenTaskAccess = false;
+        beforeUnmount = undefined;
+        const reopened = await mount();
+        try {
+            await vi.waitFor(() => expect(beforeUnmount?.projection.pieces.map(({ title }) => title))
+                .toEqual(expect.arrayContaining([title, pushedTitle])));
+            expect(beforeUnmount?.projection.pieces).toHaveLength(2);
+            expect(beforeUnmount?.projection.piecesByWorkerKey.get(`session:${helperA}`)?.map(piece => piece.title)).toEqual([title]);
+            expect(beforeUnmount?.projection.piecesByWorkerKey.get(`session:${helperB}`)?.map(piece => piece.title)).toEqual([pushedTitle]);
+            expect(reopened.findAll(node => node.props.accessibilityLabel === hiddenTitle)).toHaveLength(0);
+        } finally { await reopened.unmount(); }
     } finally {
         intentsReady.resolve();
         disposeLoader();

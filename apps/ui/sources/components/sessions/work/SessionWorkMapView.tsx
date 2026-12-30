@@ -12,6 +12,7 @@ import { t } from '@/text';
 
 import { readWorkFoldedFromMap, type SessionWorkMap, type SessionWorkMapNode } from './workMapProducer';
 import type { WorkItem, WorkProjection } from './workProjection';
+import { WorkPieceMarks } from './WorkPieceRow';
 
 /**
  * The Work tab's Map (lab `session-A2`, `session-B`): the lead and what it started, drawn by the one
@@ -107,9 +108,12 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
     const renderLeading = React.useCallback((node: SessionWorkMapNode) => (
         <ExecutionRunAgentMark agentId={node.agentId} size={28} />
     ), []);
+    // Its pieces are small marks at their agent; without any, the wider Map has room for its facts.
+    const { piecesByWorkerKey } = projection;
     const renderSubtitle = React.useCallback((node: SessionWorkMapNode) => (
-        node.facts.length > 0 ? <Text numberOfLines={1} style={styles.subtitle}>{joinHappierFacts(...node.facts)}</Text> : null
-    ), [styles]);
+        piecesByWorkerKey.has(node.nodeId) ? <WorkPieceMarks workerKey={node.nodeId} pieces={piecesByWorkerKey.get(node.nodeId)!} />
+            : showFacts && node.facts.length > 0 ? <Text numberOfLines={1} style={styles.subtitle}>{joinHappierFacts(...node.facts)}</Text> : null
+    ), [piecesByWorkerKey, showFacts, styles]);
 
     // Finished work leaves the map and is named once under it (lab `session-A2`, `session-B`); List keeps it.
     const foldNote = React.useMemo(() => {
@@ -130,7 +134,7 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
             accessibilityLabelForNode={accessibilityLabelForNode}
             renderStatus={renderStatus}
             renderLeading={renderLeading}
-            renderSubtitle={showFacts ? renderSubtitle : undefined}
+            renderSubtitle={showFacts || piecesByWorkerKey.size > 0 ? renderSubtitle : undefined}
             presentNode={presentNode}
             isNodeDisabled={isNodeDisabled}
             onOpen={onOpen}

@@ -19342,6 +19342,14 @@ const zhHant: typeof en = {
         timeline: '時間軸',
         expand: '以整個寬度打開',
     },
+    show: {
+        label: '顯示',
+        everything: '全部',
+        tasks: '任務',
+        issues: '議題',
+        pieces: '部分',
+        agents: '代理',
+    },
     timeline: {
         began: ({ names }: { names: string }) => `${names} 已開始`,
         beganWith: ({ starter, names }: { starter: string; names: string }) => `${starter} 讓 ${names} 開始工作`,
@@ -19358,6 +19366,10 @@ const zhHant: typeof en = {
     },
     overview: {
         ofAgents: ({ total }: { total: string }) => `/ ${total} 個代理已完成`,
+        ofTasks: ({ total }: { total: string }) => `/ ${total} 個任務已完成`,
+        ofIssues: ({ total }: { total: string }) => `/ ${total} 個議題已完成`,
+        ofPieces: ({ total }: { total: string }) => `/ ${total} 個部分已完成`,
+        agentsWorking: ({ count }: { count: number }) => `正在工作的代理：${count}`,
         working: ({ count }: { count: string }) => `${count} 個正在工作`,
         label: '全部',
     },

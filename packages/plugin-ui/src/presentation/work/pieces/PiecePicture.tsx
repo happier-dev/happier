@@ -293,6 +293,16 @@ const MINI_INK: Record<PiecePictureMark['state'], number> = {
   done: 0.86, working: 0.46, ready_for_review: 0.72, needs_you: 1, can_start: 0.34, waiting: 0.16, stopped: 0.34, failed: 1, canceled: 0.1, unread: 0.1, new: 0.6, gone: 0.1,
 };
 
+/** One piece by itself, in front of its name: the picture's own mark. */
+export const PieceMark = memo(function PieceMark(props: Readonly<{ state: PiecePictureMark['state']; size: number; theme?: HappierWorkTheme }>): ReactElement {
+  const { size, state } = props;
+  const theme = useHappierWorkTheme(props.theme);
+  const layout = useMemo((): PiecePictureLayout => ({
+    width: size, height: size, spans: [], boxes: [{ key: 'piece', x: 0, y: 0, size, mark: { key: 'piece', state, step: 0 } }],
+  }), [size, state]);
+  return <Svg width={size} height={size} pointerEvents="none"><PieceMarks layout={layout} theme={theme} /></Svg>;
+});
+
 /** The same marks beside a group's name, in a row or on a closed box of Flow. Its row says the numbers. */
 export const PiecePictureMini = memo(function PiecePictureMini(props: Readonly<{ marks: readonly PiecePictureMark[]; theme?: HappierWorkTheme }>): ReactElement {
   const theme = useHappierWorkTheme(props.theme);

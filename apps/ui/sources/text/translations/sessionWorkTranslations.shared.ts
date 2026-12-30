@@ -92,6 +92,14 @@ export const en = {
         timeline: 'Timeline',
         expand: 'Open over the whole width',
     },
+    show: {
+        label: 'Show',
+        everything: 'Everything',
+        tasks: 'Tasks',
+        issues: 'Issues',
+        pieces: 'Pieces',
+        agents: 'Agents',
+    },
     timeline: {
         began: ({ names }: { names: string }) => `${names} began`,
         beganWith: ({ starter, names }: { starter: string; names: string }) => `${starter} began with ${names}`,
@@ -108,6 +116,10 @@ export const en = {
     },
     overview: {
         ofAgents: ({ total }: { total: string }) => `of ${total} agents are done`,
+        ofTasks: ({ total }: { total: string }) => `of ${total} Tasks are done`,
+        ofIssues: ({ total }: { total: string }) => `of ${total} issues are done`,
+        ofPieces: ({ total }: { total: string }) => `of ${total} pieces are done`,
+        agentsWorking: ({ count }: { count: number }) => count === 1 ? '1 agent working' : `${count} agents working`,
         working: ({ count }: { count: string }) => `${count} working`,
         label: 'All of it',
     },

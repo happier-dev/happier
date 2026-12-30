@@ -19478,6 +19478,14 @@ const ru: typeof en = {
         timeline: 'Хронология',
         expand: 'Открыть на всю ширину',
     },
+    show: {
+        label: 'Показать',
+        everything: 'Всё',
+        tasks: 'Задачи',
+        issues: 'Обращения',
+        pieces: 'Части',
+        agents: 'Агенты',
+    },
     timeline: {
         began: ({ names }: { names: string }) => `Начало: ${names}`,
         beganWith: ({ starter, names }: { starter: string; names: string }) => `${starter} поручает работу: ${names}`,
@@ -19494,6 +19502,10 @@ const ru: typeof en = {
     },
     overview: {
         ofAgents: ({ total }: { total: string }) => `из ${total} агентов завершили работу`,
+        ofTasks: ({ total }: { total: string }) => `из ${total} задач готово`,
+        ofIssues: ({ total }: { total: string }) => `из ${total} обращений готово`,
+        ofPieces: ({ total }: { total: string }) => `из ${total} частей готово`,
+        agentsWorking: ({ count }: { count: number }) => `Работает агентов: ${count}`,
         working: ({ count }: { count: string }) => `Работают: ${count}`,
         label: 'Всё вместе',
     },

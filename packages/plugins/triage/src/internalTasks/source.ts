@@ -519,7 +519,7 @@ export function projectInternalTaskSessionLinks(input: { localRef?: TriageSource
     const ownerAccountId = ownerOf(task, list);
     if (input.localRef !== undefined && (input.localRef.entryId !== task.id
       || internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId) !== ownerAccountId)) continue;
-    for (const [sessionId, linkedAtMs] of internalTaskSessionLinks(task, list.scope)) {
+    for (const [sessionId, linkedAtMs] of internalTaskSessionLinks(task, list.scope).links) {
       if (input.sessionIds !== undefined && !input.sessionIds.has(sessionId)) continue;
       links.push({ localRef: internalTaskLocalRefV1(task.id, ownerAccountId === list.scope.accountId ? undefined : ownerAccountId), sessionId, linkedAtMs,
         displayPath: projectTriageDisplayTextV1(task.title).value || task.id });
@@ -530,7 +530,11 @@ export function projectInternalTaskSessionLinks(input: { localRef?: TriageSource
   return unavailableRefs.length === 0 ? { kind: 'complete', links } : { kind: 'partial', links, unavailableRefs };
 }
 
-export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): ReadonlyMap<string, number> {
+export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): Readonly<{
+  links: ReadonlyMap<string, number>;
+  /** Given to this Session, which has not taken it. It names the Session and says nothing about the Task's progress. */
+  assignedSessionId?: string;
+}> {
   const links = new Map<string, number>();
   const ownerAccountId = task.ownerAccountId ?? scope.accountId;
   for (const [key, link] of Object.entries(task.linkedSessions ?? {})) {
@@ -543,5 +547,6 @@ export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): 
   if (task.attemptBinding !== undefined && task.claimedAt !== undefined && !links.has(task.attemptBinding.sessionId)) {
     links.set(task.attemptBinding.sessionId, task.claimedAt);
   }
-  return links;
+  return task.assignee?.kind === 'session' && !links.has(task.assignee.sessionId)
+    ? { links, assignedSessionId: task.assignee.sessionId } : { links };
 }

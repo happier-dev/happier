@@ -19468,6 +19468,14 @@ const pl: typeof en = {
         timeline: 'Oś czasu',
         expand: 'Otwórz na całą szerokość',
     },
+    show: {
+        label: 'Pokaż',
+        everything: 'Wszystko',
+        tasks: 'Zadania',
+        issues: 'Zgłoszenia',
+        pieces: 'Części',
+        agents: 'Agenci',
+    },
     timeline: {
         began: ({ names }: { names: string }) => `Początek: ${names}`,
         beganWith: ({ starter, names }: { starter: string; names: string }) => `${starter} zleca pracę: ${names}`,
@@ -19484,6 +19492,10 @@ const pl: typeof en = {
     },
     overview: {
         ofAgents: ({ total }: { total: string }) => `z ${total} agentów skończyło`,
+        ofTasks: ({ total }: { total: string }) => `z ${total} zadań gotowe`,
+        ofIssues: ({ total }: { total: string }) => `z ${total} zgłoszeń gotowe`,
+        ofPieces: ({ total }: { total: string }) => `z ${total} części gotowe`,
+        agentsWorking: ({ count }: { count: number }) => `Pracujący agenci: ${count}`,
         working: ({ count }: { count: string }) => `Pracuje: ${count}`,
         label: 'Całość',
     },

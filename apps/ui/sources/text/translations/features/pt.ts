@@ -19430,6 +19430,14 @@ const pt: typeof en = {
         timeline: 'Cronologia',
         expand: 'Abrir em toda a largura',
     },
+    show: {
+        label: 'Mostrar',
+        everything: 'Tudo',
+        tasks: 'Tarefas',
+        issues: 'Issues',
+        pieces: 'Partes',
+        agents: 'Agentes',
+    },
     timeline: {
         began: ({ names }: { names: string }) => `Início: ${names}`,
         beganWith: ({ starter, names }: { starter: string; names: string }) => `${starter} começou com ${names}`,
@@ -19446,6 +19454,10 @@ const pt: typeof en = {
     },
     overview: {
         ofAgents: ({ total }: { total: string }) => `de ${total} agentes terminaram`,
+        ofTasks: ({ total }: { total: string }) => `de ${total} tarefas estão concluídas`,
+        ofIssues: ({ total }: { total: string }) => `de ${total} issues estão concluídas`,
+        ofPieces: ({ total }: { total: string }) => `de ${total} partes estão concluídas`,
+        agentsWorking: ({ count }: { count: number }) => `Agentes a trabalhar: ${count}`,
         working: ({ count }: { count: string }) => `${count} a trabalhar`,
         label: 'O conjunto',
     },

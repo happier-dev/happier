@@ -1,0 +1,48 @@
+import { resolvePieceGroup, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
+
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
+
+import { readWorkItemGroupInput } from './workBoardProjection';
+import { selectWorkPieces, type WorkPiece, type WorkPieceFilter } from './workPieces';
+import type { WorkItem, WorkProjection } from './workProjection';
+
+/** A card is a piece with everybody on it (the one at work first), or work that belongs to no piece. */
+export type WorkBoardEntry = Readonly<{ key: string; group: PieceGroup }>
+    & (Readonly<{ item: WorkItem; piece?: undefined }> | Readonly<{ piece: WorkPiece; workers: readonly WorkItem[]; item?: undefined }>);
+
+const EMPTY_BOARD: readonly WorkBoardEntry[] = Object.freeze([]);
+
+export function indexWorkItems(projection: WorkProjection): ReadonlyMap<string, WorkItem> {
+    return new Map([projection.sessions, projection.workflows, projection.backgroundRuns, projection.agents, projection.projectCommands]
+        .flatMap(section => section.map(item => [item.key, item] as const)));
+}
+
+/** Everybody on a piece, then whom it was given to. */
+export function readPieceWorkers(piece: WorkPiece, itemByKey: ReadonlyMap<string, WorkItem>): readonly WorkItem[] {
+    const keys = piece.assignedKey === undefined ? piece.workerKeys : [...piece.workerKeys, piece.assignedKey];
+    return keys.flatMap(key => itemByKey.get(key) ?? []);
+}
+
+/** The Board's cards for what Show shows, from the same admitted rows as Work. An unchanged card keeps its reference. */
+export function groupWorkForBoard(
+    projection: WorkProjection, show: WorkPieceFilter = 'everything', previous?: readonly WorkBoardEntry[],
+): readonly WorkBoardEntry[] {
+    const previousByKey = new Map(previous?.map(entry => [entry.key, entry]));
+    const itemByKey = projection.pieces.length > 0 ? indexWorkItems(projection) : null;
+    const rows: WorkBoardEntry[] = [];
+    for (const entry of selectWorkPieces(projection, show).entries) {
+        const old = previousByKey.get(entry.key);
+        if (entry.kind === 'piece') {
+            const workers = retainShallow(old?.piece && old.workers, readPieceWorkers(entry, itemByKey!));
+            rows.push(old?.piece === entry && old.workers === workers ? old : { key: entry.key, group: entry.group, piece: entry, workers });
+            continue;
+        }
+        if (old?.item === entry) {
+            rows.push(old);
+            continue;
+        }
+        const group = resolvePieceGroup(readWorkItemGroupInput(entry));
+        if (group !== null) rows.push({ key: entry.key, item: entry, group });
+    }
+    return rows.length === 0 ? EMPTY_BOARD : retainShallow(previous, rows);
+}
