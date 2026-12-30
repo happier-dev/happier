@@ -6,9 +6,13 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import type { UiHost } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
 
 import german from './i18n/de.json' with { type: 'json' };
 import { answerQaRead, LEDGER_AND_STORE, NOW, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
+import { readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
+import { QaOverviewPage } from './QaOverviewPage.js';
+import { listQaTests } from './qaTests.js';
 import { renderSurface } from './QaPage.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -216,5 +220,67 @@ describe('QA overview page', () => {
         await mount(LEDGER_AND_STORE, {}, german);
         await vi.waitFor(() => expect(text()).toContain('Nicht bestanden'));
         expect(text()).not.toMatch(/Didn’t pass|New test|By project/u);
+    });
+
+    it('keeps unfiltered Needs you rows while filtered and computes tests once per overview', async () => {
+        const fixture = {
+            ...LEDGER_AND_STORE,
+            needsYou: {},
+            branches: { '/work/ledger': 'main', '/work/storefront': 'main' },
+            results: {
+                ...LEDGER_AND_STORE.results,
+                'run-signin': { purpose: 'test', outcome: 'failed', failedStepTitle: 'Pay', at: new Date(NOW - 12 * 60_000).toISOString() },
+            },
+        };
+        await mount(fixture);
+        await vi.waitFor(() => expect(byId('qa.needsYou.saved:signin')).not.toBeNull());
+        await type('Search tests', 'add-to-cart');
+        await vi.waitFor(() => expect(byId('qa.test.saved:signin')).toBeNull());
+        // Filtering the list must not filter or suppress the unfiltered Needs you section.
+        expect(byId('qa.needsYou.saved:signin')?.textContent).toContain('Didn’t pass at “Pay”');
+
+        // Mounting QaOverviewPage with one settled overview must compute listQaTests once, not twice.
+        let overview!: QaOverview;
+        const hostApi = { executeAction: async (action: unknown, input: unknown, options?: ActionOptions) => {
+            const target = options?.externalActionTarget as { project?: { directory?: string } } | undefined;
+            return answerQaRead(fixture, action, input, target?.project?.directory);
+        } } as unknown as QaHostApi;
+        await readQaOverview({ hostApi, serverId: 'home', active: true, signal: new AbortController().signal, onChange: next => { overview = next; } });
+        const originalDefinitions = overview.library!.value!.definitions;
+        const countReads = () => {
+            let reads = 0;
+            const instrumented: QaOverview = {
+                ...overview,
+                library: { value: { ...overview.library!.value!, get definitions() { reads += 1; return originalDefinitions; } } },
+            };
+            return { instrumented, getReads: () => reads };
+        };
+        const singlePass = countReads();
+        listQaTests(singlePass.instrumented);
+        const pagePass = countReads();
+        const DirectSurface = defineUiSurface(() => (
+            <QaOverviewPage
+                overview={pagePass.instrumented}
+                openFailed={false}
+                onRetry={() => {}}
+                onOpenTest={() => {}}
+                onOpenRun={() => {}}
+                onNewSuite={() => {}}
+                onTry={async () => {}}
+            />
+        ));
+        let directPage!: PluginUiTestkit;
+        await act(async () => {
+            directPage = await createPluginUiTestkit({
+                identity: { instanceId: 'qa-direct', mountNonce: 'mount-2' },
+                authorPlugin: { id: 'happier.qa', version: '0.1.0' },
+                surface: context => DirectSurface({ ...context, activity: { active: true } }),
+                surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'alice' } }),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+                handlers: { executeAction: () => null },
+            });
+        });
+        mounted.push(directPage);
+        expect(pagePass.getReads()).toBe(singlePass.getReads());
     });
 });

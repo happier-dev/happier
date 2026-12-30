@@ -77,12 +77,25 @@ function compareQaTests(left: QaTest, right: QaTest): number {
 /** Every test and suite that has been read, those that need the person first. */
 export function listQaTests(overview: QaOverview): readonly QaTest[] {
     const library = overview.library?.value;
+    const savedDefinitions = library?.definitions ?? [];
     const needsYou = new Map(library?.needsYou.map(entry => [entry.definitionId, entry]));
-    const titles = new Map(library?.definitions.map(({ definitionId, metadata }) => [definitionId, metadata?.title]));
-    const saved = (library?.definitions ?? []).map((definition): QaTest => {
+    const titles = new Map(savedDefinitions.map(({ definitionId, metadata }) => [definitionId, metadata?.title]));
+    const failedTestsBySuiteId = new Map<string, Readonly<{ key: string; title: string }>[]>();
+    for (const { definitionId: id, metadata, inSuites } of savedDefinitions) {
+        let seenSuites: Set<string> | undefined;
+        for (const result of inSuites) {
+            if (result.outcome !== 'failed') continue;
+            if (seenSuites?.has(result.suiteId)) continue;
+            (seenSuites ??= new Set()).add(result.suiteId);
+            const entry = { key: savedTestKey(id), title: metadata?.title ?? '' };
+            const list = failedTestsBySuiteId.get(result.suiteId);
+            if (list) list.push(entry);
+            else failedTestsBySuiteId.set(result.suiteId, [entry]);
+        }
+    }
+    const saved = savedDefinitions.map((definition): QaTest => {
         const { definitionId } = definition;
-        const failedTests = (library?.definitions ?? []).flatMap(({ definitionId: id, metadata, inSuites }) =>
-            inSuites.some(result => result.suiteId === definitionId && result.outcome === 'failed') ? [{ key: savedTestKey(id), title: metadata?.title ?? '' }] : []);
+        const failedTests = failedTestsBySuiteId.get(definitionId) ?? [];
         const needs = needsYou.get(definitionId);
         const result = newestResult(definition);
         const verdictRun = library?.verdicts.byKey.get(savedTestKey(definitionId))?.run;
@@ -145,13 +158,16 @@ const sortedKeys = (_key: string, value: unknown) => value !== null && typeof va
  * Project that miss the same control are one row, and so are those that find it more than once. A suite counts only while
  * none of its own red tests does. `complete` is false while a red test may be missing here.
  */
-export function listQaNeedsYou(overview: QaOverview): Readonly<{ rows: readonly QaNeedsYouRow[]; complete: boolean }> {
+export function listQaNeedsYou(
+    overview: QaOverview,
+    tests: readonly QaTest[] = listQaTests(overview),
+): Readonly<{ rows: readonly QaNeedsYouRow[]; complete: boolean }> {
     const saved = overview.library?.value?.verdicts;
     const repository = overview.repositoryVerdicts?.value;
     const verdictOf = (key: string) => saved?.byKey.get(key) ?? repository?.byKey.get(key);
     const isRed = (verdict: QaVerdict | undefined): verdict is QaVerdict => verdict?.outcome === 'failed' || verdict?.outcome === 'not_set_up';
     const rows = new Map<string, QaNeedsYouRow>();
-    for (const test of listQaTests(overview)) {
+    for (const test of tests) {
         const verdict = verdictOf(test.key);
         if (!isRed(verdict) || verdict.redTests.some(key => isRed(verdictOf(key)))) continue;
         const { run, outcome, errorCode, failedStepTitle, missingControl } = verdict;

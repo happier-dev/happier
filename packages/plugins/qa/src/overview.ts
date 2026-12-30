@@ -271,13 +271,19 @@ async function readProjectTests(hostApi: QaHostApi, project: QaProject, signal: 
 async function readRepositoryVerdicts(hostApi: QaHostApi, projects: readonly Readonly<{ key: string; tests: QaRead<QaProjectTests> }>[],
     signal: AbortSignal): Promise<QaVerdicts> {
     let complete = projects.every(({ tests }) => tests.value && !tests.value.truncated);
-    const files = projects.flatMap(({ key, tests }) => (tests.value?.definitions ?? []).flatMap(({ workflow }) => {
+    const files = projects.flatMap(({ key, tests }) => {
+        const definitions = tests.value?.definitions ?? [];
+        if (definitions.length === 0) return [];
         const source = tests.value?.source;
         if (!source) { complete = false; return []; }
-        const called = new Set(tests.value?.definitions.map(definition => definition.workflow));
-        return [{ key: repositoryTestKey(key, workflow), keyOf: (ref: string) => called.has(ref) ? repositoryTestKey(key, ref) : undefined,
-            asked: { projectIdentity: source.checkout.projectKey, branch: source.branch, normalizedRef: workflow } }];
-    }));
+        const called = new Set(definitions.map(definition => definition.workflow));
+        const keyOf = (ref: string) => called.has(ref) ? repositoryTestKey(key, ref) : undefined;
+        return definitions.map(({ workflow }) => ({
+            key: repositoryTestKey(key, workflow),
+            keyOf,
+            asked: { projectIdentity: source.checkout.projectKey, branch: source.branch, normalizedRef: workflow },
+        }));
+    });
     if (files.length === 0) return { byKey: new Map(), complete };
     const page = await hostApi.executeAction('workflow.run.summaries', { repositoryWorkflows: files.map(({ asked }) => asked) }, { signal });
     if (!('repositoryWorkflowSummaries' in page)) throw new Error('Missing repository Workflow results');

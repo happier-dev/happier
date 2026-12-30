@@ -192,4 +192,87 @@ describe('QA tests', () => {
         // Somebody else's Automation is the plain Run, still at its failed step.
         expect(qaRunHref(automation, { serverId: 'home', accountId: 'bob' })).toBe('/workflows/runs/run%201?invocationId=step%201&serverId=home');
     });
+
+    it('indexes failed suite tests linearly while keeping unique membership and definition order', async () => {
+        const measure = (size: number) => {
+            const at = new Date(NOW - 60_000).toISOString();
+            let inSuitesReads = 0;
+            const definitions = Array.from({ length: size }, (_, i) => {
+                const isSuite = i === 0;
+                const inSuites = isSuite ? []
+                    : i <= 2
+                        ? [
+                            { suiteId: 'def-0', runId: 'run-suite', outcome: 'failed' as const, at },
+                            { suiteId: 'def-0', runId: 'run-suite', outcome: 'failed' as const, at },
+                            { suiteId: 'def-0', runId: 'run-suite', outcome: 'passed' as const, at },
+                        ]
+                        : [{ suiteId: 'def-0', runId: 'run-suite', outcome: 'passed' as const, at }];
+                const entry = {
+                    definitionId: `def-${i}`,
+                    purpose: isSuite ? 'suite' as const : 'test' as const,
+                    contentStatus: 'available' as const,
+                    metadata: { title: `Item ${String(i).padStart(2, '0')}` },
+                };
+                Object.defineProperty(entry, 'inSuites', {
+                    enumerable: true,
+                    get() { inSuitesReads += 1; return inSuites; },
+                });
+                return entry as unknown as NonNullable<NonNullable<QaOverview['library']>['value']>['definitions'][number];
+            });
+            const overview: QaOverview = {
+                library: { value: { definitions, needsYou: [], verdicts: { byKey: new Map(), complete: true } } },
+                projects: { value: [] },
+                tests: new Map(),
+            };
+            const listed = listQaTests(overview);
+            const suite = listed.find(test => test.key === 'saved:def-0');
+            return { readsPerDef: inSuitesReads / size, failedTests: suite?.failedTests };
+        };
+
+        const small = measure(3);
+        const large = measure(20);
+        expect(large.readsPerDef).toBe(small.readsPerDef);
+        expect(large.failedTests).toEqual([
+            { key: 'saved:def-1', title: 'Item 01' },
+            { key: 'saved:def-2', title: 'Item 02' },
+        ]);
+    });
+
+    it('reuses precomputed unfiltered tests in listQaNeedsYou without re-reading definitions', async () => {
+        const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+        const checkout = { locator: { testId: 'checkout' }, ambiguous: false };
+        const overview = await overviewOf({
+            projects: [],
+            saved: [savedRow('pay', 'Pay', 'test'), savedRow('refund', 'Refund', 'test'), savedRow('nightly', 'Nightly', 'suite')],
+            runs: { nightly: run('nightly', 'failed', 60) },
+            results: {
+                nightly: {
+                    purpose: 'suite',
+                    outcome: 'failed',
+                    errorCode: 'workflow_tests_failed',
+                    at: at(60),
+                    memberResults: [{ ...member('pay', 'failed', 60), missingControl: checkout }, member('refund', 'passed', 60)],
+                },
+            },
+        });
+        const baseline = listQaNeedsYou(overview);
+        const unfilteredTests = listQaTests(overview);
+        const originalDefinitions = overview.library!.value!.definitions;
+        let definitionsReads = 0;
+        const instrumented: QaOverview = {
+            ...overview,
+            library: {
+                value: {
+                    ...overview.library!.value!,
+                    get definitions() {
+                        definitionsReads += 1;
+                        return originalDefinitions;
+                    },
+                },
+            },
+        };
+        const reused = listQaNeedsYou(instrumented, unfilteredTests);
+        expect(reused).toEqual(baseline);
+        expect(definitionsReads).toBe(0);
+    });
 });

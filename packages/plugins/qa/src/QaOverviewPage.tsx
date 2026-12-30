@@ -209,7 +209,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const [valuePicker, setValuePicker] = useState<CollectionConditionValueCountRequest | null>(null);
 
     const tests = useMemo(() => listQaTests(overview), [overview]);
-    const red = useMemo(() => listQaNeedsYou(overview), [overview]);
+    const red = useMemo(() => listQaNeedsYou(overview, tests), [overview, tests]);
     const projects = overview.projects?.value;
     const settled = overview.library !== undefined && overview.projects !== undefined
         && (projects ?? []).every(project => overview.tests.has(project.key));

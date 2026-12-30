@@ -136,4 +136,110 @@ describe('QA overview', () => {
         expect(last.tests.get('slow')?.value?.definitions).toMatchObject([{ path: '.happier/workflows/late.yaml' }]);
         expect(last.library?.value?.definitions).toMatchObject([{ definitionId: 'first' }]);
     });
+
+    it('builds one called-workflow Set per Project while keeping one cross-project verdict batch', async () => {
+        const measure = async (size: number) => {
+            const filesFor = (prefix: string) => Array.from({ length: size }, (_, i) => ({
+                workflow: `repo:.happier/workflows/${prefix}-${i}.yaml`,
+                path: `.happier/workflows/${prefix}-${i}.yaml`,
+                status: 'available',
+                consent: 'trusted',
+                purpose: i === 0 ? 'suite' : 'test',
+            }));
+            const ledgerFiles = filesFor('shared');
+            const storeFiles = filesFor('shared');
+            const executeAction = vi.fn(async (
+                id: string,
+                input: { repositoryOnly?: boolean; repositoryWorkflows?: { projectIdentity: string; branch: string | null; normalizedRef: string }[]; runIds?: string[] },
+                options?: { externalActionTarget?: { project?: { directory?: string } } },
+            ) => {
+                if (id === 'projects.list') return { items: [projectRow('ledger', '/work/ledger'), projectRow('storefront', '/work/storefront')], truncated: false, coverage: 'complete' };
+                if (id === 'workflow.definition.list' && input.repositoryOnly) {
+                    const dir = options?.externalActionTarget?.project?.directory ?? '';
+                    const isLedger = dir === '/work/ledger';
+                    return {
+                        definitions: [],
+                        repoWorkflows: isLedger ? ledgerFiles : storeFiles,
+                        repoSource: { branch: isLedger ? 'main' : 'release', checkout: { projectKey: dir } },
+                    };
+                }
+                if (id === 'workflow.definition.list') return { definitions: [] };
+                if (id === 'workflow.run.summaries' && input.repositoryWorkflows) {
+                    return {
+                        repositoryWorkflowSummaries: input.repositoryWorkflows.map(source => ({
+                            ...source,
+                            lastRun: source.normalizedRef === 'repo:.happier/workflows/shared-0.yaml'
+                                ? { runId: source.projectIdentity === '/work/ledger' ? 'run-ledger' : 'run-store', state: 'failed', errorCode: null }
+                                : null,
+                        })),
+                    };
+                }
+                if (id === 'workflow.run.summaries' && input.runIds) {
+                    return {
+                        runSummaries: input.runIds.map(runId => ({
+                            runId,
+                            purpose: 'suite',
+                            outcome: 'failed',
+                            at: timestamp,
+                            memberResults: [
+                                { workflowRef: 'repo:.happier/workflows/shared-1.yaml', blockId: 'b1', outcome: 'failed', at: timestamp },
+                                { workflowRef: 'repo:.happier/workflows/missing.yaml', blockId: 'b2', outcome: 'failed', at: timestamp },
+                            ],
+                        })),
+                    };
+                }
+                return { summaries: [], remainingSourceArtifactIds: [] };
+            });
+
+            const OriginalSet = globalThis.Set;
+            let workflowSetCount = 0;
+            const TrackedSet = new Proxy(OriginalSet, {
+                construct(target, args, newTarget) {
+                    const first = args[0] && typeof args[0][Symbol.iterator] === 'function' ? [...args[0]][0] : undefined;
+                    if (typeof first === 'string' && first.startsWith('repo:.happier/workflows/')) workflowSetCount += 1;
+                    return Reflect.construct(target, args, newTarget);
+                },
+            });
+            globalThis.Set = TrackedSet;
+            let last: QaOverview = EMPTY_QA_OVERVIEW;
+            try {
+                await readQaOverview({
+                    hostApi: { executeAction } as unknown as QaHostApi,
+                    serverId: 'home',
+                    active: true,
+                    signal: new AbortController().signal,
+                    onChange: next => { last = next; },
+                });
+            } finally {
+                globalThis.Set = OriginalSet;
+            }
+            const summaryCalls = executeAction.mock.calls.filter(([id]) => id === 'workflow.run.summaries');
+            return { workflowSetCount, summaryCalls, last };
+        };
+
+        const small = await measure(2);
+        const large = await measure(20);
+        expect(small.summaryCalls).toHaveLength(2);
+        expect(large.summaryCalls).toHaveLength(2);
+        expect(large.workflowSetCount).toBe(small.workflowSetCount);
+        expect(large.workflowSetCount).toBe(2);
+        expect(large.last.repositoryVerdicts?.value?.complete).toBe(true);
+        expect(large.last.repositoryVerdicts?.value?.byKey.has('project:ledger:repo:.happier/workflows/shared-1.yaml')).toBe(true);
+        expect(large.last.repositoryVerdicts?.value?.byKey.has('project:storefront:repo:.happier/workflows/shared-1.yaml')).toBe(true);
+        expect(large.last.repositoryVerdicts?.value?.byKey.has('project:ledger:repo:.happier/workflows/missing.yaml')).toBe(false);
+
+        // Missing source on a Project with files marks complete: false; empty definitions without source keeps complete: true.
+        const missingSource = async (withFile: boolean) => {
+            const { read } = fixture({
+                projects: [projectRow('ledger', '/work/ledger')],
+                checkout: () => ({
+                    definitions: [],
+                    repoWorkflows: withFile ? [{ workflow: 'repo:.happier/workflows/a.yaml', path: '.happier/workflows/a.yaml', status: 'available', consent: 'trusted', purpose: 'test' }] : [],
+                }),
+            });
+            return (await read()).last.repositoryVerdicts?.value?.complete;
+        };
+        expect(await missingSource(true)).toBe(false);
+        expect(await missingSource(false)).toBe(true);
+    });
 });
