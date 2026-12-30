@@ -190,7 +190,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         let resolveTarget: ExternalActionRpcRegistrationOptions['resolveTarget'] | undefined;
         const prepared = await prepareInstalledRequesterAccountActionContext({ ...request,
             purpose: request.purpose ?? { kind: 'external_action' },
-            machineId: home.machineId, serverId: home.serverId, serverHttpBaseUrl: home.baseUrl,
+            machineId: home.machineId, serverId: configuration.activeServerId, serverHttpBaseUrl: home.baseUrl,
             requesterSessionCustodyServerId: configuration.activeServerId,
             ownCredentials: credentials, resolveCurrentMachineExecutionOriginContext,
             // Installed requester custody follows the daemon across Machine socket reconnects.
@@ -225,7 +225,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             credentials: scopedCredentials, readCredentials: async () => scopedCredentials,
             pluginActionExecutionOwner: 'current_process',
             invokeContributedAction,
-            machineId: home.machineId, serverId: home.serverId, serverIdentityId: home.serverId, serverApiUrl: home.baseUrl,
+            machineId: home.machineId, serverId: configuration.activeServerId, serverIdentityId: home.serverId, serverApiUrl: home.baseUrl,
             externalActionMachineInstallationId: home.installationId,
             externalActionMachineRequestPrivateKey: home.keys.secretKey,
             workflowAcceptedAuthorizationCurrentness,
@@ -328,7 +328,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         ...(input.openRetainedSession ? { openRetainedSession: input.openRetainedSession } : {}),
         ...(input.hostResourceFollow ? { invokeResource: (method, request, context) =>
             rpc.invokeLocal(method, request, { signal: context.signal, localActionContext: context.localActionContext, rpcContext: context }) } : {}),
-        machineId: home.machineId, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
+        machineId: home.machineId, currentServerId: configuration.activeServerId, currentServerHttpBaseUrl: home.baseUrl,
         resolveAccountId: async () => home.accountId,
         resolveInstallationId: () => home.installationId,
         verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({
