@@ -127,6 +127,8 @@ export function ResultRow(props: Readonly<{
     /** It has no sheet of its own (a link, a live page): its mark stands alone. */
     plain?: boolean;
     pictures?: ResultPictureSize;
+    /** Its picture lies there as a print: a snapshot under the page it was taken of. */
+    print?: boolean;
     title: string;
     fact?: string | null;
     version?: number;
@@ -146,7 +148,7 @@ export function ResultRow(props: Readonly<{
     const versionWords = version ? <Text testID={`${testID}:version`} variant="meta" style={[styles.fact, styles.version]}>{version}</Text> : null;
     const content = <>
         <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} livePage={props.livePage}
-            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} problem={problem} />
+            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />
         <View style={styles.words}>
             <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
             {fact ? <Text testID={problem ? `${testID}:problem` : `${testID}:fact`} variant="body" style={styles.fact}>{fact}</Text> : null}

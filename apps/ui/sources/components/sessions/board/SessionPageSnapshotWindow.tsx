@@ -23,8 +23,8 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { shadowLevelStyle } from '@/shadowElevation';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import { snapshotDay } from './PageSnapshotCard';
 import type { VisualSnapshotCapture, VisualSnapshotPreview } from './visualSnapshot';
 import { useVisualSnapshot } from './useVisualSnapshot';
 
@@ -151,7 +151,7 @@ function PrivateNote() {
 }
 
 /** The day it says, on the print and over its words. */
-const printedDay = (asOf: string) => formatWithCachedDateTimeFormatter(Date.parse(asOf), undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+const printedDay = (asOf: string) => snapshotDay(Date.parse(asOf));
 
 /** The page as a print with its date on it, lying in its well a little askew: this one stays as it is. White paper in every theme. */
 function SnapshotPrint({ preview, title, onError }: Readonly<{ preview: VisualSnapshotPreview; title: string; onError: () => void }>) {

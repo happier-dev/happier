@@ -65,6 +65,8 @@ import { resolveSessionBoardAnchoredPointerDrop, type SessionBoardItemRect } fro
 import { useWidgetFrameSurfaceDefault } from '@/components/widgets/frame/useWidgetFrameStyle';
 import type { WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
 import { resolveWidgetFrameStyle } from '@/components/widgets/frame/widgetFrameStyle';
+import { isLivePage } from './kept/useKeepPageMenu';
+import { PageSnapshotCard } from './PageSnapshotCard';
 import { SessionWidgetHost, type SessionWidgetDensity } from './SessionWidgetHost';
 import type { SessionVisualNetworkChoice } from './sessionBoardVisualNetwork';
 import { useSessionBoardArrivals } from './useSessionBoardArrivals';
@@ -1282,6 +1284,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     // affordance and no modal or nested navigator of its own.
     if (focusedItemId) {
         const focusedItem = resolveSessionBoardReferenceProjection(snapshot, focusedItemId);
+        const livePage = focusedItem.state.kind === 'ready' && isLivePage(focusedItem.state.item);
         return (
             <View style={styles.root} testID={`${testID}-focused`}>
                 {props.header}
@@ -1311,6 +1314,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                                 <View testID={`${testID}-focused-editor`}>{props.editor}</View>
                             ) : null}
                             {renderItem(focusedItemId, 'full', true, focusedItem)}
+                            {livePage && props.serverId ? <PageSnapshotCard serverId={props.serverId} sessionId={props.sessionId}
+                                itemId={focusedItemId} revision={focusedItem.revision} /> : null}
                         </View>
                     </BoardItemArrival>
                 </ScrollView>

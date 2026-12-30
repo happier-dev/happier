@@ -7,6 +7,10 @@ type AllResultsCopy = Readonly<{
     result: string;
     /** What a snapshot somebody posted of a live page is. */
     snapshot: string;
+    /** Under the live page: the newest snapshot of it, by its day. */
+    snapshotOf: (params: Readonly<{ day: string }>) => string;
+    /** Said of that snapshot once the page was written again. */
+    changedSince: string;
     version: string;
     /** In the version's place, for a live page: it has none and always shows what is so now. */
     alwaysNewest: string;
@@ -40,6 +44,8 @@ export const allResultsTranslations = {
         search: 'Search results',
         result: 'Result',
         snapshot: 'Snapshot',
+        snapshotOf: ({ day }) => `Snapshot of ${day}`,
+        changedSince: 'This page has changed since',
         version: 'Version',
         alwaysNewest: 'Always the newest',
         latest: ({ n }) => `Latest: ${n}`,
@@ -65,6 +71,8 @@ export const allResultsTranslations = {
         search: 'Ergebnisse suchen',
         result: 'Ergebnis',
         snapshot: 'Momentaufnahme',
+        snapshotOf: ({ day }) => `Momentaufnahme vom ${day}`,
+        changedSince: 'Diese Seite hat sich seitdem geändert',
         version: 'Version',
         alwaysNewest: 'Immer die neueste',
         latest: ({ n }) => `Neueste: ${n}`,
@@ -90,6 +98,8 @@ export const allResultsTranslations = {
         search: 'Buscar resultados',
         result: 'Resultado',
         snapshot: 'Instantánea',
+        snapshotOf: ({ day }) => `Instantánea del ${day}`,
+        changedSince: 'Esta página ha cambiado desde entonces',
         version: 'Versión',
         alwaysNewest: 'Siempre la más reciente',
         latest: ({ n }) => `Última: ${n}`,
@@ -115,6 +125,8 @@ export const allResultsTranslations = {
         search: 'Rechercher un résultat',
         result: 'Résultat',
         snapshot: 'Instantané',
+        snapshotOf: ({ day }) => `Instantané du ${day}`,
+        changedSince: 'Cette page a changé depuis',
         version: 'Version',
         alwaysNewest: 'Toujours la plus récente',
         latest: ({ n }) => `Dernière : ${n}`,
@@ -140,6 +152,8 @@ export const allResultsTranslations = {
         search: 'Cerca risultati',
         result: 'Risultato',
         snapshot: 'Istantanea',
+        snapshotOf: ({ day }) => `Istantanea di ${day}`,
+        changedSince: 'Questa pagina è cambiata da allora',
         version: 'Versione',
         alwaysNewest: 'Sempre la più recente',
         latest: ({ n }) => `Ultima: ${n}`,
@@ -165,6 +179,8 @@ export const allResultsTranslations = {
         search: 'Procurar resultados',
         result: 'Resultado',
         snapshot: 'Instantâneo',
+        snapshotOf: ({ day }) => `Instantâneo de ${day}`,
+        changedSince: 'Esta página mudou desde então',
         version: 'Versão',
         alwaysNewest: 'Sempre a mais recente',
         latest: ({ n }) => `Mais recente: ${n}`,
@@ -190,6 +206,8 @@ export const allResultsTranslations = {
         search: 'Cerca resultats',
         result: 'Resultat',
         snapshot: 'Instantània',
+        snapshotOf: ({ day }) => `Instantània de ${day}`,
+        changedSince: 'Aquesta pàgina ha canviat des de llavors',
         version: 'Versió',
         alwaysNewest: 'Sempre la més recent',
         latest: ({ n }) => `Darrera: ${n}`,
@@ -215,6 +233,8 @@ export const allResultsTranslations = {
         search: 'Szukaj wyników',
         result: 'Wynik',
         snapshot: 'Migawka',
+        snapshotOf: ({ day }) => `Migawka: ${day}`,
+        changedSince: 'Ta strona zmieniła się od tego czasu',
         version: 'Wersja',
         alwaysNewest: 'Zawsze najnowsza',
         latest: ({ n }) => `Najnowsza: ${n}`,
@@ -240,6 +260,8 @@ export const allResultsTranslations = {
         search: 'Поиск результатов',
         result: 'Результат',
         snapshot: 'Снимок',
+        snapshotOf: ({ day }) => `Снимок: ${day}`,
+        changedSince: 'С тех пор страница изменилась',
         version: 'Версия',
         alwaysNewest: 'Всегда последняя',
         latest: ({ n }) => `Последняя: ${n}`,
@@ -265,6 +287,8 @@ export const allResultsTranslations = {
         search: '成果を検索',
         result: '成果',
         snapshot: 'スナップショット',
+        snapshotOf: ({ day }) => `${day}のスナップショット`,
+        changedSince: 'このページはその後変わりました',
         version: 'バージョン',
         alwaysNewest: '常に最新',
         latest: ({ n }) => `最新: ${n}`,
@@ -290,6 +314,8 @@ export const allResultsTranslations = {
         search: '搜索成果',
         result: '成果',
         snapshot: '快照',
+        snapshotOf: ({ day }) => `${day}的快照`,
+        changedSince: '此页面之后有变化',
         version: '版本',
         alwaysNewest: '始终最新',
         latest: ({ n }) => `最新：${n}`,
@@ -315,6 +341,8 @@ export const allResultsTranslations = {
         search: '搜尋成果',
         result: '成果',
         snapshot: '快照',
+        snapshotOf: ({ day }) => `${day}的快照`,
+        changedSince: '此頁面之後有變化',
         version: '版本',
         alwaysNewest: '一律最新',
         latest: ({ n }) => `最新：${n}`,

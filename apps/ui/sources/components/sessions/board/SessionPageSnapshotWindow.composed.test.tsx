@@ -13,6 +13,9 @@ import { getStorage } from '@/sync/domains/state/storage';
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 import type { CustomModalChromeConfig } from '@/modal/types';
+import { projectSessionBoard } from '@/sync/domains/session/board';
+import { SessionBoardSurface } from './SessionBoardSurface';
+import { useSessionBoardController } from './useSessionBoardController';
 import { SessionPageSnapshotWindow, type SessionPageSnapshotInput } from './SessionPageSnapshotWindow';
 
 const ignore = () => {};
@@ -61,6 +64,50 @@ it('shows both forms of the page as it was when the window opened, then keeps ex
         const { body } = decodePlainArtifactStoredContent(row!.body!) as { body: string };
         const keptPage = JSON.parse(body) as { files: Record<string, { contentBase64: string }> };
         expect(atob(keptPage.files['index.html']!.contentBase64)).toContain('2 bags left');
+    } finally { await home.dispose(); }
+});
+
+it('shows the newest snapshot under the live page that is open by itself, and says when the page was written since', async () => {
+    const sandbox = installHostedHtmlSandbox();
+    const home = await createPlainArtifactHomeFixture('https://page-snapshot-under.test', { accountId: 'keeper', currentAccount: true });
+    try {
+        getStorage().setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: home.home.id }) } });
+        const post = async (itemId: string, revision: string) => {
+            const onClose = vi.fn();
+            const screen = await renderScreen(<SnapshotWindow account={{ serverId: home.home.id, accountId: 'keeper' }}
+                sessionId="lead" itemId={itemId} revision={revision} item={item} onClose={onClose}
+                readPage={async () => ({ ok: true, unavailablePlaces: 0, html: '<h1>Stock</h1>' })} />, sandbox.renderOptions);
+            await flushHookEffects({ cycles: 4 });
+            await screen.pressByTestIdAsync('page-snapshot.post');
+            await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+            await screen.unmount();
+        };
+        await post('stock', 'r1');
+        await post('another-page', 'r2');
+
+        const board = (revision: string) => projectSessionBoard({
+            layout: { revision: 'l1', outcome: { status: 'ready', value: { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'stock', width: 'full' }] }] } } },
+            items: new Map([['stock', { revision, outcome: { status: 'ready' as const, value: item } }]]),
+            capabilities: { readTranscript: true, editSessionRecords: false },
+            freshness: 'fresh', reachability: 'reachable', loading: 'idle', incomplete: false,
+        });
+        function Page({ revision, alone }: Readonly<{ revision: string; alone: boolean }>) {
+            const snapshot = React.useMemo(() => board(revision), [revision]);
+            const controller = useSessionBoardController({ sessionId: 'lead', serverId: home.home.id, actions: null,
+                binding: { status: 'ready', snapshot, refresh: () => {} } });
+            return <SessionBoardSurface sessionId="lead" serverId={home.home.id} controller={controller} host="details" density="full" layout="grid"
+                {...(alone ? { focusedItemId: 'stock' } : {})} />;
+        }
+        const screen = await renderScreen(<Page revision="r1" alone />, sandbox.renderOptions);
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot-card')).not.toBeNull());
+        expect(screen.findAllByTestId('page-snapshot-card:fact')).toEqual([]);
+        await screen.update(<Page revision="r2" alone />);
+        expect(screen.getTextContent()).toContain('This page has changed since');
+
+        // Beside other cards it would only repeat itself.
+        await screen.update(<Page revision="r2" alone={false} />);
+        await flushHookEffects({ cycles: 4 });
+        expect(screen.findByTestId('page-snapshot-card')).toBeNull();
     } finally { await home.dispose(); }
 });
 
