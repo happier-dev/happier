@@ -8,7 +8,7 @@ import type {
   DeploymentReadDemandV1,
   DeploymentReceiptFactsV1,
 } from '@happier-dev/deployments';
-import { isDeploymentRollbackSourceEligibleV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import { hasNativeDeploymentCommitStartedV1, isDeploymentRollbackSourceEligibleV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -38,7 +38,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { DeploymentNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { InvestigationAgentActionButtons } from '@/components/inbox/detail/InvestigationAgentActionButtons';
-import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { isDeploymentHomeSignInRefusedV1, type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
 import { useAccountNoticeInvestigation } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
 import { useInvestigationSessionResult } from '@/hooks/inbox/useInvestigationSessionResult';
@@ -772,7 +772,9 @@ export const DeploymentReceiptDetail = React.memo(
         }
         props.onOpenRecoveryDestination?.('deploy');
       },
-    } : recovery && props.onOpenRecoveryDestination && recovery.nextAction.destination !== 'logs' ? {
+    } : recovery && props.onOpenRecoveryDestination && recovery.nextAction.destination !== 'logs'
+      // Deploy again is this page's own button.
+      && recovery.nextAction.destination !== 'deploy' ? {
       label: recovery.nextAction.label,
       testID: 'project-deployments.receipt.outcome.failed.recovery',
       // The build Machine's setup, or the one Machine the cause is fixed on.
@@ -872,7 +874,8 @@ export const DeploymentReceiptDetail = React.memo(
                 description={[causeFromLog === null ? recordedCause : causeFromLog, ...(facts.failure?.validation?.issues.map(issue =>
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
                   // What it left behind is over once a later release serves; the facts below name that one.
-                  laterReleaseServes || restorationSaidByMembers ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
+                  laterReleaseServes || restorationSaidByMembers ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine,
+                    Boolean(content.ownServer) && isDeploymentHomeSignInRefusedV1(failureCause) && !hasNativeDeploymentCommitStartedV1(content)),
                   // Without a recovery nothing put the data back; the version that kept serving meets it as the migration left it.
                   !laterReleaseServes && !automaticRecovery && facts.failure?.code === 'deployment_migration_failed'
                     ? t('projects.deployments.failureMigrationKeepsChanges') : null,
@@ -1368,6 +1371,8 @@ function failureConsequence(
   deployment: Pick<DeploymentReceiptHeaderV1, 'predecessorDeploymentId'>,
   /** Where it runs: the Machine's name, or the platform's; null when that name is not known. */
   place: string | null,
+  /** The Home refused the sign-in before any computer began to replace the version. */
+  refusedBeforeStart: boolean,
 ): string | null {
   const sha = facts.rollbackTarget ? deploymentRevisionLabel(facts.rollbackTarget.revision) : null;
   if (facts.restoration.kind === 'failed') {
@@ -1383,7 +1388,7 @@ function failureConsequence(
   }
   // The Home admitted it with nothing serving: whichever phase it failed in, there was nothing to keep (R9 D2).
   if (!deployment.predecessorDeploymentId) return t('projects.deployments.failureFirstDeploy');
-  if (sha && facts.failure?.code === 'deployment_migration_failed') return t('projects.deployments.failureKeptServing', { sha });
+  if (sha && (refusedBeforeStart || facts.failure?.code === 'deployment_migration_failed')) return t('projects.deployments.failureKeptServing', { sha });
   const phase = facts.failure?.phase;
   if (phase === 'source' || phase === 'build' || phase === 'admission') {
     return place ? t('projects.deployments.failureNothingChanged', { machine: place }) : null;

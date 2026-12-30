@@ -10,7 +10,8 @@ export const TELEMETRY_PARTITION_PREFIX = 'environment:';
 export const telemetryPartition = (environmentId: string): string => `${TELEMETRY_PARTITION_PREFIX}${environmentId}`;
 
 type RefreshAssignments = () => Promise<void>;
-const refusedTelemetryToken = { accepted: false, status: 401, code: 'invalid_telemetry_token', message: 'Invalid telemetry token' } as const;
+const refusedTelemetryToken = { accepted: false, status: 401, code: 'invalid_telemetry_token',
+    message: "This telemetry token isn't valid. In Happier, rotate the Environment's collector credential, then deploy again." } as const;
 const refusedOrigin = { accepted: false, status: 403, code: 'origin_not_allowed', message: 'Origin is not assigned' } as const;
 type Assignment = Readonly<{ context: TelemetryContext; eventsAllowedOrigins: ReadonlySet<string> }>;
 type AssignmentAdmission = ({ accepted: true } & Assignment) | typeof refusedTelemetryToken;

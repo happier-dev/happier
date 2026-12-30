@@ -382,6 +382,10 @@ export function isDeploymentRepositoryComposeFileMissingV1(errorCode: string, de
     const phase = cause?.phase ?? (isRecord(record.failureCause) ? record.failureCause.phase : undefined);
     return repositoryComposeFileAbsent(record, phase);
 }
+/** The Home refused the sign-in while the connection opened, so the step it was for never reached its computer. */
+export function isDeploymentHomeSignInRefusedV1(cause: unknown): boolean {
+    return isRecord(cause) && cause.phase === 'rpc.connect' && cause.errorCode === 'invalid-token';
+}
 function repositoryComposeFileAbsent(details: Record<string, unknown>, phase: unknown): boolean {
     return phase === 'deployment.source.compose_file.absent'
         || (details.kind === 'deploymentSourceFileUnavailable' && details.source !== 'folder' && details.reason === 'absent');
@@ -535,6 +539,7 @@ const cases = {
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
     folder_compose_missing: recovery('The folder has no Compose file at the chosen path. Add it there and deploy again, or deploy from a repository: Happier can build an app without a Compose file from one.', 'review', 'Review deployment'),
     folder_compose_unreadable: recovery('Happier could not read the Compose file in this folder. Check the file and its permissions, then deploy again.', 'review', 'Review deployment'),
+    home_sign_in_refused: { ...recovery('Your Home didn’t accept the sign-in this was started with. Try again. If it’s refused again, sign in to Happier again where you started it, in the App or on that computer.', 'deploy', 'Deploy'), remedyIsCause: true },
     preparation_connection_lost: { ...recovery('Happier lost its connection to the computer during this step. You can deploy again.', 'machines', 'Check machines'), remedyIsCause: true },
     source_remote_unreadable: recovery('Happier couldn’t read this branch from its Git host. Check the internet connection and Git sign-in of the computer that deploys, then try again.', 'source', 'Open Source details'),
     private_network_interface_missing: recovery('This Machine has no ready native interface for the selected private network. Configure the network’s native interface on the Machine, then use Add address in Domains to review the private route again.', 'domains', 'Open Domains'),
@@ -591,6 +596,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         : isRecord(failure?.failureCause) ? failure.failureCause : undefined);
     if ((errorCode ?? details.code) === 'machine_unavailable' && details.effectAttempted === false
         && failureCause?.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return cases.preparation_connection_lost;
+    if (isDeploymentHomeSignInRefusedV1(failureCause)) return cases.home_sign_in_refused;
     if (errorCode === 'deployment_source_unavailable'
         && failureCause?.phase === DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1) return pullRequestHeadRecovery;
     if (failureCause?.phase === 'deployment.source.acquire') {

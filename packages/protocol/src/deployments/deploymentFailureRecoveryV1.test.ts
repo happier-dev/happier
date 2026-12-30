@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDeploymentProjectRepositoryChangedRefusalV1, DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
+import { createDeploymentProjectRepositoryChangedRefusalV1, DEPLOYMENT_RECOVERY_SENTENCES_V1, DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
 import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
 import { readDeploymentInstallationReplacementRefusalV1 } from './deploymentFailureRecoveryV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
@@ -82,6 +82,17 @@ it('names a Compose file that cannot be read from the typed parse cause, not as 
     expect(recovery?.remedy).not.toMatch(/typed/);
     // Any other invalid request keeps the review wording.
     expect(readDeploymentRefusalRecoveryV1('invalid_request', { code: 'invalid_request' })?.remedy).toMatch(/incomplete/);
+});
+
+it('names the sign-in the Home refused, not a build failure or another refusal with the same code', () => {
+    const failureCause = { phase: 'rpc.connect', errorClass: 'RpcError', errorCode: 'invalid-token', httpStatus: 401 };
+    const read = (code: string, cause: typeof failureCause) => readDeploymentRefusalRecoveryV1(code, { code, phase: 'activate', failureCause: cause });
+    expect(read('invalid-token', failureCause)).toMatchObject({
+        remedy: DEPLOYMENT_RECOVERY_SENTENCES_V1.home_sign_in_refused.remedy, remedyIsCause: true, nextAction: { destination: 'deploy' } });
+    // A platform can answer the same word about its own credential: that isn't the person's Home sign-in.
+    expect(read('invalid-token', { ...failureCause, phase: 'deployment.failure' })).toBeNull();
+    expect(readDeploymentRefusalRecoveryV1('native_build_failed', { code: 'native_build_failed', phase: 'build' })?.remedy)
+        .toBe(DEPLOYMENT_RECOVERY_SENTENCES_V1.native_build_failed.remedy);
 });
 
 it('names and opens the Machine whose native Domain setup was refused', () => {

@@ -256,6 +256,65 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
+  it.each(['refusedBeforeStart', 'refusedAfterStart', 'buildFailed'] as const)('says what a failed deploy needs and what still serves: %s', async kind => {
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Recovery', serverUrl: 'https://receipt-recovery.test',
+      serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const base = createDeploymentReceiptDetailV1();
+    const { sourceIntent } = base.content;
+    const runtime = environment.targetLinks[0]!.targetLink;
+    const member = runtime.members[0]!;
+    const log = (ref: string) => ({ machineId: member.machineId, installationId: member.installationId,
+      relativePath: '.happier/deploy.log', steps: [{ ref, range: { start: 0, end: null } }] });
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed', settledAtMs: 2000, predecessorDeploymentId: 'incumbent' }),
+      content: DeploymentOwnServerContentV1Schema.parse({ ...base.content,
+        failure: kind === 'buildFailed' ? { code: 'native_build_failed', phase: 'build' } : { code: 'invalid-token', phase: 'activate',
+          failureCause: { phase: 'rpc.connect', errorClass: 'RpcError', errorCode: 'invalid-token', httpStatus: 401 } },
+        ownServer: { approvedInputBasis: {
+          v: 1, environmentId: environment.environment.id, environmentRevision: 1, targetLinkId: runtime.id,
+          targetLinkRevision: 1, sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [],
+          physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app'], profiles: [],
+          members: [{ machineId: member.machineId, installationId: member.installationId }], bindings: [], images: [],
+        }, rollbackTarget: { deploymentId: 'incumbent', revision: { kind: 'repository', sha: 'b'.repeat(40) } },
+          ...(kind === 'refusedAfterStart' ? { stageLogs: [log('activate')] } : {}) },
+      }),
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={vi.fn()} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }}
+        onOpenReceipt={() => {}} onOpenRecoveryDestination={() => {}} />);
+      const banner = 'project-deployments.receipt.outcome.failed';
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(`${banner}.details`), value => value !== null); });
+      const signIn = t('deploymentRecovery.remedy.home_sign_in_refused');
+      const kept = t('projects.deployments.failureKeptServing', { sha: 'bbbbbbb' });
+      if (kind === 'buildFailed') {
+        expect(screen.getTextContent()).toContain(t('deploymentRecovery.remedy.native_build_failed'));
+        expect(screen.getTextContent()).not.toContain(signIn);
+        return;
+      }
+      expect(screen.getTextContent()).toContain(signIn);
+      // Another computer may already have switched versions; only an untouched one keeps its promise.
+      expect(screen.getTextContent().includes(kept)).toBe(kind === 'refusedBeforeStart');
+      // Deploy again is on the card already, so the cause adds no second button for it.
+      expect(screen.findByTestId(`${banner}.recovery`)).toBeNull();
+      expect(screen.getTextContent()).not.toContain('invalid-token');
+      await screen.pressByTestIdAsync(`${banner}.details`);
+      expect(screen.getTextContent()).toContain('invalid-token');
+    } finally {
+      controller.retire();
+    }
+  });
+
   it('names the Home that could not complete the deploy and retries its reviewed revision', async () => {
     const { t } = await import('@/text');
     const homeId = `srv_${'a'.repeat(32)}`;
