@@ -78,6 +78,7 @@ export function createCliPendingActionDeps(
       const { updatePendingQueueV2RequestedAction } = await import("@/api/session/pendingQueueV2Transport");
       return withProjectHome(() => updatePendingQueueV2RequestedAction({ token: params.token, sessionId, localId, requestedAction,
         ...(resumeWhenAvailable !== undefined ? { resumeWhenAvailable } : {}),
+        ...(context.authority ? { executionAuthority: context.authority } : {}),
         ...(context.signal ? { signal: context.signal } : {}),
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.pending.action.set', request),
       }));

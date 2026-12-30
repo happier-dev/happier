@@ -1,5 +1,6 @@
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { configuration } from '@/configuration';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectPendingDeliveryFailureRuntimeIssueV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -118,7 +119,7 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     resumeWhenAvailable?: boolean;
     expectedQuotaRefusalAtMs?: number;
     initialInput?: PendingResetStartSetInputV1['initialInput'];
-    /** Who sends the new input. */
+    /** Who asks. Without a present person the ask is the computer's own and never ends a person's Stop. */
     executionAuthority?: ActionRequiredAuthority;
     resolveAuthorizationHeaders: (request: Readonly<{ method: 'PATCH' | 'POST'; path: string; body: unknown }>) =>
         Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
@@ -148,7 +149,8 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     const authorization = await params.resolveAuthorizationHeaders({ method: 'PATCH', path, body });
     if (!authorization) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
     const response = await axios.patch<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
-        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization },
+        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization,
+            ...(params.executionAuthority === 'present_user' ? {} : { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' }) },
         ...(params.signal ? { signal: params.signal } : {}),
     });
     const data = response.data;
