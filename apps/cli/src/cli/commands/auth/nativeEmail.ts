@@ -232,13 +232,17 @@ async function saveSignedInHome(home: CapturedNativeAttempt): Promise<void> {
     homeServerIdentityId: home.serverIdentityId, replace: true });
 }
 
+async function readNativeSignInKeptEnrollment() {
+  return configuration.serverUrl ? (await resolveCurrentCliHomeTargetWithProfile()).keptEnrollment : null;
+}
+
 async function captureNativeAttempt(args: readonly string[], email: string): Promise<CapturedNativeAttempt> {
   const normalized = normalizeVerifiedEmail(email);
   if (!normalized) throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
   const serverId = configuration.activeServerId;
   const serverUrl = configuration.serverUrl;
   const serverApiUrl = resolveServerHttpBaseUrl();
-  const { keptEnrollment } = await resolveCurrentCliHomeTargetWithProfile();
+  const keptEnrollment = await readNativeSignInKeptEnrollment();
   const redirect = serverApiUrl === keptEnrollment?.applicationUrl ? keptEnrollment.redirect : undefined;
   const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverApiUrl, redirect });
   const serverIdentityId =
@@ -1458,7 +1462,7 @@ async function handleRecoveryKey(
           serverId,
           address: startingAddress,
           suppliedAddress: configuration.recoveryHomeAddressOverride,
-          keptEnrollment: (await resolveCurrentCliHomeTargetWithProfile()).keptEnrollment,
+          keptEnrollment: await readNativeSignInKeptEnrollment(),
           organizationPolicy: configuration.organizationPolicy,
           ...(signal ? { signal } : {}),
         });
