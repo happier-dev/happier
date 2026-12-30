@@ -280,6 +280,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const fit = button(zooms, 'Fit to screen', [], () => { zoom = undefined; layout(); });
         fit.className = 'design-preview__zoom';
         button(zooms, 'Zoom in', [icon(document, 'plus')], () => { zoom = clampDesignZoom(currentZoom() * DESIGN_ZOOM_STEP); layout(); });
+        // Somebody looking at one photo of a set needs only the zoom.
+        const album = review && readDesignReviewAlbum(work);
+        if (album) toolbar.replaceChildren(zooms);
         preview.append(stylesheet, stage);
         if (input.mode !== 'compare') preview.append(toolbar);
         root.replaceChildren(preview);
@@ -360,7 +363,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             dimensions = scene.viewport;
             const viewport = available.find(entry => entry.id === viewportId);
             labelTitle.textContent = work.nodes[frameId]!.title;
-            labelMeta.textContent = `${viewport?.name ?? ''} · ${dimensions.width} × ${dimensions.height}`;
+            labelMeta.textContent = `${album ? '' : `${viewport?.name ?? ''} · `}${dimensions.width} × ${dimensions.height}`;
             frameHost.style.width = `${dimensions.width}px`;
             frameHost.style.height = `${dimensions.height}px`;
             renderer.render({ frame, ...dimensions, tokens: scene.tokens, fonts: frameMedia?.fonts });
@@ -414,7 +417,6 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const observer = new ResizeObserver(layout);
         observer.observe(stage);
         const unobserve = review?.observePins(next => { pins = next; placePins(); });
-        const album = review && readDesignReviewAlbum(work);
         review?.connect({
             ...(album ? { album: album.map(photo => ({
                 ...photo,

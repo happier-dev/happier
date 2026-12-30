@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { readDesignReviewAlbum } from '../ui/editor/designWorkProjection.js';
 import { DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 
+import { createStarterDesignWork } from '../ui/native/designNativeActions.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { isDesignLinkReviewParent, projectDesignLinkReview } from './designCommentActions.js';
 
@@ -97,6 +98,17 @@ describe('photo Design review', () => {
         expect(readDesignReviewAlbum(photoWork(['a']))).toBeUndefined();
         expect(readDesignReviewAlbum(photoWork(photoIds, { b: { roots: [], nodes: {} } }))).toBeUndefined();
         expect(readDesignReviewAlbum(photoWork(photoIds, { b: withText }))).toBeUndefined();
+    });
+
+    it('leaves out the frame a new design starts with until somebody draws in it or names it', () => {
+        const starter = createStarterDesignWork();
+        const photos = photoWork();
+        const dropped = (frameRevision: number): DesignWorkV1 => ({
+            ...photos, roots: [...starter.roots, ...photos.roots], nodes: { ...starter.nodes, ...photos.nodes },
+            frames: { ...Object.fromEntries(Object.entries(starter.frames).map(([id, frame]) => [id, { ...frame, frameRevision }])), ...photos.frames },
+        });
+        expect(readDesignReviewAlbum(dropped(1))?.map(photo => photo.frameId)).toEqual(photoIds);
+        expect(readDesignReviewAlbum(dropped(2))).toBeUndefined();
     });
 
     it('projects one comment for three marks in photo order and preserves surviving marks after a photo disappears', () => {

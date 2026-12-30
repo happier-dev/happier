@@ -100,6 +100,14 @@ export const DesignPreviewV1Schema = DesignWorkV1Schema.safeExtend({
 });
 export type DesignPreviewV1 = z.infer<typeof DesignPreviewV1Schema>;
 
+/** The frame a new design starts with. */
+export const DESIGN_STARTER_FRAME_ID = 'frame-1';
+
+/** Nobody has drawn in it or named it: both would advance its revision. */
+export function isUntouchedDesignStarterFrame(frame: DesignFrameV1): boolean {
+    return frame.frameId === DESIGN_STARTER_FRAME_ID && frame.frameRevision === 1 && frame.layerTree.roots.length === 0;
+}
+
 export function advanceDesignFrameRevisions(work: DesignWorkV1, bodyVersion: number, affected: (frame: DesignFrameV1) => boolean): DesignWorkV1 {
     return { ...work, frames: Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
         [id, affected(frame) ? { ...frame, frameRevision: Math.max(frame.frameRevision, bodyVersion) } : frame])) };

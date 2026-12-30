@@ -861,6 +861,10 @@ it('reports album photos in frame order and draws an individual photo using its 
     expect(album?.map(({ frameId, nodeId, title }) => [frameId, nodeId, title])).toEqual([
       ['second', 'photo', 'Second'], ['first', 'photo', 'First'],
     ]);
+    // The whole photo carries its name once and the zoom, no tools for looking through a design.
+    expect(root.querySelector('.design-preview__label')?.textContent).toBe('Second640 × 480');
+    expect([...root.querySelectorAll('[role=toolbar] :is(button, select)')].map(control => control.getAttribute('aria-label')))
+      .toEqual(['Zoom out', 'Fit to screen', 'Zoom in']);
     const unmountPhoto = album?.[0]?.mount(photoHost);
     expect(layer(photoHost.firstElementChild as HTMLElement, 'photo').getAttribute('src')).toMatch(/^data:image\/gif;base64,/);
     unmountPhoto?.();
