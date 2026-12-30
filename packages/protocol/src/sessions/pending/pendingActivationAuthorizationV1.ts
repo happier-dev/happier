@@ -5,6 +5,7 @@ import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '../../machines/managed/manag
 import { ManagedWakeTargetV1Schema } from '../../machines/managed/managedIntentV1.js';
 import { SessionInputMachineTargetV1Schema } from '../messages/sessionInputAdmission.js';
 import { SpawnSessionErrorCodeSchema } from '../creation/spawnSessionErrorCode.js';
+import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { SESSION_WORKSPACE_FAILURE_PREVIEWS, type SessionWorkspaceFailureCodeV1 } from '../control/runtimeIssueV1.js';
 
 export const PendingActivationFailureCodeV1Schema = lazyZodSchema(() => z.enum([
@@ -29,7 +30,7 @@ export function isPendingActivationTeamModelFailureReasonV1(code: unknown): code
 }
 
 export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() => z.enum([
-  ...TEAM_MODEL_ACCESS_FAILURE_REASONS_V1,
+  ...TEAM_MODEL_ACCESS_FAILURE_REASONS_V1, TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1,
   'runner_authority_unavailable', 'runner_presence_unproven', 'no_token', 'shutdown',
   'transport_unavailable', 'encryption_material_unavailable', 'runtime_upgrade_required',
   'machine_isolation_policy_unreadable',
@@ -50,6 +51,16 @@ export const PendingActivationFailureDetailsV1Schema = lazyZodSchema(() => z.str
   runtimeReason: z.optional(PendingActivationRuntimeFailureReasonV1Schema),
 }));
 export type PendingActivationFailureDetailsV1 = z.infer<typeof PendingActivationFailureDetailsV1Schema>;
+
+/** A Session collaborator can see the failed start without learning the sharer's sign-in state. */
+export function projectPendingActivationFailureDetailsForRecipient(
+  details: PendingActivationFailureDetailsV1 | null | undefined, isOwner: boolean,
+): PendingActivationFailureDetailsV1 | null | undefined {
+  if (isOwner || details?.runtimeReason !== TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1) return details;
+  const { runtimeReason: _credentialDetails, ...failure } = details;
+  return failure;
+}
+
 
 // The predecessor ignores query diagnostics and still accepts the unchanged CAS body.
 export const PendingActivationFailureQueryV1Schema = lazyZodSchema(() => z.strictObject({

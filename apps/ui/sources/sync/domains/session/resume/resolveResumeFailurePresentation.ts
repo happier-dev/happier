@@ -10,10 +10,12 @@ import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolve
 import { describeSessionSharedModelRefusal, type SharedModelSession } from '@/providers/connection/sharedModelRefusal';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { readMachineAvailabilityReason, resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { t } from '@/text';
 
 export type ResumeFailurePresentation = Readonly<
-    | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' | 'choose_account' }
+    | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; teamCredential?: SessionRuntimeTeamCredentialDenialDetailsV1; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' | 'choose_account' }
     /** A Team requires another sign-in; the Team is named when the refusal names it. */
     | { kind: 'alert'; message: string; errorCode: 'team_authentication_required'; reasonCode?: undefined; recovery: 'team_sign_in'; signInTeamId: string | null }
     | { kind: 'directory_missing'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }
@@ -46,6 +48,10 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     }
     const detail = normalizeSpawnSessionErrorDetail(result.errorDetail ?? (result.details && typeof result.details === 'object'
         ? Reflect.get(result.details, 'errorDetail') : undefined));
+    if (detail?.kind === 'launch_error' && detail.teamCredential) {
+        const reconnect = teamCredentialReconnectPresentation(detail.teamCredential.reasonCode);
+        if (reconnect) return { kind: 'alert', errorCode: detail.code, message: reconnect.message, teamCredential: detail.teamCredential };
+    }
     const requesterResumeCause = result.failureCause?.phase === 'session.message.requester_resume'
         ? result.failureCause.errorCode : null;
     const cause = readSpawnSessionRefusalCode(detail) ?? requesterResumeCause ?? undefined;

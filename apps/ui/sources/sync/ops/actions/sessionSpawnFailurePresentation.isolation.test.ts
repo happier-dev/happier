@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { preloadTranslations, t } from '@/text';
-import { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
+import { presentSessionCredentialReconnectFailure, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
   resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 
@@ -33,6 +33,23 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     const sentence = "The connected account you chose isn't available. Choose another sign-in or start the Session in the Happier app.";
     expect(show('connected_account_session_binding_unavailable', sentence)).toBe(sentence);
     expect(show('credential_scope_denied', 'credential_scope_denied')).toBe(t('newSession.failedToStart'));
+  });
+  it('keeps the personal reconnect action for own credentials and directs a borrower to the sharer', async () => {
+    await preloadTranslations('en');
+    const code = 'connected_service_credential_reconnect_required';
+    const teamCredential = { v: 1, resourceId: 'team-resource', reasonCode: code } as const;
+    const alert = vi.fn();
+    const reconnect = vi.fn();
+
+    expect(presentSessionCredentialReconnectFailure({ errorCode: code, message: 'Own credential' }, reconnect, alert)).toBe(true);
+    expect(alert).toHaveBeenLastCalledWith(expect.any(String), 'Own credential', expect.arrayContaining([
+      expect.objectContaining({ onPress: reconnect }),
+    ]));
+    alert.mockClear();
+
+    const borrowerFailure = { errorCode: code, message: 'Shared credential', teamCredential };
+    expect(presentSessionCredentialReconnectFailure(borrowerFailure, reconnect, alert)).toBe(false);
+    expect(alert).not.toHaveBeenCalled();
   });
   it('says which step a Machine refused an encrypted start at', async () => {
     await preloadTranslations('en');

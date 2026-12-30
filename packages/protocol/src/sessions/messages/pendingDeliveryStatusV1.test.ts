@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createProviderErrorV1 } from '../../providers/errors.js';
 import { projectSessionRuntimeIssueMetadataV1 } from '../control/runtimeIssueMetadataV1.js';
 import type { SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
+import { normalizeSpawnSessionErrorDetail } from '../spawnSession.js';
 import {
   isPendingDeliveryProviderEffectPossibleV1,
   isPendingDeliveryStatusTransitionAllowedV1,
@@ -182,6 +183,19 @@ describe('PendingDeliveryStatusV1', () => {
 });
 
 describe('PendingDeliveryFailureV1 cause', () => {
+  it('carries the selected share on the requester reply and only the Team cause on Pending', () => {
+    const code = 'connected_service_credential_reconnect_required';
+    const launchError = { kind: 'launch_error', code, message: 'Ask the person who shared this account to reconnect it.',
+      teamCredential: { v: 1, resourceId: 'selected-share', reasonCode: code } };
+    const detail = normalizeSpawnSessionErrorDetail(launchError);
+    expect(detail).toEqual(launchError);
+    expect(projectPendingDeliveryFailureCauseV1(detail!)).toEqual({
+      kind: 'launch_error', code: 'team_credential_connected_service_credential_reconnect_required',
+    });
+    const personal = normalizeSpawnSessionErrorDetail({ kind: 'launch_error', code, message: 'Reconnect your account.' });
+    expect(projectPendingDeliveryFailureCauseV1(personal!)).toEqual({ kind: 'launch_error', code });
+  });
+
   const launchError = { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK',
     message: 'Runner exited in /home/alice/private-repo', rpcErrorCode: 'RPC_OUTCOME_UNKNOWN',
     childExit: { code: 1, signal: null, stderrHead: 'Error: cannot read /home/alice/private-repo/.env',

@@ -75,7 +75,7 @@ export function projectPendingDeliveryFailureCauseV1(detail: SpawnSessionErrorDe
       const providerErrorCode = failureCause?.providerErrorCode;
       const { providerErrorMessage: _message, providerErrorCode: _code, ...typedFailureCause } = failureCause ?? {};
       return {
-        kind: detail.kind, code: detail.code,
+        kind: detail.kind, code: detail.teamCredential ? readSpawnSessionRefusalCode(detail) ?? detail.code : detail.code,
         ...(detail.subtype ? { subtype: detail.subtype } : {}),
         ...(detail.rpcErrorCode ? { rpcErrorCode: detail.rpcErrorCode } : {}),
         ...(detail.connectionPhase ? { connectionPhase: detail.connectionPhase } : {}),

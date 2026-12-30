@@ -1,3 +1,4 @@
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
 import {
     teamCredentialBrokerRecipientKeySelect,
@@ -592,7 +593,8 @@ export type CurrentTeamCredentialRecipientMaterialResult =
     }>
     | Readonly<{ ok: false; outcome: "unavailable"; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_binding_changed" | "resource_corrupt" | "team_seat_required" | "unsupported_direct_source" }>
     | Readonly<{ ok: false; outcome: "operation_error"; error: "team_authentication_required" | "team_authentication_policy_unavailable"
-        | "plugin_declaration_not_found" | "team_context_required" | "team_visibility_required" | "broker_operation_unavailable" }>;
+        | "plugin_declaration_not_found" | "team_context_required" | "team_visibility_required" | "broker_operation_unavailable"
+        | typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired }>;
 
 export async function readCurrentTeamCredentialRecipientMaterialInTx(
     tx: Tx,
@@ -663,6 +665,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         slot: input.slot,
         deliveryMode: "direct",
         authentication: input.sessionAuthentication,
+        deferSourceAuthenticationFailure: true,
     });
     if (!admitted.ok) {
         if (admitted.reason === "team_context_required" || admitted.reason === "team_visibility_required") {
@@ -715,6 +718,9 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     if (sourceCurrentness.sourceVersion !== null
         && (publishedSourceVersion === null || !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceCurrentness.sourceVersion))) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
+    }
+    if (sourceCurrentness.authenticationFailure) {
+        return { ok: false, outcome: "operation_error", error: sourceCurrentness.authenticationFailure };
     }
     const recipient = await tx.account.findUnique({
         where: { id: input.recipientAccountId },

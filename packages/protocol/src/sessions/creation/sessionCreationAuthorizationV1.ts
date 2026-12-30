@@ -37,6 +37,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
 import { TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '../control/runtimeIssueV1.js';
 import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { startsWithoutRequesterAccountKeyV1 } from './enrolledWorkflowRunStepV1.js';
 
@@ -587,7 +588,11 @@ export function projectRestrictedSpawnPublicationFailureV1(error: unknown, sessi
   const errorCode = 'kind' in failureCause ? null : failureCause.errorCode;
   if (errorCode && (errorCode.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)
     || errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired)) {
-    return { ok: false, errorCode, error: errorCode, effectAttempted: true, details: { sessionId }, failureCause };
+    const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(
+      readRecord(readRecord(error).details).teamCredential,
+    ).data;
+    return { ok: false, errorCode, error: errorCode, effectAttempted: true,
+      details: { sessionId, ...(teamCredential?.reasonCode === errorCode ? { teamCredential } : {}) }, failureCause };
   }
   return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', failureCause };
 }

@@ -27,6 +27,7 @@ import {
     type SessionMetadataOwnerAccountMode,
     type SessionMetadataRecipientAuthority,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
+import { projectPendingActivationFailureDetailsForRecipient } from "@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1";
 import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails } from "@/app/session/pending/pendingActivationAuthorization";
 import { projectViewerSessionDataKey } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import {
@@ -579,7 +580,10 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
                     ? { pendingFromOthersCount: row.pendingFromOthersCount ?? 0 } : {}),
                 pendingVersion: row.pendingVersion,
                 ...(pendingActivationAuthorization
-                    ? { pendingActivationAuthorization, pendingActivationFailureDetails: mapPendingActivationFailureDetails(row) }
+                    ? { pendingActivationAuthorization,
+                        pendingActivationFailureDetails: projectPendingActivationFailureDetailsForRecipient(
+                            mapPendingActivationFailureDetails(row), row.accountId === userId),
+                    }
                     : {}),
               }
             : {}),

@@ -52,9 +52,9 @@ describe('public Composer attachment repair metadata', () => {
     expect(storedIssue).toEqual(publicIssue);
     for (const isOwner of [true, false]) {
       const readerIssue = projectSessionRuntimeIssueForRecipientV1(storedIssue, isOwner);
-      expect(readerIssue.attachmentPluginRepairCode).toBe('plugin_daemon_module_load_failed');
-      expect(readerIssue.failureCause?.requestId).toBeUndefined();
-      expect(readerIssue.sanitizedPreview).toBeUndefined();
+      expect(readerIssue?.attachmentPluginRepairCode).toBe('plugin_daemon_module_load_failed');
+      expect(readerIssue?.failureCause?.requestId).toBeUndefined();
+      expect(readerIssue?.sanitizedPreview).toBeUndefined();
     }
 
     const otherPluginDiagnostic = SessionRuntimeIssueV1Schema.parse({

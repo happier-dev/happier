@@ -1,3 +1,4 @@
+import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isPendingDeliveryProviderEffectPossibleV1, normalizePendingDeliveryStatusV1, PendingDeliveryFailureV1Schema, type PendingDeliveryFailureV1, type PendingDeliveryRecoveryV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -138,11 +139,17 @@ export function mapPendingMessageRow(
         ? undefined
         : readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
     // A stored cause that is not the closed typed cause still reads as a failed input, without its detail.
-    const failure: PendingDeliveryFailureV1 | undefined = row.status === 'discarded' && row.discardedReason === 'resume_failed'
+    const storedFailure: PendingDeliveryFailureV1 | undefined = row.status === 'discarded' && row.discardedReason === 'resume_failed'
         ? (row.deliveryFailure == null
             ? { code: 'resume_failed' }
             : (getDeliveryFailureSchema().safeParse(row.deliveryFailure).data ?? { code: 'resume_failed' }))
         : undefined;
+    const cause = storedFailure?.errorDetail;
+    const failure: PendingDeliveryFailureV1 | undefined = !isOwner
+        && cause?.kind === 'launch_error' && cause.code === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1
+        ? { code: 'resume_failed' } : storedFailure;
+    const issue = 'runtimeIssueV1' in deliveryStatus ? deliveryStatus.runtimeIssueV1 : undefined;
+    const recipientIssue = projectSessionRuntimeIssueForRecipientV1(issue, isOwner);
     return {
         localId: row.localId,
         ...(failure ? { failure } : {}),
@@ -166,9 +173,8 @@ export function mapPendingMessageRow(
         deliveryState,
         deliveryBlockedReason,
         recovery: projectPendingDeliveryRecovery(storedDeliveryStatus, row.replyProgress),
-        deliveryStatus: 'runtimeIssueV1' in deliveryStatus && deliveryStatus.runtimeIssueV1
-            ? { ...deliveryStatus, runtimeIssueV1: projectSessionRuntimeIssueForRecipientV1(deliveryStatus.runtimeIssueV1, isOwner) }
-            : deliveryStatus,
+        deliveryStatus: 'runtimeIssueV1' in deliveryStatus && issue !== recipientIssue
+            ? { ...deliveryStatus, runtimeIssueV1: recipientIssue ?? undefined } : deliveryStatus,
         position: row.position,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,

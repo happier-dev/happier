@@ -1,4 +1,5 @@
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { SessionRuntimeTeamCredentialDenialDetailsV1Schema, type SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -16,6 +17,7 @@ import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
 import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { presentProjectCrewStartRefusal } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { describeSessionListDropReason } from '@/components/sessions/shell/dropPreview/sessionListDropPresentation';
@@ -187,11 +189,19 @@ export function resolveSessionSpawnNewActionFailureMessage(
 
     // Home accepted this start, then refused the person's Team credential for it: the Session exists.
     const cause = result.failureCause;
-    if (cause && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish'
-        && cause.errorCode?.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)) {
-        const reason = readTeamCredentialRefusalCodeV1(cause.errorCode);
-        return [t('session.startFailure.teamCredentialSessionCreated'),
-            reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
+    if (cause && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish') {
+        const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(
+            isRecord(result.details) ? result.details.teamCredential : undefined,
+        ).data;
+        const reconnect = teamCredentialReconnectPresentation(teamCredential?.reasonCode);
+        if (reconnect && teamCredential?.reasonCode === cause.errorCode) {
+            return [t('session.startFailure.teamCredentialSessionCreated'), reconnect.message].join(' ');
+        }
+        if (cause.errorCode?.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)) {
+            const reason = readTeamCredentialRefusalCodeV1(cause.errorCode);
+            return [t('session.startFailure.teamCredentialSessionCreated'),
+                reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
+        }
     }
 
     if (context?.crewRow && result.errorCode === 'invalid_parameters' && isRecord(result.details) && result.details.missing === 'directory') {
@@ -388,6 +398,9 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
 
 /** A refusal carried as a spawn error detail reads the same words as a refused Session start. */
 export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessionErrorDetail | undefined): string | null {
+    if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR) {
+        return teamCredentialReconnectPresentation(detail.teamCredential?.reasonCode)?.message ?? null;
+    }
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR && detail.providerError.missingPresetSecret) {
         return presentMissingPresetSecret(detail.providerError.missingPresetSecret);
     }
@@ -423,6 +436,8 @@ function resolveSessionSpawnNewResultFailureBody(
         providerErrorMessage: redactBugReportSensitiveText(failureCause.providerErrorMessage) } : failureCause;
     const withCode = ({ message, code }: Readonly<{ message: string; code: string }>) =>
         formatSessionSpawnFailureCode(message, code, codePlacement);
+    const teamReconnect = teamCredentialReconnectPresentation(launchError?.teamCredential?.reasonCode);
+    if (launchError && teamReconnect) return withCode({ message: teamReconnect.message, code: launchError.code });
     const multiProviderPoolFailure = readSessionSpawnMultiProviderPoolFailure(result);
     if (multiProviderPoolFailure) {
         const key = multiProviderPoolFailure === 'multi_provider_pool_mapping_unavailable' ? 'multiProviderPools.missingMapping'
@@ -539,11 +554,11 @@ export function presentSessionSpawnNewAgentIsolationFailure(
 
 /** Shared recovery for fresh-start and Resume credential refusals. */
 export function presentSessionCredentialReconnectFailure(
-    failure: Readonly<{ errorCode?: string; message: string }>,
+    failure: Readonly<{ errorCode?: string; message: string; teamCredential?: SessionRuntimeTeamCredentialDenialDetailsV1 }>,
     onReconnect: () => void,
     alert: typeof import('@/modal').Modal.alert,
 ): boolean {
-    if (failure.errorCode !== 'connected_service_credential_reconnect_required') return false;
+    if (failure.teamCredential || failure.errorCode !== 'connected_service_credential_reconnect_required') return false;
     alert(t('connectedServices.diagnostics.title.connected_service_credential_reconnect_required'), failure.message, [
         { text: t('common.cancel'), style: 'cancel' },
         { text: t('connectedServices.detail.actions.reconnect'), onPress: onReconnect },

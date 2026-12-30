@@ -1894,7 +1894,7 @@ describe('captured Account Action response decoding', () => {
     }
 
     // The own connected account case must observe the cold bundled declaration before the helper case loads it.
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const helperLoan = caller === 'first start with a helper account';
         const helperLabel = 'Guest Codex Work';
         const helperRef = { service: ownCodex.service, accountId: 'own-account' };
@@ -1915,7 +1915,8 @@ describe('captured Account Action response decoding', () => {
         const ownPoolComputer = caller.endsWith('own Restricted computer');
         const personalPool = caller === 'personal Pool Session';
         const teamModel = caller === 'Team model' || caller === 'Team model, unfinished Account upgrade' || unopenedModel || directOnlyPool ? 'direct' as const : caller === 'brokered Team model' || borrowedPool ? 'brokered' as const : null;
-        const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
+        const teamSourceNeedsSignIn = caller === 'Team pick whose source needs a new sign-in';
+        const teamPick = caller === 'Team pick' || teamSourceNeedsSignIn || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
         const refusedSignIn = caller === 'refused sign-in for the Machine';
         const otherMoved = caller === 'another Session than the moved one';
         const lostMoveReply = caller === 'Full managed move with a lost reply';
@@ -2215,6 +2216,7 @@ describe('captured Account Action response decoding', () => {
             published.push('open');
             expect(body).toEqual({ consumer: { kind: 'session', sessionId }, resourceId: 'team-resource',
                 ...(teamModel ? { slot: { kind: 'provider_model' } } : { slot: teamCredentialBindings[0]?.slot, disclosedMember }) });
+            if (teamSourceNeedsSignIn) return { status: 409, body: { error: 'connected_service_credential_reconnect_required' } };
             if (unopenedModel) return { body: { status: 'unavailable', reason: 'preparing' } };
             return { body: { status: 'ready', recipientMode: 'e2ee',
                 stored: createTeamCredentialDirectMaterialOtherV1({ payload, recipientPublicKey: requester.publicKey, kem: installedKem, randomBytes: getRandomBytes }),
@@ -2519,6 +2521,14 @@ describe('captured Account Action response decoding', () => {
                 // Home had already accepted the start, so the message says the Session exists.
                 expect(resolveSessionSpawnNewActionFailureMessage(refusal)).toBe([t('session.startFailure.teamCredentialSessionCreated'),
                     t('session.startFailure.teamCredentialBinding.access_removed')].join(' '));
+            } else if (teamSourceNeedsSignIn) {
+                const refusal = await result;
+                const code = 'connected_service_credential_reconnect_required';
+                expect(refusal).toMatchObject({ ok: false, errorCode: code, effectAttempted: true,
+                    details: { sessionId, teamCredential: { v: 1, resourceId: 'team-resource', reasonCode: code } } });
+                const { resolveSessionSpawnNewActionFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
+                if (!refusal || refusal.ok) throw new Error('Expected the refused Team pick');
+                expect(resolveSessionSpawnNewActionFailureMessage(refusal)).toContain(t('teams.credentials.recovery.ownerHandoff'));
             } else if (ownRefused) {
                 const refusal = await result;
                 expect(refusal).toMatchObject({ ok: false, errorCode: 'connected_service_credential_reconnect_required', effectAttempted: true, details: { sessionId } });
@@ -2636,7 +2646,7 @@ describe('captured Account Action response decoding', () => {
             expect(rolesInBox).toEqual(teamPick || fullAccess || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
                 changes: ownAccount ? { status: 'ready', overrides: startRole === 'planner' ? {} : { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
             // A brokered model is reached with the person's sign-in: no Team key is opened or sent for it.
-            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : unopenedModel ? ['pick', 'open']
+            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : unopenedModel || teamSourceNeedsSignIn ? ['pick', 'open']
                 : caller === 'Team pick' || teamModel === 'direct' ? ['pick', 'open', 'set']
                 : caller === 'brokered Team model' || borrowedPool ? ['pick', 'set']
                 : teamPick ? ['pick'] : ['set']);

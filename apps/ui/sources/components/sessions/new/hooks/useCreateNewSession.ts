@@ -3445,6 +3445,7 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     if (presentSessionCredentialReconnectFailure({
                         errorCode: spawnFailure.code === 'spawn_failed' ? spawnFailure.launchError?.code : undefined,
+                        teamCredential: spawnFailure.code === 'spawn_failed' ? spawnFailure.launchError?.teamCredential : undefined,
                         message: resolveSessionSpawnNewResultFailureMessage(spawnFailure),
                     }, () => current.router.push('/(app)/settings/connected-services'), launchDialogs.alert)) {
                         current.setIsCreating(false);

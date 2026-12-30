@@ -66,6 +66,7 @@ import { prepareSessionDirectTeamModelAuthorizationV1, prepareSessionDirectTeamM
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
 import { SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
+import { projectTeamDirectMaterialReconnectDenialV1 } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -2525,7 +2526,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
                 ...(params.signal ? { signal: params.signal } : {}) });
             account.assertCurrent();
-            if (!opened.ok) return failure('operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason));
+            if (!opened.ok) {
+                if (!('operationError' in opened)) return failure(teamCredentialRefusalCodeV1(opened.reason));
+                const refusal = failure(opened.operationError.error);
+                const teamCredential = projectTeamDirectMaterialReconnectDenialV1(runTeamSelection.use.resourceId, opened.operationError);
+                return teamCredential ? { ...refusal, details: { teamCredential } } : refusal;
+            }
             runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: { selection: runTeamSelection, payload: opened.payload } };
         }
         let startRecipient: InstallationRecipientV1 | undefined;
@@ -3506,8 +3512,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             consumer: { kind: 'session' as const, sessionId }, ...use,
                             ...(publishSignal ? { signal: publishSignal } : {}) });
                         if (opened.ok) return { kind: 'teamCredential' as const, payload: opened.payload };
+                        const teamCredential = 'operationError' in opened
+                            ? projectTeamDirectMaterialReconnectDenialV1(credential.resourceId, opened.operationError) : undefined;
                         throw new PluginError({ code: 'operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason),
-                            message: 'Shared credential material is unavailable' });
+                            message: 'Shared credential material is unavailable', ...(teamCredential ? { details: { teamCredential } } : {}) });
                     } }))],
                     request: async (method, path, body, publicationHeaders) => {
                         const response = await current.request(path, { method, headers: { ...headers, ...publicationHeaders },

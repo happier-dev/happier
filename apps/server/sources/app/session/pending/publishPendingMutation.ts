@@ -172,6 +172,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
         changedByAccountId: params.changedByAccountId,
         ...(params.meaningfulActivityAt ? { meaningfulActivityAt: params.meaningfulActivityAt } : {}),
         pendingActivationAuthorization,
+        pendingActivationFailureDetails,
     };
     const results = await Promise.allSettled(params.recipientCursors.map(async ({ accountId, cursor }) => {
         const projection = projectSessionTranscriptPublicationPendingProjection(rawProjection, session, accountId);
@@ -179,7 +180,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
         await eventRouter.emitUpdate({
             userId: accountId,
             payload: buildPendingChangedUpdate(
-                { sessionId: params.sessionId, ...projection.value, pendingActivationFailureDetails,
+                { sessionId: params.sessionId, ...projection.value,
                     ...(accountId === session.accountId ? { pendingFromOthersCount } : {}),
                     ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}) },
                 cursor,

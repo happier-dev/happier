@@ -12,7 +12,7 @@ import {
     type SessionSecretGrantRequestV1,
 } from '../../deployments/machineSessionSecretGrantV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
-import type { TeamCredentialDirectMaterialOpenResult } from '../../teams/credentials/directMaterialOpenerV1.js';
+import { projectTeamDirectMaterialReconnectDenialV1, type TeamCredentialDirectMaterialOpenResult } from '../../teams/credentials/directMaterialOpenerV1.js';
 import type { TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/providerModelSelectionV1.js';
 import type { SessionTeamCredentialBindingMetadataPatchV1 } from '../../teams/credentials/sessionBindingV1.js';
 import { SessionMetadataVersionConflictV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
@@ -111,7 +111,13 @@ export async function prepareSessionDirectTeamModelCommitV1(input: Readonly<{
                 const opened = await input.open(headers);
                 assertCurrent();
                 if (opened.ok) return { kind: 'teamCredential', payload: opened.payload };
-                if ('operationError' in opened) throw refusal(opened.operationError.error);
+                if ('operationError' in opened) {
+                    const { error: code } = opened.operationError;
+                    const teamCredential = projectTeamDirectMaterialReconnectDenialV1(selection.resourceId, opened.operationError);
+                    throw teamCredential
+                        ? createActionExecuteFailureError({ ok: false, errorCode: code, error: code, details: { teamCredential } })
+                        : refusal(code);
+                }
                 throw refusal('session_team_credential_binding_rejected', opened.reason);
             },
         }],

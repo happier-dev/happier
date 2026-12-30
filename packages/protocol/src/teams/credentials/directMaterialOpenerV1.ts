@@ -1,6 +1,8 @@
 export { TEAM_AUTHENTICATION_REQUIRED_MESSAGE } from '../errors.js';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import type { XWingDraft11Kem, XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
+import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '../../sessions/control/runtimeIssueV1.js';
 import {
   computeTeamCredentialSourceMemberKeyV1,
   materializeTeamCredentialDirectMaterialV1,
@@ -18,6 +20,14 @@ export type TeamCredentialDirectMaterialUnavailableReason =
 export type TeamCredentialDirectMaterialOperationFailure = Readonly<{
   error: TeamCredentialErrorCodeV1;
 }>;
+
+export function projectTeamDirectMaterialReconnectDenialV1(
+  resourceId: string,
+  operationError: TeamCredentialDirectMaterialOperationFailure,
+): SessionRuntimeTeamCredentialDenialDetailsV1 | undefined {
+  if (operationError.error !== CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) return undefined;
+  return { v: 1, resourceId, reasonCode: operationError.error };
+}
 
 /** Secret-free carrier for a canonical Team resource operation refusal. */
 export class TeamCredentialDirectMaterialOperationError extends Error {

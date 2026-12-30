@@ -5,8 +5,10 @@ import type { QualifiedConnectedAccountActionFormSharedSelectionV1 } from '@happ
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { connectedAccountListedAccountOutOfScope as listedAccountOutOfScope } from '@happier-dev/cli-common/connectedAccounts';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { presentSessionTeamCredentialRefusalPreview } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
-import { TEAM_AUTHENTICATION_REQUIRED_MESSAGE, type TeamCredentialDirectMaterialOperationFailure, type TeamCredentialDirectMaterialUnavailableReason } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
+import { TEAM_AUTHENTICATION_REQUIRED_MESSAGE, projectTeamDirectMaterialReconnectDenialV1, type TeamCredentialDirectMaterialOperationFailure, type TeamCredentialDirectMaterialUnavailableReason } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { projectTeamResourceSelectionToSessionPurposeBinding, type ConnectedAccountPurposeBindingOwner, type OpenedTeamDirectMaterial, type ConnectedAccountTeamDirectMaterialOrigin, type ConnectedAccountPurposeBindingSubject } from './ConnectedAccountPurposeBindingOwner';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 
@@ -124,7 +126,16 @@ export function admitOpenedTeamDirectMaterial(params: Readonly<{
 
 export function teamDirectMaterialOperationFailure(
   error: TeamCredentialDirectMaterialOperationFailure,
+  resourceId?: string,
 ): PluginError {
+  if (error.error === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
+    const teamCredential = resourceId === undefined ? undefined : projectTeamDirectMaterialReconnectDenialV1(resourceId, error);
+    return new PluginError({
+      code: error.error,
+      message: presentSessionTeamCredentialRefusalPreview(error.error),
+      ...(teamCredential ? { details: { teamCredential } } : {}),
+    });
+  }
   const remediation = error.error === 'team_authentication_required'
     || error.error === 'team_authentication_policy_unavailable'
     ? { kind: 'openSettings' as const, path: '/settings/teams/authentication' }
@@ -180,7 +191,7 @@ export async function admitTeamDirectActionMaterialOrigins(input: Readonly<{
     const { origin } = prepared[i]!;
     const opened = openedResults[i]!;
     if (!opened.ok) {
-      if ('operationError' in opened) throw teamDirectMaterialOperationFailure(opened.operationError);
+      if ('operationError' in opened) throw teamDirectMaterialOperationFailure(opened.operationError, origin.resourceId);
       throw teamDirectMaterialFailure(opened.reason, origin.disclosedMember.service);
     }
     origins.push(Object.freeze({ ...origin, admittedActionMaterial: opened }));

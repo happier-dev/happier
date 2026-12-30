@@ -177,6 +177,7 @@ import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/manag
 import { readManagedSessionInputLifecycleInTx } from '@/app/machines/managed/managedWakeBinding';
 import { readManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
 import { ManagedMachineError, readManagedCurrentRequestId } from '@/app/machines/managed/managedRows';
+import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationAuthorizationV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema,
     deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -4958,7 +4959,9 @@ export async function markPendingActivationFailed(params: Readonly<{
             }
             const runtimeConfigBlocked = params.failureCode === 'runtime_start_failed' && params.failureDetails?.reason === 'spawn-rejected';
             const runtimeReason = params.failureDetails?.runtimeReason;
-            const issue: SessionRuntimeIssueV1 | undefined = runtimeConfigBlocked && isPendingActivationTeamModelFailureReasonV1(runtimeReason)
+            const issue: SessionRuntimeIssueV1 | undefined = runtimeConfigBlocked && (
+                runtimeReason === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 || isPendingActivationTeamModelFailureReasonV1(runtimeReason)
+            )
                 ? { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: runtimeReason,
                     occurredAt: Date.now() } : undefined;
             const didFail = await markPendingActivationAuthorizationFailedInTx({

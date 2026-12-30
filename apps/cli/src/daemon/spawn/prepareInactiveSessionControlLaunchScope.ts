@@ -205,6 +205,11 @@ export async function prepareInactiveSessionControlLaunchScope(
       if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR && detail.code === CONNECTED_SERVICE_PROFILE_MISSING_CODE) {
         throw new InactiveSessionControlLaunchRefusal({ code: detail.code, message: detail.message });
       }
+      if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR && detail.teamCredential) {
+        throw new InactiveSessionControlLaunchRefusal({
+          code: detail.code, message: detail.message, details: { teamCredential: detail.teamCredential }, retryable: false,
+        });
+      }
       const failureCause = detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR ? detail.failureCause : undefined;
       if (failureCause?.code === 'usage_limit') {
         throw new PluginError({ code: failureCause.code, retryable: true, details: { failureCause } });

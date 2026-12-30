@@ -22,7 +22,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { GEMINI_ACP_CREDENTIALS_UNAVAILABLE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { GEMINI_ACP_CREDENTIALS_UNAVAILABLE, SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_ROLE_NOT_SAVED_V1 } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
@@ -64,6 +64,7 @@ import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientCo
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
 import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, describeSavedContentAuthorshipRefusal, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
+import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
 import { readSessionInputHeldCauseV1, type SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
@@ -351,7 +352,13 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     const roleLeftOut = readRoleLeftOutV1(options?.detailsAudience === 'recipient' ? undefined : record.details);
     if (roleLeftOut) return t(`workflows.problem.roleLeftOut.${roleLeftOut.reason}`, { role: roleLeftOut.name });
     if (options?.detailsAudience !== 'recipient') {
-        const detail = normalizeSpawnSessionErrorDetail(asRecord(record.details)?.errorDetail);
+        const details = asRecord(record.details);
+        const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(details?.teamCredential).data;
+        if (teamCredential && teamCredential.reasonCode === code) {
+            const reconnect = teamCredentialReconnectPresentation(teamCredential.reasonCode);
+            if (reconnect) return reconnect.message;
+        }
+        const detail = normalizeSpawnSessionErrorDetail(details?.errorDetail);
         const spawnFailure = resolveSessionSpawnErrorDetailFailureMessage(detail);
         if (spawnFailure) return spawnFailure;
     }

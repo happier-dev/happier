@@ -153,6 +153,7 @@ import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareS
 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { projectTeamDirectMaterialReconnectDenialV1 } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE, MachineAccessClassV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
@@ -3316,7 +3317,11 @@ async function prepareOriginalAccountAction(
           requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
           ...(input.signal ? { signal: input.signal } : {}),
         }));
-        if (!opened.ok) return fail('operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason));
+        if (!opened.ok) {
+          if (!('operationError' in opened)) return fail(teamCredentialRefusalCodeV1(opened.reason));
+          const teamCredential = projectTeamDirectMaterialReconnectDenialV1(requesterRunTeamCredential.use.resourceId, opened.operationError);
+          return { ...fail(opened.operationError.error), ...(teamCredential ? { details: { teamCredential } } : {}) };
+        }
         if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
         runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
           teamConnectedAccount: { selection: requesterRunTeamCredential, payload: opened.payload } };
@@ -3705,8 +3710,11 @@ async function prepareOriginalAccountAction(
                   consumer: { kind: 'session' as const, sessionId }, ...use, ...(signal ? { signal } : {}) });
                 await checkCurrent();
                 if (opened.ok) return { kind: 'teamCredential' as const, payload: opened.payload };
-                throw new PluginError({ code: 'operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason),
-                  message: 'Shared credential material is unavailable' });
+                if ('operationError' in opened) {
+                  const { teamDirectMaterialOperationFailure } = await import('@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission');
+                  throw teamDirectMaterialOperationFailure(opened.operationError, credential.resourceId);
+                }
+                throw new PluginError({ code: teamCredentialRefusalCodeV1(opened.reason), message: 'Shared credential material is unavailable' });
               } }))],
               request: async (method, path, body, publicationHeaders) => {
                 const response = await axios[method === 'POST' ? 'post' : 'put']<unknown>(`${homeUrl}${path}`, body, {

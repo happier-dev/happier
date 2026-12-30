@@ -15,6 +15,7 @@ import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/
 import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readTeamDirectModelReasoningV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { computeTeamCredentialSourceMemberKeyV1, TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { createTeamCredentialDirectMaterialClient, type TeamCredentialDirectMaterialOpener } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -133,12 +134,15 @@ async function shareConnection(providerId: keyof typeof providers, contribution:
       homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 1, recipientAccountId: 'member',
       sourceMember: shared.currentness.sourceMember, sourceVersion: 'version-1', material: shared.material });
   };
-  const start = (agentId: keyof typeof agents, rows: Awaited<ReturnType<typeof offer>>, payload = publish()) => openSessionTeamCredentialProviderBinding({
+  const start = (agentId: keyof typeof agents, rows: Awaited<ReturnType<typeof offer>>,
+    openTeamDirect: NonNullable<Parameters<typeof openSessionTeamCredentialProviderBinding>[0]['openTeamDirect']> =
+      async () => ({ ok: true, payload: publish() }),
+  ) => openSessionTeamCredentialProviderBinding({
     sessionId: 'session', machineId: 'member-machine', agentId, agentTargetKey: agents[agentId].targetKey, modelId: 'gpt-5.1',
     binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', expectedResourceRevision: 1, deliveryMode: 'direct' },
     lease, materializationBaseDir: directory, signal: new AbortController().signal,
-    readCatalog: async () => rows, openTeamDirect: async () => ({ ok: true, payload }) });
-  const startLent = async () => {
+    readCatalog: async () => rows, openTeamDirect });
+  const projectLentCatalog = async (open?: TeamCredentialDirectMaterialOpener['open']) => {
     const payload = publish();
     const agentId = 'opencode';
     const agentTargetKey = agents[agentId].targetKey;
@@ -151,7 +155,7 @@ async function shareConnection(providerId: keyof typeof providers, contribution:
         expectedConnectionSecurityFingerprint: connectionSecurityFingerprint }, application,
         directCatalog: { teamId: payload.teamId, resourceId: payload.resourceId,
           expectedResourceRevision: payload.resourceRevision, sourceMemberKey, sourceVersion: payload.sourceVersion } },
-      open: async () => ({ ok: true, payload }),
+      open: open ?? (async () => ({ ok: true, payload })),
       registry,
       lifetime: createProviderOperationLifetime({}),
       resolveParsers: async () => ({ parsersByFormat: OPENROUTER_CATALOG_PARSERS }),
@@ -162,6 +166,10 @@ async function shareConnection(providerId: keyof typeof providers, contribution:
         ] })),
       }) }),
     });
+    return { response, payload, application, sourceMemberKey, agentId, agentTargetKey, modelId };
+  };
+  const startLent = async () => {
+    const { response, payload, application, sourceMemberKey, agentId, agentTargetKey, modelId } = await projectLentCatalog();
     const row = projectTeamCredentialProviderModels({ resourceId: payload.resourceId, teamId: payload.teamId,
       resourceRevision: payload.resourceRevision, agentTargetKey, application, source, allowedModelIds: null,
       deliveryMode: 'direct', reasoningEffort: { allowedValues: ['on'], defaultValue: 'on' }, response,
@@ -214,7 +222,7 @@ async function shareConnection(providerId: keyof typeof providers, contribution:
       readCatalog: async () => { throw new Error('The lender is offline'); },
     });
   };
-  return { offer, publish, start, startLent, startAdmitted };
+  return { offer, publish, start, startLent, startAdmitted, projectLentCatalog };
 }
 
 it.each([
@@ -231,6 +239,25 @@ it.each([
   const opened = await share.start(agentId, rows);
   expect(opened?.providerBinding.upstream).toEqual({ protocol: protocols[0], normalizedUrl, credential: 'apiKey' });
   await opened?.cleanup();
+});
+
+it('carries Home’s reconnect refusal through the Direct model opener to startup and catalog', async () => {
+  const share = await shareConnection('openrouter');
+  const error = 'connected_service_credential_reconnect_required';
+  const client = createTeamCredentialDirectMaterialClient({
+    fetchCurrent: async request => {
+      expect(request).toMatchObject({ resourceId: 'resource', slot: { kind: 'provider_model' } });
+      return { ok: false, operationError: { error } };
+    },
+    readRecipientEncryptionMaterial: async () => { throw new Error('A refused open cannot read recipient keys'); },
+  });
+  const rows = await share.offer('claude', 'direct');
+  await expect(share.start('claude', rows, request => client.open({
+    teamId: request.teamId, resourceId: request.resourceId, sourceMemberKey: request.sourceMemberKey,
+    consumer: { kind: 'session', sessionId: 'session' }, slot: { kind: 'provider_model' },
+  }))).rejects.toMatchObject({ code: error });
+  const { response } = await share.projectLentCatalog(client.open);
+  expect(response).toMatchObject({ status: 'error', error: { code: error } });
 });
 
 it('opens Responses for Codex when the admitted share lists Chat first', async () => {

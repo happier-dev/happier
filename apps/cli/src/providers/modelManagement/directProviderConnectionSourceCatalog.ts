@@ -3,6 +3,7 @@ import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protoco
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { createProviderEndpointSetFingerprintV2 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionRequestV1, type DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
@@ -57,7 +58,11 @@ export async function projectDirectProviderConnectionSourceCatalog(input: Readon
       signal: input.lifetime.signal,
     }), input.lifetime);
     if (!opened.ok) {
-      const refusal = TeamCredentialSessionPolicyRefusalV1Schema.safeParse('operationError' in opened ? opened.operationError.error : undefined);
+      const operationError = 'operationError' in opened ? opened.operationError.error : undefined;
+      if (operationError === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
+        return { status: 'error', error: createProviderErrorV1(operationError) };
+      }
+      const refusal = TeamCredentialSessionPolicyRefusalV1Schema.safeParse(operationError);
       return { status: 'error', error: createProviderErrorV1('provider_authorization_changed'),
         ...(refusal.success ? { teamCredentialReadiness: { kind: 'policy_denied', reason: refusal.data } } : {}) };
     }

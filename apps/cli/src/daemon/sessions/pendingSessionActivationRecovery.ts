@@ -8,6 +8,7 @@ import { reportPendingSessionActivationFailure } from '@/api/session/pendingActi
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionCredentialBinding, RequesterSessionRuntimeContext,
   ResolveRequesterSessionRuntimeContext, ReleaseRequesterSessionRuntimeContext, RequesterSessionRecoveryRefusal,
   RequesterPendingSessionBootstrapRecovery } from '../sessionEncryption/requesterSessionCredentials';
+import { retainRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionRuntimeContextLifetime';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type AwaitSourceHandoff, type PendingInactiveSessionActivationRejected, type PendingInactiveSessionActivationResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
 import { logger } from '@/utils/logger';
@@ -77,8 +78,13 @@ export async function activateRequesterPendingSession(params: Readonly<{
       signInUnavailable = settlement === 'requester-sign-in-unavailable';
     }, params.pendingBootstrap);
   if (!context) return signInUnavailable ? { status: 'requester-sign-in-unavailable' } : stale;
+  // Failure settlement uses the same admitted requester even when no runner took custody.
+  const releaseOperation = retainRequesterSessionRuntimeContext(context);
   try { return await activate(context); }
-  finally { await params.releaseRequesterSessionRuntimeContext(context); }
+  finally {
+    releaseOperation();
+    await params.releaseRequesterSessionRuntimeContext(context);
+  }
 }
 
 /** Every cold requester recovery settles an existing Pending refusal through its original owner. */

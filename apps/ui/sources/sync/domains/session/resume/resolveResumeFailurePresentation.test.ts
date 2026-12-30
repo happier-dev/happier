@@ -203,6 +203,18 @@ describe('session resume failure presentation', () => {
         expect(freshMessage).not.toContain('Private validation detail');
     });
 
+    it('keeps the selected shared credential when Resume needs the sharer to sign in', () => {
+        const code = 'connected_service_credential_reconnect_required';
+        const teamCredential = { v: 1, resourceId: 'selected-share', reasonCode: code };
+        const presentation = resolveResumeFailurePresentation({
+            errorCode: 'resume_failed',
+            errorDetail: { kind: 'launch_error', code, message: 'Private validation detail', teamCredential },
+        }, 'Resume failed');
+        expect(presentation).toMatchObject({ kind: 'alert', errorCode: code, teamCredential });
+        expect(presentation.kind === 'alert' && presentation.message).toContain(t('teams.credentials.recovery.ownerHandoff'));
+        expect(resumeFailureNeedsOwner(presentation)).toBe(true);
+    });
+
     it('retains the original Action refusal code for deliberate Technical details', () => {
         // This is the existing Action normalizer's result for the typed Home carrier refusal;
         // the recovery surface must not throw away the code while retaining only its prose.

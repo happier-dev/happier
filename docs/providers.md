@@ -4228,6 +4228,10 @@ If the vendor rejects the token, the
 owner can reconnect the account so existing Direct reconciliation can publish
 fresh material. The Team snapshot opener does not re-acquire from the custodian
 on vendor rejection.
+At the next Direct open, the Home returns
+`connected_service_credential_reconnect_required` to an entitled recipient
+when the selected source needs reconnection. A Session start identifies the
+selected share so the recipient can ask its owner to reconnect.
 
 Team-share explanations use the same Agent declaration fact as the brokered
 source picker: a resolved Agent without Provider requirements needs its own

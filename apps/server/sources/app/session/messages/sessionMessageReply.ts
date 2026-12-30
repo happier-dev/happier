@@ -1,4 +1,4 @@
-import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { projectSessionRuntimeIssueForRecipientV1, projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -1000,6 +1000,12 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
         }
         const progress = original.progress;
         if (!progress) return { v: 1, status: 'none' };
+        const outcome = progress.outcome;
+        const issue = outcome?.kind === 'failed' ? outcome.runtimeIssueV1 : undefined;
+        const recipientIssue = projectSessionRuntimeIssueForRecipientV1(issue, access.get(key.sessionId)?.level === 'owner');
+        const visibleProgress = outcome?.kind === 'failed' && recipientIssue !== issue
+            ? { ...progress, outcome: recipientIssue ? { kind: 'failed' as const, runtimeIssueV1: recipientIssue } : { kind: 'failed' as const } }
+            : progress;
         const retainedWorkflowCustody = progress.mode === 'wait' && progress.workflow !== undefined
             && progress.outcome !== undefined && progress.discussion?.participantSessionId === key.sessionId
             && key.localId === deriveWorkflowSessionInputLocalIdV2(progress.workflow);
@@ -1014,7 +1020,7 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
             }
             const returnExecutionRunId = sourceInput?.acceptedTurnId === sourceSession.sourceTurnId
                 ? sourceInput.targetExecutionRunId : null;
-            return { v: 1, status: 'available', progress,
+            return { v: 1, status: 'available', progress: visibleProgress,
                 ...(original.targetExecutionRunId ? { recipient: { kind: 'execution_run', runId: original.targetExecutionRunId } as const } : {}),
                 ...(returnExecutionRunId ? { returnRecipient: { kind: 'execution_run', runId: returnExecutionRunId } as const } : {}),
                 ...(original.sidechainId ? { sidechainId: original.sidechainId } : {}) };
@@ -1045,7 +1051,7 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
         const isUnambiguousPersonAnswer = params.includePublicationFacts && admission.verifiedPersonQuestion
             && progress.outcome?.kind === 'answer' && 'result' in progress.outcome && progress.acceptedTurnId
             && await hasOnlyOriginalTurnInputInTx(tx, original, progress.acceptedTurnId);
-        return { v: 1, status: 'available', progress,
+        return { v: 1, status: 'available', progress: visibleProgress,
             ...(isUnambiguousPersonAnswer ? { verifiedPersonQuestion: true as const } : {}),
             ...(original.targetExecutionRunId ? { recipient: { kind: 'execution_run', runId: original.targetExecutionRunId } as const } : {}),
             ...(returnExecutionRunId ? { returnRecipient: { kind: 'execution_run', runId: returnExecutionRunId } as const } : {}),

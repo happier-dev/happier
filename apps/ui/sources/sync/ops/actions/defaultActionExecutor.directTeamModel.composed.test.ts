@@ -47,7 +47,7 @@ const selection = { kind: 'team_credential_provider_model' as const, teamId: 'te
 const { kind: _kind, ...sharedRoute } = selection;
 
 /** The Home's Session key is either the one the owner record names, or another one made with the Account's public key. */
-async function changeModel(servedKey: 'named by the owner' | 'another key', effort?: 'high' | 'low', change: 'choose' | 'cancel' = 'choose') {
+async function changeModel(servedKey: 'named by the owner' | 'another key', effort?: 'high' | 'low', change: 'choose' | 'cancel' = 'choose', sourceSignedOut = false) {
     const homeId = `srv_model_key_${servedKey === 'another key' ? 'other' : 'own'}`;
     const serverUrl = `https://${homeId.replaceAll('_', '-')}.test`;
     const secret = new Uint8Array(32).fill(24);
@@ -106,6 +106,7 @@ async function changeModel(servedKey: 'named by the owner' | 'another key', effo
     const member = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
     const materialPath = '/v2/teams/team/credential-resources/shared-model/direct-material';
     homes.answer(serverId, `POST ${materialPath}`, { select: () => {
+        if (sourceSignedOut) return { status: 409, body: { error: 'connected_service_credential_reconnect_required' } };
         const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: homeId,
             teamId: selection.teamId, resourceId: selection.resourceId, resourceRevision: 3, recipientAccountId: accountId,
             sourceMember: { kind: 'connected_account' as const, service: { pluginId: 'acme.gateway', localId: 'service' }, connectedAccountId: 'team-account' },
@@ -164,6 +165,18 @@ it.each([['choose', 'intent_updated'], ['cancel', 'applied']] as const)('seals t
     await expect(openMachineSessionSecretGrantV1({ issuer: { homeId, accountId }, grant: written.grants[0]!, machineId, installationId, sessionId,
         installationXWingSeed: installationXWingSeedFixture(publicKey), sessionCipher: createSessionDataKeyCipher(ownerKey),
     })).resolves.toMatchObject({ kind: 'teamCredential', payload: { material: { credential: { values: { accessToken: 'team-value' } } } } });
+});
+
+it('preserves the shared model refusal and directs the borrower to the sharer', async () => {
+    const { result, grants } = await changeModel('named by the owner', undefined, 'choose', true);
+    const code = 'connected_service_credential_reconnect_required';
+    expect(result).toMatchObject({ ok: false, errorCode: code,
+        details: { teamCredential: { v: 1, resourceId: selection.resourceId, reasonCode: code } } });
+    expect(grants.map(request => request.operation)).toEqual(['pick']);
+    const { t } = await import('@/text');
+    const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+    expect(resolveActionExecutionFailureMessage(result, 'Unexplained refusal', { closedCodesOnly: true }))
+        .toContain(t('teams.credentials.recovery.ownerHandoff'));
 });
 
 it.each([['high', null], ['low', 'low']] as const)('commits the chosen model and the corresponding %s effort in the same owner write',

@@ -86,6 +86,7 @@ import { homeCloudPendingRequester } from './homeCloudPendingRequester';
 import { enqueueAdmittedHomeCloudInput } from "@/app/session/cloud/enqueueAdmittedHomeCloudInput";
 import { reconcileSessionPendingQueueStateInTx } from "./reconcileSessionPendingQueueState";
 import { inTx } from "@/storage/inTx";
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
@@ -602,6 +603,108 @@ describe("pendingMessageService (shared sessions)", () => {
                 .toMatchObject({ ok: true, pending: [{ localId, content: { t: 'encrypted', c: 'original-protected-input' },
                     deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: { code: runtimeReason } } }] });
         });
+
+    it('keeps new Direct share sign-in details out of another Account’s hosted Pending view', async () => {
+        const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
+        const ownerKey = tweetnacl.box.keyPair();
+        await db.account.update({ where: { id: owner.id }, data: createSignedAccountContentBinding(ownerKey.publicKey) });
+        const readerKey = tweetnacl.box.keyPair();
+        const reader = await db.account.create({ data: createSignedAccountContentBinding(readerKey.publicKey), select: { id: true } });
+        const contentKey = new Uint8Array(32).fill(3);
+        const ownerMetadata = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            kind: 'session_owner_metadata', material: { type: 'dataKey', machineKey: ownerKey.secretKey },
+            payload: { v: 1 }, randomBytes: tweetnacl.randomBytes,
+        }) };
+        await db.session.update({ where: { id: session.id }, data: {
+            currentStorageState: 'hosted', metadataLayoutVersion: 1, ownerMetadata: JSON.stringify(ownerMetadata),
+            metadata: encodeBase64(encrypt(contentKey, 'dataKey', { v: 1 })),
+        } });
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: reader.id, accessLevel: 'edit' });
+        await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id, recipientAccountId: reader.id,
+            encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: contentKey,
+                recipientPublicKey: readerKey.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+        const runtimeReason = 'team_credential_connected_service_credential_reconnect_required';
+        const queued = 'awaiting-start';
+        const discarded = 'refused-resume';
+        await expect(enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: discarded, ciphertext: 'retained', reply: { mode: 'wait' } }))
+            .resolves.toMatchObject({ ok: true });
+        await expect(enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: controller.id,
+            targetMachineId: guest.id, sessionId: session.id, localId: queued,
+            content: { t: 'encrypted', c: 'waiting' }, requestedAction: { v: 1, kind: 'send_now' } }))
+            .resolves.toMatchObject({ status: 'accepted' });
+        const activation = mapPendingActivationAuthorization(await db.session.findUniqueOrThrow({ where: { id: session.id } }));
+        if (activation?.status !== 'waiting') throw new Error('Pending input did not request a start');
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            observation: { observedAt: Date.now(), availability: 'present', power: 'running' },
+        } });
+        await withAuthenticatedTestApp(app => {
+            sessionPendingRoutes(app);
+            registerSessionListingRoutes(app);
+            registerSessionMessageRoutes(app);
+        }, async app => {
+            const url = `/v2/sessions/${session.id}/pending`;
+            const request = (accountId: string) => ({ headers: {
+                'x-test-user-id': accountId,
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            } });
+            const settled = await app.inject({ ...request(owner.id), method: 'POST',
+                url: `${url}/${discarded}/discard`,
+                payload: { reason: 'resume_failed', errorDetail: { kind: 'launch_error', code: runtimeReason } } });
+            expect(settled.statusCode, settled.body).toBe(200);
+            const details = encodeURIComponent(JSON.stringify({ reason: 'spawn-rejected', runtimeReason }));
+            const updates = vi.spyOn(eventRouter, 'emitUpdate');
+            try {
+                const failed = await app.inject({ ...request(owner.id), method: 'POST',
+                    url: `${url}/activation/fail?failureDetails=${details}`,
+                    payload: { requestId: queued, requestedAt: activation.requestedAt, failureCode: 'runtime_start_failed' } });
+                expect(failed.json()).toEqual({ ok: true, didFail: true });
+                const update = (accountId: string) => updates.mock.calls.map(([event]) => event).find(event =>
+                    event.userId === accountId && event.payload.body.t === 'pending-changed')?.payload.body;
+                expect.soft(update(owner.id)).toMatchObject({ pendingActivationFailureDetails: { runtimeReason } });
+                expect.soft(update(reader.id)).toMatchObject({ pendingActivationAuthorization: { status: 'failed' } });
+                expect.soft(JSON.stringify(update(reader.id))).not.toContain(runtimeReason);
+            } finally { updates.mockRestore(); }
+
+            const pending = async (accountId: string) => {
+                const result = await app.inject({ ...request(accountId), url: `${url}?includeDiscarded=true` });
+                expect(result.statusCode, result.body).toBe(200);
+                return result.json();
+            };
+            const ownerPending = await pending(owner.id);
+            expect.soft(ownerPending.pending).toEqual(expect.arrayContaining([
+                expect.objectContaining({ localId: discarded, failure: { code: 'resume_failed', errorDetail: { kind: 'launch_error', code: runtimeReason } } }),
+                expect.objectContaining({ localId: queued, deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked',
+                    runtimeIssueV1: expect.objectContaining({ code: runtimeReason }) } }),
+            ]));
+            const readerPending = await pending(reader.id);
+            expect.soft(readerPending.pending).toEqual(expect.arrayContaining([
+                expect.objectContaining({ localId: discarded, failure: { code: 'resume_failed' } }),
+                expect.objectContaining({ localId: queued, deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked' } }),
+            ]));
+            expect.soft(JSON.stringify(readerPending)).not.toContain(runtimeReason);
+            const getJson = async (accountId: string, url: string) => {
+                const result = await app.inject({ ...request(accountId), url });
+                expect(result.statusCode, result.body).toBe(200);
+                return result.json();
+            };
+            const detail = `/v2/sessions/${session.id}`;
+            expect.soft(await getJson(owner.id, detail)).toMatchObject({ session: {
+                pendingActivationFailureDetails: { runtimeReason },
+            } });
+            const readerSession = await getJson(reader.id, detail);
+            expect.soft(readerSession).toMatchObject({ session: { id: session.id } });
+            expect.soft(JSON.stringify(readerSession)).not.toContain(runtimeReason);
+            const reply = `${detail}/messages/by-local-id/${discarded}/reply`;
+            const ownerReply = await getJson(owner.id, reply);
+            expect.soft(ownerReply).toMatchObject({ status: 'available', progress: {
+                outcome: { kind: 'failed', runtimeIssueV1: { code: runtimeReason } },
+            } });
+            const readerReply = await getJson(reader.id, reply);
+            expect.soft(readerReply).toMatchObject({ status: 'available', progress: { outcome: { kind: 'failed' } } });
+            expect.soft(readerReply.progress?.outcome).not.toHaveProperty('runtimeIssueV1');
+        });
+    });
 
     it('delivers the blocked input once and before later input after the owner explicitly retries it', async () => {
         const { owner, session, controller, guest, managed } = await createManagedPendingFixture();

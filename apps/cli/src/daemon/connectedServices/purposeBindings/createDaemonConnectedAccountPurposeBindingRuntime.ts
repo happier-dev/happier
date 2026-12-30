@@ -826,7 +826,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       });
       const opened = await open();
       if (!opened.ok) {
-        if ('operationError' in opened) throw teamDirectMaterialOperationFailure(opened.operationError);
+        if ('operationError' in opened) throw teamDirectMaterialOperationFailure(opened.operationError, input.origin.resourceId);
         throw teamDirectMaterialFailure(opened.reason, input.account.service);
       }
       return admitOpenedTeamDirectMaterial({ establishedRuntimeOwner: params.establishedRuntimeOwner, account: input.account, opened });

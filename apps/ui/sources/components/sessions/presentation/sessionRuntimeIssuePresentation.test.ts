@@ -1277,6 +1277,19 @@ describe('a Session whose Agent account refused queued input: one message and on
         });
     });
 
+    it('asks the sharer to reconnect the selected Direct credential in Pending', async () => {
+        await useLanguage('en');
+        const reasonCode = reconnect.runtimeReason;
+        const runtimeReason = `team_credential_${reasonCode}` as const;
+        const queued = { ...reconnect, runtimeReason };
+        const retained = issue({ code: reasonCode, source: 'team_credential',
+            teamCredential: { v: 1, resourceId: 'selected-share', reasonCode } });
+        for (const presentation of [presentSessionActivationFailure(queued), presentSessionActivationFailure(queued, retained)]) {
+            expect(presentation.recovery).toBeNull();
+            expect(presentation.message).toContain(t('teams.credentials.recovery.ownerHandoff'));
+        }
+    });
+
     it('offers account recovery only for credential or pool refusals', async () => {
         await useLanguage('en');
         expect(presentSessionActivationFailure(reconnect)).toEqual({

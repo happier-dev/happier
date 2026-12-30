@@ -1879,6 +1879,11 @@ type SessionTeamCredentialQualificationInput = Readonly<{
     authentication?: SessionAccessAuthentication;
 }>;
 
+type SessionTeamCredentialSourceCheck = Readonly<{
+    /** Direct material checks the admitted consumer and source member before naming a sign-in refusal. */
+    deferSourceAuthenticationFailure?: true;
+}>;
+
 async function validateAdmittedSessionTeamCredentialResourceInTx(
     tx: Tx,
     input: Readonly<{
@@ -1892,7 +1897,7 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
         deliveryMode: TeamCredentialRouteV1;
         policy: SessionTeamCredentialPolicyContext;
         privateBroker?: true;
-    }> & SessionTeamCredentialQualificationInput,
+    }> & SessionTeamCredentialQualificationInput & SessionTeamCredentialSourceCheck,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
@@ -1981,7 +1986,9 @@ async function validateLoadedSessionTeamCredentialResourceInTx(
     if (source.status === "unavailable") {
         return { ok: false, reason: source.reason === "invalid_source_binding" ? "resource_corrupt" : "source_replaced_or_missing" };
     }
-    if (source.authenticationFailure) return { ok: false, reason: source.authenticationFailure };
+    if (source.authenticationFailure && !input.deferSourceAuthenticationFailure) {
+        return { ok: false, reason: source.authenticationFailure };
+    }
     if (input.privateBroker && !projectTeamCredentialBrokerAccountSource(source)) {
         return { ok: false, reason: "broker_unavailable" };
     }
@@ -2065,7 +2072,7 @@ export async function validatePlannedSessionTeamCredentialResourceInTx(
         plannedSession: PlannedSessionTeamCredentialContext;
         allowsAccountShare?: true;
         authentication: SessionAccessAuthentication;
-    }>,
+    }> & SessionTeamCredentialSourceCheck,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
     const visibleTeamIds = new Set(input.plannedSession.teamVisibilityTeamIds);
     return validateSessionTeamCredentialResourceForContextInTx(tx, {
@@ -2075,6 +2082,7 @@ export async function validatePlannedSessionTeamCredentialResourceInTx(
         expectedBrokerMachineId: input.expectedBrokerMachineId,
         ...(input.brokerSelection ? { brokerSelection: input.brokerSelection } : {}),
         ...(input.qualifiedAtAdmission ? { qualifiedAtAdmission: true as const } : {}),
+        deferSourceAuthenticationFailure: input.deferSourceAuthenticationFailure,
         ...(input.acceptedDeployment ? { acceptedDeployment: input.acceptedDeployment } : {}),
         deliveryMode: input.deliveryMode,
         authentication: input.authentication,
@@ -2171,7 +2179,7 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
         expectedBrokerMachineId?: string;
         brokerSelection?: TeamCredentialBrokerPlacementSelection;
         deliveryMode: TeamCredentialRouteV1;
-    }> & SessionTeamCredentialQualificationInput,
+    }> & SessionTeamCredentialQualificationInput & SessionTeamCredentialSourceCheck,
     observedSession?: SessionCredentialOwnerRow,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
     const session = await admitSessionBindingOwnerInTx(tx, input, observedSession);
@@ -2318,7 +2326,7 @@ export async function admitSessionTeamCredentialBindingInTx(
         /** This operation's credential was qualified when the operation was
          * admitted; Team sign-in policy changes apply to new admissions only. */
         qualifiedAtAdmission?: true;
-    }>,
+    }> & SessionTeamCredentialSourceCheck,
     observedSession?: SessionCredentialOwnerRow,
 ): Promise<SessionTeamCredentialAdmissionResult> {
     const binding = await readSessionTeamCredentialBindingInTx(tx, input);
@@ -2337,6 +2345,7 @@ export async function admitSessionTeamCredentialBindingInTx(
             : {}),
         ...(input.brokerSelection ? { brokerSelection: input.brokerSelection } : {}),
         ...(input.qualifiedAtAdmission ? { qualifiedAtAdmission: true as const } : {}),
+        deferSourceAuthenticationFailure: input.deferSourceAuthenticationFailure,
         deliveryMode: binding.deliveryMode,
         authentication: input.authentication,
     }, observedSession);
@@ -2398,7 +2407,7 @@ export async function admitTeamCredentialOperationBindingInTx(
         qualifiedAtAdmission?: true;
         /** Active admitted deployment verified by Home's signed execution owner (never observe roots). */
         acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string }>;
-    }>,
+    }> & SessionTeamCredentialSourceCheck,
     observedSession?: SessionCredentialOwnerRow,
 ): Promise<SessionTeamCredentialAdmissionResult> {
     const placement = {
@@ -2410,6 +2419,7 @@ export async function admitTeamCredentialOperationBindingInTx(
             : {}),
         ...(input.brokerSelection ? { brokerSelection: input.brokerSelection } : {}),
         ...(input.qualifiedAtAdmission ? { qualifiedAtAdmission: true as const } : {}),
+        deferSourceAuthenticationFailure: input.deferSourceAuthenticationFailure,
         ...(input.acceptedDeployment ? { acceptedDeployment: input.acceptedDeployment } : {}),
     };
     if (input.consumer.kind === "session") {

@@ -1,3 +1,4 @@
+import { projectPendingActivationFailureDetailsForRecipient } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -178,7 +179,9 @@ export function projectSessionNotDeliveredForRecipient(
         return rest;
     }
     const runtimeIssueV1 = projectSessionRuntimeIssueForRecipientV1(issue.data, false);
-    return runtimeIssueV1 === issue.data ? facts : { ...facts, runtimeIssueV1 };
+    if (runtimeIssueV1 === issue.data) return facts;
+    const { runtimeIssueV1: _issue, ...rest } = facts;
+    return runtimeIssueV1 ? { ...rest, runtimeIssueV1 } : rest;
 }
 
 function hasOnlyKeys(
@@ -936,6 +939,7 @@ export type SessionTranscriptPublicationPendingProjection = Readonly<{
     meaningfulActivityAt?: Date | number;
     pendingActivationRequestId?: string;
     pendingActivationAuthorization?: import('@happier-dev/protocol').PendingActivationAuthorizationV1 | null;
+    pendingActivationFailureDetails?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationFailureDetailsV1 | null;
 }>;
 
 /**
@@ -948,9 +952,13 @@ export function projectSessionTranscriptPublicationPendingProjection(
     recipientAccountId: string,
 ): SessionTranscriptPublicationRecipientDecision<SessionTranscriptPublicationPendingProjection> {
     const fields = publication as SessionTranscriptPublicationFields;
-    return isFiniteSessionTranscriptPublicationRecipient(fields, recipientAccountId)
-        ? suppressSessionTranscriptPublicationRecipientValue()
-        : publishSessionTranscriptPublicationRecipientValue(projection);
+    if (isFiniteSessionTranscriptPublicationRecipient(fields, recipientAccountId)) {
+        return suppressSessionTranscriptPublicationRecipientValue();
+    }
+    const pendingActivationFailureDetails = projectPendingActivationFailureDetailsForRecipient(
+        projection.pendingActivationFailureDetails, fields.accountId === recipientAccountId);
+    return publishSessionTranscriptPublicationRecipientValue(pendingActivationFailureDetails === projection.pendingActivationFailureDetails
+        ? projection : { ...projection, pendingActivationFailureDetails });
 }
 
 /**
