@@ -47,6 +47,7 @@ describe('canonicalizeTargetSelectionsForRematerialization', () => {
 
     const canonical = await canonicalizeTargetSelectionsForRematerialization({
       target,
+      credentialServiceId: staleSelection.serviceId,
       resolveCanonicalGroupState: async () => ({
         activeProfileId: 'healthy',
         generation: 10,

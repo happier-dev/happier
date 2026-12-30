@@ -1,4 +1,3 @@
-import type { ConnectedServiceProfileHealth } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import { connectedServiceUsageRequiresOrganizationId } from '@happier-dev/protocol';
 import {
   ConnectedServiceCredentialRevisionV1Schema,
@@ -30,7 +29,11 @@ import type {
   ConnectedServiceBridgeRefreshProfileHooks,
 } from './bridgeRefreshHooks';
 import { computeConnectedServiceAccessTokenFingerprint } from './credentialFreshness/tokenFingerprint';
-import { resolveConnectedServiceCredentialsWithRevisions } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
+import {
+  readConnectedServiceProfileHealths,
+  resolveConnectedServiceCredentialsWithRevisions,
+  type ConnectedServiceProfileHealth,
+} from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import { materializeConnectedServicesForSpawn } from '../materialize/materializeConnectedServicesForSpawn';
 import { runOutsideActiveSessionAuthSwitchLocks } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { sanitizeConnectedServiceDiagnosticString } from '../diagnostics/sanitizeConnectedServiceDiagnosticString';
@@ -61,6 +64,7 @@ import {
   buildMaterializationFailureRefreshResult,
   buildMissingRuntimeAuthTargetRefreshResult,
   buildRefreshDiagnostic,
+  classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh,
   isReauthRequiredFailure,
   persistCredentialHealthForMaterializationFailure,
   persistCredentialHealthForRefreshResult,
@@ -92,6 +96,7 @@ import type {
 import {
   buildResolvedSelectionsForTarget,
   canonicalizeTargetSelectionsForRematerialization,
+  type CanonicalGroupStateForRematerialization,
   resolveSpawnTargetMaterializationIdentity,
 } from './rematerialization';
 import type {
@@ -137,14 +142,17 @@ function bindingKey(binding: BoundProfile): string {
 export type ConnectedServiceAuthUpdatedApplicationResult = Readonly<{
   /** Runtime identities whose exact refreshed credential was accepted by the live application owner. */
   appliedRuntimeIdentityKeys: ReadonlySet<string>;
+  applicationFailure?: Readonly<{ cause: unknown }>;
 }>;
 
-type RefreshedBindingDistributionResult = RematerializedTargetsResult &
-  ConnectedServiceAuthUpdatedApplicationResult;
-
-const EMPTY_AUTH_UPDATED_APPLICATION_RESULT: ConnectedServiceAuthUpdatedApplicationResult = Object.freeze({
-  appliedRuntimeIdentityKeys: new Set<string>(),
-});
+export type ConnectedServiceExternalCredentialUpdate = Readonly<{
+  serviceId: ConnectedServiceId;
+  profileId: string;
+  credentialBoundary: ConnectedServiceProjectedCredentialBoundary;
+  executionAuthority: ConnectedServiceExecutionAuthorityV1;
+  signal?: AbortSignal;
+  isCurrent?: () => boolean;
+}>;
 
 /**
  * A forced caller may adopt an already-in-flight refresh only when that refresh actually
@@ -269,18 +277,15 @@ export class ConnectedServiceRefreshCoordinator {
    */
   private readonly scheduledHandOuts = new Set<ConnectedServiceId>();
   private readonly inFlightRefreshRematerializations = new Map<string, Promise<RematerializedTargetsResult>>();
-  private readonly inFlightRefreshAuthUpdatedNotifications = new Map<
-    string,
-    Promise<ConnectedServiceAuthUpdatedApplicationResult>
-  >();
+  private readonly inFlightRefreshAuthUpdatedNotifications = new Map<string, Promise<void>>();
   /** Distribution evidence belongs to the completed refresh that produced it. */
   private readonly distributionByRefreshResult = new WeakMap<
     ConnectedServiceCredentialRefreshResult,
-    RefreshedBindingDistributionResult
+    RematerializedTargetsResult
   >();
   private readonly canonicalGroupStateCache = new Map<string, Readonly<{
     atMs: number;
-    group: Readonly<{ activeProfileId: string | null; generation: number }> | null;
+    group: CanonicalGroupStateForRematerialization;
   }>>();
   private readonly credentialHealthReprobeState = new Map<string, CredentialHealthReprobeState & Readonly<{
     pendingHealth?: Readonly<{ result: ConnectedServiceCredentialRefreshResult; attemptedAt: number }>;
@@ -340,6 +345,7 @@ export class ConnectedServiceRefreshCoordinator {
     accountSettingsProvider?: () => AccountSettings | Readonly<Record<string, unknown>> | null | undefined;
     processEnv?: NodeJS.ProcessEnv;
     onAuthUpdated?: (event: Readonly<{
+      signal?: AbortSignal;
       binding: BoundProfile;
       affectedTargets: ReadonlyArray<SpawnTarget>;
       credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
@@ -970,26 +976,50 @@ export class ConnectedServiceRefreshCoordinator {
     }
   }
 
-  async handleExternalCredentialUpdate(input: Readonly<{
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    credentialBoundary: ConnectedServiceProjectedCredentialBoundary;
-    executionAuthority: ConnectedServiceExecutionAuthorityV1;
-  }>): Promise<void> {
+  async handleExternalCredentialUpdate(input: ConnectedServiceExternalCredentialUpdate): Promise<void | 'superseded'> {
+    input.signal?.throwIfAborted();
+    if (input.isCurrent?.() === false) return 'superseded';
     const profileId = String(input.profileId ?? '').trim();
     if (!profileId) return;
     const binding = { serviceId: input.serviceId, profileId } satisfies BoundProfile;
-    this.invalidateProjectedCredentialCaches(binding, input.credentialBoundary);
     if (input.credentialBoundary.status === 'absent') {
-      const affectedTargets = this.runtimeRegistry.listRefreshTargets().filter((target) =>
-        target.bindings.some((candidate) => (
-          candidate.serviceId === binding.serviceId
-          && candidate.profileId === binding.profileId
+      const listSessionTargets = () => listSessionAuthUpdatedTargets(this.runtimeRegistry.listRefreshTargets()).filter(
+        (target) => target.bindings.some((candidate) => (
+          candidate.serviceId === binding.serviceId && candidate.profileId === binding.profileId
         )),
       );
-      const sessionTargets = listSessionAuthUpdatedTargets(affectedTargets);
+      const observedTargetKeys = new Set(listSessionTargets().map((target) => target.runtimeIdentityKey));
+      if (observedTargetKeys.size === 0) {
+        this.invalidateProjectedCredentialCaches(binding, input.credentialBoundary);
+        return;
+      }
+      // The projection can predate a reconnect made while this notification was waiting to run.
+      // Confirm the profile is still absent without fetching or opening any credential payload.
+      const health = (await readConnectedServiceProfileHealths({
+        api: this.params.api,
+        serviceId: binding.serviceId,
+        profileIds: [profileId],
+        ...(input.signal ? { signal: input.signal } : {}),
+      })).get(profileId);
+      input.signal?.throwIfAborted();
+      if (input.isCurrent?.() === false) return 'superseded';
+      const sessionTargets = listSessionTargets().filter((target) => observedTargetKeys.has(target.runtimeIdentityKey));
       if (sessionTargets.length === 0) return;
+      if (!health || health.kind === 'unknown') {
+        throw new ConnectedServiceCredentialRefreshError(buildRefreshDiagnostic({
+          binding,
+          reason: 'runtime_auth_failure',
+          status: 'refresh_failed',
+          category: 'unknown',
+          providerErrorCode: 'credential_deletion_unconfirmed',
+          now: this.params.now(),
+          refreshWindowMs: this.params.refreshWindowMs,
+        }));
+      }
+      if (health.kind !== 'confirmed_missing') return;
+      this.invalidateProjectedCredentialCaches(binding, input.credentialBoundary);
       await this.params.onAuthUpdated?.({
+        ...(input.signal ? { signal: input.signal } : {}),
         binding,
         affectedTargets: sessionTargets,
         credentialRevision: null,
@@ -998,30 +1028,53 @@ export class ConnectedServiceRefreshCoordinator {
       });
       return;
     }
-    const affectedTargets = listSessionAuthUpdatedTargets(await this.rematerializeTargetsForBinding(binding));
-    if (affectedTargets.length === 0) return;
-    await this.params.onAuthUpdated?.({
-      binding,
-      affectedTargets,
-      credentialRevision: input.credentialBoundary.credentialRevision,
-      mutation: 'replaced',
-      trigger: 'reconnect_propagation',
-    });
+    this.invalidateProjectedCredentialCaches(binding, input.credentialBoundary);
+    const credentialRevision = input.credentialBoundary.credentialRevision;
+    const targets = this.runtimeRegistry.listRefreshTargets().filter((target) => (
+      credentialRevision === null || !target.activeBindings.some((active) => (
+        active.serviceId === binding.serviceId
+        && active.profileId === binding.profileId
+        && active.credentialRevision === credentialRevision
+      ))
+    ));
+    const result = await this.rematerializeTargetsForBindingDetailed(binding, targets, input);
+    input.signal?.throwIfAborted();
+    if (input.isCurrent?.() === false) return 'superseded';
+    const affectedTargets = listSessionAuthUpdatedTargets(result.rematerializedTargets);
+    if (affectedTargets.length > 0) {
+      const application = await this.params.onAuthUpdated?.({
+        ...(input.signal ? { signal: input.signal } : {}),
+        binding,
+        affectedTargets,
+        credentialRevision,
+        mutation: 'replaced',
+        trigger: 'reconnect_propagation',
+      });
+      input.signal?.throwIfAborted();
+      const current = input.isCurrent?.() !== false;
+      this.settleAuthUpdatedApplication(binding, current ? credentialRevision : null, application);
+    }
+    for (const failure of result.failedTargets) {
+      const classification = classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh(failure.diagnostic);
+      if (isReauthRequiredFailure(classification.category)) continue;
+      throw new ConnectedServiceCredentialRefreshError(buildRefreshDiagnostic({
+        binding: failure.binding,
+        reason: 'runtime_auth_failure',
+        status: 'refresh_failed',
+        ...classification,
+        now: this.params.now(),
+        refreshWindowMs: this.params.refreshWindowMs,
+      }));
+    }
   }
 
   private async distributeRefreshedBinding(
     binding: BoundProfile,
     credentialRevision: ConnectedServiceCredentialRevisionV1 | null = null,
-  ): Promise<RefreshedBindingDistributionResult> {
+  ): Promise<RematerializedTargetsResult> {
     const rematerialization = await this.rematerializeTargetsForBindingAfterRefresh(binding);
-    const application = rematerialization.rematerializedTargets.length > 0
-      ? await this.notifyAuthUpdatedForRefreshedBinding(
-        binding,
-        credentialRevision,
-        rematerialization.rematerializedTargets,
-      )
-      : EMPTY_AUTH_UPDATED_APPLICATION_RESULT;
-    return { ...rematerialization, ...application };
+    await this.notifyAuthUpdatedForRefreshedBinding(binding, credentialRevision, rematerialization.rematerializedTargets);
+    return rematerialization;
   }
 
   private async applyCurrentCredentialToSession(
@@ -1034,19 +1087,7 @@ export class ConnectedServiceRefreshCoordinator {
       binding,
       this.runtimeRegistry.listRefreshTargets().filter((target) => !sessionId || target.sessionId === sessionId),
     );
-    const application = await this.notifyAuthUpdatedTargets(
-      binding,
-      credentialRevision,
-      rematerialization.rematerializedTargets,
-    );
-    if (application.appliedRuntimeIdentityKeys.size > 0) {
-      this.runtimeRegistry.adoptCredentialRevisionForProfile({
-        serviceId: binding.serviceId,
-        profileId: binding.profileId,
-        credentialRevision,
-        runtimeIdentityKeys: application.appliedRuntimeIdentityKeys,
-      });
-    }
+    await this.notifyAuthUpdatedTargets(binding, credentialRevision, rematerialization.rematerializedTargets);
     return rematerialization;
   }
 
@@ -1145,7 +1186,7 @@ export class ConnectedServiceRefreshCoordinator {
   private async resolveCanonicalGroupStateForRefresh(
     input: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>,
     now: number,
-  ): Promise<Readonly<{ activeProfileId: string | null; generation: number }> | null> {
+  ): Promise<CanonicalGroupStateForRematerialization> {
     const key = `${input.serviceId}::${input.groupId}`;
     const cached = this.canonicalGroupStateCache.get(key);
     if (cached && now - cached.atMs < 15_000) return cached.group;
@@ -1155,15 +1196,17 @@ export class ConnectedServiceRefreshCoordinator {
   private async refreshCanonicalGroupStateForRefresh(
     input: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>,
     now: number,
-  ): Promise<Readonly<{ activeProfileId: string | null; generation: number }> | null> {
+    signal?: AbortSignal,
+  ): Promise<CanonicalGroupStateForRematerialization> {
     const key = `${input.serviceId}::${input.groupId}`;
-    let group: Readonly<{ activeProfileId: string | null; generation: number }> | null = null;
+    let group: CanonicalGroupStateForRematerialization;
     const reader = this.params.api.getConnectedServiceAuthGroup;
     if (typeof reader === 'function') {
       try {
         const value = await reader.call(this.params.api, {
           serviceId: input.serviceId,
           groupId: input.groupId,
+          ...(signal ? { signal } : {}),
         });
         group = value
           ? {
@@ -1174,7 +1217,7 @@ export class ConnectedServiceRefreshCoordinator {
             }
           : null;
       } catch {
-        group = null;
+        signal?.throwIfAborted();
       }
     }
     this.canonicalGroupStateCache.set(key, { atMs: now, group });
@@ -1355,7 +1398,7 @@ export class ConnectedServiceRefreshCoordinator {
       // that joins it during session application.
       const distributionKey = bindingKey(binding);
       this.rejectedDistributionQuotaCredentialByKey.delete(distributionKey);
-      let distribution: RefreshedBindingDistributionResult;
+      let distribution: RematerializedTargetsResult;
       try {
         distribution = await this.distributeRefreshedBinding(binding, credentialRevision);
       } catch (distError) {
@@ -1376,15 +1419,6 @@ export class ConnectedServiceRefreshCoordinator {
         throw distError;
       }
       this.distributionByRefreshResult.set(result, distribution);
-      const appliedRuntimeIdentityKeys = distribution.appliedRuntimeIdentityKeys;
-      if (appliedRuntimeIdentityKeys.size > 0) {
-        this.runtimeRegistry.adoptCredentialRevisionForProfile({
-          serviceId: binding.serviceId,
-          profileId: binding.profileId,
-          credentialRevision,
-          runtimeIdentityKeys: appliedRuntimeIdentityKeys,
-        });
-      }
       const failedTarget = distribution.failedTargets[0] ?? null;
       if (failedTarget) {
         finalizedResult = buildMaterializationFailureRefreshResult({
@@ -2287,14 +2321,28 @@ export class ConnectedServiceRefreshCoordinator {
     }
   }
 
+  private settleAuthUpdatedApplication(
+    binding: BoundProfile,
+    credentialRevision: ConnectedServiceCredentialRevisionV1 | null,
+    application: ConnectedServiceAuthUpdatedApplicationResult | void,
+  ): void {
+    if (!application) return;
+    if (credentialRevision && application.appliedRuntimeIdentityKeys.size > 0) {
+      this.runtimeRegistry.adoptCredentialRevisionForProfile({
+        ...binding,
+        credentialRevision,
+        runtimeIdentityKeys: application.appliedRuntimeIdentityKeys,
+      });
+    }
+    if (application.applicationFailure) throw application.applicationFailure.cause;
+  }
+
   private async notifyAuthUpdatedForRefreshedBinding(
     binding: BoundProfile,
     credentialRevision: ConnectedServiceCredentialRevisionV1 | null,
     rematerializedTargets: ReadonlyArray<SpawnTarget>,
-  ): Promise<ConnectedServiceAuthUpdatedApplicationResult> {
-    if (listSessionAuthUpdatedTargets(rematerializedTargets).length === 0 || !this.params.onAuthUpdated) {
-      return EMPTY_AUTH_UPDATED_APPLICATION_RESULT;
-    }
+  ): Promise<void> {
+    if (listSessionAuthUpdatedTargets(rematerializedTargets).length === 0 || !this.params.onAuthUpdated) return;
     const key = bindingKey(binding);
     const existing = this.inFlightRefreshAuthUpdatedNotifications.get(key);
     if (existing) {
@@ -2318,20 +2366,22 @@ export class ConnectedServiceRefreshCoordinator {
     binding: BoundProfile,
     credentialRevision: ConnectedServiceCredentialRevisionV1 | null,
     rematerializedTargets: ReadonlyArray<SpawnTarget>,
-  ): Promise<ConnectedServiceAuthUpdatedApplicationResult> {
+  ): Promise<void> {
     const affectedTargets = listSessionAuthUpdatedTargets(rematerializedTargets);
-    if (affectedTargets.length === 0) return EMPTY_AUTH_UPDATED_APPLICATION_RESULT;
-    return await this.params.onAuthUpdated?.({
+    if (affectedTargets.length === 0) return;
+    const application = await this.params.onAuthUpdated?.({
       binding,
       affectedTargets,
       credentialRevision,
       trigger: 'refresh_triggered_restart',
-    }) ?? EMPTY_AUTH_UPDATED_APPLICATION_RESULT;
+    });
+    this.settleAuthUpdatedApplication(binding, credentialRevision, application);
   }
 
   private async rematerializeTargetsForBindingDetailed(
     binding: BoundProfile,
     targets: ReadonlyArray<SpawnTarget> = this.runtimeRegistry.listRefreshTargets(),
+    delivery?: Readonly<{ signal?: AbortSignal; isCurrent?: () => boolean }>,
   ): Promise<RematerializedTargetsResult> {
     const affected = targets.filter((target) =>
       target.bindings.some((b) => b.serviceId === binding.serviceId && b.profileId === binding.profileId),
@@ -2339,6 +2389,8 @@ export class ConnectedServiceRefreshCoordinator {
     const rematerialized: SpawnTarget[] = [];
     const failed: RematerializedTargetFailure[] = [];
     for (const rawTarget of affected) {
+      delivery?.signal?.throwIfAborted();
+      if (delivery?.isCurrent?.() === false) break;
       // SHARED group homes are owned by the group's CURRENT canonical active profile. Rewrite them
       // from canonical state only — a spawn-time selection snapshot may be stale (deferred switch,
       // respawn with old env), and snapshot-based rewrites make concurrent sessions clobber each
@@ -2347,10 +2399,12 @@ export class ConnectedServiceRefreshCoordinator {
       // moves meanwhile would otherwise make every remaining target look superseded.
       const target = await canonicalizeTargetSelectionsForRematerialization({
         target: rawTarget,
+        credentialServiceId: binding.serviceId,
         resolveCanonicalGroupState: async (input) =>
-          await this.refreshCanonicalGroupStateForRefresh(input, this.params.now()),
+          await this.refreshCanonicalGroupStateForRefresh(input, this.params.now(), delivery?.signal),
       });
-      if (!target) {
+      if (target === null) continue;
+      if (target === undefined) {
         failed.push({
           target: rawTarget,
           binding,
@@ -2359,7 +2413,7 @@ export class ConnectedServiceRefreshCoordinator {
             providerId: rawTarget.agentId,
             severity: 'blocking',
             serviceId: binding.serviceId,
-            reason: 'Canonical connected-service group state was unavailable during credential distribution.',
+            reason: 'Canonical connected-service group state blocked credential distribution.',
             credentialRefreshFailure: {
               category: 'unknown',
               providerErrorCode: 'canonical_group_state_unavailable',
@@ -2379,6 +2433,8 @@ export class ConnectedServiceRefreshCoordinator {
         api: this.params.api,
         bindings: target.bindings,
       });
+      delivery?.signal?.throwIfAborted();
+      if (delivery?.isCurrent?.() === false) break;
       const records = new Map(Array.from(resolvedCredentials, ([serviceId, resolved]) => [serviceId, resolved.record] as const));
       const materialized = await materializeConnectedServicesForSpawn({
         agentId: target.agentId,
@@ -2395,6 +2451,7 @@ export class ConnectedServiceRefreshCoordinator {
         recordsByServiceId: records,
         accountSettings: this.params.accountSettingsProvider?.() ?? null,
         processEnv: this.params.processEnv ?? process.env,
+        ...(delivery?.signal ? { signal: delivery.signal } : {}),
         validateGroupMutationCurrentness: createConnectedServiceGroupMutationCurrentnessValidator({
           api: this.params.api,
           credentials: this.params.credentials,

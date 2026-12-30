@@ -2,6 +2,7 @@ import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceId } from '@
 import { resolveConnectedServiceCredentialLifecycleDescriptor } from '@/backends/catalog';
 import type { CatalogAgentId } from '@/backends/types';
 import { parseConnectedServiceBindingSelections } from '../../parseConnectedServicesBindings';
+import type { ConnectedServiceExternalCredentialUpdate } from '../../refresh/ConnectedServiceRefreshCoordinator';
 import {
   buildConnectedServiceAuthGroupCommittedGenerationFact,
   buildConnectedServiceAuthGroupTargetEpochIdentity,
@@ -67,13 +68,6 @@ type ConnectedServiceAuthGroupRuntimeScope = Readonly<{
   applicationSettledCredentialRevision: string | null;
   applicationSettledBySpawnMaterialization: boolean;
   applicationOwnerId: string | null;
-  isCurrent: () => boolean;
-}>;
-
-type ConnectedServiceDirectCredentialRevisionRuntimeScope = Readonly<{
-  sessionId: string;
-  serviceId: ConnectedServiceId;
-  profileId: string;
   isCurrent: () => boolean;
 }>;
 
@@ -160,150 +154,145 @@ async function listCurrentConnectedServiceAuthGroupSessionScopes(params: Readonl
   return listRuntimeSessionScopes(params.listRuntimeTargets(), params.isCurrentRuntimeTarget);
 }
 
-async function listCurrentConnectedServiceDirectCredentialScopes(params: Readonly<{
-  listRuntimeTargets: () => readonly ConnectedServiceGenerationRuntimeTarget[];
-  isCurrentRuntimeTarget?: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
-}>): Promise<readonly ConnectedServiceDirectCredentialRevisionRuntimeScope[]> {
-  const byScope = new Map<string, ConnectedServiceDirectCredentialRevisionRuntimeScope>();
-  const add = (scope: ConnectedServiceDirectCredentialRevisionRuntimeScope) => {
-    const key = `${scope.sessionId}\0${scope.serviceId}\0${scope.profileId}`;
-    byScope.set(key, scope);
-  };
-  for (const target of params.listRuntimeTargets()) {
-    const isCurrent = () => params.isCurrentRuntimeTarget?.(target) !== false;
-    if (!isCurrent()) continue;
-    const sessionId = readNonEmptyString(target.sessionId);
-    if (!sessionId) continue;
-    for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
-      if (selection.kind !== 'profile') continue;
-      add({ sessionId, serviceId: selection.serviceId, profileId: selection.profileId, isCurrent });
-    }
-  }
-  return [...byScope.values()].sort((left, right) => (
-    `${left.sessionId}\0${left.serviceId}\0${left.profileId}`
-      .localeCompare(`${right.sessionId}\0${right.serviceId}\0${right.profileId}`)
-  ));
+type ResolveCredentialBoundary = (
+  serviceId: ConnectedServiceId,
+  profileId: string,
+) => ConnectedServiceProjectedCredentialBoundary;
+
+type DirectCredentialCatchUp = Readonly<{
+  resolveCredentialBoundary: ResolveCredentialBoundary;
+  includes: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
+  onReconciled?: (target: ConnectedServiceGenerationRuntimeTarget) => void;
+}>;
+
+type DirectCredentialApplication = (
+  input: ConnectedServiceExternalCredentialUpdate,
+) => Promise<void | 'superseded'>;
+
+function directCredentialKey(input: Readonly<{ serviceId: ConnectedServiceId; profileId: string }>): string {
+  return `${input.serviceId}\0${input.profileId}`;
+}
+
+export function listRuntimeTargetDirectCredentialBindings(target: ConnectedServiceGenerationRuntimeTarget) {
+  return target.activeBindings.filter(binding => binding.groupId === null);
 }
 
 export async function reconcileConnectedServiceDirectCredentialRevisions(params: Readonly<{
   credentialBoundaries: readonly ConnectedServiceProjectedCredential[];
   listRuntimeTargets: () => readonly ConnectedServiceGenerationRuntimeTarget[];
   isCurrentRuntimeTarget?: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
-  applyLiveCredentialBoundary: (input: Readonly<{
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    credentialBoundary: ConnectedServiceProjectedCredentialBoundary;
-    executionAuthority: ConnectedServiceGenerationExecutionAuthority;
-  }>) => Promise<void>;
+  needsReconciliation?: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
+  catchUp?: DirectCredentialCatchUp;
+  applyLiveCredentialBoundary: DirectCredentialApplication;
   executionAuthority: ConnectedServiceGenerationExecutionAuthority;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ acknowledgeable: true; appliedBindingCount: number }>> {
+  const changed = new Map(params.credentialBoundaries.map(entry => [directCredentialKey(entry), entry]));
+  const isCurrent = (target: ConnectedServiceGenerationRuntimeTarget) => params.isCurrentRuntimeTarget?.(target) !== false;
+  const collect = () => {
+    const bindings = new Map<string, {
+      entry: ConnectedServiceProjectedCredential;
+      targets: Set<ConnectedServiceGenerationRuntimeTarget>;
+    }>();
+    const keysByTarget = new Map<ConnectedServiceGenerationRuntimeTarget, Set<string>>();
+    for (const target of params.listRuntimeTargets()) {
+      if (!isCurrent(target) || params.needsReconciliation?.(target) === false) continue;
+      const keys = new Set<string>();
+      keysByTarget.set(target, keys);
+      const add = (entry: ConnectedServiceProjectedCredential) => {
+        if (!isCurrent(target)) return;
+        const key = directCredentialKey(entry);
+        const work = bindings.get(key) ?? { entry, targets: new Set() };
+        work.targets.add(target);
+        bindings.set(key, work);
+        keys.add(key);
+      };
+      if (changed.size > 0 && readNonEmptyString(target.sessionId)) {
+        for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
+          if (selection.kind !== 'profile') continue;
+          const entry = changed.get(directCredentialKey(selection));
+          if (entry) add(entry);
+        }
+      }
+      if (!params.catchUp?.includes(target)) continue;
+      for (const binding of listRuntimeTargetDirectCredentialBindings(target)) {
+        const { serviceId, profileId } = binding;
+        const boundary = params.catchUp.resolveCredentialBoundary(serviceId, profileId);
+        // Legacy credentials remain usable but have no revision against which to catch up.
+        if (boundary.status === 'present' && (boundary.revisionSemantics === 'legacy_unfenced'
+          || boundary.credentialRevision === (binding.credentialRevision ?? null))) continue;
+        add(changed.get(directCredentialKey(binding)) ?? { serviceId, profileId, boundary });
+      }
+    }
+    return { bindings, keysByTarget };
+  };
+
   params.signal?.throwIfAborted();
-  const allScopes = await listCurrentConnectedServiceDirectCredentialScopes({
-    listRuntimeTargets: params.listRuntimeTargets,
-    ...(params.isCurrentRuntimeTarget ? { isCurrentRuntimeTarget: params.isCurrentRuntimeTarget } : {}),
-  });
-  params.signal?.throwIfAborted();
-  const boundaries = new Map(params.credentialBoundaries.map((entry) => [
-    `${entry.serviceId}\0${entry.profileId}`,
-    entry,
-  ] as const));
-  const scopes = allScopes.filter((scope) => boundaries.has(`${scope.serviceId}\0${scope.profileId}`));
-  params.signal?.throwIfAborted();
-  const liveBindings = new Map<string, {
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    credentialBoundary: ConnectedServiceProjectedCredentialBoundary;
-    isCurrent: () => boolean;
-  }>();
-  for (const scope of scopes) {
-    if (!scope.isCurrent()) continue;
-    const projected = boundaries.get(`${scope.serviceId}\0${scope.profileId}`);
-    if (!projected) continue;
-    const bindingKey = `${scope.serviceId}\0${scope.profileId}`;
-    const previous = liveBindings.get(bindingKey);
-    liveBindings.set(bindingKey, {
-      serviceId: scope.serviceId,
-      profileId: scope.profileId,
-      credentialBoundary: projected.boundary,
-      isCurrent: previous
-        ? () => previous.isCurrent() || scope.isCurrent()
-        : scope.isCurrent,
-    });
+  const planned = collect();
+  let current = planned;
+  let appliedBindingCount = 0;
+  const failures = new Map<string, unknown>();
+  const keys = [...planned.bindings.keys()].sort((left, right) => Number(changed.has(right)) - Number(changed.has(left)));
+  for (const key of keys) {
+    params.signal?.throwIfAborted();
+    let work = current.bindings.get(key);
+    if (!work) continue;
+    // Hot apply can publish a replacement registration before the next account on that Session.
+    // Resolve the next binding against current registrations and fence that delivery independently.
+    if ([...work.targets].some(target => !isCurrent(target))) {
+      current = collect();
+      work = current.bindings.get(key);
+      if (!work) continue;
+    }
+    const { entry, targets } = work;
+    try {
+      const outcome = await params.applyLiveCredentialBoundary({
+        serviceId: entry.serviceId,
+        profileId: entry.profileId,
+        credentialBoundary: entry.boundary,
+        executionAuthority: changed.has(key) ? params.executionAuthority : 'passive_projection',
+        ...(params.signal ? { signal: params.signal } : {}),
+        isCurrent: () => [...targets].some(isCurrent),
+      });
+      if (outcome === 'superseded') {
+        current = collect();
+        if (current.bindings.has(key)) {
+          // A replacement may not emit another notice. Leave cursor replay responsible for delivery.
+          throw new Error('connected_service_direct_credential_target_superseded');
+        }
+        continue;
+      }
+      appliedBindingCount += 1;
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      failures.set(key, error);
+    }
   }
   params.signal?.throwIfAborted();
-  const liveOutcomes = await Promise.allSettled([...liveBindings.values()].map(async (binding) => {
-    if (!binding.isCurrent()) return false;
-    const { isCurrent: _isCurrent, ...credential } = binding;
-    await params.applyLiveCredentialBoundary({ ...credential, executionAuthority: params.executionAuthority });
-    return true;
-  }));
-  const liveFailure = liveOutcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
-  if (liveFailure) throw liveFailure.reason;
-  params.signal?.throwIfAborted();
-  return {
-    acknowledgeable: true,
-    appliedBindingCount: liveOutcomes.filter((outcome) => outcome.status === 'fulfilled' && outcome.value).length,
-  };
+  for (const [target, keys] of planned.keysByTarget) {
+    if ([...keys].every(key => !failures.has(key))) params.catchUp?.onReconciled?.(target);
+  }
+  if (failures.size > 0) throw selectReportedReconciliationFailure([...failures.values()]);
+  return { acknowledgeable: true, appliedBindingCount };
 }
 
-/**
- * Reconcile one newly reachable runtime target against the latest direct-profile projection.
- * Registration replay targets only the newly reachable runtime. The existing live refresh owner
- * remains the only direct-credential effect.
- */
+/** A registration uses the same account delivery pass as a projection, with passive authority. */
 export async function reconcileConnectedServiceDirectCredentialRevisionForRuntimeTarget(params: Readonly<{
   target: ConnectedServiceGenerationRuntimeTarget;
-  resolveCredentialBoundary: (
-    serviceId: ConnectedServiceId,
-    profileId: string,
-  ) => ConnectedServiceProjectedCredentialBoundary;
-  applyLiveCredentialBoundary: (input: Readonly<{
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    credentialBoundary: ConnectedServiceProjectedCredentialBoundary;
-    executionAuthority: ConnectedServiceGenerationExecutionAuthority;
-  }>) => Promise<void>;
-  executionAuthority: ConnectedServiceGenerationExecutionAuthority;
+  resolveCredentialBoundary: ResolveCredentialBoundary;
+  applyLiveCredentialBoundary: DirectCredentialApplication;
   isCurrent?: () => boolean;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ appliedBindingCount: number }>> {
-  params.signal?.throwIfAborted();
-  if (params.isCurrent && !params.isCurrent()) return { appliedBindingCount: 0 };
-  const bindings = new Map<string, Readonly<{
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    credentialBoundary: ConnectedServiceProjectedCredentialBoundary;
-  }>>();
-  for (const binding of params.target.activeBindings) {
-    if (binding.groupId !== null) continue;
-    const credentialBoundary = params.resolveCredentialBoundary(binding.serviceId, binding.profileId);
-    // A present exact-0.2.1 credential remains valid but has no CAS revision to compare.
-    if (
-      credentialBoundary.status === 'present'
-      && credentialBoundary.revisionSemantics === 'legacy_unfenced'
-    ) continue;
-    if (
-      credentialBoundary.status === 'present'
-      && credentialBoundary.credentialRevision === (binding.credentialRevision ?? null)
-    ) continue;
-    bindings.set(`${binding.serviceId}\0${binding.profileId}`, {
-      serviceId: binding.serviceId,
-      profileId: binding.profileId,
-      credentialBoundary,
-    });
-  }
-  let appliedBindingCount = 0;
-  for (const binding of bindings.values()) {
-    params.signal?.throwIfAborted();
-    if (params.isCurrent && !params.isCurrent()) break;
-    await params.applyLiveCredentialBoundary({
-      ...binding,
-      executionAuthority: params.executionAuthority,
-    });
-    appliedBindingCount += 1;
-  }
-  params.signal?.throwIfAborted();
+  const { appliedBindingCount } = await reconcileConnectedServiceDirectCredentialRevisions({
+    credentialBoundaries: [],
+    listRuntimeTargets: () => [params.target],
+    isCurrentRuntimeTarget: () => params.isCurrent?.() !== false,
+    catchUp: { resolveCredentialBoundary: params.resolveCredentialBoundary, includes: () => true },
+    applyLiveCredentialBoundary: params.applyLiveCredentialBoundary,
+    executionAuthority: 'passive_projection',
+    signal: params.signal,
+  });
   return { appliedBindingCount };
 }
 
@@ -331,61 +320,130 @@ async function consumesRotatedCredentialWithoutApplication(
   return await decision;
 }
 
-async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
+async function reconcileConnectedServiceAuthGroupScopes(params: Readonly<{
   scopes: readonly ConnectedServiceAuthGroupRuntimeScope[];
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
   listCurrentGroups: (serviceId: ConnectedServiceId) => Promise<readonly ConnectedServiceProjectedAuthGroup[]>;
-  resolveCredentialRevision: (serviceId: ConnectedServiceId, profileId: string) => string | null;
-  resolveCredentialBoundary?: (
+  resolveCredentialBoundary: (
     serviceId: ConnectedServiceId,
     profileId: string,
   ) => ConnectedServiceProjectedCredentialBoundary;
   executionAuthority: ConnectedServiceGenerationExecutionAuthority;
   signal?: AbortSignal;
+  onGroupFailure?: (scope: ConnectedServiceAuthGroupScope, error: unknown) => void;
 }>): Promise<Readonly<{
   acknowledgeable: true;
   reconciledGroupCount: number;
   sessionDispositionCount: number;
 }>> {
-  const scopes = params.scopes;
   params.signal?.throwIfAborted();
-  const serviceIds = [...new Set(scopes.map((scope) => scope.serviceId))];
-  const groupsByScope = new Map<string, ConnectedServiceProjectedAuthGroup>();
-  await Promise.all(serviceIds.map(async (serviceId) => {
-    const groups = await params.listCurrentGroups(serviceId);
-    params.signal?.throwIfAborted();
-    for (const group of groups) {
-      if (group.serviceId !== serviceId) {
-        throw new Error('connected_service_auth_group_list_scope_mismatch');
-      }
-      groupsByScope.set(groupScopeKey(group), group);
+  const groupsByService = new Map<ConnectedServiceId, Promise<Map<string, ConnectedServiceProjectedAuthGroup>>>();
+  const getGroups = (serviceId: ConnectedServiceId) => {
+    let groups = groupsByService.get(serviceId);
+    if (!groups) {
+      groups = params.listCurrentGroups(serviceId).then((projectedGroups) => {
+        const byId = new Map<string, ConnectedServiceProjectedAuthGroup>();
+        for (const group of projectedGroups) {
+          if (group.serviceId !== serviceId) {
+            throw new Error('connected_service_auth_group_list_scope_mismatch');
+          }
+          byId.set(group.groupId, group);
+        }
+        return byId;
+      });
+      groupsByService.set(serviceId, groups);
     }
-  }));
+    return groups;
+  };
 
   let reconciledGroupCount = 0;
   let sessionDispositionCount = 0;
+  const failures: unknown[] = [];
   const rotationDecisionByAgentId = new Map<string, Promise<boolean>>();
   const scopesByGroup = new Map<string, ConnectedServiceAuthGroupRuntimeScope[]>();
-  for (const scope of scopes) {
+  for (const scope of params.scopes) {
     if (!scope.isCurrent()) continue;
     const key = groupScopeKey(scope);
     const members = scopesByGroup.get(key) ?? [];
     members.push(scope);
     scopesByGroup.set(key, members);
   }
-  for (const [key, sessions] of scopesByGroup) {
+  for (const sessions of scopesByGroup.values()) {
     params.signal?.throwIfAborted();
-    const currentSessions = sessions.filter((session) => session.isCurrent());
-    if (currentSessions.length === 0) continue;
-    const group = groupsByScope.get(key);
-    const activeProfileId = group ? readNonEmptyString(group.activeProfileId) : null;
-    if (!group || !activeProfileId) {
-      const result = await params.consumer.consumeUnavailable({
-        serviceId: currentSessions[0]!.serviceId,
-        groupId: currentSessions[0]!.groupId,
-        unavailableReason: group ? 'active_profile_missing' : 'group_missing',
+    const scope = sessions[0]!;
+    if (!sessions.some((session) => session.isCurrent())) continue;
+    try {
+      const groups = await getGroups(scope.serviceId);
+      params.signal?.throwIfAborted();
+      const currentSessions = sessions.filter((session) => session.isCurrent());
+      if (currentSessions.length === 0) continue;
+      const group = groups.get(scope.groupId);
+      const activeProfileId = group ? readNonEmptyString(group.activeProfileId) : null;
+      if (!group || !activeProfileId) {
+        const result = await params.consumer.consumeUnavailable({
+          serviceId: currentSessions[0]!.serviceId,
+          groupId: currentSessions[0]!.groupId,
+          unavailableReason: group ? 'active_profile_missing' : 'group_missing',
+          executionAuthority: params.executionAuthority,
+          sessions: currentSessions.map((session) => ({
+            sessionId: session.sessionId,
+            activity: 'live',
+            fromProfileId: session.fromProfileId,
+            applicationOwnerId: session.applicationOwnerId,
+            isCurrent: session.isCurrent,
+          })),
+          ...(params.signal ? { signal: params.signal } : {}),
+        });
+        if (!result.acknowledgeable) {
+          throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+        }
+        reconciledGroupCount += 1;
+        sessionDispositionCount += currentSessions.length;
+        continue;
+      }
+      const credentialBoundary = params.resolveCredentialBoundary(group.serviceId, activeProfileId);
+      const revisionedBoundary = credentialBoundary.status === 'present'
+        && credentialBoundary.revisionSemantics === 'revisioned';
+      const decisionCommittedTarget = {
+        serviceId: group.serviceId,
+        groupId: group.groupId,
+        profileId: activeProfileId,
+        generation: group.generation,
+        credentialRevision: revisionedBoundary ? credentialBoundary.credentialRevision : null,
+      } as const;
+      const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
+        decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(decisionCommittedTarget),
+        provenance: 'reconciliation',
+        requestedTarget: { profileId: activeProfileId },
+        decisionCommittedTarget,
+      });
+      const sessionsNeedingApply: ConnectedServiceAuthGroupRuntimeScope[] = [];
+      for (const session of currentSessions) {
+        if (
+          session.applicationSettledProfileId === activeProfileId
+          && session.applicationSettledGeneration === group.generation
+          // A revisionless projection is not runner availability. Re-read/apply the selected
+          // account through the owner, which obtains the server's current (also legacy-row) revision.
+          && revisionedBoundary
+          && session.applicationSettledCredentialRevision === credentialBoundary.credentialRevision
+        ) continue;
+        if (
+          revisionedBoundary
+          && session.runtimeProfileId === activeProfileId
+          && session.runtimeGeneration === group.generation
+          && await consumesRotatedCredentialWithoutApplication(session.applicationOwnerId, rotationDecisionByAgentId)
+        ) continue;
+        sessionsNeedingApply.push(session);
+      }
+      const sessionsAlreadyApplied = currentSessions.filter((session) => !sessionsNeedingApply.includes(session));
+      const sessionsRequiringCurrentTruthNotification = sessionsAlreadyApplied.filter(
+        (session) => !session.applicationSettledBySpawnMaterialization,
+      );
+      const result = await params.consumer.consume({
+        committedGeneration,
+        switchReason: 'manual',
         executionAuthority: params.executionAuthority,
-        sessions: currentSessions.map((session) => ({
+        sessions: sessionsNeedingApply.map((session) => ({
           sessionId: session.sessionId,
           activity: 'live',
           fromProfileId: session.fromProfileId,
@@ -397,100 +455,55 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
       if (!result.acknowledgeable) {
         throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
       }
+      if (sessionsRequiringCurrentTruthNotification.length > 0) {
+        if (credentialBoundary.status !== 'present' || credentialBoundary.revisionSemantics !== 'revisioned') {
+          throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+        }
+        const truthResult = await params.consumer.consumeAvailableCurrentTruth({
+          serviceId: committedGeneration.decisionCommittedTarget.serviceId,
+          groupId: committedGeneration.decisionCommittedTarget.groupId,
+          generation: committedGeneration.decisionCommittedTarget.generation,
+          credentialRevision: credentialBoundary.credentialRevision,
+          executionAuthority: params.executionAuthority,
+          sessions: sessionsRequiringCurrentTruthNotification.map((session) => ({
+            sessionId: session.sessionId,
+            activity: 'live',
+            fromProfileId: session.fromProfileId,
+            applicationOwnerId: session.applicationOwnerId,
+            isCurrent: session.isCurrent,
+          })),
+          ...(params.signal ? { signal: params.signal } : {}),
+        });
+        if (!truthResult.acknowledgeable) {
+          throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+        }
+      }
       reconciledGroupCount += 1;
-      sessionDispositionCount += currentSessions.length;
-      continue;
+      sessionDispositionCount += sessionsNeedingApply.length;
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      failures.push(error);
+      params.onGroupFailure?.({ serviceId: scope.serviceId, groupId: scope.groupId }, error);
     }
-    const decisionCommittedTarget = {
-      serviceId: group.serviceId,
-      groupId: group.groupId,
-      profileId: activeProfileId,
-      generation: group.generation,
-      credentialRevision: params.resolveCredentialRevision(group.serviceId, activeProfileId),
-    } as const;
-    const credentialBoundary = params.resolveCredentialBoundary?.(group.serviceId, activeProfileId)
-      ?? (
-        decisionCommittedTarget.credentialRevision === null
-          ? { status: 'absent' as const }
-          : {
-              status: 'present' as const,
-              revisionSemantics: 'revisioned' as const,
-              credentialRevision: decisionCommittedTarget.credentialRevision,
-            }
-      );
-    const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
-      decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(decisionCommittedTarget),
-      provenance: 'reconciliation',
-      requestedTarget: { profileId: activeProfileId },
-      decisionCommittedTarget,
-    });
-    const revisionedBoundary = credentialBoundary.status === 'present'
-      && credentialBoundary.revisionSemantics === 'revisioned';
-    const sessionsNeedingApply: ConnectedServiceAuthGroupRuntimeScope[] = [];
-    for (const session of currentSessions) {
-      if (
-        session.applicationSettledProfileId === activeProfileId
-        && session.applicationSettledGeneration === group.generation
-        // A revisionless projection is not runner availability. Re-read/apply the selected
-        // account through the owner, which obtains the server's current (also legacy-row) revision.
-        && revisionedBoundary
-        && session.applicationSettledCredentialRevision === credentialBoundary.credentialRevision
-      ) continue;
-      if (
-        revisionedBoundary
-        && session.runtimeProfileId === activeProfileId
-        && session.runtimeGeneration === group.generation
-        && await consumesRotatedCredentialWithoutApplication(session.applicationOwnerId, rotationDecisionByAgentId)
-      ) continue;
-      sessionsNeedingApply.push(session);
-    }
-    const sessionsAlreadyApplied = currentSessions.filter((session) => !sessionsNeedingApply.includes(session));
-    const sessionsRequiringCurrentTruthNotification = sessionsAlreadyApplied.filter(
-      (session) => !session.applicationSettledBySpawnMaterialization,
-    );
-    const result = await params.consumer.consume({
-      committedGeneration,
-      switchReason: 'manual',
-      executionAuthority: params.executionAuthority,
-      sessions: sessionsNeedingApply.map((session) => ({
-        sessionId: session.sessionId,
-        activity: 'live',
-        fromProfileId: session.fromProfileId,
-        applicationOwnerId: session.applicationOwnerId,
-        isCurrent: session.isCurrent,
-      })),
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
-    if (!result.acknowledgeable) {
-      throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
-    }
-    if (sessionsRequiringCurrentTruthNotification.length > 0) {
-      if (credentialBoundary.status !== 'present' || credentialBoundary.revisionSemantics !== 'revisioned') {
-        throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
-      }
-      const truthResult = await params.consumer.consumeAvailableCurrentTruth({
-        serviceId: committedGeneration.decisionCommittedTarget.serviceId,
-        groupId: committedGeneration.decisionCommittedTarget.groupId,
-        generation: committedGeneration.decisionCommittedTarget.generation,
-        credentialRevision: credentialBoundary.credentialRevision,
-        executionAuthority: params.executionAuthority,
-        sessions: sessionsRequiringCurrentTruthNotification.map((session) => ({
-          sessionId: session.sessionId,
-          activity: 'live',
-          fromProfileId: session.fromProfileId,
-          applicationOwnerId: session.applicationOwnerId,
-          isCurrent: session.isCurrent,
-        })),
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-      if (!truthResult.acknowledgeable) {
-        throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
-      }
-    }
-    reconciledGroupCount += 1;
-    sessionDispositionCount += sessionsNeedingApply.length;
   }
+  if (failures.length > 0) throw selectReportedReconciliationFailure(failures);
   return { acknowledgeable: true, reconciledGroupCount, sessionDispositionCount };
+}
+
+/**
+ * A not-acknowledgeable outcome only waits for another domain event, so any other failure takes
+ * precedence and keeps its retry semantics.
+ */
+export function selectReportedReconciliationFailure(failures: readonly unknown[]): unknown {
+  return failures.find((error) => !isConnectedServiceGenerationReconciliationNotAcknowledgeableError(error)) ?? failures[0];
+}
+
+type ConnectedServiceAuthGroupScope = Readonly<{ serviceId: ConnectedServiceId; groupId: string }>;
+
+export function listRuntimeTargetAuthGroupScopes(
+  target: ConnectedServiceGenerationRuntimeTarget,
+): readonly ConnectedServiceAuthGroupScope[] {
+  return listRuntimeSessionScopes([target]);
 }
 
 export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget(params: Readonly<{
@@ -498,12 +511,12 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   providerAdoptedTargets?: readonly ConnectedServiceProviderAdoptedGenerationTarget[];
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
   listCurrentGroups: (serviceId: ConnectedServiceId) => Promise<readonly ConnectedServiceProjectedAuthGroup[]>;
-  resolveCredentialRevision: (serviceId: ConnectedServiceId, profileId: string) => string | null;
   resolveCredentialBoundary: (
     serviceId: ConnectedServiceId,
     profileId: string,
   ) => ConnectedServiceProjectedCredentialBoundary;
   executionAuthority: ConnectedServiceGenerationExecutionAuthority;
+  omitGroupScopes?: readonly ConnectedServiceAuthGroupScope[];
   signal?: AbortSignal;
   isCurrent?: () => boolean;
 }>) {
@@ -529,8 +542,11 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       });
     }
   }
-  return await reconcileKnownConnectedServiceAuthGroupScopes({
-    scopes: listRuntimeSessionScopes([params.target], () => params.isCurrent?.() !== false).map((scope) => {
+  const omittedScopes = new Set(params.omitGroupScopes?.map(groupScopeKey));
+  const scopes = listRuntimeSessionScopes([params.target], () => params.isCurrent?.() !== false)
+    .filter((scope) => !omittedScopes.has(groupScopeKey(scope)));
+  return await reconcileConnectedServiceAuthGroupScopes({
+    scopes: scopes.map((scope) => {
       // Provider-owned verification is stronger evidence, but an exact target that already came
       // through the successful materialization/spawn owner is sufficient application settlement.
       // Provider acceptance remains a separate later fact and is not required to avoid re-applying
@@ -552,7 +568,6 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     }),
     consumer: params.consumer,
     listCurrentGroups: params.listCurrentGroups,
-    resolveCredentialRevision: params.resolveCredentialRevision,
     resolveCredentialBoundary: params.resolveCredentialBoundary,
     executionAuthority: params.executionAuthority,
     ...(params.signal ? { signal: params.signal } : {}),
@@ -563,11 +578,12 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
 export async function reconcileConnectedServiceAuthGroupGenerations(params: Readonly<{
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
   listCurrentGroups: (serviceId: ConnectedServiceId) => Promise<readonly ConnectedServiceProjectedAuthGroup[]>;
-  resolveCredentialRevision: (serviceId: ConnectedServiceId, profileId: string) => string | null;
   listRuntimeTargets: () => readonly ConnectedServiceGenerationRuntimeTarget[];
   isCurrentRuntimeTarget?: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
   executionAuthority: ConnectedServiceGenerationExecutionAuthority;
-  groupScopes?: readonly Readonly<{ serviceId: ConnectedServiceId; groupId: string }>[];
+  groupScopes?: readonly ConnectedServiceAuthGroupScope[];
+  onGroupFailure?: (scope: ConnectedServiceAuthGroupScope, error: unknown) => void;
+  resolveCredentialBoundary: (serviceId: ConnectedServiceId, profileId: string) => ConnectedServiceProjectedCredentialBoundary;
   signal?: AbortSignal;
 }>) {
   params.signal?.throwIfAborted();
@@ -582,11 +598,12 @@ export async function reconcileConnectedServiceAuthGroupGenerations(params: Read
     ? allScopes.filter((scope) => allowedGroupScopes.has(groupScopeKey(scope)))
     : allScopes;
   params.signal?.throwIfAborted();
-  return await reconcileKnownConnectedServiceAuthGroupScopes({
+  return await reconcileConnectedServiceAuthGroupScopes({
     scopes,
     consumer: params.consumer,
     listCurrentGroups: params.listCurrentGroups,
-    resolveCredentialRevision: params.resolveCredentialRevision,
+    resolveCredentialBoundary: params.resolveCredentialBoundary,
+    onGroupFailure: params.onGroupFailure,
     executionAuthority: params.executionAuthority,
     ...(params.signal ? { signal: params.signal } : {}),
   });
