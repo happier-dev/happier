@@ -34,6 +34,9 @@ import { formatSessionReactionWakeDisplayText } from './userMessageDisplayText';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { readSavedAutomationDraft, SavedAutomationDraft } from './references/AutomationDraftActionResultReference';
 import { BrowserActionResultReference } from './references/BrowserActionResultReference';
+import { WorkflowRunReferenceCard } from './references/WorkflowRunActionResultReference';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ApprovalCheckRunLink, readDeclinedApprovalCheckRunId } from '@/components/approvals/ApprovalAutomaticChecks';
 import { buildMessageRouteId } from "@happier-dev/session-core/messages";
@@ -864,12 +867,15 @@ function RenderBlock(props: {
           const draft = readSavedAutomationDraft(actionResult.result);
           if (draft) return <SavedAutomationDraft draft={draft} serverId={props.serverId ?? undefined} />;
         }
+        const startedRun = actionResult?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+          ? parseWorkflowRunStartActionResultReferenceV1(actionResult.result) : null;
         const request = receipt ? selectDeliveredTranscriptApprovalRequest(props.approvalRequests, receipt.artifactId) : undefined;
         return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId}
           displayText={receipt?.text}
           declinedCheckRunId={receipt?.status === 'rejected' && request ? readDeclinedApprovalCheckRunId(request.approval) : null}
           approvalReceipt={request && presentsDeliveredApprovalReceipt(request.approval) ? request : undefined}>
-          {actionResult && props.interaction.canPreviewMedia === true ? (
+          {startedRun && props.serverId ? <View style={styles.startedRun}><WorkflowRunReferenceCard reference={startedRun} serverId={props.serverId} /></View>
+            : actionResult && props.interaction.canPreviewMedia === true ? (
             <BrowserActionResultReference actionResult={actionResult} sessionId={props.sessionId}
               serverId={props.serverId} mediaPreviewEnabled />
           ) : null}
@@ -2438,6 +2444,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   toolContainer: {
     marginHorizontal: theme.space.s16,
+  },
+  startedRun: {
+    marginHorizontal: theme.space.s16,
+    marginBottom: theme.space.s16,
   },
   toolContainerEmbedded: {
     marginHorizontal: 0,

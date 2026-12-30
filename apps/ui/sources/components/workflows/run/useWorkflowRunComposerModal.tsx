@@ -11,7 +11,7 @@ import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import type { WorkflowRunComposer as WorkflowRunComposerComponent } from './WorkflowRunComposer';
-import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import { isUnchangedExperimentStarter } from '@/components/experiments/experimentStarter';
 import { WorkflowAccountLifetimeProvider, useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -99,7 +99,9 @@ export function useWorkflowRunComposerModal(params: Readonly<{
     const modalProps = React.useMemo(() => params.props === null ? null
         : { ...params.props, onRun: runForCurrentIntent, startWhenNothingToChoose: params.waitForStart !== true,
             keyboardContext, accountLifetime }, [accountLifetime, keyboardContext, params.props, params.waitForStart, runForCurrentIntent]);
-    const experiment = params.props?.definition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
+    // A test run tries out the Workflow as it is being written, so it always asks for that Workflow's inputs.
+    const definition = params.props?.testRun === true ? undefined : params.props?.definition;
+    const experiment = React.useMemo(() => isUnchangedExperimentStarter(definition), [definition]);
     useWorkflowCardModal({
         open: params.open,
         component: experiment ? WorkflowExperimentStartModal : WorkflowRunComposerModal,

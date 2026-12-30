@@ -275,6 +275,8 @@ export type WorkflowRunContentProps = Readonly<{
      * detail there; the Run's controls follow in the body.
      */
     embedded?: boolean;
+    /** The page around this Run already names it and leads back; on a wide window it also holds Pause and Stop. */
+    underTitle?: boolean;
     /** The frozen definition this Run was admitted with, when it has been read. */
     definition: WorkflowDefinitionV1 | null;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
@@ -1783,11 +1785,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const pageStateControls = phone && props.embedded !== true && hasStateControls;
     const runControls = (
         <View style={[styles.headerControls, outcomeUndecided ? styles.headerControlsHeld : null]}>
-            {pageStateControls ? null : stateControls}
+            {pageStateControls || props.underTitle === true ? null : stateControls}
             {overflowControl}
         </View>
     );
 
+    // On a wide window the page's lines start under its title, after its mark.
+    const titleEdge = phone || props.underTitle === true ? null : styles.onTitleEdge;
     const header = (
         <View style={styles.root}>
             {props.embedded === true ? (
@@ -1809,32 +1813,33 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ) : (
                 // On a phone the title hangs from the bar that named the page (lab P1), not the page's top rhythm.
                 <PageColumnProvider value={props.view === 'items' ? 'dashboard' : declaredColumn}>
-                <NavigationLargeTitleProvider largeTitle={phone}>
+                <NavigationLargeTitleProvider largeTitle={phone && props.underTitle !== true}>
                 <PageHeader
                     testID={`${testIDPrefix}-header`}
                     title={props.title ?? t('workflows.contentUnavailable')}
                     titlePending={props.titlePending === true}
-                    alwaysShowTitle
+                    alwaysShowTitle={props.underTitle !== true}
+                    actionsPlacement={props.underTitle === true ? 'page' : undefined}
                     // A phone gives the title the full width; the origin fact keeps the workflow glyph (lab P1).
-                    leading={phone ? undefined : (
+                    leading={phone || props.underTitle === true ? undefined : (
                         <PageHeaderMarkIcon name="tree-structure" />
                     )}
                     meta={headerMeta}
                     actions={runControls}
                     // The Run's controls hang from the title's line, top right, with its facts beneath at full width
                     // (lab run-A); a narrow main beside an open details pane never drops them under the title.
-                    {...(phone ? {} : { actionsLayout: 'hang' as const })}
+                    {...(phone || props.underTitle === true ? {} : { actionsLayout: 'hang' as const })}
                 />
                 </NavigationLargeTitleProvider>
                 </PageColumnProvider>
             )}
             <View
                 testID={`${testIDPrefix}-outcome-region`}
-                style={[styles.outcome, phone ? null : styles.onTitleEdge]}
+                style={[styles.outcome, titleEdge]}
                 accessibilityRole="summary"
             >
                 <WorkflowRunOutcomeEmphasis testID={`${testIDPrefix}-outcome-emphasis`}
-                    active={props.completionEmphasis === true} onTitleEdge={!phone} />
+                    active={props.completionEmphasis === true} onTitleEdge={titleEdge !== null} />
                 {/* The headline names the state; the attention card explains its concrete request. */}
                 <View style={styles.outcomeLine}>
                     <View style={styles.outcomeMark}>
@@ -2027,7 +2032,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             {attentionCount === 0 || (phoneDock && !hasKinds) ? null : (
                 <View
                     testID={`${testIDPrefix}-needs-you`}
-                    style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]}
+                    style={[styles.section, pageSectionStyle, titleEdge]}
                     // A still-paged window cannot promise a total: the loaded
                     // rows are stated as loaded so a reader never mistakes them
                     // for every intervention that remains.
@@ -2128,11 +2133,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 facts={props.testBasis === undefined ? [] : describeWorkflowSuiteBasis(props.testBasis, suiteTests)}
                 selectedInvocationId={props.selectedInvocationId} onSelect={selectInvocation} onRetry={suiteResults?.retry}
                 testIDPrefix={`${testIDPrefix}-suite`}
-                style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
+                style={[styles.section, pageSectionStyle, titleEdge]} />}
 
             {/* A Workflow without tests still says which file and which code a pull request's Run used. */}
             {props.testBasis === undefined || showsSuiteResults ? null : (
-                <View style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]}>
+                <View style={[styles.section, pageSectionStyle, titleEdge]}>
                     <ListPresentationProvider value="page" pageInsets="contained">
                         <ItemGroup header="none" surface="none" constrainToContentWidth={false}>
                             <RecordFacts testID={`${testIDPrefix}-basis`} facts={describeWorkflowSuiteBasis(props.testBasis, [])} />
@@ -2144,11 +2149,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             {runReport === null ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
                 improve={{ serverId: props.serverId ?? null, ...(props.run.where ? { target: props.run.where } : {}) }}
                 testIDPrefix={`${testIDPrefix}-report`}
-                style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
+                style={[styles.section, pageSectionStyle, titleEdge]} />}
 
             {runAnswers.length === 0 ? null : <WorkflowRunAnswersCard answers={runAnswers}
                 testIDPrefix={`${testIDPrefix}-answers`}
-                style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
+                style={[styles.section, pageSectionStyle, titleEdge]} />}
 
             {/* A run that starts a Review (a Hunt) shows that Review itself: its findings so far (lab `hunts-running`). */}
             {/* A phone page without its view switch row gives the summary the page's section gap before the Map (U8 R4 R3). */}
@@ -2158,7 +2163,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 openedFromHeader={resultIsReview}
                 showEarlierOpen={isTerminalWorkflowRunState(props.run.state)}
                 runningReviewers={runningReviewers}
-                testID={`${testIDPrefix}-review`} style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge,
+                testID={`${testIDPrefix}-review`} style={[styles.section, pageSectionStyle, titleEdge,
                     phone && !showViewSwitch ? styles.sectionBeforeView : null]} /> : null}
 
             {/* The view switch: Map · Steps · Activity (07 §2.1, §3 control table). `flow` stays the

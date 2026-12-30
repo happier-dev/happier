@@ -1,3 +1,4 @@
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useTranscriptWorkflowRunCardsAvailable, useTranscriptWorkflowRunNotice } from '@/components/sessions/transcript/source/useTranscriptWorkflowRuns';
 import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
@@ -110,15 +111,16 @@ export const WorkflowRunActionResultReference = React.memo(function WorkflowRunA
     // to anything.
     const experiment = React.useMemo(() => reference !== null && isExperimentStartRequest(readHappierActionCallInput(props.tool.name, props.tool.input)), [props.tool.name, props.tool.input, reference]);
     if (!reference || !serverId) return null;
-    return <MountedWorkflowRunReference reference={reference} serverId={serverId} messageId={props.messageId} experiment={experiment} />;
+    return <WorkflowRunReferenceCard reference={reference} serverId={serverId} messageId={props.messageId} experiment={experiment} />;
 });
 
-function MountedWorkflowRunReference(props: Readonly<{
+/** The card of one started Run: at the Agent's own start, or at the approval that let it start. */
+export function WorkflowRunReferenceCard(props: Readonly<{
     reference: TranscriptWorkflowRunReference;
     serverId: string;
     messageId?: string;
-    /** The start was one of an experiment: its card shows the path, not the steps. */
-    experiment: boolean;
+    /** The start asked for an experiment; the Run says so itself once it is read. */
+    experiment?: boolean;
 }>): React.ReactElement | null {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -134,6 +136,8 @@ function MountedWorkflowRunReference(props: Readonly<{
     const titleMatches = useToolFindState(props.messageId).ranges(TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID);
     const { asked, canOpen } = useTranscriptWorkflowRunAnswer(runId, row !== null);
     const summary = row?.summary ?? null;
+    // An experiment's card shows its path, not its steps.
+    const experiment = props.experiment === true || summary?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
     // In somebody else's Session the transcript asks once for all its unknown Runs.
     const needsInitialSummary = summary === null && !(asked && row === null);
     const needsHeldStep = summary?.invocationAttentionRequired === true && summary.heldStep === undefined;
@@ -163,7 +167,7 @@ function MountedWorkflowRunReference(props: Readonly<{
     }, [readable, runId, needsHeldStep]);
 
     const accountLifetime = useActiveServerAccountScopeLifetime();
-    const ownsControl = props.experiment && transcriptSource.kind === 'app' && !row?.callerAccess?.historyOnly;
+    const ownsControl = experiment && transcriptSource.kind === 'app' && !row?.callerAccess?.historyOnly;
     const { submitControl, pendingControl, controlError } = useWorkflowRunControlSubmit({ runId, revision: summary?.revision, accountLifetime, canEdit: ownsControl });
 
     if (!readable) return null;
@@ -189,7 +193,7 @@ function MountedWorkflowRunReference(props: Readonly<{
     const attentionHref = permission !== null
         ? buildScopedSessionRouteHref({ sessionId: permission.sessionId, serverId: props.serverId })
         : reviewInvocationId ? createWorkflowInvocationRoute(runId, reviewInvocationId, props.serverId) : null;
-    const openLabel = props.experiment ? t('experiments.openOne') : t('workflows.run.open');
+    const openLabel = experiment ? t('experiments.openOne') : t('workflows.run.open');
     // A workflow written for this task has no source in the library; only it can be saved as one.
     const sourceless = summary?.sourceArtifactId === null;
     const facts: HappierWorkUpdateCardFact[] = summary?.machineId != null ? [{
@@ -220,7 +224,7 @@ function MountedWorkflowRunReference(props: Readonly<{
                 title={(
                     // A long Workflow name wraps to a second line rather than clipping on a phone (R12 taste).
                     <Text numberOfLines={2} style={styles.title}>
-                        <Text style={styles.verb}>{`${t(props.experiment ? 'experiments.startedOne' : 'workflows.transcriptCard.startedWorkflow')} \u00b7 `}</Text>
+                        <Text style={styles.verb}>{`${t(experiment ? 'experiments.startedOne' : 'workflows.transcriptCard.startedWorkflow')} \u00b7 `}</Text>
                         {titleMatches?.length ? <FindHighlightedText text={title} ranges={titleMatches} /> : title}
                     </Text>
                 )}
@@ -231,7 +235,7 @@ function MountedWorkflowRunReference(props: Readonly<{
                     <>
                         {control === null ? null : <RoundButton testID={`transcript-workflow-run-${runId}-${control}`} size="small" display="inverted"
                             title={t(`experiments.${control}`)} loading={pendingControl !== null} onPress={() => { void submitControl(control); }} />}
-                        {sourceless && !props.experiment && summary && !row?.callerAccess?.historyOnly ? <SaveRunAsWorkflowAction runId={runId} serverId={props.serverId} /> : null}
+                        {sourceless && !experiment && summary && !row?.callerAccess?.historyOnly ? <SaveRunAsWorkflowAction runId={runId} serverId={props.serverId} /> : null}
                         {status?.bucket === 'needs_you' && attentionHref !== null
                             ? <RoundButton testID={`transcript-workflow-run-${runId}-review`} size="small" display="default"
                                 title={permission === null ? t('inbox.work.rows.review') : t('runs.openSession')}
@@ -243,7 +247,7 @@ function MountedWorkflowRunReference(props: Readonly<{
             >
                 {summary ? (
                     <View style={styles.body}>
-                        {props.experiment && accountLifetime !== null ? <ExperimentRunSummary run={summary} accountLifetime={accountLifetime} title={title} fallback={steps} onOpen={openTry} /> : steps}
+                        {experiment && accountLifetime !== null ? <ExperimentRunSummary run={summary} accountLifetime={accountLifetime} title={title} fallback={steps} onOpen={openTry} /> : steps}
                         {controlError ? <Text style={styles.fact}>{controlError.message}</Text> : null}
                     </View>
                 ) : null}

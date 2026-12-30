@@ -81,6 +81,8 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
             : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
             : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
         tally: view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
+            // A try without a number of its own neither helped nor failed to.
+            : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
             : t('experiments.tally', { count: view.tries.length, helped }),
     };
 }

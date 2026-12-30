@@ -32,6 +32,7 @@ export const experiments: ExperimentsCopy = {
   headlineMeasuring: "Mesure de l’état actuel",
   headlineUnmeasured: "L’état actuel n’a pas été mesuré",
   tallyUnmeasured: ({ count }) => count === 0 ? "Rien n’a été essayé." : "Rien n’a donc pu être comparé.",
+  tallyNotMeasured: "Aucun essai n’a pu être mesuré.",
   nothingToCompare: "L’état actuel n’a pas été mesuré, il n’y a donc rien à comparer",
   readingProblems: {
     missing: "La commande n’a rien affiché",

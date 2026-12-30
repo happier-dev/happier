@@ -51,6 +51,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     const danger = theme.colors.state.danger.textForeground;
     const reached = theme.colors.state.success.textForeground;
     const quiet = theme.colors.text.tertiary;
+    const currentNumber = view.current ? t(view.compared ? 'experiments.versionNumber' : 'experiments.tryNumber', { count: view.current.order }) : null;
     const best = readExperimentBestValue(view);
     const direction = measure.lowerIsBetter ? -1 : 1;
     const aimOpen = measure.aim !== null && best !== null && direction * (measure.aim - best) > 0
@@ -162,7 +163,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             accessibilityLabel={`${view.current.name}, ${describeExperimentStage(view.current)}`} onPress={() => onOpen(view.current!.id)}
                             style={[styles.words, { left: layout.current.x, top: layout.current.y, width: layout.current.width, height: layout.groundY - layout.current.y }]}>
                             {small && layout.current.width < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{view.current.name}</Text>}
-                            {small ? null : <Text variant="meta" style={styles.quiet}>{t(view.compared ? 'experiments.versionNumber' : 'experiments.tryNumber', { count: view.current.order })}</Text>}
+                            {small || currentNumber === view.current.name ? null : <Text variant="meta" style={styles.quiet}>{currentNumber}</Text>}
                         </HappierPressable>
                     ) : null}
                     {layout.posts.map((post, index) => {

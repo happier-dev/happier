@@ -36,6 +36,7 @@ export const experiments = {
   headlineMeasuring: "Measuring how it is now",
   headlineUnmeasured: "Today wasn’t measured",
   tallyUnmeasured: ({ count }: Count): string => count === 0 ? "Nothing was tried." : "So nothing could be compared.",
+  tallyNotMeasured: "No try could be measured.",
   nothingToCompare: "Today wasn’t measured, so there’s nothing to compare it with",
   /** Why a measurement gave no number, without a full stop. */
   readingProblems: {

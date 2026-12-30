@@ -30,6 +30,7 @@ export const experiments: ExperimentsCopy = {
   headlineMeasuring: "正在測量目前狀態",
   headlineUnmeasured: "今天的狀態沒有測到",
   tallyUnmeasured: ({ count }) => count === 0 ? "沒有做任何嘗試。" : "所以無法比較。",
+  tallyNotMeasured: "沒有一次嘗試能夠測量。",
   nothingToCompare: "今天的狀態沒有測到，無法比較",
   readingProblems: {
     missing: "指令沒有輸出任何內容",

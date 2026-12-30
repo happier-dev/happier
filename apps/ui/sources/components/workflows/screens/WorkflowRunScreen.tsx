@@ -3133,7 +3133,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             style={props.embedded ? styles.embeddedRoot : styles.root}
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
-                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} steps={runPage}
+                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} steps={runPage} stepsUnderTitle={React.cloneElement(runPage, { underTitle: true })}
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
                 spending={visibleUsageLabel ?? undefined}
                 inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus}
@@ -3142,8 +3142,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     void admitRunAgain(inputs, undefined, true);
                 } : undefined}
                 onOpenSession={(sessionId) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId }) as never)}
-                onOpenExperiments={summary.where?.workspaceRefId ? () => router.push(buildProjectRouteHref({ workspaceRefId: summary.where!.workspaceRefId!, serverId: experiment.scope.serverId,
-                    selection: { kind: 'builtin', page: 'experiments' }, activeRootPath: summary.where!.directory, defaultRootPath: summary.where!.directory }) as never) : undefined}
+                project={visibleAcceptedContext?.workspaceTarget?.project}
+                onOpenExperiments={({ workspaceRefId, directory }) => router.push(buildProjectRouteHref({ workspaceRefId, serverId: experiment.scope.serverId,
+                    selection: { kind: 'builtin', page: 'experiments' }, activeRootPath: directory, defaultRootPath: directory }) as never)}
                 onOpenCommit={(sessionId, revision) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId, suffix: '/commit', query: { sha: revision } }) as never)}
                 onBack={() => safeRouterBack({ router, fallbackHref: '/workflows' })}
                 onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}

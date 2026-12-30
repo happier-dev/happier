@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -32,7 +33,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useActiveServerAccountScope, useSessionDisplayNameSource, useWorkflowRun } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useWorkflowRun } from '@/sync/domains/state/storage';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
@@ -48,6 +49,7 @@ import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transc
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
+import { ExperimentRunSummary } from '@/components/experiments/ExperimentRunSummary';
 import { WorkflowRunReview } from '@/components/workflows/run/WorkflowRunReview';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -256,6 +258,13 @@ function WorkerUpdateMuteAction(props: Readonly<{ receiverSessionId: string; ser
 }
 
 
+/** How an experiment ended, in its own words; its result is a record for the Agent that asked. */
+function WorkerExperimentEnd(props: Readonly<{ run: React.ComponentProps<typeof ExperimentRunSummary>['run']; title: string }>) {
+    const accountLifetime = useActiveServerAccountScopeLifetime();
+    return accountLifetime === null ? null
+        : <ExperimentRunSummary run={props.run} accountLifetime={accountLifetime} title={props.title} fallback={null} />;
+}
+
 const FOLLOW_STATUS_KEY = {
     queued: 'sessionWork.workerFollow.queued',
     next_turn: 'sessionWork.workerFollow.nextTurn',
@@ -362,7 +371,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const run = useWorkflowRun(runInActiveHome ? update.workerId : null);
     const { canOpen } = useTranscriptWorkflowRunAnswer(pointer?.kind === 'workflow_run' ? pointer.runId : null, run !== null);
     const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined && canOpen;
-    const progress = run?.summary ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
+    const experiment = run?.summary?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN ? run.summary : null;
+    const progress = run?.summary && experiment === null ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
     // A run is named by its workflow when this device reads it, so the state word says the outcome once.
     const workerTitle = useWorkerTitle(update, props.serverId, props.runName);
     const title = run?.metadata?.kind === 'available' ? run.metadata.value.title : workerTitle;
@@ -379,7 +389,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         if (!canInspect || !pointer) return;
         if (pointer.kind === 'workflow_run') {
             // The step that waits when the update names it; otherwise the run.
-            const route = pointer.invocationRecordId
+            const route = pointer.invocationRecordId && experiment === null
                 ? createWorkflowInvocationRoute(pointer.runId, pointer.invocationRecordId, props.serverId)
                 : createWorkflowRunRoute(pointer.runId, props.serverId);
             transcriptSource.navigate?.(route);
@@ -408,7 +418,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         ? <WorkflowRunReview runId={update.workerId} reviewId={content.reviewId} scope={activeScope} enabled workflowTranscript testID="worker-update-review" />
         : null;
     const resultBody = props.children === undefined
-        ? (content.result || content.quietResult || review ? <>
+        ? experiment !== null && !content.issue ? <WorkerExperimentEnd run={experiment} title={title} /> : (content.result || content.quietResult || review ? <>
             {review}
             {content.quietResult ? <StructuredFindText blockId="structured-worker-quietResult" testID="worker-update-result"
                 selectable style={styles.result} text={content.quietResult} /> : null}
@@ -457,7 +467,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     ) : (
         <RoundButton testID="worker-update-inspect" size="small"
             display={needsYou && update.workerKind === 'execution_run' ? 'default' : 'inverted'}
-            title={decorate('inspect', content.inspect)} onPress={inspect} />
+            title={experiment === null ? decorate('inspect', content.inspect) : t('experiments.openOne')} onPress={inspect} />
     );
 
     return (

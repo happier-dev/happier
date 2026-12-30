@@ -9,7 +9,9 @@ import type { WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows
 
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
+import { t } from '@/text';
 
+import { describeExperimentHeadline } from './experimentCopy';
 import { readExperimentView, type ExperimentViewLabels } from './experimentViewFromRun';
 
 type Measure = Extract<WorkflowGoalConditionV1, { kind: 'measure' }>;
@@ -266,6 +268,14 @@ describe('experiment Run page evidence', () => {
             ['trials:0', 'kept', 2.2],
         ]);
         expect(tries[3]?.readings.map(({ label }) => label)).toEqual(['before']);
+    });
+
+    it('never says a try did not help when it could not be measured', async () => {
+        const run = improve();
+        await run.trial(null);
+        expect(describeExperimentHeadline(run.view())?.tally).toBe(t('experiments.tallyNotMeasured'));
+        await run.trial(samples(speed, 3.6));
+        expect(describeExperimentHeadline(run.view())?.tally).toBe(t('experiments.tally', { count: 2, helped: 0 }));
     });
 
     it('shows the evaluator values while retaining the individual baseline and try readings', async () => {

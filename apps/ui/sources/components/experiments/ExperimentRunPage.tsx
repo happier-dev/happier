@@ -2,11 +2,14 @@ import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -27,7 +30,9 @@ export function ExperimentRunPage(props: Readonly<{
     title: string;
     maxTries: number | null;
     spending?: string;
+    /** The Run's own page, which stands alone when the tries can't be read. */
     steps: React.ReactNode;
+    stepsUnderTitle: React.ReactNode;
     /** What the Run was started with. */
     inputs: Readonly<Record<string, JsonValue>>;
     /** Starts this Run's Workflow again with other inputs and opens it. */
@@ -38,13 +43,19 @@ export function ExperimentRunPage(props: Readonly<{
     onOpenSession: (sessionId: string) => void;
     onOpenCommit: (sessionId: string, revision: string) => void;
     onBack: () => void;
-    onOpenExperiments?: () => void;
+    /** Where the Run was started to work. */
+    project?: Readonly<{ machineId: string; directory: string; workspaceRefId?: string }>;
+    onOpenExperiments: (project: Readonly<{ workspaceRefId: string; directory: string }>) => void;
     onPause?: () => void;
     onResume?: () => void;
     onStop?: () => void;
 }>) {
-    const { run, accountLifetime, title, maxTries, spending, inputs, onMeasure, startStatus, onOpenSession, onOpenCommit, ...page } = props;
+    const { run, accountLifetime, title, maxTries, spending, inputs, onMeasure, startStatus, project, onOpenSession, onOpenCommit, onOpenExperiments, steps, stepsUnderTitle, ...page } = props;
     const { view, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending });
+    const workspaceRefs = useWorkspaceRefs();
+    // An experiment that an Agent started names only the folder; that folder's Project holds the list it belongs to.
+    const workspaceRefId = project && (project.workspaceRefId
+        ?? resolveWorkflowProjectWorkspaceRefId({ ...project, serverId: accountLifetime.scope.serverId, workspaceRefs }));
     const sessionId = run.origin.originSessionId;
     const field = React.useRef<ExperimentMessageFieldHandle>(null);
     const [sending, setSending] = React.useState(false);
@@ -66,7 +77,7 @@ export function ExperimentRunPage(props: Readonly<{
         const message = t('experiments.repairRequest', { title: view?.title ?? title, problem, command: asked.command, prints: writeExperimentReadingLine(asked.asked) });
         if (sessionId !== undefined) return send(message);
         fireAndForget(openOrdinaryNewSessionSeed({ scope: accountLifetime.scope, isCurrent: () => accountLifetime.isCurrent(),
-            seed: { prompt: message, ...(run.where ? { placement: { kind: 'exactTarget', serverId: accountLifetime.scope.serverId, machineId: run.where.machineId, directory: run.where.directory } } : {}) } }), { tag: 'ExperimentRunPage.repair' });
+            seed: { prompt: message, ...(project ? { placement: { kind: 'exactTarget', serverId: accountLifetime.scope.serverId, machineId: project.machineId, directory: project.directory } } : {}) } }), { tag: 'ExperimentRunPage.repair' });
     };
     const problem = view?.before.problem;
     const begin = (message: 'messageDifferently' | 'messageDontTry') => (id: string) => {
@@ -82,9 +93,10 @@ export function ExperimentRunPage(props: Readonly<{
     const fellId = view?.tries.find((item) => item.outcome === 'not_confirmed')?.id ?? null;
 
     // Until every try is read there is nothing true to draw. When that fails, the Run's own page says why.
-    if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{props.steps}</>;
+    if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{steps}</>;
     return (
-        <ExperimentPage {...page} view={view} onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
+        <ExperimentPage {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
+            onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {

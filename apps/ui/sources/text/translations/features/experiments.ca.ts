@@ -32,6 +32,7 @@ export const experiments: ExperimentsCopy = {
   headlineMeasuring: "S’està mesurant com està ara",
   headlineUnmeasured: "Avui no s’ha mesurat",
   tallyUnmeasured: ({ count }) => count === 0 ? "No s’ha provat res." : "Per això no s’ha pogut comparar res.",
+  tallyNotMeasured: "No s’ha pogut mesurar cap intent.",
   nothingToCompare: "Avui no s’ha mesurat, així que no hi ha amb què comparar",
   readingProblems: {
     missing: "L’ordre no ha imprès res",

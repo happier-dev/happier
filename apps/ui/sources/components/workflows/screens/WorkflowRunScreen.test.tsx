@@ -65,6 +65,7 @@ import { machineAgentInventoryStore } from '@/agents/machineAgents/machineAgentI
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -97,6 +98,7 @@ import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixture
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowEditorHostScreen';
 import { WorkflowEditorBody } from './WorkflowEditorBody';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { WorkflowRunContent } from '../run/WorkflowRunContent';
 import { projectWorkflowInvocationStructure } from '../run/workflowInvocationStructure';
@@ -104,6 +106,7 @@ import { WorkflowInvocationDetail } from '../run/WorkflowInvocationDetail';
 import { WorkflowReviewCard } from '../run/WorkflowReviewCard';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowRunPeekDetailsView } from '@/components/sessions/work/WorkflowRunPeekDetailsView';
 import { useSessionWorkOpeners } from '@/components/sessions/work/useSessionWorkOpeners';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -2355,6 +2358,38 @@ describe('WorkflowRunScreen', () => {
             expect(readRepositoryWorkflowEditorSeed(route.params.repositoryEditorSeedId, storeState.state.profileScope)).toMatchObject({
                 workflow, project, debugRun: { runId: run.id, sourceAttemptId: failed.id, fromOccurrencePath, stepLabel },
             });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('names an experiment and offers its Stop once while its steps are shown', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            await act(async () => screen.findAllByType(SegmentedTabBar).find((bar) => bar.props.activeTabId === 'path')!.props.onSelectTab('steps'));
+            expect(readContentProps()).not.toBeNull();
+            expect(screen.findAllHostsByTestId('experiment-stop')).toHaveLength(1);
+            expect(screen.findAllHostsByTestId('workflow-run-cancel')).toHaveLength(0);
+            expect(screen.findAllHostsByTestId('workflow-run-header').flatMap((header) => header.findAll((node) => node.props.role === 'heading'
+                || node.props.accessibilityRole === 'header'))).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('leads from an experiment back to the Experiments of its Project, though the Run names only the folder', async () => {
+        const { machineId, directory } = ACCEPTED_CONTEXT.workspaceTarget.project;
+        await act(async () => applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [{ id: 'teapot-shop', projectKey: 'shop', serverId: servedHomeId,
+            machineId, rootPath: directory, label: null, createdAtMs: 1, lastOpenedAtMs: null }] }));
+        const screen = await renderRunScreen({ definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            await screen.pressByTestIdAsync('pane-header.back');
+            const route = JSON.stringify(routerSpy.push.mock.calls.at(-1));
+            expect(route).toContain('teapot-shop');
+            expect(route).toContain('experiments');
         } finally {
             await screen.unmount();
         }

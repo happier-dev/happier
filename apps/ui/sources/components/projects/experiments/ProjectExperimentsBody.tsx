@@ -19,7 +19,8 @@ import { WorkflowRunsReadFailure } from '@/components/workflows/library/Workflow
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/workflowRunDisplayName';
-import { ExperimentStart, findExperimentStarter } from '@/components/workflows/run/ExperimentStart';
+import { findExperimentStarter } from '@/components/experiments/experimentStarter';
+import { ExperimentStart } from '@/components/workflows/run/ExperimentStart';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useWorkspaceRefs } from '@/sync/domains/state/storage';
