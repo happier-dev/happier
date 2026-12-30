@@ -14,6 +14,7 @@ import type {
     WindowsRemoteSessionLaunchMode,
 } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -283,7 +284,8 @@ export type SessionAuthoringControlFacts = Readonly<{
     contextualDefaultAgentTarget?: AgentExecutionTargetV1 | null;
     /** The host is waiting for this Machine to say which Agents can run, to preselect one: nobody needs to choose yet. */
     defaultAgentPending?: boolean;
-    profiles?: ReadonlyArray<Readonly<{ id: string; label: string; subtitle?: string }>>;
+    /** `settings`: the work settings a preset brings, for a host that says which value counts. */
+    profiles?: ReadonlyArray<Readonly<{ id: string; label: string; subtitle?: string; settings?: LeveledSettingChoicesV1 }>>;
     /** The reader's Profiles setting; `false` means profiles are turned off, not merely absent. */
     /** The Account's profile read has not answered yet: an empty list is not an answer. */
     profilesLoading?: boolean;

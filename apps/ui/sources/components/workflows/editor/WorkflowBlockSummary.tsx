@@ -266,7 +266,7 @@ function WorkflowStepSummaryCard(props: Readonly<{
           testIDPrefix={`${props.testID}-engine`} />
       )}
       footAccessory={(
-        <WorkflowStepOptionChips editable={false} step={step} effective={effective} changes={options.changes}
+        <WorkflowStepOptionChips editable={false} step={step} effective={effective} workflowSettings={defaults.settings} changes={options.changes}
           onOpenOptions={openStep}
           optionsResting={props.resting}
           {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}

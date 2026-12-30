@@ -410,6 +410,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                                 editable={editable}
                                 step={step}
                                 effective={effective}
+                                workflowSettings={props.draft?.defaults.settings}
                                 changes={optionsSummary.changes}
                                 onChangeExecutionField={props.onChangeExecutionField}
                                 onOpenOptions={openOptions}

@@ -300,6 +300,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
             id: profile.id,
             label: getProfileDisplayName(profile),
             ...(profile.description === undefined ? {} : { subtitle: profile.description }),
+            ...(profile.settings === undefined ? {} : { settings: profile.settings }),
         }));
     }, [launchProfiles, profilesDemanded]);
 

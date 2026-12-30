@@ -6,11 +6,9 @@ import { HAPPIER_PAGE_METRICS, HappierMaterialPlaneTransfer, HappierPageRowField
 import type { LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
-import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -18,6 +16,7 @@ import type { LeveledSettingState } from '@/hooks/settings/useLeveledSetting';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
+import { LeveledSettingField } from './LeveledSettingField';
 import { LeveledSettingPlacesContext } from './leveledSettingPlaces';
 import { LeveledSettingFan, LeveledSettingSheets, type LeveledSettingSheet } from './LeveledSettingSheets';
 import {
@@ -25,8 +24,6 @@ import {
     isOwnLeveledSettingSource,
     type LeveledSettingWords,
 } from './leveledSettingWords';
-
-const BACK = 'back';
 
 /**
  * One work setting on one page: its field, one quiet line with whose value counts, and the sheets behind that line.
@@ -45,7 +42,6 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
 }>) {
     const { theme } = useUnistyles();
     const places = React.useContext(LeveledSettingPlacesContext);
-    const boxRef = React.useRef<View>(null);
     const [menuOpen, setMenuOpen] = React.useState(false);
     const [whyOpen, setWhyOpen] = React.useState(false);
     const [bindingOpen, setBindingOpen] = React.useState(false);
@@ -69,10 +65,6 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     // A value from another release or an Action still shows as the chosen line, though the menu doesn't offer it.
     const extra = chosen !== undefined && optionId(chosen) === undefined ? [{ id: 'own', value: chosen }] : [];
     const options = [...props.options, ...extra];
-    const items: DropdownMenuItem[] = [
-        ...(own.state === 'unset' ? [] : [{ id: BACK, title: backTitle, ...(shared && !props.takeOutTitle ? { subtitle: t('leveledSettings.everybodyKeepsTheirs') } : {}) }]),
-        ...options.map(option => ({ id: option.id, title: words.field(option.value) })),
-    ];
     const editable = state.canEdit;
     const { binding } = state;
     const source = shared ? null : unreadable ? t('leveledSettings.source.unreadable') : describeLeveledSettingSource(counts, names);
@@ -97,8 +89,6 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     const mine = beaten.find(candidate => isOwnLeveledSettingSource(candidate.source));
     const mineValue = mine && 'value' in mine ? mine.value : undefined;
     const select = (id: string) => {
-        setMenuOpen(false);
-        if (id === BACK) { state.reset(); return; }
         const option = options.find(candidate => candidate.id === id);
         if (option) state.choose(option.value);
     };
@@ -152,21 +142,12 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     return <Item testID={editable ? undefined : testID} title={props.title} subtitle={props.subtitle} subtitleLines={0} mode="info" showChevron={false}
         contentAlign="start" accessoryLayout="adaptive" fieldAccessory bottomElement={below} bottomElementOutsidePressable
         rightElement={<FieldColumn>
-            {editable ? <DropdownMenu
-                open={menuOpen} onOpenChange={setMenuOpen} variant="selectable" search={false} matchTriggerWidth connectToTrigger rowKind="item"
-                popoverBoundaryRef={props.popoverBoundaryRef} fieldAnchorRef={boxRef} popoverAccessibilityLabel={props.title}
-                separateCategories selectedId={selectedId}
-                // The way back stands apart from the values.
-                items={items.map(item => ({ ...item, testID: `${testID}:${item.id}`, category: item.id === BACK ? BACK : 'values', checked: item.id === selectedId }))}
-                trigger={({ open, toggle }) => <HappierPressable testID={testID} accessibilityRole="button" expanded={open} disabled={state.saving} onPress={toggle}
-                    accessibilityLabel={buildActionRowAccessibilityLabel([props.title, props.subtitle, detail])} style={styles.field}>
-                    {pressable => renderDropdownItemTriggerRightElement({
-                        detail, open, detailColor: theme.colors.text.primary, chevronColor: theme.colors.text.secondary, boxRef, fieldSpan: 'row',
-                        field: resolveFieldBoxColors(theme, pressable.focused ? 'focused' : 'idle'),
-                        secondary: !shared && counts.source === 'default' && !unreadable ? t('common.default') : null, secondaryColor: theme.colors.text.tertiary,
-                        quietValue: shown === undefined, quietValueColor: theme.colors.text.secondary,
-                    })}
-                </HappierPressable>}
+            {editable ? <LeveledSettingField testID={testID} title={props.title} subtitle={props.subtitle} detail={detail} quiet={shown === undefined}
+                secondary={!shared && counts.source === 'default' && !unreadable ? t('common.default') : null}
+                options={options.map(option => ({ id: option.id, title: words.field(option.value) }))} selectedId={selectedId}
+                back={own.state === 'unset' ? undefined : { title: backTitle, onBack: state.reset,
+                    ...(shared && !props.takeOutTitle ? { subtitle: t('leveledSettings.everybodyKeepsTheirs') } : {}) }}
+                disabled={state.saving} open={menuOpen} onOpenChange={setMenuOpen} popoverBoundaryRef={props.popoverBoundaryRef}
                 onSelect={select} /> : <PlainValue text={detail} set={shown !== undefined} />}
             {lines}
         </FieldColumn>} />;
@@ -228,7 +209,6 @@ function Pile(props: Readonly<{ others: number }>) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-    field: { width: '100%' },
     plain: { minHeight: 32, justifyContent: 'center' },
     plainEnd: { alignItems: 'flex-end' },
     plainTextEnd: { textAlign: 'right' },

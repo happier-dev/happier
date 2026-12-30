@@ -65,6 +65,7 @@ import { useStableRecentPathsResolver } from '@/utils/sessions/useStableRecentPa
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAccountMemory';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import type { WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import type { WorkflowApprovalStarts } from '../presentation/workflowApprovalStarts';
 import { Modal } from '@/modal';
 
@@ -1070,5 +1071,7 @@ export type WorkflowStepPlace = Pick<React.ComponentProps<typeof WorkflowStepWor
     & Readonly<{
         /** Every way the workflow starts, so a step can say which approval profile it really gets. */
         approvals?: WorkflowApprovalStarts;
+        /** What the places behind the workflow say for its work, so a step can say which value counts. */
+        workSettings?: WorkSettingsReading | null;
     }>;
 export const WorkflowStepPlaceContext = React.createContext<WorkflowStepPlace | null>(null);

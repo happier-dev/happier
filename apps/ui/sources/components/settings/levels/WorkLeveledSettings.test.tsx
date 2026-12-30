@@ -1,64 +1,107 @@
 import * as React from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 
-import { describeWorkQuietHelper, WorkQuietHelperOption } from './WorkLeveledSettings';
+// Native/web portals are a platform boundary; the real menu and row logic stay.
+vi.mock('@/components/ui/popover', async (importOriginal) => {
+    const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+    return createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 360, placement: 'bottom' });
+});
+
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { decideWorkQuietHelper, describeWorkQuietHelper, WorkQuietHelperField, WorkQuietHelperOption } from './WorkLeveledSettings';
 
 const id = 'coordinationHelperQuietReport';
+const says = (afterMinutes: number | null): LeveledSettingChoicesV1 => ({ [id]: { afterMinutes } });
+/** This person says 10 minutes everywhere. */
+const reading = { context: { memberDefaults: { settings: says(10) } }, names: {} };
 
-afterEach(() => { standardCleanup(); });
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { standardCleanup(); vi.useRealTimers(); });
 
-type ChipNode = Readonly<{ props: Readonly<{
-    changed: boolean; selectedOptionId: string | null; onSelect: (id: string) => void; unselectedLabel: string;
-    options: readonly Readonly<{ id: string; label: string; chipLabel: string }>[]; reset: Readonly<{ label: string; onReset: () => void }>;
-}> }>;
+/** The menu opens and answers a frame after the press, so a press here ends once that frame has passed. */
+async function press(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
+    await screen.pressByTestIdAsync(testID);
+    await flushHookEffects({ cycles: 1, advanceTimersMs: 250 });
+}
 
-async function renderStep(initial: LeveledSettingChoicesV1 | undefined, inherited?: LeveledSettingChoicesV1) {
-    const saved: { current: LeveledSettingChoicesV1 | undefined } = { current: initial };
+async function renderStep(initial: LeveledSettingChoicesV1 | undefined, workflow?: LeveledSettingChoicesV1) {
+    const saved: { current: LeveledSettingChoicesV1 | undefined; writes: number } = { current: initial, writes: 0 };
     function Harness() {
         const [settings, setSettings] = React.useState(initial);
         saved.current = settings;
-        return <WorkQuietHelperOption presentation="chips" settings={settings} inherited={inherited} onChange={setSettings}
+        return <WorkQuietHelperOption settings={settings} onChange={(next) => { saved.writes += 1; setSettings(next); }}
+            decision={decideWorkQuietHelper({ reading, nearer: [{ source: 'step', settings }, { source: 'workflow', settings: workflow }] })}
             resetLabel="Use workflow's" testID="quiet" />;
     }
     const screen = await renderScreen(<Harness />);
-    const chip = () => screen.tree.root.findAll(node => node.props?.controlId === id)[0] as unknown as ChipNode;
+    /** Opens the chip's menu and reads its lines: their ids, in order, and the checked one. */
+    const open = async () => {
+        if (!screen.tree.root.findAllByType(DropdownMenu)[0]!.props.open) await press(screen, 'quiet');
+        const menu = screen.tree.root.findAllByType(DropdownMenu)[0]!.props.items as readonly DropdownMenuItem[];
+        return { ids: menu.map(item => item.id), first: menu[0]!.title, checked: menu.filter(item => item.checked).map(item => item.id) };
+    };
+    const choose = async (option: string) => { await open(); await press(screen, `quiet:${option}`); };
     const shown = () => screen.findByTestId('quiet')?.props.accessibilityLabel as string;
-    return { screen, saved, chip, shown };
+    return { saved, open, choose, shown };
 }
 
+it('says the number that counts for the step, and its menu begins with the workflow’s', async () => {
+    const { choose, open, saved, shown } = await renderStep(undefined);
+    expect(shown()).toContain('Tell the lead after 10 min');
+    expect(await open()).toEqual({ ids: ['inherited', '5', '10', '15', '20', '30', 'never'], first: "Use workflow's", checked: ['inherited'] });
+    // Choosing what already holds changes nothing.
+    await choose('inherited');
+    expect(saved.writes).toBe(0);
+});
+
 it('shows the workflow’s choice until the step makes its own, and goes back to it', async () => {
-    const { act } = await import('react-test-renderer');
-    const { chip, saved, shown } = await renderStep(undefined, { [id]: { afterMinutes: 30 } });
-    expect(chip().props).toMatchObject({ changed: false, selectedOptionId: '30' });
+    const { choose, open, saved, shown } = await renderStep(undefined, says(30));
     expect(shown()).toContain('Tell the lead after 30 min');
 
-    await act(async () => { chip().props.onSelect('never'); });
-    expect(saved.current).toEqual({ [id]: { afterMinutes: null } });
-    expect(chip().props).toMatchObject({ changed: true, selectedOptionId: 'never' });
+    await choose('never');
+    expect(saved.current).toEqual(says(null));
+    expect(shown()).toContain('Never');
+    expect((await open()).checked).toEqual(['never']);
 
-    await act(async () => { chip().props.reset.onReset(); });
+    await choose('inherited');
     // Nothing of its own is left, so the step is as it was before.
     expect(saved.current).toBeUndefined();
-    expect(chip().props).toMatchObject({ changed: false, selectedOptionId: '30' });
+    expect(shown()).toContain('Tell the lead after 30 min');
 });
 
 it('keeps a neighbour’s choice and a number that isn’t in the list', async () => {
-    const { act } = await import('react-test-renderer');
     const newer = { somethingFromANewerHappier: { on: true } };
-    const { chip, saved } = await renderStep({ ...newer, [id]: { afterMinutes: 7 } });
-    expect(chip().props).toMatchObject({ changed: true, selectedOptionId: '7' });
-    expect(chip().props.options.map(option => option.id)).toContain('7');
-
-    await act(async () => { chip().props.reset.onReset(); });
+    const { choose, open, saved } = await renderStep({ ...newer, ...says(7) });
+    expect((await open()).checked).toEqual(['7']);
+    await choose('inherited');
     expect(saved.current).toEqual(newer);
 });
 
 it('says it can’t read a choice from a newer Happier and still offers the way back', async () => {
-    const { chip, shown } = await renderStep({ [id]: { afterMinutes: 'soon' } }, { [id]: { afterMinutes: 30 } });
-    expect(chip().props).toMatchObject({ changed: true, selectedOptionId: null });
+    const { choose, saved, shown } = await renderStep({ [id]: { afterMinutes: 'soon' } }, says(30));
     expect(shown()).toContain('Can’t be read here');
+    await choose('inherited');
+    expect(saved.current).toBeUndefined();
     expect(describeWorkQuietHelper({ [id]: { afterMinutes: 'soon' } })).toBeNull();
+});
+
+it('claims no number while a place that could decide it isn’t known', async () => {
+    expect(decideWorkQuietHelper({ reading: null, nearer: [] })).toEqual({ state: 'unknown' });
+    expect(decideWorkQuietHelper({ reading: null, nearer: [{ source: 'workflow', settings: says(5) }] })).toMatchObject({ state: 'known', value: { afterMinutes: 5 } });
+});
+
+it('names what returns on the workflow’s own line once it chose something', async () => {
+    const onChange = vi.fn();
+    const decide = (settings?: LeveledSettingChoicesV1) => decideWorkQuietHelper({ reading, nearer: [
+        { source: 'workflow', settings }, { source: 'preset', settings: says(30) }] });
+    const screen = await renderScreen(<WorkQuietHelperField settings={says(15)} decision={decide(says(15))} next={decide()}
+        names={{ presetName: 'Review' }} onChange={onChange} testID="line" />);
+    expect(screen.getTextContent()).toContain('After 15 minutes');
+    await press(screen, 'line');
+    expect(screen.getTextContent()).toContain('Use Review’s 30 minutes');
+    await press(screen, 'line:back');
+    expect(onChange).toHaveBeenCalledWith(undefined);
 });

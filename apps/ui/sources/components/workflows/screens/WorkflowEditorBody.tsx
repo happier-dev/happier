@@ -124,6 +124,7 @@ import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDra
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProjectTargetControl';
+import { useWorkflowWorkSettings } from '../editor/useWorkflowQuietHelper';
 import { useWorkflowPlace, WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
 import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { workflowBlockHasStepTab, workflowStepIoEditorTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
@@ -1530,13 +1531,15 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     }, [errorCount]);
 
     // The workflow's place, read by a step's Workspace in its options and from its card's chip.
+    const workSettings = useWorkflowWorkSettings(props.projectTarget, navigationScope);
     const stepPlace = React.useMemo<WorkflowStepPlace>(() => ({
         target: props.projectTarget,
         machineName: props.machineName,
         ...(props.projectMachines === undefined ? {} : { machines: props.projectMachines }),
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
         ...(props.approvals === undefined ? {} : { approvals: props.approvals }),
-    }), [props.projectTarget, props.machineName, props.projectMachines, props.accountLifetime, props.approvals]);
+        workSettings,
+    }), [props.projectTarget, props.machineName, props.projectMachines, props.accountLifetime, props.approvals, workSettings]);
 
     // One inspector content for both subjects; only the subject and its
     // presentation differ (04 §5.2). Issues keep a group open only once the
@@ -2248,7 +2251,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     // How and where it runs: the Steps view's card, and the Sentence view's Workflow options card.
     const howAndWhereCardProps = {
-        draftStore, onChange, documentEditable, showsWorkflowAgent: showsWorkflowAgent || repairsUseWorkflowAgent, hasSteps, usesApprovalProfile, approvals: props.approvals,
+        draftStore, onChange, documentEditable, showsWorkflowAgent: showsWorkflowAgent || repairsUseWorkflowAgent, hasSteps, usesApprovalProfile, approvals: props.approvals, workSettings,
         accountLifetime: props.accountLifetime, whereRef, projectTarget: props.projectTarget, machineName: props.machineName,
         projectMachines: props.projectMachines, onChangeProjectTarget: props.onChangeProjectTarget,
         ...(props.saveStatus?.kind === 'triggerPlacementRequired' ? { whereSaveReason: props.saveStatus.reason } : {}),

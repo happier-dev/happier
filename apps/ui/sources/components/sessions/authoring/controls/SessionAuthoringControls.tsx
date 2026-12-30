@@ -491,8 +491,9 @@ export type SessionAuthoringLeadingEngineOption = Readonly<{
 }>;
 
 export type SessionAuthoringControlsProps = Readonly<{
-    /** The host's own options that belong to this set, after its fields and in the same flow. */
+    /** The host's own options that belong to this set, in the same flow: after its fields, or right after the named one. */
     trailing?: React.ReactNode;
+    trailingAfter?: SessionAuthoringFieldId;
     metadata?: Metadata | null;
     presentation?: SessionAuthoringControlsPresentation;
     /** A titled host section can omit the engine row's repeated title with null. */
@@ -680,17 +681,21 @@ export function useSessionAuthoringFieldSummary(params: Readonly<{
     metadata?: Metadata | null;
     /** The fields are ones the person set: one with no single value to say (tools, sign-ins) reads by its title. */
     namesOthers?: boolean;
+    /** The host's own words for a field, in its place: what an unset one comes to, or null to leave it out. */
+    words?: Partial<Record<SessionAuthoringFieldId, string | null>>;
 }>): readonly string[] {
     const facts = params.facts ?? EMPTY_FACTS;
     const { agentId, controls } = useResolvedSessionAuthoringControls(params.values, facts, params.metadata);
     return React.useMemo(() => params.fields.flatMap((field) => {
+        const words = params.words?.[field];
+        if (words !== undefined) return words === null ? [] : [words];
         const control = resolveSessionAuthoringFieldControl({ field, values: params.values, controls, facts, agentId });
         if (control.kind !== 'options') {
             const title = params.namesOthers === true ? resolveSessionAuthoringFieldTitle(field) : null;
             return title === null ? [] : [title];
         }
         return [resolveSessionAuthoringOptionLabel(control.options, control.selectedOptionId, control.unselectedLabel)];
-    }), [agentId, controls, facts, params.fields, params.namesOthers, params.values]);
+    }), [agentId, controls, facts, params.fields, params.namesOthers, params.values, params.words]);
 }
 
 const EMPTY_FACTS: SessionAuthoringControlFacts = {};
@@ -825,6 +830,10 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
     });
     let agentLineShown = false;
     const { renderFieldRow } = props;
+    const placeTrailing = (fields: readonly React.ReactNode[]): React.ReactNode => {
+        const at = props.trailingAfter === undefined ? -1 : props.fields.indexOf(props.trailingAfter);
+        return at < 0 ? <>{fields}{props.trailing}</> : <>{fields.slice(0, at + 1)}{props.trailing}{fields.slice(at + 1)}</>;
+    };
     // `selects` on a host's label track: the row names the field with its canonical title.
     const inRow = (field: SessionAuthoringFieldId, control: React.ReactNode): React.ReactNode => presentation !== 'selects' || renderFieldRow === undefined
         ? control
@@ -843,7 +852,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     <SessionInstrumentStrip contentInsetX={0} connectionStatus={presentAgentSessionStartBlockLine(startBlockLine, theme.colors.state.warning)} />
                 </View>
             ) : null}
-            {props.fields.map((field) => {
+            {placeTrailing(props.fields.map((field) => {
                 if (field === 'approvalProfileId') return inRow(field, withReset(field, <SessionAuthoringApprovalProfileField key={field}
                     value={props.values.approvalProfileId} serverId={facts.agentPickerContext?.serverId}
                     mode={props.approvalProfileMode}
@@ -958,8 +967,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         titleMeta={props.fieldMeta?.[field]}
                     />
                 );
-            })}
-            {props.trailing}
+            }))}
         </View>
     );
 }

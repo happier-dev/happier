@@ -1966,6 +1966,37 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-inspector-options')).toBeNull();
     });
 
+    it('puts the quiet helper with what the step inherits, up beside its own chips once it chose, and on the workflow’s own line', async () => {
+        const harness = await loadHarness();
+        const quiet = (afterMinutes: number) => ({ coordinationHelperQuietReport: { afterMinutes } });
+        const workflow = harness.setWorkflowDefaultField(buildDraft(harness), 'settings', quiet(30));
+        const open = async (draft: typeof workflow, inheritedOpen: boolean) => {
+            const screen = await renderBody(harness, { draft, selectedBlockId: 'analyze', inspectorGroupDisclosure: new Map<string, boolean>([
+                ...OPEN_SETTINGS_GROUPS, ['block:analyze:more', true], ['block:analyze:inherited', inheritedOpen]]) });
+            // Its line stands with what each step does, not in More settings.
+            if (screen.findByTestId('workflow-editor-how-where-each-step') === null) await screen.pressByTestIdAsync('workflow-editor-how-where-toggle');
+            expect(screen.findByTestId('workflow-editor-how-where-each-step')?.findAll((node) =>
+                node.props?.testID === 'workflow-editor-how-where-quiet-helper').length).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+            await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+            return screen;
+        };
+        // Closed, the group names it; open, its chip stands there and nowhere else.
+        const closed = await open(workflow, false);
+        expect(closed.findByTestId('workflow-editor-step-io-step-inherited-summary')?.props.children).toContain('leveledSettings.work.tellLead:{"count":30}');
+        await closed.unmount();
+        const inherits = await open(workflow, true);
+        expect(inherits.findByTestId('workflow-editor-step-io-step-inherited-control-quiet-helper')).not.toBeNull();
+        expect(inherits.findByTestId('workflow-editor-step-io-step-more-control-quiet-helper')).toBeNull();
+        expect(inherits.findByTestId('workflow-editor-step-io-step-control-quiet-helper')).toBeNull();
+        await inherits.unmount();
+
+        const own = await open({ ...workflow, blocks: workflow.blocks.map((block) => block.kind === 'step' ? { ...block, execution: { settings: quiet(15) } } : block) }, true);
+        expect(own.findByTestId('workflow-editor-step-io-step-control-quiet-helper')).not.toBeNull();
+        expect(own.findByTestId('workflow-editor-step-io-step-inherited-control-quiet-helper')).toBeNull();
+        await own.unmount();
+    });
+
     it('opens Step options as the Step I/O overlay, focus returning to the control that opened it', async () => {
         const harness = await loadHarness();
         const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');

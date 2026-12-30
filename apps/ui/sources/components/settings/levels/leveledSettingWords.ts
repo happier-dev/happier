@@ -5,7 +5,7 @@ import { t } from '@/text';
 type Source = LeveledSettingDecisionV1<unknown>['source'];
 
 /** Names of the admitted read that decided the value. A missing one falls back to the kind of place. */
-export type LeveledSettingNames = Readonly<{ projectName?: string; teamName?: string; organization?: string }>;
+export type LeveledSettingNames = Readonly<{ projectName?: string; teamName?: string; organization?: string; presetName?: string }>;
 
 /** A setting's own words. `figure` is the number a sheet sets large; without one the words stand alone. */
 export type LeveledSettingWords<Value> = Readonly<{
@@ -20,6 +20,7 @@ export type LeveledSettingWords<Value> = Readonly<{
 export const isOwnLeveledSettingSource = (source: Source): boolean => source === 'member' || source === 'personal-project';
 
 function ownerName(source: Source, names: LeveledSettingNames): string {
+    if (source === 'preset' && names.presetName) return names.presetName;
     if (source === 'team') return names.teamName ?? t('leveledSettings.place.team');
     if (source === 'group') return t('leveledSettings.place.group');
     if (source === 'home') return t('leveledSettings.place.home');

@@ -1,4 +1,4 @@
-import { WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
+import { hasOwnQuietHelper, WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
 import { Platform, ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
@@ -88,6 +88,7 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from './workflowInspectorGroup';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
+import { useStepQuietHelper } from './useWorkflowQuietHelper';
 import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { hasWorkflowStepFailureOptions, WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
@@ -1026,6 +1027,7 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
     const changedSessionFields = new Set(listWorkflowStepSessionChanges(step));
     const fields = props.fields ?? WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE;
     const inheritedApproval = useInheritedWorkflowStepApproval(draft, step);
+    const quietHelper = useStepQuietHelper({ step, workflowSettings: draft.defaults.settings, effective: effectiveExecution, facts: props.authoringFacts });
     return (
         // Every group's rows stand on the menu's text edge with no row padding of their own (BareSectionContent), so a
         // row is its label-track line alone: one pitch in all three groups, and the gap under a group's title is the
@@ -1044,8 +1046,9 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
                         onResetField: (field) => onChange(setWorkflowStepExecutionField(draft, step.id, field, undefined)) }}
                     onChangeField={(field, value) => onChange(setWorkflowStepExecutionField(draft, step.id, field, value))}
                     {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
+                    trailingAfter={hasOwnQuietHelper(step.execution?.settings) ? undefined : 'approvalProfileId'}
                     trailing={props.withWorkSettings ?? props.fields === undefined ? <WorkQuietHelperOption
-                        presentation="chips" settings={step.execution?.settings} inherited={draft.defaults.settings}
+                        settings={step.execution?.settings} decision={quietHelper}
                         resetLabel={t('workflows.page.useWorkflowsValue')} changedAccessibilityHint={t('workflows.page.changedForStep')}
                         onChange={(settings) => onChange(setWorkflowStepExecutionField(draft, step.id, 'settings', settings))}
                         testID={`${testIDPrefix}-control-quiet-helper`}
