@@ -25625,6 +25625,11 @@ const ca: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Programació nova',
+        savedSchedules: "Programacions desades",
+        turnOnToChange: "Aquesta programació està desactivada. Activa-la per canviar-la.",
+        changedElsewhere: "Aquesta programació s’ha canviat en un altre lloc. Tanca-la i torna-la a obrir per veure com és ara.",
+        cannotChange: "Aquesta programació ja no es pot canviar. Torna-la a crear i desactiva aquesta.",
+        viewGone: "La vista de dades d’aquesta programació ja no existeix. Crea una programació per a una altra vista i desactiva aquesta.",
         viewPrompt: ({ title }: { title: string }) => `Llegeix la vista de dades «${title}» i digue’m què ha canviat des de l’última vegada.`,
         fundedProvisioning: 'Fes servir un ordinador al núvol de la Home',
         fundedProvisioningProvider: 'La Home tria el proveïdor.',

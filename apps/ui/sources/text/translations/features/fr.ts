@@ -25685,6 +25685,11 @@ const fr: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nouvelle planification',
+        savedSchedules: "Planifications enregistrées",
+        turnOnToChange: "Cette planification est désactivée. Active-la pour la modifier.",
+        changedElsewhere: "Cette planification a été modifiée ailleurs. Ferme-la et rouvre-la pour voir où elle en est.",
+        cannotChange: "Cette planification ne peut plus être modifiée. Recrée-la, puis désactive celle-ci.",
+        viewGone: "La vue de données de cette planification n’existe plus. Crée une planification pour une autre vue, puis désactive celle-ci.",
         viewPrompt: ({ title }: { title: string }) => `Lis la vue de données « ${title} » et dis-moi ce qui a changé depuis la dernière fois.`,
         fundedProvisioning: 'Utiliser un ordinateur cloud du Home',
         fundedProvisioningProvider: 'Le Home choisit le fournisseur.',

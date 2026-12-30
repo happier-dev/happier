@@ -25636,6 +25636,11 @@ const pl: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nowy harmonogram',
+        savedSchedules: "Zapisane harmonogramy",
+        turnOnToChange: "Ten harmonogram jest wyłączony. Włącz go, aby go zmienić.",
+        changedElsewhere: "Ten harmonogram zmieniono w innym miejscu. Zamknij go i otwórz ponownie, aby zobaczyć, jak wygląda teraz.",
+        cannotChange: "Tego harmonogramu nie można już zmienić. Utwórz go ponownie, a ten wyłącz.",
+        viewGone: "Widok danych tego harmonogramu już nie istnieje. Utwórz harmonogram dla innego widoku, a ten wyłącz.",
         viewPrompt: ({ title }: { title: string }) => `Odczytaj widok danych „${title}” i powiedz, co się zmieniło od ostatniego razu.`,
         fundedProvisioning: 'Użyj komputera w chmurze z Home',
         fundedProvisioningProvider: 'Dostawcę wybiera Home.',

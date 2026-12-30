@@ -25505,6 +25505,11 @@ const zhHant: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新增排程',
+        savedSchedules: "已儲存的排程",
+        turnOnToChange: "此排程已關閉。開啟後才能變更。",
+        changedElsewhere: "此排程已在別處變更。請關閉後重新開啟，查看目前內容。",
+        cannotChange: "此排程無法再變更。請重新建立，並關閉此項。",
+        viewGone: "此排程的資料檢視已不存在。請為其他資料檢視建立排程，並關閉此項。",
         viewPrompt: ({ title }: { title: string }) => `讀取資料檢視「${title}」，告訴我自上次以來有什麼變化。`,
         fundedProvisioning: '使用 Home 提供的雲端電腦',
         fundedProvisioningProvider: '由 Home 選擇供應商。',

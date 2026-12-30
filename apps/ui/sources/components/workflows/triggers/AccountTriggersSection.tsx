@@ -72,6 +72,7 @@ import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { HostedDataViewScheduleEditor } from './HostedDataViewScheduleEditor';
+import { readSavedDataViewSchedules, SavedDataViewSchedules, type SavedDataViewSchedule } from './SavedDataViewSchedules';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, readHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
 import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readTriggerThen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
@@ -678,7 +679,8 @@ type NewAccountTriggerPopoverProps = Readonly<{
     scheduleOnly?: true;
     /** The saved Data View New schedule was opened for: chosen for a cloud read, named in the prompt anywhere else. */
     initialDataView?: HostedDataViewSelection;
-    savedSchedules?: React.ReactNode;
+    /** The Account's sets that Data View's own saved schedules are among: listed above the new one. */
+    savedSchedules?: Readonly<{ sets: readonly WorkflowTriggerSetV1[]; onOpen: (schedule: SavedDataViewSchedule) => void }>;
     /** A Machine schedule opened inside a Workflow is added to that Workflow's unsaved draft. */
     onAddWorkflowSchedule?: (when: Extract<TriggerWhenValue, { kind: 'schedule' }>, project: WorkflowRunsOnTargetV1 | null) => void;
 }>;
@@ -801,9 +803,16 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         return () => { active = false; };
     }, [beforeTriggersLifetime]);
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+    const { savedSchedules, initialDataView } = props;
+    const saved = savedSchedules && initialDataView && !committed
+        ? readSavedDataViewSchedules(savedSchedules.sets, initialDataView.artifactId) : [];
     return (
         <TriggerPopover
             testID="workflows-column-new-trigger-popover"
+            savedSection={savedSchedules && saved.length > 0 ? {
+                title: t('workflows.triggers.hosted.savedSchedules'),
+                content: <SavedDataViewSchedules schedules={saved} onOpen={savedSchedules.onOpen} />,
+            } : undefined}
             newTitle={t(props.scheduleOnly ? 'workflows.triggers.hosted.newSchedule' : 'workflows.triggers.editor.title')}
             submitNotice={readEnvironmentScheduleAuthoring(props.scheduleEnvironment).notice}
             submitLabel={t(cloud && delivery.outcome === 'alert' ? 'workflows.bi.scheduledCreateAlert'
@@ -842,7 +851,6 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             } : undefined}
             setRows={(when) => committed ? <Item testID="workflows-column-new-trigger-committed-view" mode="info"
                 title={t('workflows.triggers.hosted.view')} detail={view?.title} showChevron={false} /> : <>
-                {props.savedSchedules}
                 {deploymentSchedule ? <EnvironmentTriggerController testID="workflows-column-new-trigger-runs-on"
                     environment={deploymentSchedule} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"

@@ -621,6 +621,11 @@ export const en = {
     },
     hosted: {
         newSchedule: 'New schedule',
+        savedSchedules: "Saved schedules",
+        turnOnToChange: "This schedule is off. Turn it on to change it.",
+        changedElsewhere: "This schedule was changed somewhere else. Close it and open it again to see how it is now.",
+        cannotChange: "This schedule can’t be changed any more. Create it again, and turn this one off.",
+        viewGone: "This schedule’s Data View is gone. Create a schedule for another one, and turn this one off.",
         viewPrompt: ({ title }: { title: string }) => `Read the Data View “${title}” and tell me what changed since the last time.`,
         fundedProvisioning: 'Use a cloud computer from the Home',
         fundedProvisioningProvider: 'The Home chooses the provider.',

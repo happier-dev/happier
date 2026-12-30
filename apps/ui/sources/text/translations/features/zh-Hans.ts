@@ -25484,6 +25484,11 @@ const zhHans: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新建计划',
+        savedSchedules: "已保存的计划",
+        turnOnToChange: "此计划已关闭。开启后才能更改。",
+        changedElsewhere: "此计划已在别处更改。请关闭后重新打开，查看当前内容。",
+        cannotChange: "此计划无法再更改。请重新创建，并关闭此项。",
+        viewGone: "此计划的数据视图已不存在。请为其他数据视图创建计划，并关闭此项。",
         viewPrompt: ({ title }: { title: string }) => `读取数据视图“${title}”，告诉我自上次以来有什么变化。`,
         fundedProvisioning: '使用 Home 提供的云电脑',
         fundedProvisioningProvider: '由 Home 选择提供商。',

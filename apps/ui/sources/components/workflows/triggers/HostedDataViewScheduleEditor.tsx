@@ -10,12 +10,18 @@ import {
     newHostedDataViewAutomationDraft, readHostedDataViewScheduleEdit, renewHostedDataViewAutomation,
 } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { removeWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
+import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
+import { isWorkflowLibraryTriggerSetOff } from '../library/workflowLibraryCollection';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { publishWorkflowTriggerPostWriteFailure } from '../presentation/workflowPostWriteNotice';
 
-import { accountTriggerRemoval } from './accountTriggerRows';
-import { HostedDataViewScheduleFields, readHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
+import { accountTriggerRemoval, readRecurringDataViewDelivery } from './accountTriggerRows';
+import {
+    HostedDataViewScheduleFields, HostedScheduleResultRow, readHostedScheduleDelivery, type HostedScheduleDeliveryDraft,
+} from './HostedDataViewScheduleFields';
+import { formatTriggerSetSummary } from './formatTriggerSummary';
 import { readScheduleWhen } from './sessionTriggerForm';
 import { TriggerPopover } from './TriggerPopover';
 
@@ -33,14 +39,24 @@ type EditorProps = Readonly<{
     onWritten: () => void;
 }>;
 
+/** The When a saved schedule was written with; its listed and its reviewed copy read the same way. */
+function readSavedWhen(trigger: Pick<SavedSchedule['trigger'], 'schedule' | 'overlapPolicy'>) {
+    return { ...readScheduleWhen(trigger.schedule), overlapPolicy: trigger.overlapPolicy };
+}
+
 export function HostedDataViewScheduleEditor(props: EditorProps) {
     const [lifetime] = React.useState(() => props.accountLifetime === undefined
         ? captureActiveServerAccountScopeLifetime() : props.accountLifetime);
-    const { anchorRef, onRequestClose, onHistory, pushedPage, triggerId, artifactId } = props;
-    const { automationId } = props.set;
+    const { anchorRef, onRequestClose, onHistory, onWritten, pushedPage, onToggleEnabled, triggerId, artifactId, set } = props;
+    const { automationId } = set;
     const [read, setRead] = React.useState<
         { kind: 'loading' } | { kind: 'unavailable'; error: unknown } | { kind: 'ready'; value: SavedSchedule }
     >({ kind: 'loading' });
+    const [edited, setEdited] = React.useState<HostedScheduleDeliveryDraft | null>(null);
+    const attempt = React.useRef<Readonly<{
+        draft: ReturnType<typeof newHostedDataViewAutomationDraft>;
+        trigger: Extract<AutomationTriggerDefinitionInput, { kind: 'schedule' }>;
+    }> | null>(null);
     React.useEffect(() => {
         if (!lifetime?.isCurrent()) return;
         const controller = new AbortController();
@@ -54,49 +70,44 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
         });
         return () => { retirement.dispose(); controller.abort(); };
     }, [lifetime, automationId, triggerId, artifactId]);
-    if (lifetime && read.kind === 'ready') {
-        return <SavedHostedScheduleFields {...props} lifetime={lifetime} saved={read.value} />;
-    }
-    const loading = read.kind === 'loading' && lifetime !== null;
-    return <TriggerPopover testID="workflows-column-trigger-popover"
-        anchorRef={anchorRef} onRequestClose={onRequestClose} onHistory={onHistory}
-        pushedPage={pushedPage} accountLifetime={lifetime} workflowOptions={[]}
-        sessionId={null} initial={null} whenKinds={['schedule']} showThen={false}
-        submitRefusal={read.kind === 'unavailable' ? formatWorkflowProblemMessage(read.error)
-            : t(loading ? 'common.loading' : 'workflows.triggers.legacy.notAvailable')}
-        newTitle={props.set.name ?? t('workflows.triggers.summary.schedule')}
-        onSubmit={async () => false} />;
-}
-
-function SavedHostedScheduleFields({ lifetime, saved, ...props }: EditorProps & Readonly<{
-    lifetime: ServerAccountScopeLifetime;
-    saved: SavedSchedule;
-}>) {
-    const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(() => ({
+    const saved = read.kind === 'ready' ? read.value : null;
+    // The list already knows this schedule's cadence: it opens the form at once, and only what is sent is read.
+    const listed = readRecurringDataViewDelivery(set);
+    const savedTrigger = saved?.trigger ?? listed;
+    if (!savedTrigger) return null;
+    const when = readSavedWhen(savedTrigger);
+    const delivery: HostedScheduleDeliveryDraft | null = edited ?? (saved && {
         outcome: saved.delivery.kind, destination: saved.delivery.destination, credential: saved.delivery.credential,
         condition: saved.delivery.kind === 'alert' ? saved.delivery.condition : null,
-    }));
-    const attempt = React.useRef<Readonly<{
-        draft: ReturnType<typeof newHostedDataViewAutomationDraft>;
-        trigger: Extract<AutomationTriggerDefinitionInput, { kind: 'schedule' }>;
-    }> | null>(null);
-    const { anchorRef, onRequestClose, onHistory, pushedPage, onToggleEnabled, onWritten, artifactId, triggerId, set } = props;
-    const { automationId } = set;
-    const savedTrigger = saved.trigger;
-    const selected = readHostedScheduleDelivery(delivery);
+    });
+    const selected = delivery ? readHostedScheduleDelivery(delivery) : undefined;
+    const enabled = saved?.enabled ?? !isWorkflowLibraryTriggerSetOff(set);
+    const refusal = read.kind === 'unavailable' || lifetime === null
+        ? formatWorkflowProblemMessage(read.kind === 'unavailable' ? read.error : null, 'schedule') : undefined;
+    const known = saved?.delivery ?? readListedHostedDataViewDelivery(set.observationOnly?.brokerDeliveryReview);
     return <TriggerPopover testID="workflows-column-trigger-popover"
+        // One form from the first frame. Only a cadence saved since that list was read starts it again.
+        key={saved && listed && !sameStrictJsonValue(when, readSavedWhen(listed), { omitUndefinedObjectMembers: true }) ? 'reviewed' : 'listed'}
         anchorRef={anchorRef} onRequestClose={onRequestClose} onHistory={onHistory} pushedPage={pushedPage}
         onToggleEnabled={onToggleEnabled}
-        accountLifetime={lifetime} serverId={lifetime.scope.serverId} workflowOptions={[]} sessionId={null}
-        initial={{ enabled: saved.enabled, when: { ...readScheduleWhen(savedTrigger.schedule), overlapPolicy: savedTrigger.overlapPolicy } }}
-        savedNextRunAt={savedTrigger.nextRunAt} whenKinds={['schedule']} recurringOnly showThen={false}
+        accountLifetime={lifetime} serverId={lifetime?.scope.serverId} workflowOptions={[]} sessionId={null}
+        initial={{ enabled, when }}
+        savedNextRunAt={refusal === undefined ? savedTrigger.nextRunAt : null} whenKinds={['schedule']} recurringOnly showThen={false}
         recurringScheduleTimezone={savedTrigger.schedule.kind === 'once' ? undefined : savedTrigger.schedule.timezone ?? undefined}
-        lockWhileSubmitting hostComplete={selected !== undefined}
-        submitRefusal={saved.enabled ? undefined : t('workflows.triggers.row.off')}
-        newTitle={set.name ?? t('workflows.triggers.summary.schedule')}
-        setRows={<HostedDataViewScheduleFields lifetime={lifetime} artifactId={artifactId} editing draft={delivery} onChange={setDelivery} />}
+        lockWhileSubmitting hostComplete={selected !== undefined} problemScope="schedule"
+        submitRefusal={refusal}
+        readOnly={enabled || refusal !== undefined ? undefined : { notice: t('workflows.triggers.hosted.turnOnToChange'), canTurnOn: true }}
+        newTitle={formatTriggerSetSummary([savedTrigger], { offSaidElsewhere: true })}
+        setRows={enabled && lifetime && delivery
+            ? <HostedDataViewScheduleFields lifetime={lifetime} artifactId={artifactId} editing draft={delivery} onChange={setEdited} />
+            : <>
+                {known ? <HostedScheduleResultRow outcome={known.kind} /> : null}
+                {known && !enabled ? <Item mode="info" title={t('workflows.bi.scheduledDestination')}
+                    subtitle={known.destination.endpoint.label ?? known.destination.endpoint.id} subtitleLines={0} showChevron={false} />
+                    : <Item mode="info" title={t('common.loading')} showChevron={false} />}
+            </>}
         onSubmit={async (_value, { trigger }) => {
-            if (!lifetime.isCurrent() || !selected || trigger?.kind !== 'schedule' || trigger.schedule.kind === 'once') return false;
+            if (!saved || !lifetime?.isCurrent() || !selected || trigger?.kind !== 'schedule' || trigger.schedule.kind === 'once') return false;
             const pending = attempt.current;
             const draft = pending && sameStrictJsonValue(trigger, pending.trigger, { omitUndefinedObjectMembers: true }) && sameStrictJsonValue(selected, pending.draft.delivery)
                 ? pending.draft : newHostedDataViewAutomationDraft(artifactId, selected);
@@ -113,7 +124,7 @@ function SavedHostedScheduleFields({ lifetime, saved, ...props }: EditorProps & 
                 retirement.dispose();
             }
         }}
-        onDelete={async () => {
+        onDelete={lifetime === null ? undefined : async () => {
             const receipt = await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId), { accountLifetime: lifetime });
             if (lifetime.isCurrent()) {
                 onWritten();

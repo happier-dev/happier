@@ -350,6 +350,14 @@ const GENERIC_SHAPE: WorkflowProblemShape = {
     accessibilitySemantics: 'alert',
 };
 
+/** A saved Data View schedule's own editor has no Refresh or Renew control, so these say what can be done there. */
+const SCHEDULE_EDIT_COPY: Readonly<Record<string, WorkflowProblemShape['messageKey']>> = {
+    currentness_conflict: 'workflows.triggers.hosted.changedElsewhere',
+    data_view_rearm_required: 'workflows.triggers.hosted.cannotChange',
+    data_view_needs_new_view: 'workflows.triggers.hosted.viewGone',
+    source_unavailable: 'workflows.triggers.hosted.viewGone',
+};
+
 export function resolveWorkflowRepositoryCheckoutProblem(refusal: ManagedWorkspaceTargetRequired) {
     return { ...present(null, {
         messageKey: 'workflows.destination.repository.machineCheckoutRequired',
@@ -360,7 +368,7 @@ export function resolveWorkflowRepositoryCheckoutProblem(refusal: ManagedWorkspa
 /** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
 export function resolveWorkflowProblemPresentation(
     error: unknown,
-    scope?: 'run' | 'start',
+    scope?: 'run' | 'start' | 'schedule',
     target?: Readonly<{ machineName?: string | null }>,
 ): WorkflowProblemPresentation {
     if (error instanceof WorkflowActionError && error.rawCode === 'approval_rejected') {
@@ -465,14 +473,17 @@ function resolveWorkflowProblemCopy(
      * `run`: a control on a Run (Stop, Pause, a hold's answer). A Run has no local work to keep, so a
      * revision conflict there says the Run moved on rather than the editor's reassurance.
      * `start`: a Run its computer should have started later, for which the Workflow changed meanwhile.
+     * `schedule`: a saved Data View schedule's own editor.
      */
-    scope?: 'run' | 'start',
+    scope?: 'run' | 'start' | 'schedule',
 ): WorkflowProblemPresentation {
     if (isDemoUnavailable(error)) return {
         code: DEMO_UNAVAILABLE, title: t('common.demo.notInDemo'), message: t('common.demo.notInDemoReason'),
         repair: 'none', repairLabel: null, accessibilitySemantics: 'status',
     };
     const code = error instanceof WorkflowActionError && isWorkflowOperationErrorCode(error.code) ? error.code : null;
+    const scheduleCopy = scope === 'schedule' && error instanceof WorkflowActionError ? SCHEDULE_EDIT_COPY[error.rawCode ?? ''] : undefined;
+    if (scheduleCopy) return present(code, { ...GENERIC_SHAPE, messageKey: scheduleCopy, repair: 'none' });
     if (
         isAutomationApiErrorCode(error, 'automation_resource_consent_required')
         || (code === null && error instanceof WorkflowActionError && error.rawCode === 'automation_resource_consent_required')
@@ -516,6 +527,9 @@ function resolveWorkflowProblemCopy(
         });
         if (error.rawCode === 'hosted_data_view_schedule_start_past') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedScheduleStartPast', repair: 'none',
+        });
+        if (error.rawCode === 'data_view_access_denied') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.problem.accessDenied', repair: 'none',
         });
         if (error.rawCode === 'data_view_create_again') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedResultCreateAgain', repair: 'none',
@@ -945,7 +959,7 @@ export function readWorkflowSaveStepIssues(error: unknown): readonly WorkflowVal
 }
 
 /** Convenience for the surfaces that show one sentence rather than a state card. */
-export function formatWorkflowProblemMessage(error: unknown, scope?: 'start'): string {
+export function formatWorkflowProblemMessage(error: unknown, scope?: 'start' | 'schedule'): string {
     return resolveWorkflowProblemPresentation(error, scope).message;
 }
 

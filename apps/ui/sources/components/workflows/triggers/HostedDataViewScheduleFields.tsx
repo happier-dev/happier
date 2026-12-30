@@ -5,7 +5,7 @@ import {
     WorkflowSeriesConditionV1Schema,
     type WorkflowSeriesCondition,
 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { HappierField, HappierFieldRow, HappierRadioChoiceList, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierFieldRow, HappierRadioChoiceList, happierPageTextMetrics, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -54,6 +54,17 @@ export function readHostedScheduleDelivery(draft: HostedScheduleDeliveryDraft): 
     if (outcome === 'digest') return { kind: 'digest', destination, credential };
 }
 
+/** What a saved schedule sends: fixed once it is saved, so a fact rather than a choice. */
+export function HostedScheduleResultRow({ outcome }: Readonly<{ outcome: HostedScheduleDeliveryDraft['outcome'] }>) {
+    return <Item testID={`${fieldId}-saved-result`} mode="info" title={t('workflows.bi.scheduledResult')} detail={t(resultLabels[outcome])}
+        subtitle={outcome === 'digest' ? t('workflows.bi.scheduledDigestDisclosure') : undefined} showChevron={false} />;
+}
+
+/** "Send an alert · Growth team", so two saved schedules with one cadence read apart. */
+export function describeHostedScheduleDelivery(delivery: HostedDataViewAutomationDelivery): string {
+    return joinHappierFacts(t(resultLabels[delivery.kind]), delivery.destination.endpoint.label);
+}
+
 export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onChange, editing }: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     artifactId: string;
@@ -90,9 +101,7 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
         }
     };
     return <>
-        {editing ? <Item mode="info" title={t('workflows.bi.scheduledResult')} detail={t(resultLabels[outcome])}
-            subtitle={outcome === 'digest' ? t('workflows.bi.scheduledDigestDisclosure') : undefined}
-            showChevron={false} /> : <FieldSelect testID={`${fieldId}-result`} title={t('workflows.bi.scheduledResult')}
+        {editing ? <HostedScheduleResultRow outcome={outcome} /> : <FieldSelect testID={`${fieldId}-result`} title={t('workflows.bi.scheduledResult')}
             subtitle={outcome === 'digest'
                 ? `${t('workflows.bi.scheduledDigestDisclosure')} ${t('workflows.bi.scheduledMeter')}`
                 : t('workflows.bi.scheduledMeter')}

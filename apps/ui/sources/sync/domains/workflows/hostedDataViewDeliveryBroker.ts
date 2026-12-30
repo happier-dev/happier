@@ -64,6 +64,19 @@ const reviewEnvelopeSchema = z.discriminatedUnion('t', [
     z.strictObject({ t: z.literal('plain'), v: reviewSchema, signature: z.string() }),
     z.strictObject({ t: z.literal('encrypted'), c: z.string() }),
 ]);
+/**
+ * What a saved schedule sends and where, as its list row already carries it: for display only, nothing here is
+ * verified. An encrypted Account's review stays closed until the schedule is opened, so this is null there.
+ */
+export function readListedHostedDataViewDelivery(review: string | undefined): HostedDataViewAutomationDelivery | null {
+    if (review === undefined) return null;
+    try {
+        const envelope = reviewEnvelopeSchema.safeParse(JSON.parse(review));
+        return envelope.success && envelope.data.t === 'plain' ? envelope.data.v.delivery : null;
+    } catch {
+        return null;
+    }
+}
 function reviewSigningInput(payload: z.input<typeof reviewSchema>) {
     return new TextEncoder().encode(createCanonicalJsonSigningInput({ domain: 'happier.data-view-delivery.review.v1', payload }));
 }

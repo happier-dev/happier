@@ -355,9 +355,11 @@ it('retries the committed schedule and preserves report approvals through replac
                 const winnerCommitted = Promise.withResolvers<void>();
                 let losingPermission: BrokerPermissionRefV1 | undefined;
                 const path = `/v3/automations/${automationId}`;
-                home.answer(serverId, `GET ${path}`, { select: () => readLost
-                    ? { status: 503, body: { error: 'unavailable' } }
-                    : { body: automations.rows.get(automationId) } });
+                let heldRead: Promise<void> | undefined;
+                home.answer(serverId, `GET ${path}`, { select: async () => {
+                    await heldRead;
+                    return readLost ? { status: 503, body: { error: 'unavailable' } } : { body: automations.rows.get(automationId) };
+                } });
                 home.answer(serverId, `PUT ${path}`, { select: async (raw, request) => {
                     const input = AutomationDefinitionReconcileRequestSchema.parse(raw);
                     if (mode === 'refuse') return { status: 409, body: { error: 'automation_template_version_conflict' } };
@@ -550,30 +552,40 @@ it('retries the committed schedule and preserves report approvals through replac
                 function OpenSavedReport() {
                     const anchor = useRef(null);
                     const editor = useAccountWorkflowEditor({
-                        accountLifetime, read: { sets: [], retry: () => undefined, attachedPage: undefined },
+                        accountLifetime, read: { sets: listed ? [listed] : [], retry: () => undefined, attachedPage: undefined },
                     });
                     return createElement(Fragment, null,
                         createElement(Pressable, { testID: 'open-saved-report', onPress: () => editor.open(identity, anchor) }),
                         editor.popover);
                 }
                 const { act } = await import('react');
+                const { listWorkflowTriggerSets } = await import('./workflowTriggerActions');
+                const [listed] = await listWorkflowTriggerSets({ automationId }, { accountLifetime });
                 const beforeEdit = automations.rows.get(automationId)!;
                 const editedSchedule = { ...schedule, everyMs: schedule.everyMs * 2 };
                 const originalStart = startsAt;
                 startsAt = Date.now() + editedSchedule.everyMs;
                 const editorScreen = await renderScreen(createElement(Fragment, null,
                     createElement(OpenSavedReport), createElement(ModalProvider, null, null)));
+                const readPeriod = () => editorScreen.findAllByType(FieldValueItem)
+                    .find(node => node.props.testID === 'workflows-column-trigger-popover-period');
+                const reviewRead = Promise.withResolvers<void>();
                 try {
+                    // The saved cadence can be changed while what it sends is still being read, and that read keeps the change.
+                    heldRead = reviewRead.promise;
                     await editorScreen.pressByTestIdAsync('open-saved-report');
+                    const openedPeriod = readPeriod();
+                    expect(openedPeriod?.props.value, editorScreen.getTextContent()).toBe('15');
+                    expect(editorScreen.findByTestId('workflows-column-new-trigger-destination')).toBeNull();
+                    await act(async () => { openedPeriod?.props.onCommit('30'); });
+                    reviewRead.resolve();
+                    heldRead = undefined;
                     await vi.waitFor(() => {
                         expect(editorScreen.findByTestId('workflows-column-new-trigger-destination'),
                             editorScreen.getTextContent()).not.toBeNull();
                         expect(editorScreen.getTextContent()).toContain(delivery.destination.endpoint.id);
                     });
-                    const period = editorScreen.findAllByType(FieldValueItem)
-                        .find(node => node.props.testID === 'workflows-column-trigger-popover-period');
-                    expect(period?.props.value).toBe('15');
-                    await act(async () => { period?.props.onCommit('30'); });
+                    expect(readPeriod()?.props.value).toBe('30');
                     await act(async () => { editorScreen.pressByTestId('workflows-column-trigger-popover-submit'); });
                     await vi.waitFor(() => expect(editorScreen.findByTestId('hosted-terms-accept'),
                         editorScreen.getTextContent()).not.toBeNull());

@@ -25593,6 +25593,11 @@ const pt: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Novo agendamento',
+        savedSchedules: "Agendamentos salvos",
+        turnOnToChange: "Este agendamento está desligado. Ligue-o para alterá-lo.",
+        changedElsewhere: "Este agendamento foi alterado em outro lugar. Feche-o e abra-o de novo para ver como está agora.",
+        cannotChange: "Este agendamento não pode mais ser alterado. Crie-o de novo e desligue este.",
+        viewGone: "A vista de dados deste agendamento não existe mais. Crie um agendamento para outra vista e desligue este.",
         viewPrompt: ({ title }: { title: string }) => `Leia a vista de dados “${title}” e diga o que mudou desde a última vez.`,
         fundedProvisioning: 'Usar um computador na nuvem do Home',
         fundedProvisioningProvider: 'O Home escolhe o fornecedor.',

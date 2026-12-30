@@ -173,8 +173,15 @@ type TriggerPopoverBaseProps = Readonly<{
     submitRefusal?: string;
     /** Opens the file that refusal is about. */
     onOpenFile?: () => void;
-    /** The owning editor controls this saved schedule; this surface still presents its placement. */
-    readOnly?: Readonly<{ notice: string }>;
+    /**
+     * The owning editor controls this saved schedule; this surface still presents its placement.
+     * `canTurnOn`: it is only off, so its Turn on stays.
+     */
+    readOnly?: Readonly<{ notice: string; canTurnOn?: true }>;
+    /** What is already saved beside a new trigger: a section of its own above the form, which keeps its title. */
+    savedSection?: Readonly<{ title: string; content: React.ReactNode }>;
+    /** Whose words a refused save uses: a Data View schedule's own. */
+    problemScope?: 'schedule';
     /**
      * The Home already saved this new schedule but it isn't running yet. The form gives way to the saved
      * schedule, and submitting retries that one instead of saving another.
@@ -632,7 +639,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         setFailure(null);
         return operation()
             .then((result) => { if (close && result !== false) props.onRequestClose(); })
-            .catch((error: unknown) => setFailure(resolveWorkflowProblemPresentation(error)))
+            .catch((error: unknown) => setFailure(resolveWorkflowProblemPresentation(error, props.problemScope)))
             .finally(() => setPending(false));
     }, [pending, props]);
 
@@ -734,8 +741,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             open
             phonePresentation="sheet"
             sheetHeaderAction={!isNew && !eventEditing && !props.pushedPage && failureMessage === null ? completion : undefined}
-            sheetSubtitle={eventEditing || props.pushedPage ? undefined : unavailableWhen ?? subtitle}
-            accessibilityLabel={props.pushedPage?.title ?? (eventEditing ? t('workflows.triggers.popover.configureEvent') : title)}
+            sheetSubtitle={eventEditing || props.pushedPage || props.savedSection ? undefined : unavailableWhen ?? subtitle}
+            accessibilityLabel={props.pushedPage?.title ?? (eventEditing ? t('workflows.triggers.popover.configureEvent') : props.savedSection?.title ?? title)}
             anchorRef={props.anchorRef}
             boundaryRef={props.boundaryRef}
             maxWidthCap={TRIGGER_POPOVER_WIDTH}
@@ -796,7 +803,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     {props.onRunNow ? <RoundButton size="small" display="secondary" testID={`${props.testID}-run-now`}
                                         title={t('workflows.editor.runNow')} disabled={pending || props.onToggleEnabled?.enabled === false}
                                         onPress={() => run(props.onRunNow!, false)} /> : null}
-                                    {props.onToggleEnabled && (!props.readOnly || props.onToggleEnabled.enabled) ? <RoundButton size="small" display="inverted" testID={`${props.testID}-toggle`}
+                                    {props.onToggleEnabled && (!props.readOnly || props.readOnly.canTurnOn || props.onToggleEnabled.enabled) ? <RoundButton size="small" display="inverted" testID={`${props.testID}-toggle`}
                                         title={t(props.onToggleEnabled.enabled ? 'workflows.triggers.popover.turnOff' : 'workflows.triggers.popover.turnOn')}
                                         disabled={pending} onPress={props.onToggleEnabled.onPress} /> : null}
                                     {props.onDelete ? (
@@ -822,10 +829,13 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             beside the title (lab T1). */}
                         {/* The popover is the surface: its rows sit on it directly, with no card inside it (lab T1). */}
                         {/* Done stays on the title line beside the next occurrence (lab T1), never dropped beneath it. */}
+                        {/* A phone sheet's header names its first section: the saved ones, or else the form. */}
+                        {props.savedSection ? <ItemGroup testID={`${props.testID}-saved`} header={presentation === 'sheet' ? 'none' : 'section'} surface="none"
+                            title={presentation === 'sheet' ? undefined : props.savedSection.title}>{props.savedSection.content}</ItemGroup> : null}
                         <ItemGroup
-                            header={presentation === 'sheet' ? 'none' : 'section'}
+                            header={presentation === 'sheet' && !props.savedSection ? 'none' : 'section'}
                             surface="none"
-                            title={presentation === 'sheet' ? undefined : title}
+                            title={presentation === 'sheet' && !props.savedSection ? undefined : title}
                             {...(unavailableWhen !== undefined ? { description: unavailableWhen }
                                 : subtitle === undefined ? {} : { description: subtitle })}
                             {...(isNew || presentation === 'sheet' || failureMessage !== null ? {} : { action: completion, actionLayout: 'trailing' as const })}

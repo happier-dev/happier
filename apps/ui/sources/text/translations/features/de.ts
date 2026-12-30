@@ -25118,6 +25118,11 @@ const de: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Neuer Zeitplan',
+        savedSchedules: "Gespeicherte Zeitpläne",
+        turnOnToChange: "Dieser Zeitplan ist aus. Schalte ihn ein, um ihn zu ändern.",
+        changedElsewhere: "Dieser Zeitplan wurde woanders geändert. Schließe ihn und öffne ihn erneut, um den jetzigen Stand zu sehen.",
+        cannotChange: "Dieser Zeitplan lässt sich nicht mehr ändern. Lege ihn noch einmal an und schalte diesen hier aus.",
+        viewGone: "Die Datenansicht dieses Zeitplans gibt es nicht mehr. Lege einen Zeitplan für eine andere an und schalte diesen hier aus.",
         viewPrompt: ({ title }: { title: string }) => `Lies die Datenansicht „${title}“ und sag mir, was sich seit dem letzten Mal geändert hat.`,
         fundedProvisioning: 'Cloud-Computer des Homes verwenden',
         fundedProvisioningProvider: 'Das Home wählt den Anbieter.',

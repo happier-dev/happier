@@ -25544,6 +25544,11 @@ const ja: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新しいスケジュール',
+        savedSchedules: "保存済みのスケジュール",
+        turnOnToChange: "このスケジュールはオフです。変更するにはオンにしてください。",
+        changedElsewhere: "このスケジュールは別の場所で変更されました。いったん閉じて開き直すと、現在の内容を確認できます。",
+        cannotChange: "このスケジュールはもう変更できません。作り直して、こちらはオフにしてください。",
+        viewGone: "このスケジュールのデータビューはもうありません。別のデータビューのスケジュールを作成し、こちらはオフにしてください。",
         viewPrompt: ({ title }: { title: string }) => `データビュー「${title}」を読んで、前回から何が変わったか教えてください。`,
         fundedProvisioning: 'Home のクラウドコンピューターを使う',
         fundedProvisioningProvider: 'プロバイダーは Home が選びます。',

@@ -25547,6 +25547,11 @@ const es: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nuevo horario',
+        savedSchedules: "Horarios guardados",
+        turnOnToChange: "Este horario está desactivado. Actívalo para cambiarlo.",
+        changedElsewhere: "Este horario se cambió en otro lugar. Ciérralo y vuelve a abrirlo para ver cómo está ahora.",
+        cannotChange: "Este horario ya no se puede cambiar. Créalo de nuevo y desactiva este.",
+        viewGone: "La vista de datos de este horario ya no existe. Crea un horario para otra vista y desactiva este.",
         viewPrompt: ({ title }: { title: string }) => `Lee la vista de datos «${title}» y dime qué ha cambiado desde la última vez.`,
         fundedProvisioning: 'Usar un ordenador en la nube del Home',
         fundedProvisioningProvider: 'El Home elige el proveedor.',
