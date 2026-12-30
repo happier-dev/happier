@@ -80,7 +80,8 @@ export const InternalTaskEditInputSchema = lazyZodSchema(() => z.strictObject({ 
   }) }));
 export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, state: z.optional(TodoStateV1Schema), claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)) }).check(
-    z.refine(({ state, claim }) => state !== undefined || claim?.kind === 'merge' || claim?.kind === 'deployment' || claim?.kind === 'accept'),
+    z.refine(({ state, claim }) => claim?.kind === 'accept' ? state === undefined || state === 'completed'
+      : state !== undefined || claim?.kind === 'merge' || claim?.kind === 'deployment'),
   ));
 const taskGraphPreviewInput = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('delete') }),
@@ -251,6 +252,7 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_edit' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'edit'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.transition', title: 'Change Happier task state', description: 'Apply the task state through its canonical completion and personal ordering owner.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskTransitionInputSchema, outputSchema: InternalTaskTransitionOutputSchema,
+    approvalPolicy: { agentDefaultForInput: input => readRecord(readRecord(input).claim).kind === 'accept' },
     approvalPresentation: { technicalInputPaths: ['expectedVersion'] },
     inputHints: { description: 'Change the task’s completion state and update its place in your personal task order.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },

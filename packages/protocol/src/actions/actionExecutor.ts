@@ -54,6 +54,8 @@ import type { ItemShareKindV1 } from '../teams/itemShareRecordV1.js';
 import { admitDeploymentHomeInputV1 } from './executor/deploymentHomeAdmission.js';
 import { readSessionStopConfirmationFailure } from './executor/session/stopConfirmation.js';
 import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.js';
+import { readTodoCompletionAcceptanceV1 } from '../todos/todoLinkedTaskV1.js';
+import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, isApprovalRequestV2InFlightStatus } from '../approvals/approvalRequestV1.js';
@@ -195,7 +197,7 @@ import { DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema, DaemonLsp
 import { queryCodeIntelligenceFallback } from '../machines/codeIntelligenceFallback.js';
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';
 import { readActionMachineSelectorIdsV1 } from './externalActionTargetSelectors.js';
-import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from './internalTaskActionIdsV1.js';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from './internalTaskActionIdsV1.js';
 import { InternalTaskActionIdSchema, InternalTaskTransitionInputSchema, type InternalTaskMutationOutput } from './internalTaskActions.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { DiscussionPostActionInputV1Schema } from '../discussions/actions.js';
@@ -5338,6 +5340,34 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
       }
     }
+    if (!existingAdmission && !options?.approvalReplay && actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1
+      && !isPresentUserHostInvocation(ctx)) {
+      const transition = InternalTaskTransitionInputSchema.parse(admittedInput);
+      if (transition.state === 'completed' && transition.claim === undefined && deps.internalTaskAction) {
+        const { taskId, ownerAccountId, expectedVersion, scope } = transition;
+        const current = await deps.internalTaskAction({ actionId: INTERNAL_TASK_READ_ACTION_ID_V1,
+          input: { taskId, ownerAccountId }, context: ctx, signal: ctx.signal });
+        if (current.status === 'present_content_withheld') return completeActionResult({ status: 'refused', reason: current.reason });
+        if (current.status !== 'applied' || !('todo' in current)) {
+          return completeActionResult(current.status === 'refused' || current.status === 'failed' || current.status === 'unavailable'
+            ? current : { status: 'unavailable' });
+        }
+        if (scope && (scope.serverId !== current.scope.serverId || scope.accountId !== current.scope.accountId)) {
+          return completeActionResult({ status: 'refused', reason: 'task_scope_mismatch' });
+        }
+        const { todo } = current;
+        if (todo.access && !hasResourceAccessLevelV1(todo.access, 'edit')) {
+          return completeActionResult({ status: 'refused', reason: 'task_not_found' });
+        }
+        if (todo.version === undefined) {
+          return { ok: false, errorCode: 'task_version_conflict', error: 'task_version_conflict' };
+        }
+        // Keep the opened edition across policy evaluation and approval replay. Even
+        // ordinary completion cannot silently become acceptance of a later return.
+        const claim = readTodoCompletionAcceptanceV1(todo);
+        admittedInput = { ...transition, expectedVersion: expectedVersion ?? todo.version, ...(claim && { claim }) };
+      }
+    }
     let data = readRecord(admittedInput);
     const folderCreateInput = (actionId === 'prompt_doc.create' || actionId === 'prompt_doc.update'
       || actionId === 'prompt_bundle.update') && data.createFolder !== undefined
@@ -9753,18 +9783,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!deps.internalTaskAction) return { ok: true, result: { status: 'unavailable' } };
           // Approval authorizes the effect. The attempt still belongs to the original caller.
           const origin = ctx.approvedActionReplay?.origin;
-          const caller = origin?.caller ?? ctx.actionCaller;
+          const caller = readInitiatingActionCallerV1(origin?.caller ?? ctx.actionCaller);
           const sessionId = caller?.kind === 'session' ? caller.sessionId
             : caller?.kind === 'workflowRun' && actionId !== INTERNAL_TASK_EDIT_ACTION_ID_V1 ? (origin ? origin.sessionId : ctx.defaultSessionId) : undefined;
           const runId = caller?.kind === 'workflowRun' ? caller.runId : (origin ? origin.runId : ctx.runtimeRunId);
-          if (actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 && (parsed.data as { claim?: { kind?: string } }).claim?.kind === 'accept') {
-            // Review acceptance is an admitted Reviews verdict, never a caller assertion.
-            return completeActionResult({ status: 'refused', reason: 'task_review_evidence_required' });
-          }
+          const acceptanceAuthor = caller?.kind === 'session' ? { kind: 'session' as const, sessionId: caller.sessionId }
+            : caller?.kind === 'workflowRun' ? { kind: 'workflowRun' as const, runId: caller.runId } : undefined;
           const { internalTaskAction } = deps;
-          const result = await executeItemShareActionV1({ actionId, input: parsed.data,
+          const result = await executeItemShareActionV1({ actionId, input: admittedInput,
             openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
-            callHome: shares => internalTaskAction({ actionId, input: parsed.data, context: ctx, ...(shares ? { shares } : {}),
+            callHome: shares => internalTaskAction({ actionId, input: admittedInput, context: ctx, acceptanceAuthor, ...(shares ? { shares } : {}),
               ...(sessionId ? { claimant: { sessionId, ...(runId === undefined ? {} : { runId }) } } : {}),
               linkedEvidence: createTodoLinkedEvidenceReaderV1((childId, childInput, sourceSessionId) => {
                 const childContext = ordinaryChildContext(ctx);
@@ -9780,7 +9808,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: result.reason, error: result.reason };
           }
           if (actionId === 'tasks.internal.transition' && result.status === 'applied') {
-            const transition = InternalTaskTransitionInputSchema.safeParse(parsed.data);
+            const transition = InternalTaskTransitionInputSchema.safeParse(admittedInput);
             if (transition.success) {
               const discussionDraftFailure = await createSettledTaskDiscussionDraft(transition.data,
                 result as Extract<InternalTaskMutationOutput, { status: 'applied' }>, ctx);

@@ -27,14 +27,17 @@ const taskPullRequest = defineProtocolObject({ url: taskIdentity, headSha: taskC
 const taskVersion: ProtocolComposableSchema<number> = projectZodProtocolSchema(TaskResourceVersionV1Schema);
 const taskResults = defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema);
 const deploymentOutcome = defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]);
-const reviewAcceptance = {
-  reviewId: taskIdentity,
-  roundId: taskIdentity,
-  acceptedBy: defineProtocolUnion([
-    defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
-  ]),
-};
+const taskAcceptanceActor = defineProtocolUnion([
+  defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('workflowRun'), runId: taskIdentity }, { policy: 'closed' }),
+]);
+export type TodoAcceptanceActorV1 = ReturnType<typeof taskAcceptanceActor.parse>;
+const taskReturnAcceptance = defineProtocolObject({
+  returnVersion: taskVersion,
+  attempt: TodoClaimAttemptBindingV1ProtocolSchema,
+  acceptedBy: taskAcceptanceActor,
+}, { policy: 'closed' });
 const taskDeploymentTarget = defineProtocolObject({ environmentId: taskIdentity, projectSourceId: taskIdentity }, { policy: 'closed' });
 const taskFinishMode = defineProtocolUnion([
   defineProtocolLiteral('leave_in_review'), defineProtocolLiteral('mark_completed_on_merge'),
@@ -53,7 +56,6 @@ const taskHandoff = defineProtocolObject({
   ...taskFinishFields, kind: taskFinishMode, taskId: taskIdentity, attempt: TodoClaimAttemptBindingV1ProtocolSchema,
   returnVersion: taskVersion.optional(), mergeCommitSha: taskCommit.optional(), deploymentId: taskIdentity.optional(),
   deploymentOutcome: deploymentOutcome.optional(),
-  acceptance: defineProtocolObject(reviewAcceptance, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('take'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
@@ -61,8 +63,7 @@ export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('release'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional() }, { policy: 'closed' }),
   taskReturnClaim,
   defineProtocolObject({ kind: defineProtocolLiteral('merge') }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('accept'), returnVersion: taskVersion,
-    ...reviewAcceptance }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('accept'), returnVersion: taskVersion }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('deployment'), deploymentId: taskIdentity,
     comparison: deploymentOutcome.optional(),
   }, { policy: 'closed' }),
@@ -132,6 +133,8 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
     digest: z.string().check(z.minLength(1)),
   })),
   handoff: z.optional(asProtocolZod(taskHandoff)),
+  /** Every accepted return, with or without a PR. A replaced return keeps its own. */
+  returnAcceptances: z.optional(asProtocolZod(defineProtocolArray(taskReturnAcceptance))),
   hold: z.optional(asProtocolZod(todoHold)),
   ...taskFields, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
   labelChange: z.optional(z.strictObject({

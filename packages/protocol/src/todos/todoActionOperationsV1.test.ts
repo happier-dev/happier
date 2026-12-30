@@ -794,6 +794,38 @@ describe('Internal Task Action revisions', () => {
     expect(rows.get(`todo.${taskId}`)?.value).toMatchObject({ settledClaim: { attempt } });
   });
 
+  it('accepts a return added when saving a Task at edition zero and leaves replay unchanged', async () => {
+    const { port, rows } = planGraphFixture();
+    const taskId = 'returned-on-save';
+    const attempt = { sessionId: 'helper', runId: 'finished-run' };
+    rows.set(`todo.${taskId}`, { key: `todo.${taskId}`, version: 0, value: {
+      ...createTodoItemV1({ id: taskId, title: 'Finished', state: 'ready_for_review' }, 1),
+      settledClaim: { attempt }, report: 'Saved finished work',
+    } });
+    const base = { port, scope: { serverId: 'home', accountId: 'lead' }, requireCurrent() {}, createId: () => 'unused' };
+    const executor = createActionExecutor({
+      internalTaskAction: async ({ actionId, input, acceptanceAuthor }) => executeInternalTaskAction({
+        ...base, actionId, input, acceptanceAuthor,
+      }),
+    } as ActionExecutorDeps);
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const read = () => executor.execute('tasks.internal.read', { taskId }, context);
+    const accept = () => executor.execute('tasks.internal.transition', {
+      taskId, expectedVersion: 0, claim: { kind: 'accept', returnVersion: 0 },
+    }, context);
+    const lastReturned = { by: attempt, version: 0, addedAtSave: true };
+    expect(await read()).toMatchObject({ ok: true, result: { status: 'applied', todo: { version: 0, lastReturned } } });
+    const accepted = await accept();
+    expect(accepted).toMatchObject({ ok: true, result: { status: 'applied', todo: {
+      version: 1, lastReturned, state: 'completed', returnAcceptances: [
+        { returnVersion: 0, attempt, acceptedBy: { kind: 'person', accountId: 'lead' } },
+      ],
+    } } });
+    const settledRow = await port.read(`todo.${taskId}`);
+    expect(await accept()).toEqual(accepted);
+    expect(await port.read(`todo.${taskId}`)).toEqual(settledRow);
+  });
+
   it('reads a 0.2 Task with a bare Session link and no handoff fields', async () => {
     const row = { id: 'legacy', title: 'Existing task', done: true, createdAt: 1, updatedAt: 2, completedAt: 2,
       linkedSessions: { 'old-session': { title: 'Previous Session', linkedAt: 1 } } };
@@ -806,6 +838,54 @@ describe('Internal Task Action revisions', () => {
     expect(await executeInternalTaskAction({ actionId: 'tasks.internal.read', input: { taskId: row.id },
       scope, port, requireCurrent() {}, createId: () => 'unused',
     })).toMatchObject({ status: 'applied', todo: { ...row, state: 'completed', version: 3 } });
+  });
+
+  it('lets a person accept a versioned return without a PR, once, and retains that fact on replacement', async () => {
+    const task = linkedTaskFixture();
+    const scope = { ...task.scope, accountId: 'peer' };
+    const executor = createActionExecutor({
+      internalTaskAction: async ({ actionId, input, claimant }) => executeInternalTaskAction({
+        actionId, input, claimant, scope, port: task.port, requireCurrent() {}, createId: () => 'unused',
+      }),
+    } as ActionExecutorDeps);
+    const person = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const accept = (expectedVersion: number) => executor.execute('tasks.internal.transition', {
+      taskId: 'task', expectedVersion, claim: { kind: 'accept', returnVersion: 2 },
+    }, person);
+    expect(await task.transition(1, 'ready_for_review', { kind: 'result', report: 'First result' }))
+      .toMatchObject({ status: 'applied', todo: { version: 2, state: 'ready_for_review' } });
+    const applied = await accept(2);
+    expect(applied).toMatchObject({ ok: true, result: { status: 'applied', todo: {
+      version: 3, state: 'completed', returnAcceptances: [{ returnVersion: 2, attempt: task.attempt,
+        acceptedBy: { kind: 'person', accountId: 'peer' } }],
+    } } });
+    expect(await accept(2)).toEqual(applied);
+    expect(await task.transition(3, 'ready_for_review', undefined)).toMatchObject({ todo: { version: 4 } });
+    // Set back by hand, the same return is accepted again. Its record stays the one it had.
+    expect(await accept(4)).toMatchObject({ ok: true, result: { todo: { version: 5, state: 'completed',
+      returnAcceptances: [{ returnVersion: 2, acceptedBy: { kind: 'person', accountId: 'peer' } }] } } });
+    expect(await task.transition(5, 'unstarted', undefined)).toMatchObject({ todo: { version: 6 } });
+    expect(await task.transition(6, 'started', { kind: 'take' })).toMatchObject({ todo: { version: 7 } });
+    expect(await task.transition(7, 'ready_for_review', { kind: 'result', report: 'Second result' }))
+      .toMatchObject({ todo: { version: 8, state: 'ready_for_review',
+        returnAcceptances: [{ returnVersion: 2, acceptedBy: { kind: 'person', accountId: 'peer' } }],
+      } });
+    expect(await accept(8)).toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
+    expect(task.current().version).toBe(8);
+  });
+
+  it('records ordinary completion of a moved return without claiming a merge', async () => {
+    const task = linkedTaskFixture();
+    await task.transition(1, 'ready_for_review', { kind: 'result', finish: { prRef: task.prRef, requireAccept: true } });
+    await task.transition(2, 'unstarted', undefined);
+    const result = await executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+      input: { taskId: 'task', expectedVersion: 3, state: 'completed' }, scope: task.scope, port: task.port,
+      requireCurrent() {}, createId: () => 'unused',
+    });
+    expect(result).toMatchObject({ status: 'applied', todo: { version: 4, state: 'completed', handoff: { returnVersion: 2 },
+      returnAcceptances: [{ returnVersion: 2, acceptedBy: { kind: 'person', accountId: 'account' } }],
+    } });
+    expect(task.current().todo.handoff?.mergeCommitSha).toBeUndefined();
   });
 
   it('refuses a first stale PR head and replays the committed head through the Action executor', async () => {
@@ -834,9 +914,8 @@ describe('Internal Task Action revisions', () => {
     expect(await report(firstHead)).toMatchObject({ ok: true, result: { status: 'refused', reason: 'task_pr_mismatch' } });
     expect(task.current().version).toBe(1);
     expect(await executor.execute('tasks.internal.transition', { taskId: 'task', expectedVersion: 1,
-      claim: { kind: 'accept', returnVersion: 1, reviewId: 'review', roundId: 'round',
-        acceptedBy: { kind: 'person', accountId: 'reviewer' } },
-    }, context)).toMatchObject({ ok: true, result: { status: 'refused', reason: 'task_review_evidence_required' } });
+      claim: { kind: 'accept', returnVersion: 1, acceptedBy: { kind: 'person', accountId: 'reviewer' } },
+    }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(task.current().version).toBe(1);
     expect(await report(secondHead)).toMatchObject({ ok: true, result: { status: 'applied', todo: {
       version: 2, state: 'ready_for_review', results: firstResults, handoff: { prRef: { headSha: secondHead } },
@@ -867,7 +946,7 @@ describe('Internal Task Action revisions', () => {
       claim: { kind: 'accept', returnVersion: 2, reviewId: 'review', roundId: 'round',
         acceptedBy: { kind: 'person', accountId: 'reviewer' } },
     }, { surface: 'cli', authority: 'present_user' })).resolves.toMatchObject({
-      ok: true, result: { status: 'refused', reason: 'task_review_evidence_required' },
+      ok: false, errorCode: 'invalid_parameters',
     });
     expect(task.current()).toEqual(before);
   });
@@ -875,8 +954,8 @@ describe('Internal Task Action revisions', () => {
   it.each(['merge-first', 'accept-first'] as const)('joins required deployment and acceptance once with %s', async order => {
     const task = linkedTaskFixture();
     const deployTo = { environmentId: 'production', projectSourceId: 'project-source' };
-    const acceptedBy = { kind: 'person', accountId: 'reviewer' };
-    const accept = { kind: 'accept', returnVersion: 2, reviewId: 'review', roundId: 'round', acceptedBy };
+    const acceptedBy = { kind: 'session', sessionId: task.attempt.sessionId };
+    const accept = { kind: 'accept', returnVersion: 2 };
     const merge = { kind: 'merge' };
     task.pr.headSha = '1'.repeat(40);
     const result = await task.transition(1, 'ready_for_review', { kind: 'result', finish: {
@@ -894,17 +973,17 @@ describe('Internal Task Action revisions', () => {
       expect(await deploy(3, 'failed', false)).toMatchObject({ todo: { version: 4, state: 'ready_for_review', handoff: { mergeCommitSha: task.sha } } });
       expect(await deploy(4, 'clean', true)).toMatchObject({ todo: { version: 5, state: 'ready_for_review', handoff: { deploymentId: 'clean' } } });
       expect(await task.transition(5, undefined, accept)).toMatchObject({ todo: { version: 6, state: 'completed', handoff: {
-        mergeCommitSha: task.sha, deploymentId: 'clean', acceptance: { acceptedBy },
-      } } });
+        mergeCommitSha: task.sha, deploymentId: 'clean',
+      }, returnAcceptances: [{ returnVersion: 2, acceptedBy }] } });
       expect(await task.transition(5, undefined, accept)).toMatchObject({ todo: { version: 6, state: 'completed' } });
     } else {
-      expect(await task.transition(3, undefined, merge)).toMatchObject({ todo: { version: 4, state: 'ready_for_review', handoff: { acceptance: { acceptedBy } } } });
+      expect(await task.transition(3, undefined, merge)).toMatchObject({ todo: { version: 4, state: 'ready_for_review', returnAcceptances: [{ returnVersion: 2, acceptedBy }] } });
       expect(await deploy(4, 'failed', false)).toMatchObject({ todo: { version: 5, state: 'ready_for_review', handoff: {
-        mergeCommitSha: task.sha, acceptance: { acceptedBy },
-      } } });
+        mergeCommitSha: task.sha,
+      }, returnAcceptances: [{ returnVersion: 2, acceptedBy }] } });
       expect(await deploy(5, 'clean', true)).toMatchObject({ todo: { version: 6, state: 'completed', handoff: {
-        mergeCommitSha: task.sha, deploymentId: 'clean', acceptance: { acceptedBy },
-      } } });
+        mergeCommitSha: task.sha, deploymentId: 'clean',
+      }, returnAcceptances: [{ returnVersion: 2, acceptedBy }] } });
       task.deployment = null;
       expect(await task.transition(5, undefined, { kind: 'deployment', deploymentId: 'clean', comparison: 'clean' }))
         .toMatchObject({ todo: { version: 6, state: 'completed' } });
@@ -915,8 +994,8 @@ describe('Internal Task Action revisions', () => {
   it.each(['merge-first', 'accept-first'] as const)('leaves incidental regressions independent of %s', async order => {
     const task = linkedTaskFixture();
     const deployTo = { environmentId: 'production', projectSourceId: 'project-source' };
-    const acceptedBy = { kind: 'person', accountId: 'reviewer' };
-    const accept = { kind: 'accept', returnVersion: 2, reviewId: 'review', roundId: 'round', acceptedBy };
+    const acceptedBy = { kind: 'session', sessionId: task.attempt.sessionId };
+    const accept = { kind: 'accept', returnVersion: 2 };
     const merge = { kind: 'merge' };
     await task.transition(1, 'ready_for_review', { kind: 'result', finish: { prRef: task.prRef, requireAccept: true, deployTo } });
     task.pr = { ...task.pr, state: 'merged', mergeCommitSha: task.sha };
@@ -935,17 +1014,18 @@ describe('Internal Task Action revisions', () => {
   it('does not apply an acceptance for an older return to the replacement return', async () => {
     const task = linkedTaskFixture();
     const finish = { prRef: task.prRef, requireAccept: true };
-    const oldAcceptance = { kind: 'accept', returnVersion: 2, reviewId: 'review', roundId: 'old-round',
-      acceptedBy: { kind: 'person', accountId: 'reviewer' } };
+    const oldAcceptance = { kind: 'accept', returnVersion: 2 };
     expect(await task.transition(1, 'ready_for_review', { kind: 'result', finish })).toMatchObject({ todo: { version: 2 } });
     expect(await task.transition(2, undefined, oldAcceptance)).toMatchObject({ todo: { version: 3 } });
     expect(await task.transition(3, 'unstarted', undefined)).toMatchObject({ todo: { version: 4 } });
     expect(await task.transition(4, 'started', { kind: 'take' })).toMatchObject({ todo: { version: 5 } });
     expect(await task.transition(5, 'ready_for_review', { kind: 'result', finish })).toMatchObject({ todo: { version: 6 } });
-    expect(await task.transition(6, undefined, oldAcceptance)).toEqual({ status: 'refused', reason: 'task_handoff_mismatch' });
+    expect(await task.transition(6, undefined, oldAcceptance)).toEqual({ status: 'refused', reason: 'task_version_conflict' });
+    expect(task.current().todo).toMatchObject({ returnAcceptances: [
+      { returnVersion: 2, attempt: task.attempt, acceptedBy: { kind: 'session', sessionId: task.attempt.sessionId } },
+    ] });
     task.pr = { ...task.pr, state: 'merged', mergeCommitSha: task.sha };
     expect(await task.transition(6, undefined, { kind: 'merge' })).toMatchObject({ todo: { version: 7, state: 'ready_for_review' } });
-    expect(task.current().todo.handoff?.acceptance).toBeUndefined();
   });
 
   it('assigns the Responsible person through create and makes Take the only worker assignment', async () => {

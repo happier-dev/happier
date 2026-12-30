@@ -1,5 +1,5 @@
 import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
-  transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoClaimAttemptBindingV1,
+  transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
@@ -18,7 +18,7 @@ import { planTodoRemovalV1, previewTodoMoveV1, type VersionedTodoV1 } from './to
 import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
-import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
+import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 export * from './taskResourceClientV1.js';
 export type { TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 
@@ -36,7 +36,8 @@ export type AccountJsonKvCollectionPort = Readonly<{
 
 const indexSchema = TodoIndexV1StoredSchema;
 const project = ({ settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, runLink, owner, assignee, ...todo }: TodoItemV1, version: number) => {
-  const returnedBy = settledClaim?.attempt;
+  const lastReturned = projectTodoLastReturnV1(settledClaim);
+  const returnedBy = lastReturned?.by;
   // Older Takes wrote the new worker's Run here even when the report came from the prior worker.
   const returnedRun = returnedBy === undefined ? runLink : returnedBy.runId === undefined
     ? undefined : { sessionId: returnedBy.sessionId, runId: returnedBy.runId };
@@ -45,13 +46,7 @@ const project = ({ settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOri
     ...(responsible === undefined ? {} : { owner: responsible }),
     ...(assignee === undefined || assignee.kind === 'person' ? {} : { assignee }),
     ...(returnedRun === undefined ? {} : { runLink: returnedRun }),
-    ...(settledClaim === undefined ? {} : { lastReturned: {
-      by: settledClaim.attempt,
-      // Save records existing work before the Task has a predecessor revision.
-      ...(settledClaim.expectedVersion === undefined
-        ? { version: 0, addedAtSave: true as const }
-        : { version: settledClaim.expectedVersion + 1 }),
-    } }) };
+    ...(lastReturned === undefined ? {} : { lastReturned }) };
 };
 const includeVisibleParent = <T extends TodoItemV1>(todo: T, visible: boolean) => {
   if (visible || todo.parentId === undefined) return todo;
@@ -224,6 +219,7 @@ export async function executeInternalTaskAction(args: Readonly<{
   actionId: InternalTaskActionId; input: unknown; scope: InternalTaskScope; port: AccountJsonKvCollectionPort;
   requireCurrent: () => void; createId: () => string; resources?: TaskResourceClientOptionsV1;
   claimant?: TodoClaimAttemptBindingV1; linkedEvidence?: TodoLinkedEvidenceReaderV1;
+  acceptanceAuthor?: TodoAcceptanceActorV1;
   /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
   shares?: ItemSharesV1;
 }>): Promise<InternalTaskActionOutput> {
@@ -452,13 +448,21 @@ export async function executeInternalTaskAction(args: Readonly<{
     const takeReplay = takeClaim?.takeKey !== undefined && takeAttempt && expectedVersion !== undefined
       ? { key: takeClaim.takeKey, requester: args.scope.accountId, attempt: takeAttempt, expectedVersion } : null;
     const linkedFact = isTodoLinkedMutationV1(transition?.claim) ? transition.claim : null;
+    const acceptedBy: TodoAcceptanceActorV1 = args.acceptanceAuthor ?? (args.claimant
+      ? { kind: 'session', sessionId: args.claimant.sessionId } : { kind: 'person', accountId: args.scope.accountId });
+    const completesTask = transition?.state === 'completed' && transition.claim === undefined;
+    const completionAcceptance = (todo: TodoItemV1) => completesTask
+      ? readTodoCompletionAcceptanceV1({ ...todo, lastReturned: projectTodoLastReturnV1(todo.settledClaim) })
+      : undefined;
     const committedResult = (todo: TodoItemV1, version: number) => {
       if (replay) {
         const result = readTodoClaimResultReplayV1({ ...replay, todo, version });
         if (result) return result;
       }
-      if (linkedFact && expectedVersion !== undefined && expectedVersion <= version
-        && matchesTodoLinkedFactReplayV1(todo, linkedFact, expectedVersion)) return { todo, version };
+      const fact = linkedFact ?? completionAcceptance(todo);
+      const submittedVersion = expectedVersion ?? version;
+      if (fact && submittedVersion <= version
+        && matchesTodoLinkedFactReplayV1(todo, fact, submittedVersion, acceptedBy, transition?.state)) return { todo, version };
       if (takeReplay && transition?.state === 'started' && matchesTodoTakeReplayV1({ ...takeReplay, todo, version })) return { todo, version };
       return null;
     };
@@ -477,7 +481,7 @@ export async function executeInternalTaskAction(args: Readonly<{
       return parsed.success && parsed.data.id === taskId ? parsed.data : undefined;
     };
     const replayFromRow = (row: Pick<AccountJsonKvRow, 'value' | 'version'>) => {
-      if (!replay && !linkedFact && !takeReplay) return null;
+      if (!replay && !linkedFact && !completesTask && !takeReplay) return null;
       const todo = todoFromRow(row);
       if (!todo) return null;
       const previous = committedResult(todo, row.version);
@@ -577,10 +581,12 @@ export async function executeInternalTaskAction(args: Readonly<{
         return { ok: true as const, todo: retainTaskLabelChange(todo, existing, version + 1),
           ...(clearedHold === undefined ? {} : { clearedHold }) };
       }
-      if (!transition?.claim) return { ok: true as const, todo: transitionTodoItemV1(existing, transition!.state!, now) };
-      const { claim, state } = transition;
+      const { claim: authoredClaim, state } = transition!;
+      const claim = authoredClaim ?? completionAcceptance(existing);
+      if (!claim) return { ok: true as const, todo: transitionTodoItemV1(existing, state!, now) };
       if (isTodoLinkedMutationV1(claim)) return settleTodoLinkedWorkV1({
-        todo: existing, expectedVersion: version, claim, serverId: args.scope.serverId, now, evidence: args.linkedEvidence,
+        todo: existing, expectedVersion: version, claim, state, acceptedBy,
+        serverId: args.scope.serverId, now, evidence: args.linkedEvidence,
       });
       if (!state) return { ok: false as const, reason: 'invalid_input' };
       let readiness;
@@ -659,7 +665,7 @@ export async function executeInternalTaskAction(args: Readonly<{
         }
         preparedMutation = { version: current.resource.version, next };
       } catch (error) {
-        if (writing && ((error instanceof TaskResourceClientErrorV1 && error.code === 'task_version_conflict' && (replay || linkedFact || takeReplay))
+        if (writing && ((error instanceof TaskResourceClientErrorV1 && error.code === 'task_version_conflict' && (replay || linkedFact || completesTask || takeReplay))
           || (takeReplay && (!(error instanceof TaskResourceClientErrorV1) || error.outcome === 'uncertain')))) {
           const committed = await resources.read(address).catch(() => null);
           const previous = committed && replayFromResource(committed);
