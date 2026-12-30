@@ -163,6 +163,9 @@ export function BrowserShellPresence(props: Readonly<{
         [identity.agentId, identity.name],
     );
 
+    // A streamed page has a rect only while its picture is up: without one the agent's hand has nothing to stand on.
+    const cursorShown = !props.ended && (!daemonOwned || Boolean(props.pageRect));
+
     const nowMs = props.nowMs;
     const takeControl = React.useCallback(async (): Promise<HappierPresenceTakeControlResult> => {
         const result = await props.onCommand?.({ kind: 'takeControl', commandId: `take-control:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
@@ -276,8 +279,8 @@ export function BrowserShellPresence(props: Readonly<{
         <>
             <BrowserAgentCursor
                 testID={`${props.testID}-cursor`}
-                target={presence.kind === 'agent' && !props.ended ? presence.target : null}
-                point={props.ended ? null : agentPoint}
+                target={presence.kind === 'agent' && cursorShown ? presence.target : null}
+                point={cursorShown ? agentPoint : null}
                 pageRect={props.pageRect}
                 agentId={agent.agentId}
             />

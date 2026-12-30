@@ -73,6 +73,17 @@ describe('BrowserUrlField — toolbar address density', () => {
         expect(slotOpacity()).toBe(1);
     });
 
+    it('opens the page in the person\'s own browser beside Copy, and says why where it cannot (lab browser Q)', async () => {
+        const onPress = vi.fn();
+        const field = (disabledReason: string | null) => <BrowserUrlField testID={TEST_ID} trailingAction="copy" formatWhileBlurred
+            value="https://www.example.com/docs" onSubmitUrl={vi.fn()} openExternally={{ onPress, disabledReason }} />;
+        const screen = await renderScreen(field(null));
+        await screen.pressByTestIdAsync(`${TEST_ID}-open-externally`);
+        expect(onPress).toHaveBeenCalledOnce();
+        await screen.update(field('Not from here'));
+        expect(screen.findByTestId(`${TEST_ID}-open-externally`)?.props.accessibilityState?.disabled).toBe(true);
+    });
+
     it('shows the pretty display URL while blurred', async () => {
         const screen = await renderScreen(
             <BrowserUrlField

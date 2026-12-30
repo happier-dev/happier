@@ -747,6 +747,9 @@ export function BrowserShell(props: Readonly<{
     // daemon's, already in the view state.
     const agentDrivesPage = Boolean(activeView && isDaemonAuthoritativeBrowserView(activeView)
         && activeView.automationController?.controller === 'agent');
+    // Until the agent's interrupted action settles the page is not the person's yet: its tools stay out (lab K).
+    const pageHeldByAgent = agentDrivesPage || Boolean(activeView && isDaemonAuthoritativeBrowserView(activeView)
+        && activeView.automationController?.interruptionSettling === true);
     const onAddressEdit = React.useCallback(() => {
         if (!toolbar.canNavigate || !agentDrivesPage || !activeView?.automationController) return;
         const { browserSessionId, viewId } = activeView;
@@ -754,7 +757,7 @@ export function BrowserShell(props: Readonly<{
     }, [activeView, agentDrivesPage, onCommand, toolbar.canNavigate]);
     // The page tools act on the page in view. The launchpad has no page, so they are not offered there
     // (a disabled pair could only say the target cannot be opened, which is not what the launchpad is).
-    const browserContextPresent = Boolean(props.browserContext) && Boolean(activeView) && !agentDrivesPage;
+    const browserContextPresent = Boolean(props.browserContext) && Boolean(activeView) && !pageHeldByAgent;
     // Ended, Can't reach and refused pages settle the view as failed and show a card: there is no page
     // to attach or mark up.
     const pageShown = activeView?.loadingState !== 'failed';
@@ -895,6 +898,12 @@ export function BrowserShell(props: Readonly<{
             focusRef={urlFieldRef}
             density={controlMetrics.addressDensity}
             trailingAction={phone ? 'none' : 'copy'}
+            watched={pageHeldByAgent}
+            openExternally={!phone && openInYourBrowser ? {
+                onPress: openInYourBrowser,
+                disabledReason: props.openExternalAvailability?.enabled === false
+                    ? describeOpenInYourBrowserRefusal(props.openExternalAvailability) : null,
+            } : undefined}
             resolveCopyUrl={managedPreviewCopy ? resolvePreviewCopyUrl : undefined}
             clipboardScope={managedPreviewCopy ? previewCopyScope : undefined}
             formatWhileBlurred

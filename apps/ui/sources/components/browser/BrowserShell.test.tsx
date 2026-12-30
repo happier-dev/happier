@@ -3688,6 +3688,48 @@ describe('BrowserShell', () => {
     expect(sendCommand).not.toHaveBeenCalled();
   });
 
+  it('keeps the page tools away until the interrupted agent has let go of the page (lab browser K)', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const state = await createShellState();
+    const view = state.viewsById.view_1;
+    const shell = (interruptionSettling: boolean) => (
+      <BrowserShell
+        browserSessionId="browser_session_1"
+        platform="web"
+        state={{
+          ...state,
+          viewsById: {
+            ...state.viewsById,
+            view_1: {
+              ...view,
+              adapterKind: 'chromiumSidecar',
+              automationController: {
+                browserSessionId: 'browser_session_1',
+                viewId: 'view_1',
+                controller: 'human',
+                controlEpoch: 1,
+                interruptionSettling,
+              },
+            },
+          },
+        }}
+        onCommand={vi.fn()}
+        testID="browser-shell"
+        browserContext={{
+          state: createBrowserContextState(),
+          contextCapabilities,
+          onStateChange: vi.fn(),
+          daemonControl: { sendCommand: vi.fn() },
+        }}
+      />
+    );
+    const screen = await renderScreen(shell(true));
+    expect(screen.findByTestId('browser-shell-presence-stopping')).toBeTruthy();
+    expect(screen.findByTestId('browser-shell-attach-page')).toBeNull();
+    await screen.update(shell(false));
+    expect(screen.findByTestId('browser-shell-attach-page')).toBeTruthy();
+  });
+
   it('acquires daemon ring history only while the Diagnostics drawer is open', async () => {
     const { BrowserShell } = await import('./BrowserShell');
     const { useBrowserDiagnosticsRuntime } = await import('./diagnostics');

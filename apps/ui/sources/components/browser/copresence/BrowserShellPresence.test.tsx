@@ -158,6 +158,20 @@ describe('BrowserShellPresence daemon takeover', () => {
         await screen.update(<Tree pageSize={null} />);
         expect(controller!.facts.browser?.aspectRatio ?? null).toBeNull();
     });
+    it('draws the agent\'s hand only on a page that is shown, never over a connecting or unreachable one', async () => {
+        const base = view('agent', 1);
+        const currentView: BrowserControlViewState = { ...base, automationController: { ...base.automationController!,
+            activeAutomationRequestId: 'click_1', activeActionKind: 'click', activeTarget: { x: 0.5, y: 0.6, width: 0.4, height: 0.05 } } };
+        const tree = (pageRect: React.ComponentProps<typeof BrowserShellPresence>['pageRect']) => (
+            <BrowserShellPresence view={currentView} controlService={null} agent={null} testID="p" pageRect={pageRect} />
+        );
+        const screen = await renderScreen(tree(null));
+        await act(async () => screen.findHostByTestId('p-cursor')?.props.onLayout({ nativeEvent: { layout: { width: 420, height: 700 } } }));
+        expect(screen.findByTestId('p-cursor-pointer')).toBeNull();
+        expect(screen.findByTestId('p-agent')).toBeTruthy();
+        await screen.update(tree({ x: 0, y: 0, width: 356, height: 225, pageSize: { width: 780, height: 493 } }));
+        expect(screen.findByTestId('p-cursor-pointer')).toBeTruthy();
+    });
     it('reserves its own footer below the page instead of floating over the streamed input controls', async () => {
         const screen = await renderScreen(<Surface currentView={view('human', 5)} />);
         // A dock over the page covers the stream's control bar (Escape, keyboard) along the page's
