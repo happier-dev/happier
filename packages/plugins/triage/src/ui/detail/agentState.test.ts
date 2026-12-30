@@ -29,6 +29,8 @@ describe('the live agent status on the story rail', () => {
   it('names failure, offline and a finished Session in words', () => {
     expect(describeTriageAgentStatusV1(state({ operational: 'failed', lifecycle: 'failed', workStatus: { state: 'failed', bucket: 'needs_you', tone: 'danger', attentionType: 'update', word: 'Error' } })))
       .toMatchObject({ labelKey: 'plugins.triage.surface.detail.agent.failed', tone: 'danger' });
+    expect(describeTriageAgentStatusV1(state({ operational: 'failed', workStatus: { state: 'failed', bucket: 'needs_you', tone: 'attention', attentionType: 'update', word: 'Error' } })))
+      .toMatchObject({ labelKey: 'plugins.triage.surface.detail.agent.failed', tone: 'danger' });
     expect(describeTriageAgentStatusV1(state({ operational: 'none', runtime: 'offline', workStatus: { state: 'disconnected', bucket: 'offline', tone: 'attention', attentionType: null, word: 'Offline' } })))
       .toMatchObject({ labelKey: 'plugins.triage.surface.detail.agent.offline', tone: 'attention' });
     expect(describeTriageAgentStatusV1(state({ operational: 'none', runtime: 'idle', lifecycle: 'archived', workStatus: { state: 'archived', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Archived' } })))

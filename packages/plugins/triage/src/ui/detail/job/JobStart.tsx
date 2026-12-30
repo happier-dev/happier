@@ -33,21 +33,39 @@ function nextPhase(phases: TriageJobModel['phases']): TriageJobTask | null {
   return null;
 }
 
-/** A job with phases leads to its next phase; a phase, or a job without any, starts its free Tasks from here. */
-export function TriageJobLead({ model, isPhase }: Readonly<{ model: TriageJobModel; isPhase: boolean }>): React.ReactElement | null {
-  const start = useTriageJobStartHere();
-  const host = usePluginHostApi();
-  const words = useTriageJobWords(model);
+type JobLead = Readonly<{ model: TriageJobModel; isPhase: boolean }>;
+
+/** What leads the job: its own start, the phase to open next, or nothing. */
+function readLead(start: Start | null, { model, isPhase }: JobLead): 'start' | TriageJobTask | null {
   if (start === null) return null;
   const startsHere = isPhase || start.running !== null || start.disabledReason !== undefined
     || model.phases.every(({ task }) => task === null);
-  if (startsHere) return <TriageJobStartButton start={start} words={words} />;
-  const next = nextPhase(model.phases);
+  return startsHere ? showsStart(start) ? 'start' : null : nextPhase(model.phases);
+}
+
+/** The job's lead for a row of actions, or `null` where nothing leads and the row's other controls take its room. */
+export function useTriageJobLead(job: JobLead | null | undefined): React.ReactElement | null | undefined {
+  const start = useTriageJobStartHere();
+  if (job == null) return job;
+  return readLead(start, job) === null ? null : <TriageJobLead {...job} />;
+}
+
+/** A job with phases leads to its next phase; a phase, or a job without any, starts its free Tasks from here. */
+export function TriageJobLead({ model, isPhase }: JobLead): React.ReactElement | null {
+  const start = useTriageJobStartHere();
+  const host = usePluginHostApi();
+  const words = useTriageJobWords(model);
+  const next = readLead(start, { model, isPhase });
+  if (next === 'start') return <TriageJobStartButton start={start!} words={words} />;
   return next === null ? null
     : <Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary" size="small" singleLine
       title={words.text('plugins.triage.tasks.job.startPhase', 'Start {name}', { name: next.title })}
       onPress={() => { void openTriageLinkedEntry(host, next.ref); }} />;
 }
+
+/** While it starts, while something keeps it from starting, and while there is something to start. */
+const showsStart = (start: Start): boolean => start.running !== null || start.disabledReason !== undefined
+  || (start.actions.length > 0 && start.count > 0);
 
 /** Starts what can start, each Task in its own Session, with the actions a selection of the list offers. */
 export function TriageJobStartButton(props: Readonly<{ start: Start; words: TriageJobWords }>): React.ReactElement | null {
@@ -70,7 +88,7 @@ export function TriageJobStartButton(props: Readonly<{ start: Start; words: Tria
     return <Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary" size="small"
       title={text('plugins.triage.surface.actions.start', 'Start')} disabled disabledReason={start.disabledReason} onPress={() => {}} />;
   }
-  if (action === undefined || start.count === 0) return null;
+  if (action === undefined || !showsStart(start)) return null;
   const missing = start.computer === null ? undefined : triageJobMissingComputerTitle(start.computer, text);
   return (
     <Row gap="none" align="center" style={SPLIT}>

@@ -138,7 +138,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
-        relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
+        relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: () => <Text value="Task blockers" /> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
       notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat>;
   });
@@ -1099,6 +1099,18 @@ it('recovers the open job when its Home reconnects without a Task change', async
     expect(document.body.textContent).not.toContain('couldn’t be loaded');
     expect(ui.listReads()).toBe(2);
   } finally { await ui.dispose(); }
+});
+
+it('leaves an empty Blocked by out of a whole job, and keeps what the job really waits for', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    expect(section('triage-job-top')).toBeDefined();
+    expect(document.body.textContent).not.toContain('Task blockers');
+  } finally { await ui.dispose(); }
+  const other = task('other', 'Rent the shop');
+  const waits = { ...job, blockedBy: [other.id] };
+  const waiting = await openStory(waits, [waits, build, review, empty, other]);
+  try { expect(document.body.textContent).toContain('Task blockers'); } finally { await waiting.dispose(); }
 });
 
 it('reads an opened phase again when its Home reconnects while the first read never got an answer', async () => {

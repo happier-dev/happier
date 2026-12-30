@@ -160,7 +160,7 @@ import { TriageTaskOrigin } from './taskOrigin.js';
 import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
 import { TriageJobPath } from './job/JobPath.js';
-import { TriageJobLead, TriageJobStartScope } from './job/JobStart.js';
+import { TriageJobStartScope, useTriageJobLead } from './job/JobStart.js';
 import { useTriageJob } from './job/useTriageJob.js';
 import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
 import { TriageJobNoticeSeat } from './job/JobNotice.js';
@@ -447,7 +447,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   agentAtWork: boolean;
   fixBlock: ReturnType<typeof useDetailTaskLinks>['fixBlock'];
   onOpenTask: ReturnType<typeof useDetailTaskLinks>['openTask'];
-  leadInstead?: TriageEntryActionControlsPropsV1['leadInstead'];
+  /** A job leads with its own start or next phase; `null` leaves the row to its other controls. */
+  jobLead?: Parameters<typeof useTriageJobLead>[0];
   worked?: TriageEntryActionControlsPropsV1['worked'];
   startDisabledReason?: string | undefined;
   comparisonRead?: Readonly<{
@@ -817,6 +818,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   // Asked once per started Session: a link beyond the first page of Sessions must not be read for again and again.
   React.useEffect(() => { reportSessionLinked.current(); }, [startedSessionId]);
   // A send names the Session it went to (N13), read through the host's one Session state owner.
+  const leadInstead = useTriageJobLead(props.jobLead);
   const linkOnly = useTriageLinkEntryOnly({
     entry: props.target.kind === 'entry' ? { entryRef: props.target.entryRef, sourceInstanceId: props.target.sourceInstanceId } : null,
     display: props.display, onLinked: props.onSessionLinked,
@@ -849,7 +851,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         reviewPreparation={props.reviewPreparation}
         {...(props.review === undefined ? {} : { review: props.review })}
         agentAtWork={props.agentAtWork}
-        leadInstead={props.leadInstead}
+        leadInstead={leadInstead}
         {...(props.worked === undefined ? {} : { worked: props.worked })}
         startDisabledReason={props.startDisabledReason}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
@@ -2214,10 +2216,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onOpenTask={taskLinks.openTask}
           {...(worked === undefined ? {} : { worked })}
           startDisabledReason={startDisabledReason}
-          leadInstead={task.complete != null || (isInternalTaskReferenceV1(row.entryRef) && (terminalTask
+          jobLead={task.complete != null || (isInternalTaskReferenceV1(row.entryRef) && (terminalTask
             // Somebody has begun: what comes next is known once the Task is read, and it's seldom another Start.
             || (detail?.kind === 'reading' && snapshot?.state.presentation === 'active' && snapshot.state.stage === 'started'))) ? null
-            : job.model !== null ? <TriageJobLead model={job.model} isPhase={job.path.length > 0} />
+            : job.model !== null ? { model: job.model, isPhase: job.path.length > 0 }
               : personHasTask || (isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null) ? null : undefined}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}

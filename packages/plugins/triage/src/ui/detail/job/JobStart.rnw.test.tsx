@@ -8,7 +8,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { afterEach, expect, it, vi } from 'vitest';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { appendMissingTriageDefaultActionsV1 } from '../../../settings/actions.js';
-import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope, useTriageJobStartHere } from './JobStart.js';
+import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope, useTriageJobLead, useTriageJobStartHere } from './JobStart.js';
 import { TriageJobTop } from './JobTop.js';
 import { buildTriageJob } from './jobModel.js';
 import { useTriageJobWords } from './jobWords.js';
@@ -100,6 +100,20 @@ it('offers no next phase while one that has begun still has Tasks nobody began',
   const built = [phase('build', 'Build', ['done', 'done']), phases[1]!];
   await mount(lead({ ...begun, phases: built, pieces: built.flatMap(({ pieces }) => pieces) }));
   await fixture.getByRole('button', { name: 'Start Move' });
+  await act(async () => { await fixture.dispose(); });
+
+  // Where nothing leads, the row of actions is told so: its other controls take the room.
+  const Lead = ({ shown }: Readonly<{ shown: typeof begun }>) =>
+    <span data-testid="lead">{useTriageJobLead({ model: shown, isPhase: false }) === null ? 'nothing' : 'a button'}</span>;
+  const said = async (shown: typeof begun) => {
+    await mount(() => <TriageJobStartScope model={shown} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+      canStart configuredActions={{ actions, resolveForExecution: vi.fn() }}><Lead shown={shown} /></TriageJobStartScope>);
+    const word = document.querySelector('[data-testid="lead"]')?.textContent;
+    await act(async () => { await fixture.dispose(); });
+    return word;
+  };
+  expect(await said(begun)).toBe('nothing');
+  expect(await said({ ...begun, phases: built, pieces: built.flatMap(({ pieces }) => pieces) })).toBe('a button');
   await act(async () => { await fixture.dispose(); });
 
   await mount(lead(model));

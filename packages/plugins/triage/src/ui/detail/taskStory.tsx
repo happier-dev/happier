@@ -110,7 +110,8 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
     : unread?.pending === true ? <Text tone="secondary" value={text('plugins.triage.tasks.job.insideReading', 'Reading the tasks inside…')} /> : null);
   const { blockedBy } = task.relations;
   const order = job?.order ?? null;
-  if (blockedBy !== null && order === null) relations.push(['blockedBy', blockedBy]);
+  // A whole job says what it waits for once there is something; its Tasks are where that is set (lab 13-2).
+  if (blockedBy !== null && order === null && (job?.top == null || blockedBy.empty !== true)) relations.push(['blockedBy', blockedBy]);
   const agent = props.renderAgentStep();
   // A released claim is said once, calmly, above the story: the Task is free again and nothing it kept is lost.
   const released = props.claimRelease == null ? null : (

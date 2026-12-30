@@ -4289,6 +4289,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           importantForAccessibility="no-hide-descendants"
           testID={props.testID === undefined ? undefined : `${props.testID}:hints`}
         >
+          <View style={hintsWrapStartStyle} />
           {hints.map((hint) => (
             <View key={hint.join(' ')} style={hintStyle}>
               {hint.slice(0, -1).map((key) => <CollectionKeyCap key={key} label={key} />)}
@@ -5210,4 +5211,6 @@ const footerLineOnTextEdgesStyle: HappierPortableStyle = { ...flatSectionTableRu
 // gives hints away from the end, never cuts one at its edge, and the window statement beside them keeps its words.
 const FOOTER_LINE_HEIGHT = TABLE.footerHeight - 1;
 const hintsLineStyle: HappierPortableStyle = { flexShrink: 100, flexWrap: 'wrap', rowGap: 0, maxHeight: FOOTER_LINE_HEIGHT, overflow: 'hidden' };
+/** Stands before the first hint without width, so that one too wraps out of sight whole where it doesn't fit. */
+const hintsWrapStartStyle: HappierPortableStyle = { width: 0, marginRight: -ROW_ACCESSORY_GAP };
 const hintStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0, minHeight: FOOTER_LINE_HEIGHT };

@@ -55,7 +55,8 @@ function status(id: TriageAgentStatusKindV1, state: TriageAgentStateV1): TriageA
     ...(namedAttention ? { labelParams: { agent: state.agent!.displayName } } : {}),
     ...(state.agent === undefined ? {} : { agent: state.agent }),
     ...(state.title === undefined ? {} : { sessionTitle: state.title }),
-    tone: state.workStatus.tone,
+    // One word, one colour: a failed Session the host also counts under what needs the reader stays red.
+    tone: id === 'failed' ? 'danger' : state.workStatus.tone,
     live: state.workStatus.bucket === 'working',
   };
 }
