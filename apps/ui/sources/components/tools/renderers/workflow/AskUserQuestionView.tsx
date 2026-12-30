@@ -680,12 +680,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const settleGroupedQuestion = sendFooter?.group.settle;
     // Kept by the Home until the computer is back; the row says so on every device and after a reload.
     const containsSecret = questions.some(question => question.isSecret);
-    const waitingAnswer = source.useWaitingAnswer?.(!containsSecret && isRunning && executionRun === undefined && toolCallId
+    const waitingAnswerState = source.useWaitingAnswer?.(!containsSecret && isRunning && executionRun === undefined && toolCallId
         ? { id: toolCallId, turnId: request?.turnId ?? transcriptTurnId } : null) ?? null;
-    const sleepingComputer = source.useSleepingComputer?.(!containsSecret && eligible && executionRun === undefined && !waitingAnswer) ?? null;
+    const waitingAnswer = waitingAnswerState === 'loading' ? null : waitingAnswerState;
+    const sleepingComputer = source.useSleepingComputer?.(!containsSecret && eligible && executionRun === undefined && !waitingAnswerState) ?? null;
     const computerAway = sleepingComputer !== null
-        || (!containsSecret && eligible && executionRun === undefined && !waitingAnswer && (sourceInteraction.machineOffline === true || answeredAfterResume));
-    const canInteract = eligible && !waitingAnswer && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
+        || (!containsSecret && eligible && executionRun === undefined && !waitingAnswerState && (sourceInteraction.machineOffline === true || answeredAfterResume));
+    const canInteract = eligible && !waitingAnswerState && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId, pendingRequestOccurrenceFacts(request));
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
     const handler = useAskUserQuestionHandler(isRunning ? activeMatchingRequest?.currentHandler : undefined, source.serverId ?? null,
@@ -706,7 +707,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     );
     const transcriptContentDemanded = useTranscriptRowContentDemand();
     const showsQuestionHelp = transcriptContentDemanded && eligible && canEdit && !attachedTerminalNotice && !submissionOutcome
-        && !waitingAnswer && !isDismissedQuestion(tool);
+        && !waitingAnswerState && !isDismissedQuestion(tool);
     const occurrence = React.useMemo(() => {
         if (!showsQuestionHelp || !questionScope || !formRequest) return null;
         const asker = runId ? { runId } : sessionId ? { sessionId } : null;
@@ -1034,6 +1035,19 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         <ToolFindText key={`${q.answerKey}:${qIndex}`} messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={q.question} style={styles.withdrawnQuestion} />
                     ))}
                     {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice question testIDPrefix="ask-user-question" /></> : null}
+                </View>
+            </ToolSectionView>
+        );
+    }
+
+    if (waitingAnswerState === 'loading' && !submissionOutcome) {
+        return (
+            <ToolSectionView>
+                <View style={styles.submittedContainer}>
+                    {questions.map((q, qIndex) => (
+                        <ToolFindText key={`${q.answerKey}:${qIndex}`} messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={q.question} style={styles.withdrawnQuestion} />
+                    ))}
+                    <PermissionAnswerWaitingNotice loading testIDPrefix="ask-user-question" />
                 </View>
             </ToolSectionView>
         );

@@ -701,7 +701,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     }) => {
         const { message, index, isOrganizing, renderDragHandle } = args;
         if (!visiblePendingMessageIds.has(message.id)) return null;
-        if (isPendingNativeAnswer(message)) return renderNativeAnswer(message, t('session.pendingMessages.deliveryStatus.held'));
+        if (isPendingNativeAnswer(message)) {
+            return renderNativeAnswer(message, message.displayText ?? t('session.pendingMessages.deliveryStatus.held'));
+        }
         const presentation = pendingPresentation.rowsById.get(message.id)!;
         if (presentation.folded) return null;
         const text = getPendingText(message, accountActorViewerScope).trim();
@@ -1327,9 +1329,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         if (isPendingNativeAnswer(message)) {
             // The Agent refused it while the request still waits: the sentence a direct answer gets for the same cause.
             const refusal = PendingNativeAnswerRefusalV1Schema.safeParse(message.discardedReason);
-            return renderNativeAnswer(message, refusal.success && refusal.data !== 'permission_request_not_found'
+            return renderNativeAnswer(message, message.displayText ?? (refusal.success && refusal.data !== 'permission_request_not_found'
                 ? resolveActionExecutionErrorMessage({ code: refusal.data }, `${t('errors.operationFailed')} ${t('errors.tryAgain')}`)
-                : outcomeLabel);
+                : outcomeLabel));
         }
         const text = getPendingText(message, accountActorViewerScope).trim();
         const { isHostInput: isHostFollowInput, followInput, returnedAnswer, quotedAnswer, sentByAgent } = resolvePendingMessageContentPresentation(message);

@@ -225,6 +225,39 @@ describe('an answer the Home keeps until the computer is back', () => {
         await page.unmount();
     });
 
+    it('does not ask again or show Held while the retained answer opens on the Session page', async () => {
+        await import('@/components/tools/shell/views/ToolInlineBody');
+        const encryption = await createPendingQueueEncryption({ sessionId: SESSION_ID });
+        const c = await socketRpcCodec.encodeParams(
+            { mode: 'e2ee', cipher: getSessionEncryptionOrThrow({ encryption, sessionId: SESSION_ID }) },
+            { id: 'question', turnId: 'turn-1', approved: true, requestCreatedAt: 1, answers: { 'Which build?': ['Internal track'] } },
+            { method: `${SESSION_ID}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`, callId: 'a'.repeat(32) },
+        );
+        const row = { content: { t: 'encrypted', c } };
+        await publish(row);
+        const page = await renderPage();
+        const text = (testID: string) => readText(page.findByTestId(testID));
+        const tray = () => page.findByTestId('agentInput.permissionRequests.chrome');
+        const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        try {
+            await settle();
+            expect(text('page-queue')).toContain(t('common.loading'));
+            expect(text('page-queue')).not.toContain(t('session.pendingMessages.deliveryStatus.held'));
+            expect(text('page-row:question')).not.toContain(t('tools.askUserQuestion.answeringBelow'));
+            expect(tray()).toBeNull();
+
+            await act(() => publish(row, encryption));
+            await settle();
+            expect(text('page-row:question')).toContain('Internal track');
+            expect(text('page-row:question')).toContain(t('session.pendingMessages.answerWaitsForComputer'));
+            expect(text('page-queue')).toBe('');
+            expect(tray()).toBeTruthy(); // The unrelated permission is available again.
+            expect(page.findByTestId('user-action-prompt-card')).toBeNull();
+        } finally {
+            await page.unmount();
+        }
+    });
+
     it('gives a person who can only read one whole question and one whole permission, each with its reason', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         await import('@/components/tools/shell/views/ToolInlineBody');

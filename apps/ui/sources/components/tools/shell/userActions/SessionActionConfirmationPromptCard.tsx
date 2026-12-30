@@ -121,7 +121,8 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
             subtitle={t('actionConfirmations.requestedByAgent')}
             footer={waitingAnswer ? (
                 <PermissionAnswerWaitingNotice testIDPrefix="action-confirmation"
-                    answer={t(waitingAnswer.approved ? 'common.yes' : 'notifications.actions.deny')} />
+                    loading={waitingAnswer === 'loading'}
+                    answer={waitingAnswer === 'loading' ? undefined : t(waitingAnswer.approved ? 'common.yes' : 'notifications.actions.deny')} />
             ) : (
                 <>
                 {interaction.machineOffline && !disabled ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="action-confirmation" /> : null}

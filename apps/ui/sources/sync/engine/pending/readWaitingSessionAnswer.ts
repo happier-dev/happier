@@ -1,4 +1,4 @@
-import { PendingNativeAnswerRefusalV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingNativeAnswerRefusalV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 import type { DiscardedPendingMessage, PendingMessage, PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -22,12 +22,27 @@ export function readRetainedSessionAnswerOutcome(
     return completed === 'approved' ? 'applied' : completed ? 'permission_request_not_found' : null;
 }
 
+export type WaitingSessionAnswer = PendingNativeAnswerContent | 'loading';
+
+function hasOpeningSessionAnswer(
+    messages: readonly PendingMessage[] | undefined,
+    scope: ServerAccountScope | null | undefined,
+): boolean {
+    // The row id is the RPC call id. Until the payload opens, its request id is
+    // unknown, so defer this Session's answer controls until the row settles.
+    return messages?.some(message => message.pendingDecryption?.kind === 'loading'
+        && message.pendingRequestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind
+        && isPendingOutboxProjectionVisible(message, scope)) ?? false;
+}
+
 export function readWaitingSessionAnswer(
     messages: readonly PendingMessage[] | undefined,
     request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null,
     scope?: ServerAccountScope | null,
-): PendingNativeAnswerContent | null {
-    return readWaitingSessionAnswerMessage(messages, request, scope)?.pendingNativeAnswer ?? null;
+): WaitingSessionAnswer | null {
+    if (!request) return null;
+    return readWaitingSessionAnswerMessage(messages, request, scope)?.pendingNativeAnswer
+        ?? (hasOpeningSessionAnswer(messages, scope) ? 'loading' : null);
 }
 
 export function readWaitingSessionAnswerMessage(
@@ -45,11 +60,12 @@ export function readWaitingSessionAnswerMessage(
     }) ?? null;
 }
 
-/** Of these waiting requests, the ids whose answer the Home already keeps: nobody is asked for them again. */
+/** Requests whose controls wait for the Home’s kept answers to open or reach the computer. */
 export function listWaitingSessionAnswerIds(
     messages: readonly PendingMessage[] | undefined,
     requests: readonly Readonly<{ id: string; turnId?: string }>[],
     scope?: ServerAccountScope | null,
 ): readonly string[] {
-    return requests.flatMap(request => readWaitingSessionAnswer(messages, request, scope) ? [request.id] : []);
+    if (requests.length > 0 && hasOpeningSessionAnswer(messages, scope)) return requests.map(request => request.id);
+    return requests.flatMap(request => readWaitingSessionAnswerMessage(messages, request, scope) ? [request.id] : []);
 }

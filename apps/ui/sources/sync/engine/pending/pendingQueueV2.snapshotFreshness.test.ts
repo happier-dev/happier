@@ -4,6 +4,10 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 beforeAll(loadSyncSingletonForTests);
 
 import { createPendingQueueEncryption, getSessionEncryptionOrThrow } from './pendingQueueV2.testHelpers';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { listWaitingSessionAnswerIds } from './readWaitingSessionAnswer';
 import { Encryption } from '@/sync/encryption/encryption';
 import { storage } from '@/sync/domains/state/storage';
 import { filterCommittedTranscriptMessageIdsForPendingState } from '@/sync/domains/pending/pendingTranscriptProjection';
@@ -161,6 +165,60 @@ describe('pending snapshot freshness on a newly opened session', () => {
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
             expect.objectContaining({ localId, text: 'readable after key initialization' }),
         ]);
+    });
+
+    it.each([
+        { status: 'queued', matchesRow: true },
+        { status: 'discarded', matchesRow: true },
+        { status: 'queued', matchesRow: false },
+    ] as const)('settles a $status retained answer (valid binding: $matchesRow) after the Session key arrives', async ({ status, matchesRow }) => {
+        const pendingVersion = 7;
+        storage.getState().applyServerScopedSessionListRows(scope.serverId, [buildSession({ sessionId, overrides: {
+            serverId: scope.serverId, encryptionMode: 'e2ee', pendingVersion,
+        } })], { source: 'ordinary', mode: 'replace' });
+        const encryption = await Encryption.create(new Uint8Array(32).fill(3));
+        const writer = await createPendingQueueEncryption({ sessionId });
+        const callId = 'c'.repeat(32);
+        const question = { id: 'question', turnId: 'turn-1' };
+        const otherQuestion = { id: 'other', turnId: 'turn-1' };
+        const answer = { ...question, approved: true, answers: { 'Which option?': ['First'] } };
+        const ciphertext = await socketRpcCodec.encodeParams(
+            { mode: 'e2ee', cipher: getSessionEncryptionOrThrow({ encryption: writer, sessionId }) },
+            answer, { method: `${sessionId}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`, callId: matchesRow ? callId : 'd'.repeat(32) },
+        );
+        const request = async () => Response.json({ pendingVersion, pending: [{
+            localId: callId, requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION,
+            content: { t: 'encrypted', c: ciphertext }, status, position: 0, createdAt: 2, updatedAt: 3,
+            ...(status === 'discarded' ? { discardedAt: 3, discardedReason: 'question_answer_mismatch' } : {}),
+        }] });
+        const refreshOnOpen = () => fetchAndApplyPendingMessagesV2({
+            sessionId, reason: 'session_open', outboxScope: scope, isOutboxScopeCurrent: () => true, encryption, request,
+        });
+        const readPending = () => storage.getState().sessionPending[sessionId];
+        const readRow = () => (status === 'queued' ? readPending()?.messages : readPending()?.discarded)?.[0];
+
+        await refreshOnOpen();
+        expect.soft(readRow()).toMatchObject({ localId: callId, pendingDecryption: { kind: 'loading' } });
+        expect.soft(readPending()?.mainSnapshot).toBeUndefined();
+        expect.soft(listWaitingSessionAnswerIds(readPending()?.messages, [question], scope))
+            .toEqual(status === 'queued' ? [question.id] : []);
+        expect.soft(listWaitingSessionAnswerIds(readPending()?.messages, [question], { ...scope, accountId: 'account-b' }))
+            .toEqual([]);
+
+        await encryption.initializeSessions(new Map([[sessionId, null]]));
+        await refreshOnOpen();
+        if (!matchesRow) {
+            expect(readRow()).toMatchObject({ localId: callId, pendingDecryptFailure: { kind: 'decrypt_failed' } });
+            expect(readRow()).not.toHaveProperty('pendingNativeAnswer');
+            expect(listWaitingSessionAnswerIds(readPending()?.messages, [question], scope)).toEqual([]);
+            return;
+        }
+        expect.soft(readRow()).toMatchObject({ localId: callId, pendingNativeAnswer: answer });
+        expect.soft(readRow()).not.toHaveProperty('pendingDecryption');
+        expect.soft(readPending()?.mainSnapshot).toEqual({ scope, version: pendingVersion });
+        expect(listWaitingSessionAnswerIds(readPending()?.messages, [question, otherQuestion], scope)).toEqual(
+            status === 'queued' ? [question.id] : [],
+        );
     });
 
     it('refreshes with the current transport after an older caller retires', async () => {

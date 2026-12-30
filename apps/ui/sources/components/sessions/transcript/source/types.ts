@@ -1,5 +1,5 @@
 import type { SleepingComputer } from '@/components/sessions/model/useSessionMachineReachability';
-import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
+import type { WaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import type { TranscriptEventEmphasisByMessageId } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import type { SessionToolOutputRead, SessionToolOutputReadTarget } from '@/sync/api/session/sessionToolOutput';
 import type { Message, TranscriptOlderPageLoadResult, UserTextMessage } from '@happier-dev/session-core/messages';
@@ -95,8 +95,8 @@ export type SessionTranscriptSource = Readonly<{
     usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
     /** Narrow subscription for one pending user-action request; returns null when absent or not requested. */
     usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
-    /** The answer the Home keeps for one waiting request until the Session's computer is back; null when there is none. */
-    useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null): PendingNativeAnswerContent | null;
+    /** The kept answer, or 'loading' while the scoped queue cannot yet identify its request. */
+    useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null): WaitingSessionAnswer | null;
     /** The same fact for a list of waiting requests: the ids the Home keeps an answer for, by a stable reference. */
     useWaitingAnswerIds?(requests: readonly Readonly<{ id: string; turnId?: string }>[]): readonly string[];
     /** Reads the kept answers once while a shown card's request waits for its computer: another device may have answered it. */

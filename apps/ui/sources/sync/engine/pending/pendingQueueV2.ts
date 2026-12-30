@@ -48,7 +48,6 @@ import type {
     Machine,
     PendingDeliveryStatus,
     PendingMessage,
-    PendingNativeAnswerContent,
     Session,
 } from '@/sync/domains/state/storageTypes';
 import {
@@ -1201,36 +1200,31 @@ function coerceDiscardReason(value: string | null): DiscardedPendingMessage['dis
     return 'manual';
 }
 
-/** Opens a kept answer as the daemon will: a plain request, or the sealed one bound to this row and its method. */
-async function readPendingNativeAnswerContent(
-    row: PendingRow, sessionId: string, sessionEncryption: SessionEncryption | null,
-): Promise<PendingNativeAnswerContent | undefined> {
-    if (row.content === null) return undefined;
-    let params: unknown = row.content.t === 'encrypted' ? undefined : row.content.v;
-    if (row.content.t === 'encrypted') {
-        if (!sessionEncryption) return undefined;
-        for (const method of PendingNativeAnswerMethodV1Schema.options) {
-            const opened = await socketRpcCodec.decodeRequestParams({ mode: 'e2ee', cipher: sessionEncryption },
-                row.content.c, `${sessionId}:${method}`).catch(() => null);
-            if (opened?.callId === row.localId) params = opened.params;
-        }
+/** Opens a sealed answer bound to this queue row and its RPC method. */
+async function openPendingNativeAnswer(
+    ciphertext: string, localId: string, sessionId: string, sessionEncryption: SessionEncryption,
+): Promise<unknown> {
+    for (const method of PendingNativeAnswerMethodV1Schema.options) {
+        const opened = await socketRpcCodec.decodeRequestParams({ mode: 'e2ee', cipher: sessionEncryption },
+            ciphertext, `${sessionId}:${method}`).catch(() => null);
+        if (opened?.callId === localId) return opened.params;
     }
-    const answer = SessionUserActionAnswerRpcParamsV1Schema.safeParse(params);
-    return answer.success && !('disposition' in answer.data) ? answer.data : undefined;
+    return null;
 }
 
-function projectPendingNativeAnswer(row: PendingRow, scope: ServerAccountScope, answer?: PendingNativeAnswerContent): PendingMessage {
-    return withPendingDeliveryState(row, {
-        ...(answer ? { pendingNativeAnswer: answer } : {}),
+function projectPendingNativeAnswer(row: PendingRow, scope: ServerAccountScope, value: unknown): PendingMessage {
+    const answer = SessionUserActionAnswerRpcParamsV1Schema.safeParse(value);
+    const content = answer.success && !('disposition' in answer.data) ? {
+        pendingNativeAnswer: answer.data,
         id: row.localId,
         localId: row.localId,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
-        source: 'server_pending',
-        pendingOutboxScope: scope,
+        source: 'server_pending' as const,
         text: '',
         rawRecord: null,
-    });
+    } : buildPendingUndecryptedMessage({ row, kind: 'decrypt_failed' });
+    return withPendingDeliveryState(row, { ...content, pendingOutboxScope: scope });
 }
 
 function coercePendingUserTextRecord(
@@ -2246,6 +2240,7 @@ async function reconcileServerPendingSnapshotWithLocalOutbound(params: Readonly<
 async function readPendingRowDecryptedContent(params: {
     row: Pick<PendingRow, 'content' | 'localId' | 'createdAt' | 'updatedAt'>;
     sessionEncryption: ReturnType<Encryption['getSessionEncryption']>;
+    nativeAnswerSessionId?: string;
     /** The Session's decryption owner has settled that this viewer cannot open its content. */
     sessionContentBlocked: boolean;
 }): Promise<
@@ -2268,7 +2263,9 @@ async function readPendingRowDecryptedContent(params: {
     }
 
     try {
-        const decrypted = await params.sessionEncryption.decryptRaw(params.row.content.c);
+        const decrypted = params.nativeAnswerSessionId === undefined
+            ? await params.sessionEncryption.decryptRaw(params.row.content.c)
+            : await openPendingNativeAnswer(params.row.content.c, params.row.localId, params.nativeAnswerSessionId, params.sessionEncryption);
         if (decrypted == null) {
             return {
                 kind: 'decrypt_failed',
@@ -2474,15 +2471,12 @@ async function fetchAndApplyPendingMessagesV2Owned(
         && readBlockedSessionContentAvailability(readSessionContentAvailability(scopedSession)));
     const pendingMessages: PendingMessage[] = [];
     for (const r of queued) {
-        if (r.requestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind) {
-            pendingMessages.push(projectPendingNativeAnswer(r, params.outboxScope,
-                await readPendingNativeAnswerContent(r, sessionId, sessionEncryption)));
-            continue;
-        }
+        const isNativeAnswer = r.requestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind;
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
             sessionContentBlocked,
+            nativeAnswerSessionId: isNativeAnswer ? sessionId : undefined,
         });
         if (decrypted.kind !== 'ok') {
             const previous = decrypted.kind === 'loading'
@@ -2497,6 +2491,10 @@ async function fetchAndApplyPendingMessagesV2Owned(
             continue;
         }
 
+        if (isNativeAnswer) {
+            pendingMessages.push(projectPendingNativeAnswer(r, params.outboxScope, decrypted.value));
+            continue;
+        }
         if (isSessionOpenRequestV1(decrypted.value)) {
             // A Resume isn't something the person wrote. It shows only while it can't start the Session, so that it can be taken away.
             if (r.deliveryStatus.status !== 'blocked' && !r.activationHoldReason) continue;
@@ -2538,21 +2536,23 @@ async function fetchAndApplyPendingMessagesV2Owned(
             ...(r.deliveryStatus.status === 'discarded' && r.deliveryStatus.runtimeIssueV1
                 ? { pendingDeliveryRuntimeIssue: r.deliveryStatus.runtimeIssueV1 } : {}),
         };
-        if (r.requestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind) {
-            discardedMessages.push({ ...projectPendingNativeAnswer(r, params.outboxScope), ...discardedDetails });
-            continue;
-        }
+        const isNativeAnswer = r.requestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind;
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
             sessionContentBlocked,
+            nativeAnswerSessionId: isNativeAnswer ? sessionId : undefined,
         });
         if (decrypted.kind !== 'ok') {
             discardedMessages.push({
-                ...decrypted.message,
+                ...(isNativeAnswer ? withPendingDeliveryState(r, decrypted.message) : decrypted.message),
                 pendingOutboxScope: params.outboxScope,
                 ...discardedDetails,
             });
+            continue;
+        }
+        if (isNativeAnswer) {
+            discardedMessages.push({ ...projectPendingNativeAnswer(r, params.outboxScope, decrypted.value), ...discardedDetails });
             continue;
         }
 

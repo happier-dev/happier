@@ -9,9 +9,10 @@ import { useSessionSelector } from '@/sync/store/hooks';
  * The one presentation of an answer the Home keeps until the Session's computer is back: what was answered, and that
  * the agent has yet to get it. It stands where the answer's buttons were; a card that lists its answers itself
  * (a question) leaves `answer` out. Once the Session's process is lost, a question's answer waits until the Session is
- * resumed, which this person's answer may have begun, and any other has nothing left to act on.
+ * resumed, which this person's answer may have begun, and any other has nothing left to act on. While the kept answer
+ * can't be read yet, it says only that it loads.
  */
-export function PermissionAnswerWaitingNotice(props: Readonly<{ answer?: string; question?: true; testIDPrefix: string }>) {
+export function PermissionAnswerWaitingNotice(props: Readonly<{ answer?: string; question?: true; loading?: boolean; testIDPrefix: string }>) {
     const source = useSessionTranscriptSource();
     const { processLost } = source.useInteraction();
     const resuming = useSessionSelector(source.sessionId, source.serverId, session => session?.resumingAt != null);
@@ -20,12 +21,12 @@ export function PermissionAnswerWaitingNotice(props: Readonly<{ answer?: string;
     return (
         <HappierBodyEdgeContext.Provider value>
             <SurfaceStateCard
-                testID={`${props.testIDPrefix}.answer-waiting`}
-                kind="success"
+                testID={`${props.testIDPrefix}.${props.loading ? 'answer-loading' : 'answer-waiting'}`}
+                kind={props.loading ? 'loading' : 'success'}
                 size="line"
-                iconName="clock"
+                iconName={props.loading ? undefined : 'clock'}
                 accessibilitySemantics="status"
-                title={props.answer === undefined ? waits : `${t('tools.askUserQuestion.answered')}: ${props.answer}`}
+                title={props.loading ? t('common.loading') : props.answer === undefined ? waits : `${t('tools.askUserQuestion.answered')}: ${props.answer}`}
                 reason={props.answer === undefined ? undefined : waits}
             />
         </HappierBodyEdgeContext.Provider>

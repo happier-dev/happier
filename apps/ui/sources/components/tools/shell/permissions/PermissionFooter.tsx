@@ -503,7 +503,8 @@ const PermissionFooterBody = React.memo(({
     if (waitingAnswer) {
         return (
             <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-                <PermissionAnswerWaitingNotice testIDPrefix="permission-footer" answer={presentGivenPermissionAnswer(choices, waitingAnswer)} />
+                <PermissionAnswerWaitingNotice testIDPrefix="permission-footer" loading={waitingAnswer === 'loading'}
+                    answer={waitingAnswer === 'loading' ? undefined : presentGivenPermissionAnswer(choices, waitingAnswer)} />
             </View>
         );
     }

@@ -374,7 +374,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const taskSave = approval?.taskSave ?? null;
     const overtaken = attempt?.status === 'overtaken';
     const showAnswer = isResponded || tool.state === 'completed' || attempt?.status === 'started';
-    const queued = Boolean(waitingAnswer) || attempt?.status === 'queued';
+    const queued = Boolean(waitingAnswer && waitingAnswer !== 'loading') || attempt?.status === 'queued';
     const replacement = approval?.currentRequestId;
     const address = replacement ? normalizeSessionAddress(source.serverId, source.sessionId) : null;
     const state: PlanCardState = attempt?.status === 'overtaken' ? {
@@ -411,7 +411,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         supplement: <>
             {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="exit-plan" /> : null}
             {answersHere && waitingAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
-                answer={t(waitingAnswer.approved ? 'tools.exitPlanMode.approve' : 'tools.exitPlanMode.reject')} /> : null}
+                loading={waitingAnswer === 'loading'}
+                answer={waitingAnswer === 'loading' ? undefined : t(waitingAnswer.approved ? 'tools.exitPlanMode.approve' : 'tools.exitPlanMode.reject')} /> : null}
             {canInteract && isRequestingChanges && !mountedComposer ? (
                 <View>
                     <PermissionFeedbackInput
