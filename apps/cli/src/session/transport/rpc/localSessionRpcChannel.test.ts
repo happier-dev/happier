@@ -1286,7 +1286,8 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
 
       const raiseHandler = (live.manager as any).handlers.get(`${SESSION}:${SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE}`);
       const raised = await raiseHandler(
-        { type: 'decision', questions: [{ id: 'q1', type: 'text', prompt: 'Proceed?' }], mode: 'continue', assumption: 'Yes' },
+        { type: 'decision', questionKind: 'wording', questions: [{ id: 'q1', type: 'text', prompt: 'Which heading?' }],
+            mode: 'continue', assumption: 'Summary' },
         {
           signal: new AbortController().signal,
           sessionActionOrigin: {
@@ -1304,7 +1305,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         sessionId: SESSION,
         context: workflowContext,
         requestId: 'q-1',
-        answers: [{ question: 'q1', values: ['Yes'] }],
+        answers: [{ question: 'q1', values: ['Summary'] }],
       });
       expect(questionRes).toEqual({ ok: true });
       expect(state.completedRequests['q-1']).toMatchObject({
