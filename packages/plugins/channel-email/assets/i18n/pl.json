@@ -62,7 +62,7 @@
   "plugins.channelEmail.text.appPasswordWithResend": "Hasło aplikacji z Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Microsoft 365 przez aplikację Entra, z Resend",
   "plugins.channelEmail.text.receiveEmailThroughResend": "Odbieraj e-maile przez Resend",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Tylko jeśli używasz Resend. Powyższe konto e-mail potrzebuje wtedy klucza API Resend. Poczta czeka, gdy komputer, który ją odczytuje, jest wyłączony.",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Tylko jeśli używasz Resend. Powyższe konto e-mail potrzebuje wtedy klucza API Resend. Poczta czeka, gdy komputer, który ją odczytuje, jest wyłączony. Komputer w chmurze może się dla niej wybudzić.",
   "plugins.channelEmail.text.resendReceivingAddress": "Adres odbiorczy Resend",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "Tylko jeśli Resend pokazuje inny adres niż Twoja skrzynka.",
   "channels.email.account.mailbox": "Adres skrzynki pocztowej",

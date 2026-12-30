@@ -62,7 +62,7 @@
   "plugins.channelEmail.text.appPasswordWithResend": "应用专用密码与 Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "通过 Entra 应用使用 Microsoft 365，搭配 Resend",
   "plugins.channelEmail.text.receiveEmailThroughResend": "通过 Resend 接收邮件",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "仅在使用 Resend 时开启。上面的邮件账户需要有 Resend API 密钥。读取邮件的电脑关机时，邮件会等待。",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "仅在使用 Resend 时开启。上面的邮件账户需要有 Resend API 密钥。读取邮件的电脑关机时，邮件会等待。云端电脑可以在收到邮件时唤醒。",
   "plugins.channelEmail.text.resendReceivingAddress": "Resend 接收地址",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "仅当 Resend 显示的地址与你的邮箱不同时填写。",
   "channels.email.account.mailbox": "邮箱地址",

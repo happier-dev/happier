@@ -62,7 +62,7 @@
   "plugins.channelEmail.text.appPasswordWithResend": "Contrasenya d’aplicació amb Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Microsoft 365 mitjançant una app d’Entra, amb Resend",
   "plugins.channelEmail.text.receiveEmailThroughResend": "Rep correu mitjançant Resend",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Només si fas servir Resend. El compte de correu de dalt necessita llavors una clau API de Resend. El correu espera mentre l’ordinador que el llegeix està apagat.",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Només si fas servir Resend. El compte de correu de dalt necessita llavors una clau API de Resend. El correu espera mentre l’ordinador que el llegeix està apagat. Un ordinador al núvol es pot despertar per llegir-lo.",
   "plugins.channelEmail.text.resendReceivingAddress": "Adreça de recepció de Resend",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "Només si Resend mostra una adreça diferent de la teva bústia.",
   "channels.email.account.mailbox": "Adreça de la bústia",

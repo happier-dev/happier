@@ -62,7 +62,7 @@
   "plugins.channelEmail.text.appPasswordWithResend": "Contraseña de aplicación con Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Microsoft 365 mediante una app de Entra, con Resend",
   "plugins.channelEmail.text.receiveEmailThroughResend": "Recibir correo mediante Resend",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Solo si usas Resend. La cuenta de correo de arriba necesita entonces una clave API de Resend. El correo queda en espera mientras el ordenador que lo lee está apagado.",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Solo si usas Resend. La cuenta de correo de arriba necesita entonces una clave API de Resend. El correo queda en espera mientras el ordenador que lo lee está apagado. Un ordenador en la nube puede activarse para leerlo.",
   "plugins.channelEmail.text.resendReceivingAddress": "Dirección de recepción de Resend",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "Solo si Resend muestra otra dirección distinta de tu buzón.",
   "channels.email.account.mailbox": "Dirección del buzón",

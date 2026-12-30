@@ -62,7 +62,7 @@
   "plugins.channelEmail.text.appPasswordWithResend": "Resend併用のアプリパスワード",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Entra アプリ経由の Microsoft 365（Resend あり）",
   "plugins.channelEmail.text.receiveEmailThroughResend": "Resendでメールを受信",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Resend を使う場合のみ。その場合、上のメールアカウントに Resend API キーが必要です。メールを読み取るコンピューターの電源が切れている間は、メールは保留されます。",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Resend を使う場合のみ。その場合、上のメールアカウントに Resend API キーが必要です。メールを読み取るコンピューターの電源が切れている間は、メールは保留されます。クラウドコンピューターは、メールが届くと起動できます。",
   "plugins.channelEmail.text.resendReceivingAddress": "Resendの受信アドレス",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "Resend に表示されるアドレスがメールボックスと異なる場合のみ。",
   "channels.email.account.mailbox": "メールボックスのアドレス",
