@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
-import { EMPTY_INBOX_ACCOUNT_CAUSES, projectInboxAccountCauses } from '@/activity/presentation/inboxAccountCauses';
+import { EMPTY_INBOX_ACCOUNT_CAUSES, inboxAccountCauseKey, projectInboxAccountCauses } from '@/activity/presentation/inboxAccountCauses';
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import {
     collectInboxMachineWorkers,
@@ -16,9 +17,11 @@ import { resolveMachinePresence } from '@/sync/domains/machines/reachability/mac
 import { useOrderedMachinePresence } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { connectedAccountNeedsSignIn } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
 
 type Target = Readonly<{ key: string; serverId: string; machineId: string }>;
 const NOTHING_COLLECTED: ReturnType<typeof collectInboxMachineWorkers> = { groups: [], interrupted: [] };
@@ -66,9 +69,13 @@ export function useInboxSharedCauses(
     const next = React.useMemo(() => presented
         ? projectInboxSharedCauses(groups, presence, items, previous.current) : EMPTY_INBOX_SHARED_CAUSES,
     [groups, items, presence, presented]);
+    const scope = useActiveServerAccountScope();
+    const signedOutKeys = useProfile(profile => scope ? (profile.connectedAccountsV4 ?? [])
+        .filter(({ status }) => connectedAccountNeedsSignIn(status))
+        .map(({ ref }) => inboxAccountCauseKey(scope, buildQualifiedPluginContributionKey(ref.service), ref.accountId)) : [], ['connectedAccountsV4']);
     const accounts = React.useMemo(() => presented && audience
-        ? projectInboxAccountCauses(candidates, audience, previousAccounts.current) : EMPTY_INBOX_ACCOUNT_CAUSES,
-    [audience, candidates, presented]);
+        ? projectInboxAccountCauses(candidates, audience, new Set(signedOutKeys), previousAccounts.current) : EMPTY_INBOX_ACCOUNT_CAUSES,
+    [audience, candidates, presented, signedOutKeys]);
     React.useLayoutEffect(() => {
         heldTargets.current = targets;
         previous.current = next;

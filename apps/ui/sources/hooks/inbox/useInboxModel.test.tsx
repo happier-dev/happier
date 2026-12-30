@@ -926,9 +926,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const serverId = appliedSnapshot().serverId;
         const at = Date.now();
         const serviceId = 'happier.agent.claude/claude-subscription';
-        const signedOut = (connectedService: Readonly<{ profileId: string | null; groupId: string | null }> | null) => ({
+        const signedOut = (connectedService: Readonly<{ profileId: string | null; groupId: string | null }> | null,
+            failureReason: 'authentication_required' | 'auth_expired' | 'refresh_failed' = 'authentication_required') => ({
             v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', code: 'provider_endpoint_auth_required', agentId: 'claude', occurredAt: at - 5,
-            failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+            failureCause: { phase: 'authentication', failureReason },
             usageLimit: connectedService ? { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
                 connectedService: { serviceId, ...connectedService } } : undefined,
         } as const);
@@ -940,6 +941,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         });
         const work = { profileId: 'work', groupId: null };
         const sessions = [
+            // A limit of the same account names it too, and needs no sign-in.
+            stopped('limited', work, { lastRuntimeIssue: { ...signedOut(work), source: 'usage_limit', code: 'usage_limit',
+                failureCause: { phase: 'turn', failureReason: 'usage_limit' } } }),
             stopped('signed-out-alone', work), stopped('signed-out-pool', { profileId: 'work', groupId: 'studio' }),
             // One Session of another account, two whose account isn't named, the Agent's own sign-in, and another person's Session stay by themselves.
             stopped('signed-out-other', { profileId: 'other', groupId: null }), stopped('signed-out-lent', { profileId: null, groupId: null }),
@@ -952,12 +956,13 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             sessionListRowsByServerId: { [serverId]: Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
             ordinarySessionListMembershipByServerId: { [serverId]: sessions.map(({ id }) => id) },
         });
-        const publish = async (id: string, turn: string, latestTurnStatus: 'in_progress' | 'completed' | 'failed', offset: number) => {
+        const publish = async (id: string, turn: string, latestTurnStatus: 'in_progress' | 'completed' | 'failed', offset: number,
+            failureReason?: Parameters<typeof signedOut>[1]) => {
             const state = storage.getState();
             const renderable = state.sessionListRowsByServerId[serverId][id];
             const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable, sessionEncryption: null, updateSeq: renderable.seq + 1,
                 updateCreatedAt: at + offset, updateBody: { latestTurnId: turn, latestTurnStatus, latestTurnStatusObservedAt: at + offset,
-                    lastRuntimeIssue: latestTurnStatus === 'failed' ? signedOut(work) : null } });
+                    lastRuntimeIssue: latestTurnStatus === 'failed' ? signedOut(work, failureReason) : null } });
             await act(async () => state.applyServerScopedSessionListRowPatches(serverId, [{ sessionId: id, patch }]));
         };
         const standings = () => model?.sharedCauses.map(cause => Object.fromEntries(cause.affected.map(row => [row.address.id, row.standing])));
@@ -966,7 +971,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         try {
             expect(model?.sharedCauses).toMatchObject([{ kind: 'account', serverId, serviceId, profileId: 'work', affected: [{ groupId: null }, { groupId: 'studio' }] }]);
             expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
-            await vi.waitFor(() => expect(listed()).toEqual(expect.arrayContaining(['signed-out-other', 'signed-out-lent', 'signed-out-lent-too', 'signed-out-own'])));
+            await vi.waitFor(() => expect(listed()).toEqual(expect.arrayContaining(['limited', 'signed-out-other', 'signed-out-lent', 'signed-out-lent-too', 'signed-out-own'])));
             expect(listed()).not.toContain('signed-out-alone');
             expect(listed()).not.toContain('signed-out-pool');
 
@@ -977,6 +982,24 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
             await publish('signed-out-alone', 'again', 'completed', 12);
             await publish('signed-out-pool', 'pool-again', 'in_progress', 13);
+            expect(model?.sharedCauses).toEqual([]);
+
+            // An account whose sign-in ran out may be renewed by its computer: it needs the person once its Home says so.
+            const accountStatus = (status: 'connected' | 'needs_reauth') => act(async () => storage.setState(state => ({ profile: { ...state.profile,
+                connectedAccountsV4: [{ ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' }, status,
+                    authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null, revisionSemantics: 'revisioned',
+                    credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', scopes: [] }] } })));
+            await accountStatus('connected');
+            await publish('signed-out-alone', 'ran-out', 'failed', 14, 'auth_expired');
+            await publish('signed-out-pool', 'pool-ran-out', 'failed', 15, 'refresh_failed');
+            expect(model?.sharedCauses).toEqual([]);
+            await accountStatus('needs_reauth');
+            expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
+            // Signed in again, the row stays for the work that hasn't gone on.
+            await accountStatus('connected');
+            expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
+            await publish('signed-out-alone', 'renewed', 'in_progress', 16);
+            await publish('signed-out-pool', 'pool-renewed', 'in_progress', 17);
             expect(model?.sharedCauses).toEqual([]);
         } finally { await screen.unmount(); }
     });
